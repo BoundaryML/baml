@@ -33,6 +33,8 @@ hyper-util = { workspace = true, features = [ "client-legacy", "server-auto", "h
 rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
+tokio = { workspace = true, features = [ "sync" ] }
+tokio-util = { workspace = true }
 tungstenite = { workspace = true }
 webpki-roots = { workspace = true }
 tower-service = "0.3"

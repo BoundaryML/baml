@@ -24,30 +24,31 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
 use ::http::{
-    HeaderName, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode, Version,
-    header::{CONNECTION, CONTENT_LENGTH, HOST, SEC_WEBSOCKET_KEY, TRANSFER_ENCODING},
+    HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse,
+    StatusCode, Version,
+    header::{CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE},
 };
 use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Shared, Str};
 use base64::Engine as _;
 use bex2_async_io::{
-    AsyncTcpListener, AsyncTcpStream, BexHyperExecutor, BexHyperTimer, BexSleep, NativeTaskHandle,
-    TlsStream, sleep, sleep_until, spawn_native, timeout,
+    AsyncTcpListener, AsyncTcpStream, BexHyperExecutor, BexHyperTimer, NativeTaskHandle, TlsStream,
+    sleep, spawn_native, timeout,
 };
 use bytes::Bytes as HyperBytes;
 use futures::{
-    FutureExt as _, StreamExt as _,
+    StreamExt as _,
     channel::{mpsc, oneshot},
-    future::{BoxFuture, Shared as SharedFuture},
+    future::{self, BoxFuture, Either},
     stream::FuturesUnordered,
 };
-use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
+use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::BoxBody};
 use hyper::{
-    body::{Body, Frame, Incoming, SizeHint},
+    body::{Frame, Incoming},
     rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite},
     server::conn::{http1, http2},
     service::service_fn,
@@ -58,6 +59,9 @@ use rustls::{
     ServerConfig,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tungstenite::handshake::derive_accept_key;
 
 use super::ResponseBodyState;
 use crate::{
@@ -219,48 +223,10 @@ pub(crate) fn tls_config_new<'s>(
 struct ConnConfig {
     tls: Option<Arc<ServerConfig>>,
     tls_handshake_timeout: Option<Duration>,
-    http: HttpBuilder,
+    allow_http1: bool,
+    allow_http2: bool,
     max_body_size: usize,
     header_read_timeout: Option<Duration>,
-}
-
-/// hyper's server for the HTTP versions a serve allows.
-enum HttpBuilder {
-    /// Both versions: the auto builder picks one by the HTTP/2 preface.
-    Auto(auto::Builder<BexHyperExecutor>),
-    /// HTTP/1 only. hyper-util's auto builder ignores `http1_only` when it
-    /// serves upgrades, so this is hyper's own HTTP/1 server.
-    Http1(http1::Builder),
-    /// HTTP/2 only, which has no upgrades.
-    Http2(http2::Builder<BexHyperExecutor>),
-}
-
-impl HttpBuilder {
-    fn new(allow_http1: bool, allow_http2: bool, header_read_timeout: Option<Duration>) -> Self {
-        match (allow_http1, allow_http2) {
-            (true, true) => {
-                let mut builder = auto::Builder::new(BexHyperExecutor::new());
-                builder
-                    .http1()
-                    .timer(BexHyperTimer::new())
-                    .header_read_timeout(header_read_timeout);
-                builder.http2().timer(BexHyperTimer::new());
-                Self::Auto(builder)
-            }
-            (true, false) => {
-                let mut builder = http1::Builder::new();
-                builder
-                    .timer(BexHyperTimer::new())
-                    .header_read_timeout(header_read_timeout);
-                Self::Http1(builder)
-            }
-            _ => {
-                let mut builder = http2::Builder::new(BexHyperExecutor::new());
-                builder.timer(BexHyperTimer::new());
-                Self::Http2(builder)
-            }
-        }
-    }
 }
 
 type HandlerFn = Func<(ServerRequest::Instance,), Response::Instance>;
@@ -312,7 +278,8 @@ pub(crate) async fn serve<'s>(
         ));
     };
     let max_connections = match usize::try_from(max_connections) {
-        Ok(n) if n > 0 => n,
+        // Clamped to the semaphore's ceiling, as in the VM.
+        Ok(n) if n > 0 => n.min(Semaphore::MAX_PERMITS),
         _ => {
             return Err(io_throw(
                 cx,
@@ -344,21 +311,22 @@ pub(crate) async fn serve<'s>(
     let config = Arc::new(ConnConfig {
         tls,
         tls_handshake_timeout,
-        http: HttpBuilder::new(allow_http1, allow_http2, header_read_timeout),
+        allow_http1,
+        allow_http2,
         max_body_size,
         header_read_timeout,
     });
     let (job_tx, mut jobs) = mpsc::unbounded();
     let conns = Arc::new(ConnSet::default());
-    let shutdown = Arc::new(Closer::default());
+    let shutdown = CancellationToken::new();
     let _tasks = ServeTasks {
         accept: spawn_native(accept_loop(
             Arc::clone(&inner.listener),
             config,
             job_tx,
             Arc::clone(&conns),
-            Arc::new(ConnLimit::new(max_connections)),
-            Arc::clone(&shutdown),
+            Arc::new(Semaphore::new(max_connections)),
+            shutdown.clone(),
         )),
         conns,
         shutdown,
@@ -414,11 +382,16 @@ pub(crate) async fn serve<'s>(
                 match (handled, upgrade) {
                     (Handled::Accept(accept), Some(upgrade)) => {
                         let WsUpgrade {
-                            switching,
+                            key,
                             on_upgrade,
                             closer,
+                            permit,
                         } = upgrade;
-                        if reply.send(switching).is_err() {
+                        // Taken over from the HTTP connection, whose task ends
+                        // at the upgrade: the socket, not the exchange that
+                        // created it, holds the slot, as in the VM.
+                        let permit = permit.lock().unwrap_or_else(PoisonError::into_inner).take();
+                        if reply.send(ready(switching_protocols(&key))).is_err() {
                             // The client hung up before the handshake ended.
                             cx.with_gc(|gc| gc.release(accept));
                             continue;
@@ -428,19 +401,25 @@ pub(crate) async fn serve<'s>(
                                 accept,
                                 io: on_upgrade.await,
                                 closer,
+                                permit,
                             }
                         }));
                     }
                     (Handled::Accept(accept), None) => {
                         cx.with_gc(|gc| gc.release(accept));
-                        let _ = reply.send(internal_error());
+                        let _ = reply.send(ready(internal_error()));
                     }
                     (Handled::Respond(response), _) => {
                         let _ = reply.send(response);
                     }
                 }
             }
-            Event::Done(Done::Upgraded { accept, io, closer }) => {
+            Event::Done(Done::Upgraded {
+                accept,
+                io,
+                closer,
+                permit,
+            }) => {
                 let Ok(io) = io else {
                     cx.with_gc(|gc| gc.release(accept));
                     continue;
@@ -459,6 +438,7 @@ pub(crate) async fn serve<'s>(
                         roots: [conn, accept],
                         result,
                         closer,
+                        permit,
                     }
                 }));
             }
@@ -466,10 +446,12 @@ pub(crate) async fn serve<'s>(
                 roots,
                 result,
                 closer,
+                permit,
             }) => {
                 // A `WsAccept` owns its socket: once it returns, the socket
-                // is closed.
-                closer.close();
+                // is closed and its slot freed.
+                closer.cancel();
+                drop(permit);
                 cx.with_gc(|gc| {
                     for root in roots {
                         gc.release(root);
@@ -496,7 +478,7 @@ enum Done<'s> {
     Handled {
         request: AsyncRoot<'s, Any>,
         upgrade: Option<WsUpgrade>,
-        reply: oneshot::Sender<HttpResponse<ServerBody>>,
+        reply: oneshot::Sender<Reply>,
         result: CallResult<'s>,
     },
     /// The connection of an accepted upgrade was handed over, or closed
@@ -504,19 +486,21 @@ enum Done<'s> {
     Upgraded {
         accept: AsyncRoot<'s, Any>,
         io: hyper::Result<Upgraded>,
-        closer: Arc<Closer>,
+        closer: CancellationToken,
+        permit: Option<OwnedSemaphorePermit>,
     },
     /// A `WsAccept` returned.
     SocketEnded {
         roots: [AsyncRoot<'s, Any>; 2],
         result: CallResult<'s>,
-        closer: Arc<Closer>,
+        closer: CancellationToken,
+        permit: Option<OwnedSemaphorePermit>,
     },
 }
 
 /// What a handler's call came to.
 enum Handled<'s> {
-    Respond(HttpResponse<ServerBody>),
+    Respond(Reply),
     /// A `websocket` handler accepted the upgrade with this `WsAccept`.
     Accept(AsyncRoot<'s, Any>),
 }
@@ -534,7 +518,7 @@ fn finish_handler<'s>(
         Ok(returned) => returned,
         Err(thrown) => {
             gc.release(thrown);
-            return Handled::Respond(internal_error());
+            return Handled::Respond(ready(internal_error()));
         }
     };
     let decoded = Response::downcast(gc.borrow(&returned)).map(|resp| {
@@ -557,7 +541,7 @@ fn finish_handler<'s>(
         // `websocket` returns `Response | WsAccept`, so anything else is a
         // `WsAccept`.
         None if websocket => return Handled::Accept(returned),
-        _ => internal_error(),
+        _ => ready(internal_error()),
     };
     gc.release(returned);
     Handled::Respond(response)
@@ -567,8 +551,42 @@ fn finish_handler<'s>(
 
 pub(crate) type ServerBody = BoxBody<HyperBytes, Box<dyn std::error::Error + Send + Sync>>;
 
+/// A handler's response on its way back to its connection.
+type Reply = HttpResponse<ReplyBody>;
+
+enum ReplyBody {
+    Ready(ServerBody),
+    /// A fetched response's body. Its connection reads it whole, within the
+    /// deadline of the request that fetched it, before answering, as the
+    /// VM's `wire_response` does.
+    Fetched {
+        state: Arc<Mutex<ResponseBodyState>>,
+        deadline: Option<Instant>,
+    },
+}
+
+fn ready(response: HttpResponse<ServerBody>) -> Reply {
+    response.map(ReplyBody::Ready)
+}
+
 fn full_body(bytes: impl Into<HyperBytes>) -> ServerBody {
     Full::new(bytes.into())
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+/// The chunked body of a `Response.new_streaming`, drained as the handler
+/// writes it, as in the VM's `wire_response`.
+pub(crate) fn streaming_body(chunks: tokio::sync::mpsc::Receiver<HyperBytes>) -> ServerBody {
+    let frames = futures::stream::unfold(chunks, |mut chunks| async move {
+        chunks.recv().await.map(|chunk| {
+            (
+                Ok::<_, std::convert::Infallible>(Frame::data(chunk)),
+                chunks,
+            )
+        })
+    });
+    StreamBody::new(frames)
         .map_err(|never| match never {})
         .boxed()
 }
@@ -587,119 +605,73 @@ fn internal_error() -> HttpResponse<ServerBody> {
     plain_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
 }
 
-/// Builds the hyper response for a BAML `Response`. Framing headers are
-/// hyper's to set, so `Content-Length` and `Transfer-Encoding` are dropped.
+/// Response headers a handler must not set, because hyper owns message framing
+/// or because they are hop-by-hop (RFC 9110 §7.6.1) and must not be forwarded.
+/// The same list as the VM's `is_reserved_response_header`.
+fn is_reserved_response_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "keep-alive"
+            | "upgrade"
+            | "te"
+            | "trailer"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+    )
+}
+
+/// Builds the response for a BAML `Response`, as the VM's `wire_response`
+/// does: a status outside 100..=599 is a 500, and a header that is not valid
+/// HTTP or is reserved (see `is_reserved_response_header`) is skipped.
 fn build_response(
     status: i64,
     headers: &[(String, String)],
     body: &crate::http::_ResponseBody,
-) -> HttpResponse<ServerBody> {
+) -> Reply {
     let Some(status) = u16::try_from(status)
         .ok()
+        .filter(|s| (100..=599).contains(s))
         .and_then(|s| StatusCode::from_u16(s).ok())
     else {
-        return internal_error();
+        return ready(internal_error());
     };
     let mut header_map = ::http::HeaderMap::with_capacity(headers.len());
     for (name, value) in headers {
-        let (Ok(name), Ok(value)) = (
+        if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(value),
-        ) else {
-            return internal_error();
-        };
-        if name == CONTENT_LENGTH || name == TRANSFER_ENCODING || name == CONNECTION {
-            continue;
+        ) && !is_reserved_response_header(&name)
+        {
+            header_map.append(name, value);
         }
-        header_map.append(name, value);
     }
     let body = {
         let mut state = body.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match &*state {
-            ResponseBodyState::Buffered(bytes) => Some(full_body(bytes.clone())),
-            ResponseBodyState::Streaming(chan) => chan
-                .take_body()
-                .map(|body| body.map_err(|never| match never {}).boxed()),
-            ResponseBodyState::Live(_) => {
-                // A fetched response, returned as is: stream it through, within
-                // the deadline of the request that fetched it.
-                match std::mem::replace(&mut *state, ResponseBodyState::Consumed) {
-                    ResponseBodyState::Live(incoming) => Some(match body.deadline {
-                        None => incoming.map_err(Into::into).boxed(),
-                        Some(deadline) => DeadlineBody::new(incoming, deadline).boxed(),
-                    }),
-                    _ => unreachable!("matched Live above"),
-                }
-            }
+        match &mut *state {
+            ResponseBodyState::Buffered(bytes) => Some(ReplyBody::Ready(full_body(bytes.clone()))),
+            // A streaming body is served once; a second serve is a 500, as
+            // in the VM.
+            ResponseBodyState::Streaming(stream) => stream
+                .receiver
+                .take()
+                .map(|chunks| ReplyBody::Ready(streaming_body(chunks))),
+            ResponseBodyState::Live(_) => Some(ReplyBody::Fetched {
+                state: Arc::clone(&body.state),
+                deadline: body.deadline,
+            }),
             ResponseBodyState::Consumed => None,
         }
     };
     let Some(body) = body else {
-        return internal_error();
+        return ready(internal_error());
     };
     let mut resp = HttpResponse::new(body);
     *resp.status_mut() = status;
     *resp.headers_mut() = header_map;
     resp
-}
-
-/// A fetched body forwarded until its request's deadline: once that passes,
-/// it stops reading `B` and ends with an error, which aborts the response.
-struct DeadlineBody<B> {
-    /// `None` once the deadline passed, which drops (and so stops reading)
-    /// the upstream body.
-    inner: Option<B>,
-    deadline: BexSleep,
-}
-
-impl<B> DeadlineBody<B> {
-    fn new(inner: B, deadline: Instant) -> Self {
-        Self {
-            inner: Some(inner),
-            deadline: sleep_until(deadline),
-        }
-    }
-}
-
-impl<B> Body for DeadlineBody<B>
-where
-    B: Body<Data = HyperBytes> + Unpin,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    type Data = HyperBytes;
-    type Error = Box<dyn std::error::Error + Send + Sync>;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<HyperBytes>, Self::Error>>> {
-        let this = self.get_mut();
-        let Some(inner) = &mut this.inner else {
-            return Poll::Ready(None);
-        };
-        // The deadline first, so a body that is always ready cannot outrun it.
-        if Pin::new(&mut this.deadline).poll(cx).is_ready() {
-            this.inner = None;
-            return Poll::Ready(Some(Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "HTTP response body read timed out",
-            )
-            .into())));
-        }
-        Pin::new(inner)
-            .poll_frame(cx)
-            .map(|frame| frame.map(|frame| frame.map_err(Into::into)))
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.as_ref().is_none_or(Body::is_end_stream)
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner
-            .as_ref()
-            .map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
-    }
 }
 
 // ── Hand-off between connections and `serve` ────────────────────────────────
@@ -709,116 +681,57 @@ struct Job {
     request: ServerRequest::Owned,
     /// Set for a WebSocket handshake, which goes to the `websocket` handler.
     upgrade: Option<WsUpgrade>,
-    reply: oneshot::Sender<HttpResponse<ServerBody>>,
+    reply: oneshot::Sender<Reply>,
 }
 
 /// What accepting a WebSocket handshake needs.
 struct WsUpgrade {
-    /// The `101 Switching Protocols` answer.
-    switching: HttpResponse<ServerBody>,
-    /// Resolves to the connection once hyper has sent `switching`.
+    /// The client's `Sec-WebSocket-Key`.
+    key: HeaderValue,
+    /// Resolves to the connection once hyper has sent the `101`.
     on_upgrade: OnUpgrade,
     /// Closes the connection when the socket's `WsAccept` returns.
-    closer: Arc<Closer>,
+    closer: CancellationToken,
+    /// The connection's slot, which the socket takes over.
+    permit: ConnPermit,
 }
 
-/// Closes connections of a serve: an upgraded one when the `WsAccept` of its
-/// socket returns, and all of them when the serve ends. Every connection of
-/// a serve shares its shutdown `Closer`, so each waits on a [`CloseWatch`] of
-/// its own, and closing wakes them all.
-struct Closer {
-    closed: AtomicBool,
-    /// Dropped to close, which completes `on_close`.
-    signal: Mutex<Option<oneshot::Sender<()>>>,
-    on_close: SharedFuture<oneshot::Receiver<()>>,
-}
+/// A connection's `max_connections` slot, shared with its requests so a
+/// WebSocket upgrade can take it over from the HTTP connection that carried
+/// the handshake, as in the VM. Empty once taken.
+type ConnPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
-impl Default for Closer {
-    fn default() -> Self {
-        let (signal, on_close) = oneshot::channel();
-        Self {
-            closed: AtomicBool::new(false),
-            signal: Mutex::new(Some(signal)),
-            on_close: on_close.shared(),
-        }
-    }
-}
-
-impl Closer {
-    fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        let signal = self
-            .signal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        drop(signal);
-    }
-
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
-    }
-
-    fn watch(&self) -> CloseWatch {
-        CloseWatch(self.on_close.clone())
-    }
-}
-
-/// One waiter on a [`Closer`], with a waker of its own.
-struct CloseWatch(SharedFuture<oneshot::Receiver<()>>);
-
-impl CloseWatch {
-    /// Whether the closer closed; if not, `cx` is woken when it does.
-    fn poll_closed(&mut self, cx: &mut Context<'_>) -> bool {
-        self.0.poll_unpin(cx).is_ready()
-    }
-}
-
-/// A connection of a serve. It holds the connection's slot under the
-/// [`ConnLimit`] for as long as it lives, which for an accepted WebSocket is
-/// as long as the socket. Once either closer closes, reads end and writes
-/// fail, so a WebSocket's driver ends and drops it.
+/// A connection of a serve. Once `closed` is cancelled, reads end and writes
+/// fail, so the driver of a WebSocket upgraded from it ends. The VM drops a
+/// socket's task instead; here `baml.ws` owns the socket, so its connection
+/// is what ends.
 struct ConnIo<S> {
     io: S,
-    /// Closed when the WebSocket this connection was upgraded to is done.
-    closer: Arc<Closer>,
-    /// Closed when the serve ends.
-    shutdown: Arc<Closer>,
-    on_close: CloseWatch,
-    on_shutdown: CloseWatch,
-    _permit: ConnPermit,
+    /// Cancelled when the WebSocket this connection was upgraded to is done,
+    /// or, as a child of the serve's token, when the serve ends.
+    closed: CancellationToken,
+    on_closed: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 
 impl<S> ConnIo<S> {
-    fn new(io: S, closer: Arc<Closer>, shutdown: Arc<Closer>, permit: ConnPermit) -> Self {
+    fn new(io: S, closed: CancellationToken) -> Self {
         Self {
             io,
-            on_close: closer.watch(),
-            on_shutdown: shutdown.watch(),
-            closer,
-            shutdown,
-            _permit: permit,
+            on_closed: Box::pin(closed.clone().cancelled_owned()),
+            closed,
         }
     }
 
-    fn is_closed(&self) -> bool {
-        self.closer.is_closed() || self.shutdown.is_closed()
-    }
-
-    /// Turns a `Pending` of the connection into the end of it if a closer
-    /// closed; otherwise either closing wakes `cx`.
+    /// Turns a `Pending` of the connection into `closed` if it was closed;
+    /// otherwise closing wakes `cx`.
     fn pending_or_closed<T>(
         &mut self,
         cx: &mut Context<'_>,
         closed: impl FnOnce() -> T,
     ) -> Poll<T> {
-        // Both register the waker, so either closing wakes the connection.
-        let by_closer = self.on_close.poll_closed(cx);
-        let by_shutdown = self.on_shutdown.poll_closed(cx);
-        if by_closer || by_shutdown {
-            Poll::Ready(closed())
-        } else {
-            Poll::Pending
+        match self.on_closed.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(closed()),
+            Poll::Pending => Poll::Pending,
         }
     }
 }
@@ -834,7 +747,7 @@ impl<S: HyperRead + Unpin> HyperRead for ConnIo<S> {
         buf: ReadBufCursor<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.is_closed() {
+        if this.closed.is_cancelled() {
             // End of stream.
             return Poll::Ready(Ok(()));
         }
@@ -852,7 +765,7 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.is_closed() {
+        if this.closed.is_cancelled() {
             return Poll::Ready(Err(conn_closed()));
         }
         match Pin::new(&mut this.io).poll_write(cx, buf) {
@@ -863,7 +776,7 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.is_closed() {
+        if this.closed.is_cancelled() {
             return Poll::Ready(Err(conn_closed()));
         }
         match Pin::new(&mut this.io).poll_flush(cx) {
@@ -886,7 +799,7 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.is_closed() {
+        if this.closed.is_cancelled() {
             return Poll::Ready(Err(conn_closed()));
         }
         match Pin::new(&mut this.io).poll_write_vectored(cx, bufs) {
@@ -898,17 +811,16 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
 
 // ── Accepting connections ───────────────────────────────────────────────────
 
-/// The connections of a serve, so ending it cancels them.
+/// The connection tasks of a serve, cancelled when it ends: what the VM's
+/// serve keeps in a `JoinSet`, which needs a tokio runtime.
 #[derive(Default)]
 struct ConnSet {
     next_id: AtomicU64,
     tasks: Mutex<HashMap<u64, NativeTaskHandle>>,
-    closed: AtomicBool,
 }
 
 impl ConnSet {
     fn cancel_all(&self) {
-        self.closed.store(true, Ordering::Release);
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(PoisonError::into_inner));
         for task in tasks.values() {
             task.cancel();
@@ -939,79 +851,50 @@ impl Drop for ConnEntry {
 struct ServeTasks {
     accept: NativeTaskHandle,
     conns: Arc<ConnSet>,
-    shutdown: Arc<Closer>,
+    shutdown: CancellationToken,
 }
 
 impl Drop for ServeTasks {
     fn drop(&mut self) {
         self.accept.cancel();
+        // Before `cancel_all`, so the accept loop registers no connection
+        // after it.
+        self.shutdown.cancel();
         self.conns.cancel_all();
-        self.shutdown.close();
     }
 }
 
-/// Bounds the connections served at once.
-struct ConnLimit {
-    max: usize,
-    inner: Mutex<(usize, Option<Waker>)>,
-}
-
-impl ConnLimit {
-    const fn new(max: usize) -> Self {
-        Self {
-            max,
-            inner: Mutex::new((0, None)),
-        }
-    }
-
-    async fn acquire(self: &Arc<Self>) -> ConnPermit {
-        poll_fn(|cx| {
-            let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if s.0 < self.max {
-                s.0 += 1;
-                Poll::Ready(ConnPermit(Arc::clone(self)))
-            } else {
-                s.1 = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await
-    }
-}
-
-/// A connection's slot under the [`ConnLimit`], freed on drop.
-struct ConnPermit(Arc<ConnLimit>);
-
-impl Drop for ConnPermit {
-    fn drop(&mut self) {
-        let waker = {
-            let mut s = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            s.0 -= 1;
-            s.1.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-}
+/// The longest the accept loop backs off after an accept error, as in the
+/// VM's serve. The backoff starts at a millisecond and doubles.
+const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 
 async fn accept_loop(
     listener: Arc<AsyncTcpListener>,
     config: Arc<ConnConfig>,
     jobs: mpsc::UnboundedSender<Job>,
     conns: Arc<ConnSet>,
-    limit: Arc<ConnLimit>,
-    shutdown: Arc<Closer>,
+    limit: Arc<Semaphore>,
+    shutdown: CancellationToken,
 ) {
+    let mut backoff = Duration::ZERO;
     loop {
-        // At the cap, wait here: new connections queue in the kernel backlog.
-        let permit = limit.acquire().await;
-        let Ok((tcp, _peer)) = listener.accept().await else {
-            // Out of descriptors, or a connection reset before it was
-            // accepted: back off briefly instead of spinning.
-            drop(permit);
-            sleep(Duration::from_millis(10)).await;
-            continue;
+        let tcp = match listener.accept().await {
+            Ok((tcp, _peer)) => {
+                backoff = Duration::ZERO;
+                tcp
+            }
+            Err(_) => {
+                // Out of descriptors, or a connection reset before it was
+                // accepted: back off instead of spinning, then retry.
+                backoff = (backoff * 2).clamp(Duration::from_millis(1), MAX_ACCEPT_BACKOFF);
+                sleep(backoff).await;
+                continue;
+            }
+        };
+        // At the cap the accepted socket waits here, and the kernel backlog
+        // holds the rest.
+        let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
+            return; // Never closed.
         };
         let id = conns.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = ConnEntry {
@@ -1022,7 +905,7 @@ async fn accept_loop(
         // takes the same lock to unregister, so it cannot finish before it is
         // registered. Spawning only queues the task, so this cannot deadlock.
         let mut tasks = conns.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if conns.closed.load(Ordering::Acquire) {
+        if shutdown.is_cancelled() {
             return;
         }
         let task = spawn_native(run_connection(
@@ -1030,7 +913,7 @@ async fn accept_loop(
             Arc::clone(&config),
             jobs.clone(),
             permit,
-            Arc::clone(&shutdown),
+            shutdown.child_token(),
             entry,
         ));
         tasks.insert(id, task);
@@ -1041,17 +924,25 @@ async fn run_connection(
     tcp: AsyncTcpStream,
     config: Arc<ConnConfig>,
     jobs: mpsc::UnboundedSender<Job>,
-    permit: ConnPermit,
-    shutdown: Arc<Closer>,
+    permit: OwnedSemaphorePermit,
+    closer: CancellationToken,
     _entry: ConnEntry,
 ) {
-    let closer = Arc::new(Closer::default());
+    // Held for the connection's lifetime, unless a WebSocket upgrade takes
+    // it over.
+    let permit: ConnPermit = Arc::new(Mutex::new(Some(permit)));
     let Some(tls) = &config.tls else {
-        let io = ConnIo::new(tcp, Arc::clone(&closer), shutdown, permit);
-        serve_io(io, &config, jobs, closer).await;
+        serve_connection(
+            ConnIo::new(tcp, closer.clone()),
+            &config,
+            jobs,
+            closer,
+            permit,
+        )
+        .await;
         return;
     };
-    // ALPN offers only the versions the serve allows, and the HTTP builder
+    // ALPN offers only the versions the serve allows, and `serve_connection`
     // serves only those, so the negotiated protocol needs no checking here.
     let accept = TlsStream::accept(tcp, Arc::clone(tls));
     let stream = match config.tls_handshake_timeout {
@@ -1064,15 +955,28 @@ async fn run_connection(
             Err(_) => return,
         },
     };
-    let io = ConnIo::new(stream, Arc::clone(&closer), shutdown, permit);
-    serve_io(io, &config, jobs, closer).await;
+    serve_connection(
+        ConnIo::new(stream, closer.clone()),
+        &config,
+        jobs,
+        closer,
+        permit,
+    )
+    .await;
 }
 
-async fn serve_io<S>(
+/// Serves one connection with the versions the serve allows, as the VM's
+/// `serve_connection` does: both → hyper-util's auto builder picks one (ALPN
+/// for TLS, the HTTP/2 preface for cleartext); otherwise that version alone.
+/// The HTTP/1 paths serve upgrades; hyper-util ignores `http1_only` when it
+/// does, so HTTP/1 alone is hyper's own HTTP/1 server. Errors end only this
+/// connection: a client that hung up, a malformed request, or a timeout.
+async fn serve_connection<S>(
     io: S,
     config: &ConnConfig,
     jobs: mpsc::UnboundedSender<Job>,
-    closer: Arc<Closer>,
+    closer: CancellationToken,
+    permit: ConnPermit,
 ) where
     S: HyperRead + HyperWrite + Unpin + Send + 'static,
 {
@@ -1082,114 +986,103 @@ async fn serve_io<S>(
     let service = service_fn(move |req: HttpRequest<Incoming>| {
         first_request.store(true, Ordering::Release);
         let jobs = jobs.clone();
-        let closer = Arc::clone(&closer);
+        let closer = closer.clone();
+        let permit = Arc::clone(&permit);
         async move {
             Ok::<_, std::convert::Infallible>(
-                handle_request(req, max_body_size, &jobs, closer).await,
+                handle_request(req, max_body_size, &jobs, closer, permit).await,
             )
         }
     });
-    // Errors end only this connection: a client that hung up, a malformed
-    // request, or a header read timeout.
-    match &config.http {
-        HttpBuilder::Auto(builder) => {
-            let conn = builder.serve_connection_with_upgrades(io, service);
-            match config.header_read_timeout {
-                // hyper-util reads the first bytes, to tell HTTP/2 from
-                // HTTP/1, with no timer, and HTTP/1's header timeout starts
-                // only after that. So the first request must arrive within
-                // `header_read_timeout`, or the connection is dropped.
-                Some(limit) => {
-                    let _ = FirstRequestDeadline::new(conn, dispatched, limit).await;
-                }
-                None => {
+    if config.allow_http1 && config.allow_http2 {
+        let mut builder = auto::Builder::new(BexHyperExecutor::new());
+        builder
+            .http1()
+            .timer(BexHyperTimer::new())
+            .header_read_timeout(config.header_read_timeout);
+        builder.http2().timer(BexHyperTimer::new());
+        let conn = builder.serve_connection_with_upgrades(io, service);
+        match config.header_read_timeout {
+            // hyper-util reads the bytes that tell HTTP/2 from HTTP/1 with
+            // no timer, and HTTP/1's header timeout starts only after them.
+            // So a connection that has not sent a request by the time
+            // `header_read_timeout` passes is dropped, as in the VM.
+            Some(limit) => {
+                let raced = future::select(Box::pin(conn), Box::pin(sleep(limit))).await;
+                if let Either::Right(((), conn)) = raced
+                    && dispatched.load(Ordering::Acquire)
+                {
                     let _ = conn.await;
                 }
             }
-        }
-        HttpBuilder::Http1(builder) => {
-            let _ = builder.serve_connection(io, service).with_upgrades().await;
-        }
-        HttpBuilder::Http2(builder) => {
-            let _ = builder.serve_connection(io, service).await;
-        }
-    }
-}
-
-/// Runs `conn`, or gives up on it (`None`) if `dispatched` is not set within
-/// a time limit.
-struct FirstRequestDeadline<F> {
-    conn: Pin<Box<F>>,
-    dispatched: Arc<AtomicBool>,
-    /// `None` once the first request was dispatched in time.
-    deadline: Option<BexSleep>,
-}
-
-impl<F> FirstRequestDeadline<F> {
-    fn new(conn: F, dispatched: Arc<AtomicBool>, limit: Duration) -> Self {
-        Self {
-            conn: Box::pin(conn),
-            dispatched,
-            deadline: Some(sleep(limit)),
-        }
-    }
-}
-
-impl<F: Future> Future for FirstRequestDeadline<F> {
-    type Output = Option<F::Output>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if let Poll::Ready(result) = this.conn.as_mut().poll(cx) {
-            return Poll::Ready(Some(result));
-        }
-        if let Some(deadline) = &mut this.deadline
-            && Pin::new(deadline).poll(cx).is_ready()
-        {
-            if !this.dispatched.load(Ordering::Acquire) {
-                return Poll::Ready(None);
+            None => {
+                let _ = conn.await;
             }
-            this.deadline = None;
         }
-        Poll::Pending
+    } else if config.allow_http1 {
+        let mut builder = http1::Builder::new();
+        builder
+            .timer(BexHyperTimer::new())
+            .header_read_timeout(config.header_read_timeout);
+        let _ = builder.serve_connection(io, service).with_upgrades().await;
+    } else if config.allow_http2 {
+        let mut builder = http2::Builder::new(BexHyperExecutor::new());
+        builder.timer(BexHyperTimer::new());
+        let _ = builder.serve_connection(io, service).await;
     }
+}
+
+/// Folds hyper's headers into `ServerRequest.headers`, as the VM's
+/// `collect_headers` does: repeated values are joined with ", " (RFC 7230
+/// §3.2.2), except `Cookie`, which joins with "; " (RFC 6265 §5.4).
+fn collect_headers(headers: &::http::HeaderMap) -> Vec<(String, String)> {
+    let mut collected: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        let sep = if name == ::http::header::COOKIE {
+            "; "
+        } else {
+            ", "
+        };
+        if let Some((_, existing)) = collected.iter_mut().find(|(n, _)| n == name.as_str()) {
+            existing.push_str(sep);
+            existing.push_str(&value);
+        } else {
+            collected.push((name.as_str().to_owned(), value.into_owned()));
+        }
+    }
+    collected
 }
 
 async fn handle_request(
     mut req: HttpRequest<Incoming>,
     max_body_size: usize,
     jobs: &mpsc::UnboundedSender<Job>,
-    closer: Arc<Closer>,
+    closer: CancellationToken,
+    permit: ConnPermit,
 ) -> HttpResponse<ServerBody> {
-    let upgrade = websocket_handshake(&req).map(|switching| WsUpgrade {
-        switching,
+    let upgrade = websocket_key(&req).map(|key| WsUpgrade {
+        key,
         on_upgrade: hyper::upgrade::on(&mut req),
         closer,
+        permit,
     });
     let (parts, body) = req.into_parts();
-    let body = match Limited::new(body, max_body_size).collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-            return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large");
+    // A handshake carries no body (RFC 6455 §4.1), and reading one would
+    // consume the stream the upgrade needs, so, as in the VM, none is read.
+    let body = if upgrade.is_some() {
+        HyperBytes::new()
+    } else {
+        match Limited::new(body, max_body_size).collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+                return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large");
+            }
+            Err(_) => return plain_response(StatusCode::BAD_REQUEST, "Bad Request"),
         }
-        Err(_) => return plain_response(StatusCode::BAD_REQUEST, "Bad Request"),
     };
-    let mut headers = crate::collect_response_headers(
-        parts
-            .headers
-            .iter()
-            .map(|(n, v)| (n.as_str(), v.to_str().unwrap_or(""))),
-    );
-    // HTTP/2 carries the authority in the request line, not a `host` header.
-    if !headers.iter().any(|(k, _)| k == HOST.as_str())
-        && let Some(authority) = parts.uri.authority()
-    {
-        headers.push((HOST.as_str().to_owned(), authority.to_string()));
-    }
-    let url = parts
-        .uri
-        .path_and_query()
-        .map_or_else(|| parts.uri.to_string(), ToString::to_string);
+    let headers = collect_headers(&parts.headers);
+    let url = parts.uri.to_string();
     let (reply, response) = oneshot::channel();
     let job = Job {
         request: ServerRequest::Owned {
@@ -1205,30 +1098,81 @@ async fn handle_request(
         return plain_response(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
     }
     // `serve` ended (or its handler's response was dropped) before answering.
-    response.await.unwrap_or_else(|_| internal_error())
+    let Ok(response) = response.await else {
+        return internal_error();
+    };
+    let (parts, body) = response.into_parts();
+    let body = match body {
+        ReplyBody::Ready(body) => body,
+        // A body that cannot be read in time, or was read already, is a 500.
+        ReplyBody::Fetched { state, deadline } => {
+            match super::consume_response_bytes(state, deadline).await {
+                Ok((bytes, _)) => full_body(bytes),
+                Err(_) => return internal_error(),
+            }
+        }
+    };
+    HttpResponse::from_parts(parts, body)
 }
 
-/// The `101 Switching Protocols` answer to `req` if it is a complete RFC 6455
-/// opening handshake over HTTP/1.1; tungstenite checks the rest of the
-/// request and derives `Sec-WebSocket-Accept`.
-fn websocket_handshake<B>(req: &HttpRequest<B>) -> Option<HttpResponse<ServerBody>> {
-    if req.version() != Version::HTTP_11 || !valid_websocket_key(req) {
+// ── WebSocket upgrades ──────────────────────────────────────────────────────
+
+/// The `Sec-WebSocket-Key` of an RFC 6455 upgrade handshake, or `None` if
+/// `req` is an ordinary request, which goes to `handler`. The same rules as
+/// the VM's `websocket_key`: HTTP/1.1 `GET`, `Connection: upgrade`,
+/// `Upgrade: websocket`, version 13, and one key of 16 bytes in base64.
+fn websocket_key<B>(req: &HttpRequest<B>) -> Option<HeaderValue> {
+    if req.method() != Method::GET || req.version() != Version::HTTP_11 {
         return None;
     }
-    tungstenite::handshake::server::create_response_with_body(req, || full_body(HyperBytes::new()))
-        .ok()
-}
-
-/// Whether `req` has the one `Sec-WebSocket-Key` RFC 6455 requires: 16 bytes
-/// in base64. tungstenite takes any key.
-fn valid_websocket_key<B>(req: &HttpRequest<B>) -> bool {
+    if !header_has_token(req.headers(), &CONNECTION, "upgrade")
+        || !header_has_token(req.headers(), &UPGRADE, "websocket")
+    {
+        return None;
+    }
+    if req
+        .headers()
+        .get(SEC_WEBSOCKET_VERSION)
+        .map(HeaderValue::as_bytes)
+        != Some(b"13")
+    {
+        return None;
+    }
     let mut keys = req.headers().get_all(SEC_WEBSOCKET_KEY).iter();
     match (keys.next(), keys.next()) {
-        (Some(key), None) => base64::engine::general_purpose::STANDARD
-            .decode(key.as_bytes())
-            .is_ok_and(|key| key.len() == 16),
-        _ => false,
+        (Some(key), None)
+            if base64::engine::general_purpose::STANDARD
+                .decode(key.as_bytes())
+                .is_ok_and(|key| key.len() == 16) =>
+        {
+            Some(key.clone())
+        }
+        _ => None,
     }
+}
+
+/// Whether any comma-separated token of header `name` equals `token`, ignoring
+/// case, as in the VM.
+fn header_has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
+    headers.get_all(name).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(token))
+        })
+    })
+}
+
+/// The `101 Switching Protocols` that accepts the handshake with `key`, built
+/// as the VM builds it.
+fn switching_protocols(key: &HeaderValue) -> HttpResponse<ServerBody> {
+    HttpResponse::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(CONNECTION, "Upgrade")
+        .header(UPGRADE, "websocket")
+        .header(SEC_WEBSOCKET_ACCEPT, derive_accept_key(key.as_bytes()))
+        .body(full_body(HyperBytes::new()))
+        .unwrap_or_else(|_| internal_error())
 }
 
 #[cfg(all(test, unix))]
@@ -1249,9 +1193,9 @@ mod tests {
     use bex2_heap_types::Value;
     use bex2_scheduler::{BexScheduler, task_sleep_ns};
     use futures::task::{ArcWake, waker};
-    use http_body_util::StreamBody;
 
     use super::*;
+    use ::http::header::HOST;
 
     // A copy of `native.rs`'s test harness, whose helpers are private to it.
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
@@ -1315,45 +1259,7 @@ mod tests {
             .expect("future panicked or exited without storing result")
     }
 
-    // ── DeadlineBody ────────────────────────────────────────────────────────
-
-    type TestFrame = Result<Frame<HyperBytes>, std::convert::Infallible>;
-
-    #[test]
-    fn deadline_body_forwards_frames_before_its_deadline() {
-        run_on_bex_scheduler(2, async {
-            let frames =
-                futures::stream::iter([TestFrame::Ok(Frame::data(HyperBytes::from_static(b"hi")))]);
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let collected = DeadlineBody::new(StreamBody::new(frames), deadline)
-                .collect()
-                .await
-                .expect("within the deadline");
-            assert_eq!(&collected.to_bytes()[..], b"hi");
-        });
-    }
-
-    #[test]
-    fn deadline_body_ends_with_an_error_at_its_deadline() {
-        run_on_bex_scheduler(2, async {
-            // An upstream that never sends.
-            let silent = StreamBody::new(futures::stream::pending::<TestFrame>());
-            let mut body = DeadlineBody::new(silent, Instant::now() + Duration::from_millis(100));
-            let err = body.frame().await.expect("an error frame").unwrap_err();
-            assert!(err.to_string().contains("timed out"), "{err}");
-            assert!(body.frame().await.is_none(), "ends after the error");
-            assert!(body.inner.is_none(), "stops reading upstream");
-
-            // An upstream that is always ready cannot outrun the deadline.
-            let endless = StreamBody::new(futures::stream::repeat_with(|| {
-                TestFrame::Ok(Frame::data(HyperBytes::from_static(b"x")))
-            }));
-            let mut body = DeadlineBody::new(endless, Instant::now());
-            assert!(body.frame().await.expect("a frame").is_err());
-        });
-    }
-
-    // ── Closer ──────────────────────────────────────────────────────────────
+    // ── Closing connections ─────────────────────────────────────────────────
 
     #[derive(Default)]
     struct CountWakes(AtomicUsize);
@@ -1364,39 +1270,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn closing_wakes_every_watcher() {
-        let closer = Closer::default();
-        let counts: Vec<Arc<CountWakes>> = (0..3).map(|_| Arc::default()).collect();
-        let mut watches: Vec<CloseWatch> = counts.iter().map(|_| closer.watch()).collect();
-        for (watch, count) in watches.iter_mut().zip(&counts) {
-            let waker = waker(Arc::clone(count));
-            assert!(!watch.poll_closed(&mut Context::from_waker(&waker)));
-        }
-        assert!(!closer.is_closed());
+    /// A connection that never makes progress, like an idle WebSocket.
+    struct Stalled;
 
-        closer.close();
-        assert!(closer.is_closed());
-        for (watch, count) in watches.iter_mut().zip(&counts) {
-            assert_eq!(count.0.load(Ordering::SeqCst), 1, "every watcher is woken");
-            let waker = waker(Arc::clone(count));
-            assert!(watch.poll_closed(&mut Context::from_waker(&waker)));
+    impl HyperRead for Stalled {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: ReadBufCursor<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
         }
-        // A watch taken after closing sees it at once.
-        let waker = futures::task::noop_waker();
-        assert!(closer.watch().poll_closed(&mut Context::from_waker(&waker)));
+    }
+
+    impl HyperWrite for Stalled {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Pending
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    #[test]
+    fn ending_the_serve_closes_every_connection() {
+        let shutdown = CancellationToken::new();
+        let counts: Vec<Arc<CountWakes>> = (0..3).map(|_| Arc::default()).collect();
+        let mut conns: Vec<ConnIo<Stalled>> = counts
+            .iter()
+            .map(|_| ConnIo::new(Stalled, shutdown.child_token()))
+            .collect();
+        for (conn, count) in conns.iter_mut().zip(&counts) {
+            let waker = waker(Arc::clone(count));
+            let mut cx = Context::from_waker(&waker);
+            assert!(Pin::new(conn).poll_write(&mut cx, b"x").is_pending());
+        }
+
+        // A socket's `WsAccept` returning closes its connection alone.
+        conns[0].closed.cancel();
+        assert_eq!(counts[0].0.load(Ordering::SeqCst), 1);
+        assert_eq!(counts[1].0.load(Ordering::SeqCst), 0);
+
+        shutdown.cancel();
+        let noop = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&noop);
+        for (conn, count) in conns.iter_mut().zip(&counts) {
+            assert_eq!(
+                count.0.load(Ordering::SeqCst),
+                1,
+                "every connection is woken"
+            );
+            assert!(matches!(
+                Pin::new(&mut *conn).poll_write(&mut cx, b"x"),
+                Poll::Ready(Err(_))
+            ));
+            let mut raw = [0; 4];
+            let mut buf = hyper::rt::ReadBuf::new(&mut raw);
+            assert!(matches!(
+                Pin::new(&mut *conn).poll_read(&mut cx, buf.unfilled()),
+                Poll::Ready(Ok(()))
+            ));
+            assert!(buf.filled().is_empty(), "end of stream");
+        }
     }
 
     // ── Accept loop ─────────────────────────────────────────────────────────
 
-    /// No connection registered, and only the accept loop's permit held.
-    const IDLE: (usize, usize) = (0, 1);
+    const MAX_CONNECTIONS: usize = 8;
+    /// No connection registered, and no slot held.
+    const IDLE: (usize, usize) = (0, 0);
 
     struct TestServer {
         addr: SocketAddr,
         conns: Arc<ConnSet>,
-        limit: Arc<ConnLimit>,
-        _jobs: mpsc::UnboundedReceiver<Job>,
+        limit: Arc<Semaphore>,
+        /// The requests the connections read, for a test to answer.
+        jobs: Option<mpsc::UnboundedReceiver<Job>>,
         _tasks: ServeTasks,
     }
 
@@ -1411,26 +1369,27 @@ mod tests {
             let config = Arc::new(ConnConfig {
                 tls: None,
                 tls_handshake_timeout: None,
-                http: HttpBuilder::new(allow_http1, allow_http2, header_read_timeout),
+                allow_http1,
+                allow_http2,
                 max_body_size: 1024,
                 header_read_timeout,
             });
             let (job_tx, jobs) = mpsc::unbounded();
             let conns = Arc::new(ConnSet::default());
-            let limit = Arc::new(ConnLimit::new(8));
-            let shutdown = Arc::new(Closer::default());
+            let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+            let shutdown = CancellationToken::new();
             let accept = spawn_native(accept_loop(
                 Arc::new(listener),
                 config,
                 job_tx,
                 Arc::clone(&conns),
                 Arc::clone(&limit),
-                Arc::clone(&shutdown),
+                shutdown.clone(),
             ));
             Self {
                 addr,
                 limit,
-                _jobs: jobs,
+                jobs: Some(jobs),
                 _tasks: ServeTasks {
                     accept,
                     conns: Arc::clone(&conns),
@@ -1440,6 +1399,7 @@ mod tests {
             }
         }
 
+        /// (registered tasks, held slots)
         fn open_connections(&self) -> (usize, usize) {
             let registered = self
                 .conns
@@ -1447,17 +1407,10 @@ mod tests {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .len();
-            let permits = self
-                .limit
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
-            (registered, permits)
+            (registered, MAX_CONNECTIONS - self.limit.available_permits())
         }
 
-        /// Waits up to `limit` for every connection to end. The accept loop,
-        /// waiting for the next connection, holds one permit.
+        /// Waits up to `limit` for every connection to end.
         async fn settle(&self, limit: Duration) -> (usize, usize) {
             let start = Instant::now();
             loop {
@@ -1483,7 +1436,7 @@ mod tests {
             sleep(Duration::from_millis(100)).await;
             server.settle(Duration::from_secs(5)).await
         });
-        assert_eq!(open, IDLE, "(registered tasks, held permits)");
+        assert_eq!(open, IDLE, "(registered tasks, held slots)");
     }
 
     #[test]
@@ -1511,7 +1464,42 @@ mod tests {
             "{read:?}"
         );
         assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
-        assert_eq!(open, IDLE, "(registered tasks, held permits)");
+        assert_eq!(open, IDLE, "(registered tasks, held slots)");
+    }
+
+    #[test]
+    fn auto_mode_keeps_a_request_that_outlasts_the_timeout() {
+        let response = run_on_bex_scheduler(2, async {
+            let mut server = TestServer::start(true, true, Some(Duration::from_millis(200))).await;
+            let mut jobs = server.jobs.take().unwrap();
+            let _responder = spawn_native(async move {
+                while let Some(job) = jobs.next().await {
+                    sleep(Duration::from_millis(400)).await;
+                    let _ = job.reply.send(ready(plain_response(StatusCode::OK, "ok")));
+                }
+            });
+            let addr = server.addr;
+            let (tx, rx) = oneshot::channel();
+            std::thread::spawn(move || {
+                use std::io::Write as _;
+                let mut client = std::net::TcpStream::connect(addr).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                client
+                    .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                let mut response = Vec::new();
+                let _ = client.read_to_end(&mut response);
+                let _ = tx.send(response);
+            });
+            rx.await.unwrap()
+        });
+        assert!(
+            response.starts_with(b"HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
     }
 
     // ── WebSocket handshakes ────────────────────────────────────────────────
@@ -1522,9 +1510,9 @@ mod tests {
             .uri("/ws")
             .version(Version::HTTP_11)
             .header(HOST, "localhost")
-            .header(CONNECTION, "Upgrade")
-            .header(::http::header::UPGRADE, "websocket")
-            .header(::http::header::SEC_WEBSOCKET_VERSION, "13");
+            .header(CONNECTION, "keep-alive, Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13");
         if let Some(key) = key {
             req = req.header(SEC_WEBSOCKET_KEY, key);
         }
@@ -1534,8 +1522,9 @@ mod tests {
     #[test]
     fn websocket_handshake_needs_a_16_byte_base64_key() {
         // The example key of RFC 6455.
-        let ok = websocket_handshake(&handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ==")))
+        let key = websocket_key(&handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ==")))
             .expect("a valid handshake");
+        let ok = switching_protocols(&key);
         assert_eq!(ok.status(), StatusCode::SWITCHING_PROTOCOLS);
         assert_eq!(
             ok.headers()["sec-websocket-accept"],
@@ -1549,10 +1538,7 @@ mod tests {
             Some("AAAA"),                             // 3 bytes
             Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), // 24 bytes
         ] {
-            assert!(
-                websocket_handshake(&handshake_request(key)).is_none(),
-                "{key:?}"
-            );
+            assert!(websocket_key(&handshake_request(key)).is_none(), "{key:?}");
         }
 
         let mut two_keys = handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ=="));
@@ -1560,6 +1546,6 @@ mod tests {
             SEC_WEBSOCKET_KEY,
             HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
         );
-        assert!(websocket_handshake(&two_keys).is_none());
+        assert!(websocket_key(&two_keys).is_none());
     }
 }

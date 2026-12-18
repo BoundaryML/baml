@@ -64,7 +64,7 @@ const fn is_http_tchar(b: u8) -> bool {
 /// Validates an HTTP method token without pulling the `::http` crate into wasm32.
 fn parse_fetch_method(method: &str) -> Result<&str, String> {
     if method.is_empty() {
-        return Err("Invalid HTTP method '': the request has no method set".to_string());
+        return Err(crate::messages::NO_METHOD.to_string());
     }
     if !method.bytes().all(is_http_tchar) {
         return Err(format!(
@@ -742,7 +742,7 @@ pub(crate) async fn consume_response_bytes(
     match state {
         BodyState::Buffered(bytes) => Ok((bytes, true)),
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "Response body has already been consumed".to_string(),
+            crate::messages::BODY_CONSUMED.to_string(),
         )),
         BodyState::Live {
             mut op,
@@ -781,7 +781,7 @@ async fn consume_response_preview(
             Ok((bytes, truncated))
         }
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "Response body has already been consumed".to_string(),
+            crate::messages::BODY_CONSUMED.to_string(),
         )),
         BodyState::Live {
             mut op,
@@ -1201,8 +1201,6 @@ impl crate::bindings::http::Rust for Natives {
 
 /// Sends the request for an event stream. A non-2xx response is an `Io`
 /// error carrying the response body, as in the VM.
-const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
-
 pub(crate) async fn open_sse(
     method: impl AsRef<str>,
     url: String,
@@ -1224,19 +1222,20 @@ pub(crate) async fn open_sse(
         return Ok(resp);
     }
     let status = resp.status_code;
-    let body = match consume_response_preview(resp.body, SSE_ERROR_BODY_LIMIT).await {
-        Ok((bytes, truncated)) => {
-            let mut text = String::from_utf8_lossy(&bytes).into_owned();
-            if truncated {
-                text.push_str("... (truncated)");
+    let body =
+        match consume_response_preview(resp.body, crate::messages::SSE_ERROR_BODY_LIMIT).await {
+            Ok((bytes, truncated)) => {
+                let mut text = String::from_utf8_lossy(&bytes).into_owned();
+                if truncated {
+                    text.push_str("... (truncated)");
+                }
+                text
             }
-            text
-        }
-        Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
-        Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
-    };
-    Err(HttpRequestError::Io(format!(
-        "SSE request failed with status {status}: {body}"
+            Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
+            Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
+        };
+    Err(HttpRequestError::Io(crate::messages::sse_status_error(
+        status, &body,
     )))
 }
 

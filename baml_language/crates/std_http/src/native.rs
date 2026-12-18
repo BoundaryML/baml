@@ -30,7 +30,7 @@ use bex2_async_io::{
 };
 use bytes::Bytes as HyperBytes;
 use http_body_util::{BodyExt as _, Full};
-use hyper::body::{Body as _, Frame, Incoming};
+use hyper::body::{Body as _, Incoming};
 use hyper_util::client::legacy::{
     Client,
     connect::{Connected, Connection},
@@ -49,14 +49,16 @@ use crate::{
             ServerRequest, SseStream, TlsConfig,
         },
     },
-    collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes,
+    collect_response_headers, duration_to_owned,
+    messages::SSE_ERROR_BODY_LIMIT,
+    optional_timeout_from_le_bytes,
     sse::{SseEvent, SseParser},
 };
 
 /// Validates and parses an HTTP method for `baml.http.{op}`.
 fn parse_http_method(method: &str) -> Result<Method, String> {
     if method.is_empty() {
-        return Err("Invalid HTTP method '': the request has no method set".to_string());
+        return Err(crate::messages::NO_METHOD.to_string());
     }
     Method::from_str(method).map_err(|e| format!("Invalid HTTP method '{method}': {e}"))
 }
@@ -133,10 +135,23 @@ pub struct Natives;
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
     Buffered(Vec<u8>),
-    /// A server response built with `Response.new_streaming`: the handler
-    /// writes chunks into the channel and the connection reads them out.
-    Streaming(Arc<StreamChannel>),
+    /// A server response built with `Response.new_streaming`.
+    Streaming(StreamingBody),
     Consumed,
+}
+
+/// Backs a [`ResponseBodyState::Streaming`] body, as `StreamingBody` backs
+/// the VM's. `write` and `end` drive the `sender`; the server takes the
+/// `receiver`, once, and drains it as chunked frames. Only the server then
+/// holds it, so a client that hangs up drops it and the next `write` fails.
+/// The channel holds one chunk, so `write` waits until the connection took
+/// the previous one.
+pub(crate) struct StreamingBody {
+    /// `None` once ended. Dropping the last sender, `end` or the body itself,
+    /// ends the stream.
+    sender: Option<tokio::sync::mpsc::Sender<HyperBytes>>,
+    /// `None` once served.
+    pub(crate) receiver: Option<tokio::sync::mpsc::Receiver<HyperBytes>>,
 }
 
 pub mod http {
@@ -184,24 +199,18 @@ pub mod http {
 
     pub use super::server::_Upgraded;
 
-    /// A streaming body dropped without `end` ends the response, so its
-    /// client is not left waiting for chunks that cannot come.
-    impl Drop for _ResponseBody {
-        fn drop(&mut self) {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let ResponseBodyState::Streaming(chan) = &*state {
-                chan.end();
-            }
-        }
-    }
-
     impl _ResponseBody {
+        /// The body of `Response.new_streaming`. A body dropped without `end`
+        /// drops its sender, which ends the response.
         pub(crate) fn streaming() -> Self {
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
             Self {
-                state: Arc::new(Mutex::new(ResponseBodyState::Streaming(Arc::default()))),
+                state: Arc::new(Mutex::new(ResponseBodyState::Streaming(
+                    super::StreamingBody {
+                        sender: Some(sender),
+                        receiver: Some(receiver),
+                    },
+                ))),
                 deadline: None,
             }
         }
@@ -923,7 +932,8 @@ async fn consume_response_bytes(
         // taking it must never see it in another state.
         if matches!(*guard, ResponseBodyState::Streaming(_)) {
             return Err(HttpRequestError::Io(
-                "a streaming HTTP response body cannot be read; it is written with `write`"
+                "a streaming response body cannot be read with bytes()/text(); \
+                 it is written with write()/end()"
                     .to_string(),
             ));
         }
@@ -933,7 +943,7 @@ async fn consume_response_bytes(
         ResponseBodyState::Buffered(bytes) => Ok((bytes, true)),
         // `Streaming` returned above, under the lock.
         ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
-            "Response body has already been consumed".to_string(),
+            crate::messages::BODY_CONSUMED.to_string(),
         )),
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
@@ -1272,29 +1282,41 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
         Ok(bytes)
     }
 
+    /// As the VM's `write_chunk`: waits, through the one-chunk channel, until
+    /// the connection took the previous chunk.
     async fn write(&self, data: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
-        let chan = self.stream_channel()?;
-        chan.write(HyperBytes::from(data))
+        let io = |message: &str| {
+            OwnedThrow::Error(Io::Owned {
+                message: message.to_string(),
+            })
+        };
+        // Cloned out, so the `send` that waits does not hold the lock.
+        let sender = match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            ResponseBodyState::Streaming(body) => body.sender.clone(),
+            _ => {
+                return Err(io(
+                    "Response.write requires a response built with Response.new_streaming",
+                ));
+            }
+        };
+        let Some(sender) = sender else {
+            return Err(io("streaming response has already been ended"));
+        };
+        sender
+            .send(HyperBytes::from(data))
             .await
-            .map_err(|message| OwnedThrow::Error(Io::Owned { message }))
+            .map_err(|_| io("streaming response could not be written: the client has hung up"))
     }
 
+    /// As the VM's `end_stream`: drops the stored sender, so the stream ends
+    /// once no `write` is in flight. A no-op on any other body.
     async fn end(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        self.stream_channel()?.end();
-        Ok(())
-    }
-}
-
-impl crate::http::_ResponseBody {
-    /// The channel of a `new_streaming` response, or the `Io` error `write`
-    /// and `end` raise on any other response.
-    fn stream_channel(&self) -> Result<Arc<StreamChannel>, OwnedThrow<Io::Owned>> {
-        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
-            ResponseBodyState::Streaming(chan) => Ok(Arc::clone(chan)),
-            _ => Err(OwnedThrow::Error(Io::Owned {
-                message: "HTTP response body is not a streaming server response".to_string(),
-            })),
+        if let ResponseBodyState::Streaming(body) =
+            &mut *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        {
+            body.sender = None;
         }
+        Ok(())
     }
 }
 
@@ -1328,126 +1350,7 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 }
 
-// ── Streaming server response bodies ────────────────────────────────────────
-
-/// The body of a `Response.new_streaming`: `write` hands chunks to the
-/// connection one at a time, and the connection reads them as hyper frames.
-#[derive(Default)]
-pub(crate) struct StreamChannel {
-    inner: Mutex<StreamInner>,
-}
-
-#[derive(Default)]
-struct StreamInner {
-    /// The chunk written but not yet taken by the connection. Holding one
-    /// chunk at most is the backpressure `write` promises.
-    chunk: Option<HyperBytes>,
-    ended: bool,
-    /// The connection stopped reading: the client hung up, or the response
-    /// was dropped.
-    reader_gone: bool,
-    /// A connection already took the body; a response is sent once.
-    taken: bool,
-    reader: Option<Waker>,
-    writers: Vec<Waker>,
-}
-
-impl StreamInner {
-    fn wake_writers(&mut self) {
-        for waker in self.writers.drain(..) {
-            waker.wake();
-        }
-    }
-}
-
-impl StreamChannel {
-    async fn write(&self, data: HyperBytes) -> Result<(), String> {
-        let mut data = Some(data);
-        poll_fn(|cx| {
-            let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if s.ended {
-                return Poll::Ready(Err(
-                    "cannot write to a streaming HTTP response that has ended".to_string(),
-                ));
-            }
-            if s.reader_gone {
-                return Poll::Ready(Err(
-                    "cannot write to a streaming HTTP response: the client disconnected"
-                        .to_string(),
-                ));
-            }
-            if s.chunk.is_some() {
-                if !s.writers.iter().any(|w| w.will_wake(cx.waker())) {
-                    s.writers.push(cx.waker().clone());
-                }
-                return Poll::Pending;
-            }
-            s.chunk = data.take();
-            if let Some(reader) = s.reader.take() {
-                reader.wake();
-            }
-            Poll::Ready(Ok(()))
-        })
-        .await
-    }
-
-    fn end(&self) {
-        let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        s.ended = true;
-        if let Some(reader) = s.reader.take() {
-            reader.wake();
-        }
-        s.wake_writers();
-    }
-
-    /// Hands the body to a connection, once.
-    pub(crate) fn take_body(self: &Arc<Self>) -> Option<StreamingBody> {
-        let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if s.taken {
-            return None;
-        }
-        s.taken = true;
-        Some(StreamingBody(Arc::clone(self)))
-    }
-}
-
-/// The reading end of a [`StreamChannel`], sent by hyper as a chunked body.
-pub(crate) struct StreamingBody(Arc<StreamChannel>);
-
-impl hyper::body::Body for StreamingBody {
-    type Data = HyperBytes;
-    type Error = std::convert::Infallible;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<HyperBytes>, Self::Error>>> {
-        let mut s = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(chunk) = s.chunk.take() {
-            s.wake_writers();
-            return Poll::Ready(Some(Ok(Frame::data(chunk))));
-        }
-        if s.ended {
-            return Poll::Ready(None);
-        }
-        s.reader = Some(cx.waker().clone());
-        Poll::Pending
-    }
-}
-
-impl Drop for StreamingBody {
-    fn drop(&mut self) {
-        let mut s = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        s.reader_gone = true;
-        s.reader = None;
-        s.wake_writers();
-    }
-}
-
 // ── Server-sent events ──────────────────────────────────────────────────────
-
-/// How much of a non-2xx body `send_sse` quotes in its error.
-const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SsePhase {
@@ -1671,8 +1574,8 @@ async fn open_sse(
         Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
         Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
     };
-    Err(HttpRequestError::Io(format!(
-        "SSE request failed with status {status}: {body}"
+    Err(HttpRequestError::Io(crate::messages::sse_status_error(
+        status, &body,
     )))
 }
 
@@ -1885,33 +1788,47 @@ mod tests {
             .expect("future panicked or exited without storing result")
     }
 
+    /// Takes the body a server sends for `response`, as `serve` does.
+    fn serve_body(response: &crate::http::_ResponseBody) -> Option<server::ServerBody> {
+        match &mut *response.state.lock().unwrap() {
+            ResponseBodyState::Streaming(body) => body.receiver.take().map(server::streaming_body),
+            _ => panic!("a streaming body"),
+        }
+    }
+
     #[test]
     fn streaming_body_hands_over_chunks_in_order_then_ends() {
         run_on_bex_scheduler(2, async {
-            let chan = Arc::new(StreamChannel::default());
-            let mut body = chan.take_body().expect("first take");
-            assert!(chan.take_body().is_none(), "a body is served once");
+            let response = crate::http::_ResponseBody::streaming();
+            let mut body = serve_body(&response).expect("first serve");
+            assert!(serve_body(&response).is_none(), "a body is served once");
 
-            chan.write(HyperBytes::from_static(b"a")).await.unwrap();
+            response.write(b"a".to_vec()).await.unwrap();
             let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(&first[..], b"a");
-            chan.write(HyperBytes::from_static(b"b")).await.unwrap();
-            chan.end();
-            chan.end(); // a no-op when already ended
+            response.write(b"b".to_vec()).await.unwrap();
+            response.end().await.unwrap();
+            response.end().await.unwrap(); // a no-op when already ended
             let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(&second[..], b"b");
             assert!(body.frame().await.is_none(), "ended after the last chunk");
-            let err = chan.write(HyperBytes::from_static(b"c")).await.unwrap_err();
-            assert!(err.contains("ended"), "{err}");
+            let Err(OwnedThrow::Error(err)) = response.write(b"c".to_vec()).await else {
+                panic!("a write after end fails");
+            };
+            assert_eq!(err.message, "streaming response has already been ended");
 
             // The connection going away fails the writer instead of blocking it.
-            let hung_up = Arc::new(StreamChannel::default());
-            drop(hung_up.take_body().unwrap());
-            let err = hung_up
-                .write(HyperBytes::from_static(b"x"))
-                .await
-                .unwrap_err();
-            assert!(err.contains("disconnected"), "{err}");
+            let hung_up = crate::http::_ResponseBody::streaming();
+            drop(serve_body(&hung_up).unwrap());
+            let Err(OwnedThrow::Error(err)) = hung_up.write(b"x".to_vec()).await else {
+                panic!("a write after the client hung up fails");
+            };
+            assert!(err.message.contains("hung up"), "{}", err.message);
+
+            // `end` is a no-op on any other body; `write` fails on it.
+            let buffered = crate::http::_ResponseBody::from_buffered(Vec::new());
+            assert!(buffered.end().await.is_ok());
+            assert!(buffered.write(Vec::new()).await.is_err());
         });
     }
 
@@ -1919,10 +1836,7 @@ mod tests {
     fn dropped_streaming_response_body_ends_its_stream() {
         run_on_bex_scheduler(2, async {
             let response = crate::http::_ResponseBody::streaming();
-            let mut body = match &*response.state.lock().unwrap() {
-                ResponseBodyState::Streaming(chan) => chan.take_body().unwrap(),
-                _ => panic!("a streaming body"),
-            };
+            let mut body = serve_body(&response).unwrap();
             drop(response);
             assert!(body.frame().await.is_none());
         });
@@ -2677,7 +2591,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         }
         stop.store(true, Ordering::Release);
         assert!(!watcher.join().unwrap(), "the body left `Streaming`");
-        assert!(response.stream_channel().is_ok());
     }
 
     fn describe_sse(res: &Result<Option<String>, HttpRequestError>) -> String {
