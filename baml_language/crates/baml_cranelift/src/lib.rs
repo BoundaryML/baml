@@ -1762,13 +1762,13 @@ mod tests {
         let mut program = minimal_int_program(0);
         let template_pkg = program.packages[0].clone();
         program.packages[0].display_name = Name::new("shared_pkg");
-        program.packages[0].meta_digest = [0x11; 32];
+        program.packages[0].rust_digest = [0x11; 32];
         program.packages[0].type_def_range = 0..2;
         program.packages.push(LinkedPackage {
             idx: PackageIdx::new(1),
             display_name: Name::new("shared_pkg"),
             kind: PackageKind::Ordinary,
-            meta_digest: [0x22; 32],
+            rust_digest: [0x22; 32],
             type_def_range: 2..4,
             func_range: 1..1,
             ..template_pkg.clone()
@@ -1777,7 +1777,7 @@ mod tests {
             idx: PackageIdx::new(2),
             display_name: Name::new("baml"),
             kind: PackageKind::Language(LangPackage::Baml),
-            meta_digest: [0x01; 32],
+            rust_digest: [0x01; 32],
             type_def_range: 4..5,
             func_range: 1..1,
             ..template_pkg
@@ -1842,11 +1842,11 @@ mod tests {
             compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile ok");
         assert!(!compiled.object.is_empty());
 
-        // Identical `.bmeta` digests across pure-BAML packages must still compile
+        // Identical digests across pure-BAML packages must still compile
         // without Cranelift `DuplicateDefinition` on descriptor `.bss` slots.
-        program.packages[1].meta_digest = [0x11; 32];
+        program.packages[1].rust_digest = [0x11; 32];
         let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
-            .expect("identical meta_digest pure-BAML packages compile without DuplicateDefinition");
+            .expect("identical rust_digest pure-BAML packages compile without DuplicateDefinition");
         assert!(!compiled_same.object.is_empty());
 
         // Rust code in a third package that depends on neither copy does not
@@ -1857,7 +1857,7 @@ mod tests {
             idx: rust_pkg,
             display_name: Name::new("rusty"),
             kind: PackageKind::Ordinary,
-            meta_digest: [0x33; 32],
+            rust_digest: [0x33; 32],
             type_def_range: 5..6,
             ..program.packages[1].clone()
         });

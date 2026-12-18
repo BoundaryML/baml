@@ -556,6 +556,7 @@ pub fn package<'a>(
             })
             .collect(),
         symbol_suffix: None,
+        rust_digest: Default::default(),
         meta,
         module,
     }
@@ -588,6 +589,7 @@ pub fn linked_program(
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
             symbol_suffix: None,
+            rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Default::default(),
             module_digest: Default::default(),

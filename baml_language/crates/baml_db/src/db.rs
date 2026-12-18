@@ -1114,6 +1114,7 @@ impl ProjectDatabase {
         );
 
         if let Some(&existing) = self.file_map.get(&path) {
+            self.forget_test_driver(existing);
             // Skip the setter when the text is unchanged: a Salsa set always
             // bumps the revision, and re-parsing an identical file to reach
             // early cutoff is wasted work.
@@ -1155,10 +1156,20 @@ impl ProjectDatabase {
         (file, true)
     }
 
+    /// Makes `file` an ordinary one. A file keeps its `SourceFile` when other
+    /// code is written to its path.
+    fn forget_test_driver(&mut self, file: SourceFile) {
+        let root = file.source_root(self);
+        if root.test_driver(self) == Some(file) {
+            root.set_test_driver(self).to(None);
+        }
+    }
+
     /// Detach `file` from the path maps and park it as a tombstone with empty
     /// text (releasing the source string and its downstream memos). Does not
     /// touch the owning root's `files` — callers batch that write.
     fn park_file(&mut self, file: SourceFile) {
+        self.forget_test_driver(file);
         let path = self.file_location(file).to_path_buf();
         let file_id = file.file_id(self);
         Arc::make_mut(&mut self.file_map).remove(&path);
@@ -1398,6 +1409,22 @@ impl ProjectDatabase {
         if root.exclude_tests(self) != exclude {
             root.set_exclude_tests(self).to(exclude);
         }
+    }
+
+    /// Adds the file that runs the tests of `root` ([`SourceRoot::test_driver`]).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSourcePath`] when the path is not within the package.
+    pub fn add_test_driver(
+        &mut self,
+        root: SourceRoot,
+        path: &Path,
+        text: &str,
+    ) -> Result<SourceFile, InvalidSourcePath> {
+        let file = self.add_or_update_file_in(root, path, text)?;
+        root.set_test_driver(self).to(Some(file));
+        Ok(file)
     }
 
     /// The compiled bytecode of `root`'s program — the root and its

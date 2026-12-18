@@ -13,7 +13,7 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
-    process::Output,
+    process::{Command, Output},
 };
 
 use native::{baml_cli_cmd, ensure_native_built};
@@ -86,12 +86,16 @@ fn copy_sources(from: &Path, to: &Path) {
 }
 
 fn run(project: &Path, args: &[&str]) -> Output {
-    baml_cli_cmd(&ensure_native_built().baml_cli, args)
+    command(project, args).output().expect("run baml")
+}
+
+fn command(project: &Path, args: &[&str]) -> Command {
+    let mut command = baml_cli_cmd(&ensure_native_built().baml_cli, args);
+    command
         .current_dir(project)
         // As on many CI machines. The tests also read what Cargo prints.
-        .env("CARGO_TERM_COLOR", "always")
-        .output()
-        .expect("run baml")
+        .env("CARGO_TERM_COLOR", "always");
+    command
 }
 
 fn text(output: &Output) -> String {
@@ -899,9 +903,6 @@ fn programs_share_what_cargo_compiled() {
 
     project.works("", &["test", "--native", "--workspace"]);
     assert_eq!(runs(), ["auth search"]);
-    // The connectors of a package and the program are compiled again, because
-    // the tests of the package under test are a part of its interface. The
-    // libraries are not.
     for folder in ["packages/search", "apps/other", "packages/auth", "apps/app"] {
         project.works(folder, &["test", "--native"]);
     }
@@ -1212,6 +1213,96 @@ fn two_packages_with_the_same_name() {
     );
     let printed = project.works("home/apps/app", &["run", "main", "--native"]);
     assert!(printed.contains("util other"), "{printed}");
+}
+
+/// Tests, and what `baml test` adds to run them, change nothing about the Rust.
+#[test]
+fn tests_do_not_change_the_rust_of_a_package() {
+    // Compiled BAML cannot switch between tasks on Windows yet.
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::workspace();
+    project.add_app(
+        "apps/app/",
+        "auth = { path = \"../../packages/auth\" }",
+        "auth.hash(\"app\")",
+    );
+    project.works("apps/app", &["run", "main", "--native"]);
+    let generated = project.files(".baml/rust/generated");
+
+    let works_without_compiling = |folder: &str, args: &[&str]| {
+        let printed = project.works(folder, args);
+        assert!(!printed.contains("Compiled"), "{args:?}\n{printed}");
+    };
+    for text in ["first", "second"] {
+        project.write(
+            "packages/auth/baml_src/some.baml",
+            &format!("test \"{text}\" {{ assert.equal(main(), \"auth hi\") }}\n"),
+        );
+        works_without_compiling("packages/auth", &["test", "--native"]);
+        works_without_compiling("packages/auth", &["run", "main", "--native"]);
+        works_without_compiling("apps/app", &["run", "main", "--native"]);
+    }
+    assert_eq!(project.files(".baml/rust/generated"), generated);
+}
+
+/// Another baml writes new Rust after this one has read the old BAML code, and
+/// before Cargo compiles. The two must not end up in one program.
+#[cfg(unix)]
+#[test]
+fn rust_for_another_interface_is_not_linked() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let project = Project::empty();
+    project.add_package("", "auth");
+    let baml = "rust function size(of: int) -> int\nfunction main() -> int { size(7) }\n";
+    let rust = "use baml_auth::{BamlStr, impls};\n\
+                baml_auth::link!(pub struct Package);\n\
+                type Of = i64;\n\
+                const _: Option<BamlStr> = None;\n\
+                impl impls::root::Namespace for Package {\n    \
+                    fn size(_of: Of) -> i64 { 1 }\n\
+                }\n";
+    project.write("baml_src/main.baml", baml);
+    project.write("baml_src/lib.rs", rust);
+    let new_baml = baml
+        .replace("of: int", "of: string")
+        .replace('7', "\"seven\"");
+    project.write("new/main.baml", &new_baml);
+    project.write("new/lib.rs", &rust.replace("Of = i64", "Of = BamlStr"));
+
+    let rustup =
+        String::from_utf8(Command::new("which").arg("rustup").output().unwrap().stdout).unwrap();
+    project.write(
+        "bin/rustup",
+        &format!(
+            "#!/bin/sh\n\
+             case \"$*\" in *\"cargo rustc\"*)\n\
+             if mv '{0}/new' '{0}/used' 2>/dev/null; then\n\
+             cp '{0}/used/main.baml' '{0}/used/lib.rs' '{0}/baml_src/'\n\
+             (cd '{0}' && '{1}' check) >/dev/null 2>&1\n\
+             fi;;\n\
+             esac\n\
+             exec '{2}' \"$@\"\n",
+            project.path("").display(),
+            ensure_native_built().baml_cli.display(),
+            rustup.trim()
+        ),
+    );
+    let executable = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(project.path("bin/rustup"), executable).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let output = command(&project.path(""), &["run", "main", "--native"])
+        .env_remove("BAML_RUSTC")
+        .env("PATH", format!("{}:{path}", project.path("bin").display()))
+        .output()
+        .unwrap();
+    assert!(project.path("used").exists(), "{}", text(&output));
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("link failed"), "{}", text(&output));
+    // Without another baml, the new code works.
+    project.works("", &["run", "main", "--native"]);
 }
 
 #[test]

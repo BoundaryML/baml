@@ -89,6 +89,8 @@ pub fn link_dynamic(
             kind: pkg.kind,
             edges: pkg.edges.clone(),
             symbol_suffix: None,
+            // Not used: a stub never names a Rust symbol.
+            rust_digest: stub.meta_digest,
             meta: pkg.meta,
             module: stub,
         });
@@ -99,6 +101,7 @@ pub fn link_dynamic(
         kind: PackageKind::Ordinary,
         edges: root_edges,
         symbol_suffix: None,
+        rust_digest: root_bcu.meta_digest,
         meta: root_meta,
         module: root_bcu,
     });

@@ -2812,6 +2812,7 @@ mod tests {
             kind,
             edges: Vec::new(),
             symbol_suffix: None,
+            rust_digest: Default::default(),
             claimed_version: None,
             meta_digest: Digest::default(),
             module_digest: Digest::default(),

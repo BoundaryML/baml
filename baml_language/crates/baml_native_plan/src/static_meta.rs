@@ -168,7 +168,7 @@ pub fn package_symbol_id(pkg: &LinkedPackage) -> String {
         PackageKind::Language(lp) => Some(lp),
         PackageKind::Ordinary => None,
     };
-    mangle_package_id(lang, &pkg.meta_digest, pkg.symbol_suffix.as_deref())
+    mangle_package_id(lang, &pkg.rust_digest, pkg.symbol_suffix.as_deref())
 }
 
 fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {

@@ -899,6 +899,19 @@ pub fn export_interface_ref(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> BcuMeta {
+    export(db, root, package_interface(db, root), |dependency| {
+        interface_digest(db, dependency)
+    })
+}
+
+/// `interface`, which is of `root`, for an artifact, with each dependency by
+/// its `digest`.
+fn export(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    interface: &PackageInterface,
+    digest: impl Fn(baml_base::SourceRoot) -> Digest,
+) -> BcuMeta {
     let mut table = DependencyTable::new(root);
     // Every direct non-prelude edge, in edge order, named by a row or not:
     // the digest of each is what makes this blob's digest cover its closure.
@@ -907,12 +920,12 @@ pub fn export_interface_ref(
             table.slot(db, dependency);
         }
     }
-    let rows = package_interface(db, root)
+    let rows = interface
         .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
             Ok(decl.map_key(|declaring| table.slot(db, *declaring)))
         })
         .unwrap_or_else(|never| match never {});
-    let dependencies = dependencies_of(db, &table);
+    let dependencies = table.locators(db, digest, |root| passed_on(db, root).clone());
     BcuMeta {
         claimed: root.claim(db).identity,
         compiler_version: COMPILER_VERSION.to_owned(),
@@ -954,6 +967,102 @@ pub fn interface_digest(db: &dyn baml_compiler2_hir::Db, root: baml_base::Source
             });
     }
     export_interface_ref(db, root).payload_digest()
+}
+
+/// What the Rust code of `root` and of its dependents is compiled against: the
+/// names of its symbols contain this digest, so Rust that was compiled against
+/// another interface does not link.
+///
+/// It covers everything that [`interface_digest`] does, for the dependencies
+/// too, except the declarations that only run tests. Rust never sees those, and
+/// each command has others: a dependency has none, and `baml test` adds a
+/// driver. With them, Cargo would compile the same Rust again for each command.
+///
+/// Only for those names. [`interface_digest`] says whether a package is the one
+/// that something was compiled with.
+#[salsa::tracked(returns(clone))]
+pub fn rust_interface_digest(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> Digest {
+    let mut interface = package_interface(db, root).clone();
+    let tests = TestDeclarations::of(db, root);
+    for (namespace, name) in tests.names {
+        // The order of what is left is a part of the digest.
+        if let Some(functions) = interface.functions.get_mut(&namespace) {
+            functions.shift_remove(&name);
+        }
+        if let Some(values) = interface.values.get_mut(&namespace) {
+            values.shift_remove(&name);
+        }
+        let key = throw_set_key(&namespace, &name);
+        interface.throw_sets.direct.remove(&key);
+        interface.throw_sets.transitive.remove(&key);
+    }
+    interface.functions.retain(|_, names| !names.is_empty());
+    interface.values.retain(|_, names| !names.is_empty());
+    // They are in the order of the first file of each namespace, and that file
+    // can have only tests.
+    interface.types.sort_unstable_keys();
+    interface.functions.sort_unstable_keys();
+    interface.values.sort_unstable_keys();
+    interface
+        .namespaces
+        .retain(|namespace| !tests.namespaces.contains(namespace));
+    export(db, root, &interface, |dependency| {
+        rust_interface_digest(db, dependency)
+    })
+    .payload_digest()
+}
+
+/// What a package declares only to run its tests.
+struct TestDeclarations {
+    /// The functions and globals, with their namespaces.
+    names: Vec<(Vec<Name>, Name)>,
+    /// The namespaces with no other declaration.
+    namespaces: BTreeSet<Vec<Name>>,
+}
+
+impl TestDeclarations {
+    fn of(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Self {
+        use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
+        use baml_compiler2_hir::item_data::{function_data, let_data};
+        let driver = root.test_driver(db);
+        let mut names = Vec::new();
+        let mut namespaces = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for &file in root.files(db) {
+            let namespace = file_package::file_package(db, file).namespace_path;
+            let symbols = baml_compiler2_hir::file_symbol_contributions(db, file);
+            let mut has_others = !symbols.types.is_empty();
+            for (name, contribution) in &symbols.values {
+                let is_for_tests = match contribution.definition {
+                    _ if driver == Some(file) => true,
+                    Definition::Function(function) => {
+                        function_data(db, function).metadata.origin
+                            == FunctionOrigin::TestInitializer
+                    }
+                    Definition::Let(binding) => matches!(
+                        let_data(db, binding).origin,
+                        LetOrigin::TestFile | LetOrigin::TestList
+                    ),
+                    _ => false,
+                };
+                if is_for_tests {
+                    names.push((namespace.clone(), name.clone()));
+                } else {
+                    has_others = true;
+                }
+            }
+            if has_others {
+                others.insert(namespace);
+            } else {
+                namespaces.insert(namespace);
+            }
+        }
+        namespaces.retain(|namespace| !others.contains(namespace));
+        Self { names, namespaces }
+    }
 }
 
 /// A file's callable-throws fragment as the incremental cache persists it:
