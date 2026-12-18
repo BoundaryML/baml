@@ -79,8 +79,8 @@ fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
     panic!("root function `{name}` not found");
 }
 
-/// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`) built by
-/// `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks`.
+/// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`, `libbaml_native_compiler.a`) built by
+/// `cargo build --profile fasttest -p bex2_runtime -p baml_native_compiler -p std_* --features bex2_runtime/entry,bex2_runtime/checks`.
 fn archive_path(filename: &str) -> PathBuf {
     // Cargo puts test binaries in a folder somewhere below the one for the profile.
     if let Ok(exe) = std::env::current_exe()
@@ -95,7 +95,7 @@ fn archive_path(filename: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/fasttest/{filename}"));
     assert!(
         fallback.exists(),
-        "{filename} not found at {} — run unified `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks` first",
+        "{filename} not found at {} — run unified `cargo build --profile fasttest -p bex2_runtime -p baml_native_compiler -p std_* --features bex2_runtime/entry,bex2_runtime/checks` first",
         fallback.display()
     );
     fallback
@@ -106,11 +106,14 @@ fn archive_path(filename: &str) -> PathBuf {
 /// keeping its symbols, and returns the executable path.
 fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
     let bin_path = dir.join(name);
-    let std_libs: Vec<PathBuf> = native_obj
+    let mut std_libs: Vec<PathBuf> = native_obj
         .needed_rust_crates
         .iter()
         .map(|crate_name| archive_path(&format!("lib{crate_name}.a")))
         .collect();
+    if native_obj.reaches_runtime_compile {
+        std_libs.push(archive_path("libbaml_native_compiler.a"));
+    }
     native_link::link_native_artifact(
         native_obj,
         &archive_path("libbex2_runtime.a"),
@@ -3829,6 +3832,49 @@ function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
         "plain-string callers of baml.http / baml.ws must NOT pull in std_url; got needed_rust_crates = {:?}",
         obj.needed_rust_crates
     );
+    assert!(
+        !obj.reaches_runtime_compile,
+        "programs that do not reach reflect.Package.compile must not link libbaml_native_compiler.a"
+    );
+}
+
+#[test]
+fn e2e_native_compiler_archive_tree_shaken_when_unused() {
+    let plain_src = r#"
+function add(a: int, b: int) -> int throws never { a + b }
+"#;
+    let dyn_src = r#"
+function build_dyn() -> int {
+    let pkg = reflect.Package.compile({ "m.baml": "function f() -> int { 7 }" });
+    let f = pkg.get_function<() -> int>("root.f");
+    f()
+}
+"#;
+    let options = CompileOptions::default();
+    let plain_prog = link_single_package(plain_src, options.opt_level);
+    let plain_obj = compile_root(
+        &plain_prog,
+        Some(&single(&plain_prog, "add", "add")),
+        &options,
+    );
+    assert!(
+        !plain_obj.reaches_runtime_compile,
+        "plain binary must not require libbaml_native_compiler.a"
+    );
+
+    let dyn_prog = link_single_package(dyn_src, options.opt_level);
+    let dyn_obj = compile_root(
+        &dyn_prog,
+        Some(&single(&dyn_prog, "build_dyn", "build_dyn")),
+        &options,
+    );
+    assert!(
+        dyn_obj.reaches_runtime_compile,
+        "binary calling reflect.Package.compile must set reaches_runtime_compile = true"
+    );
+    let out =
+        Exe::link("dyn_zero_overhead_check", &dyn_obj).run_ok(&[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(out, "7");
 }
 
 #[test]

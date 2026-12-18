@@ -17,6 +17,8 @@ use std::{
     task::{Context, Poll},
 };
 
+#[cfg(not(stackless))]
+pub use backend::StackfulInitOutcome;
 use backend::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes};
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
@@ -2421,6 +2423,7 @@ impl BexScheduler {
     }
 
     fn finish_and_free_spawned_task(&self, slot: Option<usize>, task: *mut BexTask) {
+        let on_done = unsafe { (*task).on_done.take() };
         let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
         // SAFETY: `task` is `TASK_DEAD`, stack released, cancel node finished.
         unsafe { self.free_task_fast(slot, task) };
@@ -2430,6 +2433,9 @@ impl BexScheduler {
         }
         for (w, g) in atomic_wakes {
             self.wake_task(w, g);
+        }
+        if let Some(cb) = on_done {
+            cb();
         }
     }
 

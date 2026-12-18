@@ -109,12 +109,18 @@ pub(crate) fn build_native_artifact(
         (object?, extras?)
     };
 
-    let std_libs = native_link::resolve_std_libs(
+    let mut std_libs = native_link::resolve_std_libs(
         object.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
         &runtime_lib,
         config.target_triple,
     )?;
+    if object.reaches_runtime_compile {
+        std_libs.push(native_link::resolve_native_compiler_lib(
+            &runtime_lib,
+            config.target_triple,
+        )?);
+    }
     let artifact = match output_kind {
         NativeOutputKind::Executable => "binary",
         NativeOutputKind::SharedLibrary => "shared library",

@@ -47,7 +47,7 @@ use crate::{
     reflect::{
         arg_at,
         package::{alloc_package_val, read_package_ptr},
-        program_of, throw_compilation_errors, throw_user_panic,
+        program_of, throw_compilation_errors, throw_invalid_argument, throw_user_panic,
     },
 };
 
@@ -474,6 +474,119 @@ pub fn set_compiler_hooks(hooks: CompilerHooks) {
     *lock(&COMPILER) = Some(hooks);
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub use native_compiler_bridge::{NativeCompileFn, NativeFreeFn, baml_rt_register_native_compiler};
+
+#[cfg(not(target_family = "wasm"))]
+mod native_compiler_bridge {
+    use std::sync::Mutex;
+
+    use bex2_abi::{ScionCompileDiagnostic, ScionCompileRequest, ScionCompileResponse};
+
+    use super::{CompilerHooks, lock, set_compiler_hooks};
+
+    /// C-ABI callback implemented by `libbaml_native_compiler.a`.
+    ///
+    /// Receives a Borsh-encoded [`ScionCompileRequest`] at `(req_ptr, req_len)`
+    /// and writes an owned Borsh-encoded [`ScionCompileResponse`] buffer pointer
+    /// and length into `(*out_ptr, *out_len)`. Returns `0` on success.
+    pub type NativeCompileFn = unsafe extern "C" fn(
+        req_ptr: *const u8,
+        req_len: usize,
+        out_ptr: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+
+    /// C-ABI callback freeing a buffer returned by [`NativeCompileFn`].
+    pub type NativeFreeFn = unsafe extern "C" fn(ptr: *mut u8, len: usize);
+
+    #[derive(Clone, Copy)]
+    struct NativeCompilerFns {
+        compile: NativeCompileFn,
+        free: NativeFreeFn,
+    }
+
+    static NATIVE_FNS: Mutex<Option<NativeCompilerFns>> = Mutex::new(None);
+
+    fn bridge_err(code: &str, message: impl Into<String>) -> ScionCompileResponse {
+        ScionCompileResponse::Err(vec![ScionCompileDiagnostic {
+            code: code.to_owned(),
+            message: message.into(),
+            title: None,
+            phase: None,
+            primary_label: None,
+            file: None,
+            start: None,
+            end: None,
+            is_error: true,
+        }])
+    }
+
+    fn invoke_native_compiler(req: &ScionCompileRequest) -> ScionCompileResponse {
+        let Some(fns) = *lock(&NATIVE_FNS) else {
+            return bridge_err(
+                "E_NO_COMPILER",
+                "native dynamic compiler bridge is not registered",
+            );
+        };
+        let Ok(req_bytes) = borsh::to_vec(req) else {
+            return bridge_err(
+                "E_COMPILER_ENCODE",
+                "failed to encode dynamic compilation request",
+            );
+        };
+        let mut out_ptr: *mut u8 = std::ptr::null_mut();
+        let mut out_len: usize = 0;
+        // SAFETY: `req_bytes` is valid for reads of `req_bytes.len()` bytes;
+        // `out_ptr` and `out_len` are valid writable pointers.
+        let rc = unsafe {
+            (fns.compile)(
+                req_bytes.as_ptr(),
+                req_bytes.len(),
+                &raw mut out_ptr,
+                &raw mut out_len,
+            )
+        };
+        if rc != 0 || out_ptr.is_null() {
+            if !out_ptr.is_null() && out_len != 0 {
+                // SAFETY: buffer was returned by `fns.compile`.
+                unsafe { (fns.free)(out_ptr, out_len) };
+            }
+            return bridge_err(
+                "E_COMPILER_BRIDGE",
+                format!("native dynamic compiler bridge failed (code {rc})"),
+            );
+        }
+        // SAFETY: `out_ptr` is valid for `out_len` bytes until `fns.free` is called.
+        let slice = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
+        let resp = match borsh::from_slice::<ScionCompileResponse>(slice) {
+            Ok(resp) => resp,
+            Err(err) => bridge_err(
+                "E_COMPILER_DECODE",
+                format!("failed to decode native dynamic compiler response: {err}"),
+            ),
+        };
+        // SAFETY: buffer was returned by `fns.compile` and is no longer borrowed.
+        unsafe { (fns.free)(out_ptr, out_len) };
+        resp
+    }
+
+    /// Registers the prebuilt `libbaml_native_compiler.a` callbacks with the
+    /// live `bex2_runtime` instance. Called once from `baml_native_compiler_init`
+    /// during `baml_program_init` for native binaries that reach
+    /// `reflect.Package.compile`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn baml_rt_register_native_compiler(
+        compile: NativeCompileFn,
+        free: NativeFreeFn,
+    ) {
+        *lock(&NATIVE_FNS) = Some(NativeCompilerFns { compile, free });
+        set_compiler_hooks(CompilerHooks {
+            compile: invoke_native_compiler,
+        });
+    }
+}
+
 /// Completion of [`ModuleHost::instantiate_scion`].
 pub type InstantiateDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
@@ -709,8 +822,42 @@ fn pkg_ptr_id(pkg: ThinPtr<PackageObject>) -> u64 {
     pkg.addr().as_ptr().addr() as u64
 }
 
+struct CompileCall {
+    compile: fn(&ScionCompileRequest) -> ScionCompileResponse,
+    request: *const ScionCompileRequest,
+    response: Option<ScionCompileResponse>,
+}
+
+unsafe extern "C" fn run_compile_on_thread_stack(data: *mut c_void) {
+    let call = unsafe { &mut *data.cast::<CompileCall>() };
+    let req = unsafe { &*call.request };
+    let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (call.compile)(req)))
+    {
+        Ok(resp) => resp,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "runtime compiler panicked".to_owned());
+            ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic {
+                code: "E_RUNTIME_COMPILER_PANIC".to_owned(),
+                message: msg,
+                title: None,
+                phase: Some("compile".to_owned()),
+                primary_label: None,
+                file: None,
+                start: None,
+                end: None,
+                is_error: true,
+            }])
+        }
+    };
+    call.response = Some(resp);
+}
+
 fn compile_job(
-    w: &OSWorker,
+    w: &mut OSWorker,
     files: Vec<(String, String)>,
     mounts: Vec<(String, ThinPtr<PackageObject>)>,
 ) -> Result<Artifact, Vec<CompileDiagnostic>> {
@@ -788,13 +935,37 @@ fn compile_job(
         .collect();
 
     let request = ScionCompileRequest {
-        package_name: "dynamic_pkg".to_owned(),
+        package_name: "user".to_owned(),
         files,
         nodes,
         direct_mounts,
     };
 
-    match (hooks.compile)(&request) {
+    // Compilation touches no GC heap values; enter `IN_NATIVE` so peer workers
+    // can run STW GC freely, and switch onto the worker's 8 MiB thread/scheduler
+    // stack so deep compiler recursion cannot overflow the 256 KiB task stack.
+    let worker_ptr: *mut OSWorker = ptr::from_mut(w);
+    let mut call = CompileCall {
+        compile: hooks.compile,
+        request: &raw const request,
+        response: None,
+    };
+    w.in_native(|| {
+        // SAFETY: `worker_ptr` is the currently running worker, `call` outlives
+        // the call, and `run_compile_on_thread_stack` catches panics so it never
+        // unwinds across the stack-switch boundary.
+        unsafe {
+            bex2_scheduler::call_on_thread_stack(
+                worker_ptr,
+                run_compile_on_thread_stack,
+                (&raw mut call).cast(),
+            );
+        }
+    });
+    match call
+        .response
+        .expect("run_compile_on_thread_stack populates response")
+    {
         ScionCompileResponse::Ok(scion) => Ok(Artifact {
             scion: *scion,
             mounts,
@@ -894,7 +1065,7 @@ pub unsafe extern "C" fn reflect_package_finish(
         return ptr::null_mut();
     };
     let Some(artifact) = take_artifact(artifact_val) else {
-        throw_user_panic(
+        throw_invalid_argument(
             w,
             "reflect.Package._finish: the artifact is not a CompileArtifact or was already used",
         );
@@ -912,7 +1083,7 @@ pub unsafe extern "C" fn reflect_package_finish(
     expected.sort();
     got.sort();
     if expected != got {
-        throw_user_panic(
+        throw_invalid_argument(
             w,
             "reflect.Package._finish: packages differ from the ones the artifact was compiled \
              against",
@@ -1010,11 +1181,15 @@ fn commit_and_start_init(
                 s.cleanup_pkg_id = grafted.package_id;
             }
             match unsafe { spawn_init(w, init_fn, &op.shared, waker) } {
-                Some(id) => {
+                SpawnInitResult::Spawned(id) => {
                     op.phase = Phase::Initializing(id);
                     Ok(())
                 }
-                None => {
+                SpawnInitResult::Unsupported => {
+                    {
+                        let mut s = lock(&op.shared);
+                        s.cleanup_program = None;
+                    }
                     if let Some(program) = program_of(w) {
                         program
                             .dynamic_packages()
@@ -1023,8 +1198,27 @@ fn commit_and_start_init(
                     }
                     throw_user_panic(
                         w,
-                        "reflect.Package._finish: running package init needs the stackless runtime",
+                        "reflect.Package._finish: running package init needs an active scheduler",
                     );
+                    Err(NATIVE_ASYNC_THREW)
+                }
+                SpawnInitResult::ExceptionThrown => {
+                    {
+                        let mut s = lock(&op.shared);
+                        s.cleanup_program = None;
+                    }
+                    if let Some(program) = program_of(w) {
+                        program
+                            .dynamic_packages()
+                            .rollback_package(grafted.package_id);
+                        w.ext.virtual_cache.clear();
+                    }
+                    if !w.has_exception() {
+                        throw_user_panic(
+                            w,
+                            "reflect.Package._finish: failed to spawn package initializer",
+                        );
+                    }
                     Err(NATIVE_ASYNC_THREW)
                 }
             }
@@ -1195,6 +1389,33 @@ unsafe extern "C" fn finish_poll(
                         w.rethrow_exception(value, context);
                         return NATIVE_ASYNC_THREW;
                     }
+                    InitOutcome::Cancelled => {
+                        if let Some(program) = program_of(w) {
+                            program.dynamic_packages().rollback_package(op.package_id);
+                            w.ext.virtual_cache.clear();
+                        }
+                        op.phase = Phase::Done;
+                        let (exc, ctx) = w.build_panic_with_cause(
+                            bex2_abi::RtPanic::Cancelled("task cancelled"),
+                            Value::NULL,
+                        );
+                        w.rethrow_exception(exc, ctx);
+                        return NATIVE_ASYNC_THREW;
+                    }
+                    InitOutcome::Failed => {
+                        if let Some(program) = program_of(w) {
+                            program.dynamic_packages().rollback_package(op.package_id);
+                            w.ext.virtual_cache.clear();
+                        }
+                        op.phase = Phase::Done;
+                        if !w.has_exception() {
+                            throw_user_panic(
+                                w,
+                                "reflect.Package._finish: package initializer failed to start",
+                            );
+                        }
+                        return NATIVE_ASYNC_THREW;
+                    }
                     InitOutcome::Ok => {
                         if let (Some(program), Some(pkg)) = (program_of(w), op.package) {
                             program
@@ -1217,11 +1438,21 @@ unsafe extern "C" fn finish_poll(
     }
 }
 
-#[cfg_attr(not(stackless), allow(dead_code))]
 enum InitOutcome {
     Pending,
     Ok,
+    #[cfg_attr(stackless, allow(dead_code))]
+    Cancelled,
     Threw(Value, Value),
+    #[cfg_attr(stackless, allow(dead_code))]
+    Failed,
+}
+
+#[cfg_attr(stackless, allow(dead_code))]
+enum SpawnInitResult<Id> {
+    Spawned(Id),
+    Unsupported,
+    ExceptionThrown,
 }
 
 #[cfg(stackless)]
@@ -1234,7 +1465,7 @@ mod init_driver {
     use bex2_abi::{OSWorker, ProgramInitFn};
     use bex2_scheduler::RootTaskOutcome;
 
-    use super::{InitOutcome, Shared, lock};
+    use super::{InitOutcome, Shared, SpawnInitResult, lock};
 
     pub(super) type InitId = bex2_scheduler::RootTaskId;
 
@@ -1263,8 +1494,10 @@ mod init_driver {
         init: ProgramInitFn,
         shared: &Arc<Mutex<Shared>>,
         waker: *const c_void,
-    ) -> Option<InitId> {
-        let scheduler = bex2_scheduler::Scheduler::from_worker(w)?;
+    ) -> SpawnInitResult<InitId> {
+        let Some(scheduler) = bex2_scheduler::Scheduler::from_worker(w) else {
+            return SpawnInitResult::Unsupported;
+        };
         {
             let mut s = lock(shared);
             s.set_waker(waker);
@@ -1296,7 +1529,7 @@ mod init_driver {
                 s.run_cancel_cleanup();
             }
         }
-        Some(id)
+        SpawnInitResult::Spawned(id)
     }
 
     pub(super) fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
@@ -1319,36 +1552,92 @@ mod init_driver {
     };
 
     use bex2_abi::{OSWorker, ProgramInitFn};
+    use bex2_scheduler::{BexScheduler, StackfulInitOutcome};
 
-    use super::{InitOutcome, Shared};
+    use super::{InitOutcome, Shared, SpawnInitResult, lock};
 
     pub(super) type InitId = u64;
 
-    /// Zero-sized on stackful targets (dynamic `$init` requires the stackless scheduler).
     #[derive(Default)]
-    pub(super) struct InitCleanup;
-
-    impl InitCleanup {
-        #[inline]
-        #[allow(clippy::unused_self)]
-        pub(super) fn cancel(&mut self) {}
+    pub(super) struct InitCleanup {
+        pin_id: Option<u64>,
+        task_handle: u64,
+        scheduler: Option<usize>,
     }
 
-    pub(super) fn supports_init(_w: &OSWorker) -> bool {
-        false
+    impl InitCleanup {
+        pub(super) fn cancel(&mut self) {
+            if let (Some(sched_addr), Some(pin_id)) = (self.scheduler.take(), self.pin_id.take()) {
+                // SAFETY: scheduler lives for the runtime's lifetime.
+                let sched = unsafe { &*(sched_addr as *const BexScheduler) };
+                if self.task_handle != 0 {
+                    sched.cancel_task(self.task_handle);
+                }
+                sched.release_package_init_pin(pin_id);
+            }
+        }
+    }
+
+    pub(super) fn supports_init(w: &OSWorker) -> bool {
+        BexScheduler::from_worker(w).is_some()
     }
 
     pub(super) unsafe fn spawn_init(
-        _w: &mut OSWorker,
-        _init: ProgramInitFn,
-        _shared: &Arc<Mutex<Shared>>,
-        _waker: *const c_void,
-    ) -> Option<InitId> {
-        None
+        w: &mut OSWorker,
+        init: ProgramInitFn,
+        shared: &Arc<Mutex<Shared>>,
+        waker: *const c_void,
+    ) -> SpawnInitResult<InitId> {
+        let Some(sched_ref) = BexScheduler::from_worker(w) else {
+            return SpawnInitResult::Unsupported;
+        };
+        let sched_ptr = std::ptr::from_ref(sched_ref);
+        {
+            let mut s = lock(shared);
+            s.set_waker(waker);
+            s.init_cleanup.scheduler = Some(sched_ptr as usize);
+        }
+        let shared_cb = Arc::clone(shared);
+        let on_done = Box::new(move || {
+            let mut s = lock(&shared_cb);
+            s.init_done = true;
+            if s.cancelled {
+                s.run_cancel_cleanup();
+            } else {
+                s.wake();
+            }
+        });
+        // SAFETY: `sched_ptr` points to the live `BexScheduler` owning `w`.
+        let Some((pin_id, task_handle)) =
+            (unsafe { (*sched_ptr).spawn_package_init_stackful(w, init, on_done) })
+        else {
+            let mut s = lock(shared);
+            s.init_cleanup.scheduler = None;
+            return SpawnInitResult::ExceptionThrown;
+        };
+        {
+            let mut s = lock(shared);
+            s.init_cleanup.pin_id = Some(pin_id);
+            s.init_cleanup.task_handle = task_handle;
+            if s.cancelled && s.init_done {
+                s.run_cancel_cleanup();
+            }
+        }
+        SpawnInitResult::Spawned(pin_id)
     }
 
-    pub(super) fn take_init_outcome(_w: &OSWorker, _id: InitId) -> InitOutcome {
-        InitOutcome::Ok
+    pub(super) fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
+        let Some(scheduler) = BexScheduler::from_worker(w) else {
+            return InitOutcome::Pending;
+        };
+        // SAFETY: `finish_poll` runs on live worker `w` in `SAFEPOINT_RUNNING`.
+        match unsafe { scheduler.take_package_init_outcome_stackful(w, id) } {
+            StackfulInitOutcome::Pending => InitOutcome::Pending,
+            StackfulInitOutcome::Ok => InitOutcome::Ok,
+            StackfulInitOutcome::Cancelled => InitOutcome::Cancelled,
+            StackfulInitOutcome::Threw { value, context } => InitOutcome::Threw(value, context),
+            StackfulInitOutcome::Failed => InitOutcome::Failed,
+        }
     }
 }
 

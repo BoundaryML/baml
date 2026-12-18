@@ -19,6 +19,8 @@ use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
 pub use baml_native_plan::{
     CompileRoots, NeededRustCrate, PackMode, PackTargetSpec, RuntimeProfile, UnsupportedMir,
+    reach::reaches_runtime_compile,
+    scion_plan::{DynamicPackagePlan, ScionDepOrigin},
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
@@ -57,6 +59,9 @@ pub struct NativeObject {
     /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O
     /// stdlib crate (`std_fs`, `std_net`, `std_process`, `std_http`, or `std_ws`).
     pub needs_io_runtime: bool,
+    /// `true` iff the program can reach `reflect.Package.compile` and therefore
+    /// embeds `PackageInterface` surfaces and requires linking `libbaml_native_compiler.a`.
+    pub reaches_runtime_compile: bool,
     /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
     /// reachable stdlib `rust function`s.
     pub needed_rust_crates: std::collections::BTreeSet<String>,
@@ -110,7 +115,14 @@ pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Vec<NeededRustCrate> {
-    reach::analyze(program, roots)
+    let seeded;
+    let effective = if reach::reaches_runtime_compile(program, roots) {
+        seeded = reach::seed_language_roots(program, roots);
+        &seeded
+    } else {
+        roots
+    };
+    reach::analyze(program, effective)
         .needed_rust_crate_targets
         .into_iter()
         .filter(|c| !c.is_stdlib)
@@ -127,6 +139,18 @@ pub fn compile(
     options: &CompileOptions,
 ) -> Result<NativeObject, CompileError> {
     codegen::compile_program(program, roots, pack, target, *options)
+}
+
+/// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
+/// relocatable native [`bex2_abi::Scion`] (`ArenaImage` + native machine code +
+/// GC stack maps) ready to be grafted by `bex2_runtime::graft::graft_scion`.
+pub fn compile_dynamic_scion(
+    plan: &DynamicPackagePlan<'_>,
+    surface_bytes: Vec<u8>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<bex2_abi::Scion, CompileError> {
+    codegen::compile_dynamic_scion(plan, surface_bytes, target, *options)
 }
 
 #[cfg(test)]

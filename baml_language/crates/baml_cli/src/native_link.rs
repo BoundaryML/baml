@@ -16,6 +16,7 @@ use anyhow::{Context, Result, anyhow};
 use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
+const NATIVE_COMPILER_LIB_ENV: &str = "BAML_NATIVE_COMPILER_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
 const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
 const WASM_STD_LIB_DIR_ENV: &str = "BAML_WASM_STD_LIB_DIR";
@@ -896,6 +897,49 @@ fn resolve_runtime_lib_in(
                  {searched_list}\n\
                  Build the static runtime with `cargo build -p bex2_runtime --features entry`, \
                  or pass its path via `--runtime-lib <PATH>` or `{RUNTIME_LIB_ENV}=<PATH>`."
+            )
+        }
+    }
+}
+
+/// Discover the prebuilt native dynamic-compiler static archive
+/// (`libbaml_native_compiler.a` / `baml_native_compiler.lib`).
+///
+/// Only called when `NativeObject::reaches_runtime_compile` is `true`, so
+/// ordinary native binaries link zero bytes of compiler code.
+pub(crate) fn resolve_native_compiler_lib(
+    runtime_lib: &Path,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    let env_val = non_empty_os_var(NATIVE_COMPILER_LIB_ENV);
+    let env = ToolchainEnv::from_process();
+    if let Some(raw) = env_val {
+        let path = PathBuf::from(raw);
+        return validate_static_lib_file(
+            &path,
+            "native compiler library",
+            NATIVE_COMPILER_LIB_ENV,
+            "cargo build -p baml_native_compiler",
+        );
+    }
+    let filename = std_lib_filename("baml_native_compiler", target_triple);
+    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
+    match env.find_target_lib(
+        &filename,
+        target_triple,
+        NATIVE_COMPILER_LIB_ENV,
+        runtime_lib.parent(),
+        &fallback_dirs,
+    ) {
+        Ok(path) => Ok(path),
+        Err(searched) => {
+            let searched_list = format_searched(&searched);
+            anyhow::bail!(
+                "program uses `reflect.Package.compile`, but could not locate `{filename}` for target `{target_triple}`.\n\
+                 Searched:\n\
+                 {searched_list}\n\
+                 Build the static archive with `cargo build -p baml_native_compiler`, \
+                 or set `{NATIVE_COMPILER_LIB_ENV}=<PATH>`."
             )
         }
     }

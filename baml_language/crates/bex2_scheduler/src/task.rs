@@ -1209,6 +1209,9 @@ pub struct BexTask {
     /// Per-execution-model resume state: zero-sized on stackful native targets
     /// (where results live in `SwitchFrame`), holds `(value, raw)` on stackless.
     pub resume: TaskResume,
+    /// Optional host callback invoked once when a spawned task finishes and its
+    /// `FutureObject` has been settled (used by dynamic package `$init` on stackful targets).
+    pub on_done: Option<Box<dyn FnOnce() + Send>>,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
@@ -1313,6 +1316,7 @@ impl BexTask {
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
             resume: TaskResume::new(),
+            on_done: None,
         }
     }
 
