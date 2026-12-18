@@ -6,6 +6,7 @@
 
 use crate::cx::Cx;
 use crate::iter::var;
+use crate::visit::VisitOnce;
 use charon_lib::ast::{
     AstVisitable, ClauseDbVar, ClauseReplacement, ConstGenericDbVar, ConstantExprKind, DeBruijnId,
     DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, IndexVec,
@@ -113,16 +114,20 @@ pub(crate) fn lasting(k: &TranslatedCrate, g: &GenericParams, args: &GenericArgs
         let TyKind::TypeVar(v) = t.kind() else {
             continue;
         };
-        if let Some(arg) = args.types.get_mut(var(*v))
-            && let TyKind::Ref(_, to, kind) = arg.kind()
-        {
-            *arg = TyKind::Ref(Region::Static, to.clone(), *kind).into_ty();
+        // A reference it holds lasts as long: `Option<&'static str>`.
+        if let Some(arg) = args.types.get_mut(var(*v)) {
+            arg.dyn_visit_mut(|r: &mut Region| {
+                if *r == Region::Erased {
+                    *r = Region::Static;
+                }
+            });
         }
     }
     args
 }
 
-/// Whether `proof` is an impl for a `'static` reference, or needs one.
+/// Whether `proof` is an impl for a type with a `'static` reference, or needs
+/// one.
 fn is_for_static(k: &TranslatedCrate, proof: &TraitRef) -> bool {
     let TraitRefKind::TraitImpl(r) = &proof.kind else {
         return false;
@@ -131,8 +136,12 @@ fn is_for_static(k: &TranslatedCrate, proof: &TraitRef) -> bool {
     let header = k.trait_impls.get(r.id).map(|i| &i.impl_trait.generics);
     let mut types = header.into_iter().flat_map(|g| &g.types);
     let mut within = r.generics.trait_refs.iter();
-    types.any(|t| matches!(t.kind(), TyKind::Ref(Region::Static, ..)))
-        || within.any(|t| is_for_static(k, &t.0.skip_binder))
+    let has_static = |t: &Ty| {
+        let mut found = false;
+        t.visit_once(|r: &Region| found |= *r == Region::Static);
+        found
+    };
+    types.any(has_static) || within.any(|t| is_for_static(k, &t.0.skip_binder))
 }
 
 /// `x`, written inside an item, at the item's generic arguments `args`.
