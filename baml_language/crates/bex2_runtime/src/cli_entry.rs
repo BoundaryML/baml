@@ -1138,33 +1138,35 @@ mod crash_signal_handler {
         }
         #[cfg(target_os = "linux")]
         {
+            // From Linux `<asm-generic/siginfo.h>` (not all re-exported by `libc` on gnu/musl).
             match sig {
                 libc::SIGSEGV => match code {
-                    libc::SEGV_MAPERR => Some(b"SEGV_MAPERR"),
-                    libc::SEGV_ACCERR => Some(b"SEGV_ACCERR"),
+                    1 => Some(b"SEGV_MAPERR"),
+                    2 => Some(b"SEGV_ACCERR"),
                     _ => None,
                 },
                 libc::SIGBUS => match code {
-                    libc::BUS_ADRALN => Some(b"BUS_ADRALN"),
-                    libc::BUS_ADRERR => Some(b"BUS_ADRERR"),
-                    libc::BUS_OBJERR => Some(b"BUS_OBJERR"),
+                    1 => Some(b"BUS_ADRALN"),
+                    2 => Some(b"BUS_ADRERR"),
+                    3 => Some(b"BUS_OBJERR"),
                     _ => None,
                 },
                 libc::SIGILL => match code {
-                    libc::ILL_ILLOPC => Some(b"ILL_ILLOPC"),
-                    libc::ILL_ILLTRP => Some(b"ILL_ILLTRP"),
-                    libc::ILL_PRVOPC => Some(b"ILL_PRVOPC"),
-                    libc::ILL_ILLOPN => Some(b"ILL_ILLOPN"),
+                    1 => Some(b"ILL_ILLOPC"),
+                    2 => Some(b"ILL_ILLOPN"),
+                    3 => Some(b"ILL_ILLADR"),
+                    4 => Some(b"ILL_ILLTRP"),
+                    5 => Some(b"ILL_PRVOPC"),
                     _ => None,
                 },
                 libc::SIGFPE => match code {
-                    libc::FPE_INTDIV => Some(b"FPE_INTDIV"),
-                    libc::FPE_INTOVF => Some(b"FPE_INTOVF"),
+                    1 => Some(b"FPE_INTDIV"),
+                    2 => Some(b"FPE_INTOVF"),
                     _ => None,
                 },
                 libc::SIGTRAP => match code {
-                    libc::TRAP_BRKPT => Some(b"TRAP_BRKPT"),
-                    libc::TRAP_TRACE => Some(b"TRAP_TRACE"),
+                    1 => Some(b"TRAP_BRKPT"),
+                    2 => Some(b"TRAP_TRACE"),
                     _ => None,
                 },
                 _ => None,
@@ -1369,6 +1371,7 @@ mod crash_signal_handler {
     #[derive(Clone, Copy, Default)]
     struct CrashRegs {
         pc: usize,
+        #[allow(dead_code)]
         lr: usize,
         fp: usize,
         sp: usize,
@@ -1425,7 +1428,11 @@ mod crash_signal_handler {
                 has_regs: true,
             }
         }
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            any(target_env = "gnu", target_env = "musl")
+        ))]
         {
             let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
             let gregs = &uc.uc_mcontext.gregs;
@@ -1442,7 +1449,11 @@ mod crash_signal_handler {
             all(target_os = "macos", target_arch = "aarch64"),
             all(target_os = "macos", target_arch = "x86_64"),
             all(target_os = "linux", target_arch = "aarch64"),
-            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+            all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                any(target_env = "gnu", target_env = "musl")
+            ),
         )))]
         {
             CrashRegs::default()
@@ -1767,8 +1778,7 @@ mod crash_handler_tests {
     }
 
     fn run_forked_crash(crash_fn: fn() -> !) -> (i32, String) {
-        use std::io::Read;
-        use std::os::fd::FromRawFd;
+        use std::{io::Read, os::fd::FromRawFd};
 
         super::crash_signal_handler::install_once();
         let mut fds = [0i32; 2];
