@@ -48,6 +48,10 @@ pub(crate) fn fill(spec: &mut Spec) {
             "crate::port_os::with(&__p0.0, |f| crate::port_os::read(f, __p1))",
         ),
         (
+            "os_write",
+            "crate::port_os::with(&__p0.0, |f| ::std::io::Write::write(f, &__p1)).map(|n| ::baml_bindings::BigInt::from_i128(n as i128))",
+        ),
+        (
             "os_file_metadata",
             "crate::port_os::with(&__p0.0, |f| f.metadata().map(|m| crate::port_os::metadata(&m)))",
         ),

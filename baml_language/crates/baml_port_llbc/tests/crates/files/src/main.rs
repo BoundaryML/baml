@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -139,6 +139,24 @@ fn pointed_at(data: &Path, name: &str) -> Result<String, Option<String>> {
     }
 }
 
+/// Writes a file, over what it had and then after it, and reads it back.
+fn written(path: &Path) -> io::Result<String> {
+    let mut file = File::create(path)?;
+    file.write_all(b"first\n")?;
+    write!(file, "{} and {}\n", 2, "three")?;
+    file.flush()?;
+    drop(file);
+    let mut more = fs::OpenOptions::new().append(true).open(path)?;
+    let n = more.write(b"last")?;
+    drop(more);
+    if let Err(e) = File::create(path.join("none")) {
+        println!("{:?}", e.kind());
+    }
+    let text = fs::read_to_string(path)?;
+    fs::remove_file(path)?;
+    Ok(format!("{n} {text:?}"))
+}
+
 fn show<T>(name: &str, r: io::Result<T>, text: fn(T) -> String) {
     match r {
         Ok(v) => println!("{name}: {}", text(v)),
@@ -161,6 +179,8 @@ fn main() {
     show("missing", about(&data.join("nothing")), |()| "done".into());
     show("a file", tree(&list, 0), |()| "done".into());
     show("a directory", all_bytes(&data), |b| b.len().to_string());
+    let scratch = std::env::current_exe().unwrap().with_extension("written");
+    show("written", written(&scratch), |t| t);
     for name in ["points.txt", "dangles.txt", "patterns.txt", "nothing"] {
         println!("{name}: {:?}", pointed_at(&data, name));
     }

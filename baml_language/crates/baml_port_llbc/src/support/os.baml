@@ -32,6 +32,7 @@ rust function os_open(path: string) -> File throws IoError
 /// Opens `path` with the options of `fs::OpenOptions` that `to` names.
 rust function os_open_with(path: string, to: string) -> File throws IoError
 rust function os_read(file: File, limit: int) -> uint8array throws IoError
+rust function os_write(file: File, bytes: uint8array) -> bigint throws IoError
 rust function os_close(file: File) -> null
 rust function os_file_metadata(file: File) -> Metadata throws IoError
 rust function os_metadata(path: string, follow: bool) -> Metadata throws IoError
@@ -59,6 +60,10 @@ function os_result<T>(f: () -> T throws IoError) -> root.Ok<T> | root.Err<IoErro
 
 function file_open(path: string) -> root.Ok<File> | root.Err<IoError> {
   os_result<File>(() -> { os_open(path) })
+}
+
+function file_create(path: string) -> root.Ok<File> | root.Err<IoError> {
+  os_result<File>(() -> { os_open_with(path, "write create truncate") })
 }
 
 /// `fs::OpenOptions`: the names of those that are set.
@@ -178,6 +183,19 @@ function os_fill(buf: int[], read: (int) -> uint8array throws IoError) -> root.O
 implements Read for File {
   function read(self, buf: int[]) -> root.Ok<bigint> | root.Err<IoError> {
     os_fill(buf, (limit) -> { os_read(self, limit) })
+  }
+}
+
+implements Write for File {
+  function write(self, buf: int[]) -> root.Ok<bigint> | root.Err<IoError> {
+    let bytes = baml.Uint8Array.from_array(buf) catch (e) {
+      baml.errors.InvalidArgument => baml.sys.panic("bytes"),
+    };
+    os_result<bigint>(() -> { os_write(self, bytes) })
+  }
+
+  function flush(self) -> root.Ok<null> | root.Err<IoError> {
+    root.Ok { value: null }
   }
 }
 

@@ -167,6 +167,7 @@ fn files() {
             "files::halves",
             "files::tree",
             "files::about",
+            "files::written",
         ],
         &[],
         &[],

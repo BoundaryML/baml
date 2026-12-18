@@ -1802,9 +1802,9 @@ pub(crate) fn call(
                 vec![path, Expr::Lit(Lit::Bool(false))],
             )
         }
-        "File::open" => {
+        "File::open" | "File::create" => {
             l.cx.need(Support::Os);
-            rstd(l, "file_open", vec![], args)
+            rstd(l, &format!("file_{method}"), vec![], args)
         }
         "std::fs::write" => {
             let bytes = match l.ty(peeled(&tys[1])) {
