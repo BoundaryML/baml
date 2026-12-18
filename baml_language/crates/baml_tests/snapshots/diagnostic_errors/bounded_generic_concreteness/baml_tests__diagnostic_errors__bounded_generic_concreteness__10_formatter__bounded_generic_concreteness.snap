@@ -201,8 +201,8 @@ function base_type_arguments_accepted() -> void {
     pair<string>("a", "b");
     pair<Side>(Side.Left, Side.Right);
     let h: LiteralHolder<string> = LiteralHolder { value: "a" };
-    // A fresh literal VALUE widens to its base when it fills the parameter:
-    // only a literal written as the type argument is refused.
+    // A VALUE fills the parameter with its concrete type: only a literal type
+    // written as the type argument is refused.
     pair("a", "b");
     pair(Side.Left, Side.Right);
     let inferred = LiteralHolder { value: "a" };

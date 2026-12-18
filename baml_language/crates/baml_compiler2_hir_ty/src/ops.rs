@@ -140,17 +140,17 @@ fn operator_goal(
 /// reader: the method the matching source impl provides when the receiver
 /// resolves to one, else the `baml.ops` interface's own method declaration
 /// (the static truth when dispatch is dynamic — union/existential/unbound
-/// receivers — or when the impl adopts the default). Operand literals
-/// widen here (`1 + 2` navigates like `int + int`); `None` only when the
-/// interface itself is not in the database.
+/// receivers — or when the impl adopts the default). A literal operand is
+/// read as its concrete type here (`1 + 2` navigates like `int + int`);
+/// `None` only when the interface itself is not in the database.
 pub fn operator_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     dispatch: OperatorDispatch,
     lhs: &Ty,
     rhs: Option<&Ty>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
-    let lhs = lhs.widen_literal();
-    let rhs = rhs.map(Ty::widen_literal);
+    let lhs = crate::impls::concrete_base(db, lhs);
+    let rhs = rhs.map(|rhs| crate::impls::concrete_base(db, rhs));
     let method_name = Name::new(dispatch.method);
 
     if let Some(goal) = operator_goal(db, dispatch.interface, rhs.as_ref())

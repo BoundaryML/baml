@@ -830,6 +830,13 @@ impl<'vm> ImplResolver<'vm> {
     /// satisfied by a concrete impl, so a goal that depends on itself has no base
     /// case and is unprovable. An over-budget stack (a goal that grows without
     /// repeating) is likewise rejected.
+    //
+    // BUG: the subject of a bound is read through `concrete_base` here, so a
+    // literal or variant type argument meets a bound its concrete type meets
+    // (`Box<3>` under `implement<T extends A> D for Box<T>` with `A` on `int`).
+    // The checker says it does not, and so treats that block and a block for
+    // `Box<3>` as disjoint: at run time both apply, and a call through
+    // `unknown` takes a different block than a direct call.
     fn prove(
         self,
         concrete_ty: &RealizedTy,

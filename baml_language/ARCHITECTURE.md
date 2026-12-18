@@ -491,6 +491,7 @@ When you write `let x = 42`, you don't want `x` to have type `literal 42` — yo
 - When a fresh literal is **assigned** to a variable (bound), it is **widened** to its base type: `literal 42` → `int`, `literal "hello"` → `string`.
 - If a variable is explicitly typed as a literal type (e.g., `let x: 42 = 42`), the literal is already bound to a regular literal type and does not widen.
 - Widening also applies when collecting into containers: an array of fresh literals becomes an array of the widened type.
+- A value that fills a type parameter with a bound fills it with its concrete type, fresh or not: for `h<T extends Show>`, `h(3)` has `T = int` and `h(Side.Left)` has `T = Side`. A type parameter without a bound keeps the literal type.
 
 ### `Unknown`, `Error`, and `Infer`
 

@@ -1557,6 +1557,7 @@ fn associated_binding_violations(
                         name: binding.name.clone(),
                         binding: binding_ty.clone(),
                         bound,
+                        can_implement: super::can_implement(&normalized),
                     },
                     ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
                 ));

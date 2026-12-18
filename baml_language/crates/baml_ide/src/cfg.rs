@@ -777,7 +777,8 @@ fn interface_method_impl_loc<'db>(
     let method_of = |func_loc: &baml_compiler2_hir::loc::FunctionLoc<'db>| {
         baml_compiler2_hir::item_data::function_data(db, *func_loc).name == *method_name
     };
-    let mut methods = baml_compiler2_hir_ty::impls::impls_for_type(db, viewer, concrete)
+    let concrete = baml_type::interned::Ty::from_plain(concrete);
+    let mut methods = baml_compiler2_hir_ty::impls::impls_for_value(db, viewer, &concrete)
         .into_iter()
         .filter_map(|resolved| match resolved.block() {
             baml_compiler2_hir::loc::DeclRef::Source(block) => Some(block),

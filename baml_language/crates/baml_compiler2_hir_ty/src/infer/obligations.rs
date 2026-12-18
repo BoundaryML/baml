@@ -361,6 +361,16 @@ impl<'db> InferenceContext<'db> {
     }
 
     pub(super) fn register_obligation(&mut self, obligation: Obligation) {
+        if let Obligation::Implements {
+            ty,
+            interface,
+            purpose,
+            ..
+        } = &obligation
+            && self.demands_concrete(*purpose, interface)
+        {
+            self.table.mark_concrete(ty);
+        }
         self.journals.obligations.push(Pending {
             obligation,
             stall: None,
@@ -384,6 +394,13 @@ impl<'db> InferenceContext<'db> {
         progressed
     }
 
+    /// Whether a goal's subject has to be one concrete type. Every type
+    /// implements a structural interface (`baml.ToString`), so bounding a
+    /// parameter by one asks nothing of it.
+    fn demands_concrete(&self, purpose: GoalPurpose, interface: &InferInterface) -> bool {
+        purpose == GoalPurpose::Bound && !crate::impls::is_structural_interface(self.db, interface)
+    }
+
     fn attempt(&mut self, obligation: &Obligation) -> Attempt {
         match obligation {
             Obligation::Implements {
@@ -400,19 +417,16 @@ impl<'db> InferenceContext<'db> {
                 if ty.has_error() {
                     return Attempt::Done;
                 }
-                // An alias is a spelling device and a literal implements
-                // what its base primitive does, so the goal is JUDGED for
-                // the type the alias denotes, widened; a report names the
-                // type as written.
+                // A report names the subject as the program wrote it; the goal
+                // is judged for what that denotes.
                 let subject = ty;
                 let written = self.expand_alias_ty(&subject);
-                // A bound judges its argument as written: a fresh literal
-                // (a value's) widens to its base and is one concrete type,
-                // while a literal type written as the argument stays a
-                // literal, which `is_abstract_head` refuses. The implements
-                // verdict below judges every literal by its base.
-                let mut bound_subject = super::widen_fresh_literal(&written);
-                let mut ty = written.widen_literal();
+                // A type argument has to be concrete itself, so a literal type
+                // written as one is refused by `is_abstract_head` (an inferred
+                // one was made concrete when it was solved). A value only
+                // needs its concrete type to implement the interface.
+                let mut bound_subject = written.clone();
+                let mut ty = crate::impls::concrete_base(self.db, &written);
                 // One spelling, one verdict (B-1576): resolution can ground a
                 // syntactic union after this obligation registered, and the
                 // canonical form may be a single member. An OPEN union may
@@ -466,9 +480,8 @@ impl<'db> InferenceContext<'db> {
                 // before the shared verdict, whose existential arm answers by
                 // the existential's own reference — right for a coercion
                 // (a `Show` value is usable as a `Show`), never for a bound.
-                if purpose == GoalPurpose::Bound
+                if self.demands_concrete(purpose, &interface)
                     && is_abstract_head(bound_subject.kind())
-                    && !crate::impls::is_structural_interface(self.db, &interface)
                     && crate::impls::conditional_structural_verdict(
                         self.db,
                         &self.facts,
@@ -476,7 +489,6 @@ impl<'db> InferenceContext<'db> {
                         &interface,
                     ) != Some(true)
                 {
-                    // Named as the user wrote it: the judgment widened.
                     self.report(super::PendingDiag::BoundedArgNotConcrete {
                         expr: at,
                         arg: subject,
@@ -679,7 +691,7 @@ impl<'db> InferenceContext<'db> {
         if subject.has_infer() || subject.has_error() {
             return None;
         }
-        let subject = self.expand_alias_ty(&subject).widen_literal();
+        let subject = crate::impls::concrete_base(self.db, &self.expand_alias_ty(&subject));
         let probe = self.probe();
         let goal = InferInterface::new(
             name.clone(),

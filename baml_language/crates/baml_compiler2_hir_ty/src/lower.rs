@@ -3011,6 +3011,7 @@ pub(crate) fn bound_binding_violations(
                         name: name.clone(),
                         binding: value.clone(),
                         bound: declared,
+                        can_implement: crate::interfaces::can_implement(&normalized),
                     },
                 );
             }
@@ -3335,6 +3336,7 @@ pub fn interface_lowering_diagnostics<'db>(
                             name: assoc.name.clone(),
                             default: default_ty.clone(),
                             bound: declared,
+                            can_implement: crate::interfaces::can_implement(&normalized),
                         },
                     ));
                 }
