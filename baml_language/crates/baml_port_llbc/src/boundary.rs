@@ -1616,7 +1616,14 @@ pub(crate) fn can_clone(cx: &Cx, t: &Ty) -> bool {
         TyKind::Array(e, ..) => can_clone(cx, e),
         TyKind::Adt(r) => {
             let args = || r.generics.types.iter().all(|a| can_clone(cx, a));
+            // A box of text or of a slice, which have no size, clones too.
+            let unsized_clones = |t: &Ty| match t.kind() {
+                TyKind::Adt(of) => cx.adt(of) == Adt::Str || cx.os_text(of).is_some(),
+                TyKind::Slice(of, _) => can_clone(cx, of),
+                _ => false,
+            };
             match cx.adt(r) {
+                Adt::Box if r.generics.types.iter().all(unsized_clones) => true,
                 Adt::Unit | Adt::Tuple | Adt::String | Adt::Vec | Adt::Option | Adt::Box => args(),
                 Adt::Foreign(k) if k == "std::process::ExitCode" => true,
                 _ => cx.time(r).is_some() || cx.has_clone(r.id) && args(),
