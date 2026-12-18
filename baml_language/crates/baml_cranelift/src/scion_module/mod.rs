@@ -184,6 +184,42 @@ impl ScionModule {
         self.init_fn = Some(function);
     }
 
+    /// Replaces the scion's [`ImageDependency`] table (for callers that already
+    /// assigned `ImageDependencyId`s, e.g. `baml_native_plan::scion_plan::DynamicPackagePlan`).
+    pub fn set_dependencies(&mut self, dependencies: Vec<ImageDependency>) {
+        self.dependencies = dependencies;
+    }
+
+    /// Registers an already-defined `ReadOnly` arena allocation as a local
+    /// Cranelift [`DataId`] so compiled code can take its address directly.
+    #[allow(clippy::result_large_err)]
+    pub fn register_ro_data(
+        &mut self,
+        name: &str,
+        id: IdIn<section::ReadOnly>,
+    ) -> ModuleResult<DataId> {
+        let (data, _) = self
+            .declarations
+            .declare_data(name, Linkage::Local, false, false)?;
+        self.names.data[data] = Some(DataName::Constant(id));
+        Ok(data)
+    }
+
+    /// Registers an already-defined `Data` arena allocation (a baked declaration
+    /// object or graft-time patch slot) as a local Cranelift [`DataId`].
+    #[allow(clippy::result_large_err)]
+    pub fn register_rw_data(
+        &mut self,
+        name: &str,
+        id: IdIn<section::Data>,
+    ) -> ModuleResult<DataId> {
+        let (data, _) = self
+            .declarations
+            .declare_data(name, Linkage::Local, true, false)?;
+        self.names.data[data] = Some(DataName::Writable(id));
+        Ok(data)
+    }
+
     /// The arena the module's functions and data go into, to write
     /// declarations into.
     pub fn arena(&mut self) -> &mut ArenaDefinition<Code, HostSymbol> {

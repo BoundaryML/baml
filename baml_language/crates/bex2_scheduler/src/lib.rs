@@ -83,6 +83,8 @@ pub use pkg_init::{
     call_program_init_in_task, ensure_package_initialized, task_await_future, task_io_wait,
     task_program_init_once, task_sleep_ns, task_spawn_simple, task_yield,
 };
+#[cfg(not(stackless))]
+pub use scheduler::StackfulInitOutcome;
 pub use scheduler::{
     BexScheduler, CAbiNativeFutureDropFn, CAbiNativeFuturePollFn, DiagnosticWriterFn,
     ExternalPumpFn, IoPollerOps, IoWakeCallbackFn, NATIVE_ASYNC_DONE, NATIVE_ASYNC_THREW,

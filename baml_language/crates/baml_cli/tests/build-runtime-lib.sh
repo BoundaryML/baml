@@ -27,6 +27,7 @@ fi
 
 pkgs=(
   -p bex2_runtime
+  -p baml_native_compiler
   -p std_core
   -p std_env
   -p std_io

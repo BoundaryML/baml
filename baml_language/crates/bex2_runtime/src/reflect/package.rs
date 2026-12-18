@@ -372,17 +372,6 @@ pub unsafe extern "C" fn reflect_package_find_function(
     let func_ref = unsafe { fn_ptr.as_ref() };
     let fn_val = unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
 
-    if func_ref.body_required_type_args > 0 {
-        throw_compilation_error(
-            w,
-            "E0165",
-            &format!(
-                "generic function `{bare}` cannot be invoked through reflection: its body needs type arguments"
-            ),
-        );
-        return;
-    }
-
     let Some(actual_ty) = callable_realized_ty(w, fn_val) else {
         if !func_ref.type_args.is_empty() {
             let full = format_local_name(&bex2_heap_types::LocalName {
@@ -403,6 +392,17 @@ pub unsafe extern "C" fn reflect_package_find_function(
         }
         return;
     };
+
+    if func_ref.body_required_type_args > 0 {
+        throw_compilation_error(
+            w,
+            "E0165",
+            &format!(
+                "generic function `{bare}` cannot be invoked through reflection: its body needs type arguments"
+            ),
+        );
+        return;
+    }
 
     let Some(expected_ty) = read_type_ty(expected_val) else {
         throw_compilation_error(

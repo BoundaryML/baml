@@ -127,9 +127,12 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
             .to_path_buf();
         let runtime_lib = bin_dir.join(runtime_lib_filename());
         let all_std_present = || {
-            STD_CRATES
-                .iter()
-                .all(|c| bin_dir.join(std_lib_filename(c)).is_file())
+            bin_dir
+                .join(std_lib_filename("baml_native_compiler"))
+                .is_file()
+                && STD_CRATES
+                    .iter()
+                    .all(|c| bin_dir.join(std_lib_filename(c)).is_file())
         };
 
         let setup_prebuilt =
@@ -148,7 +151,7 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
 
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
             let mut build = Command::new(&cargo);
-            build.args(["build", "-p", "bex2_runtime"]);
+            build.args(["build", "-p", "bex2_runtime", "-p", "baml_native_compiler"]);
             for crate_name in STD_CRATES {
                 build.args(["-p", crate_name]);
             }

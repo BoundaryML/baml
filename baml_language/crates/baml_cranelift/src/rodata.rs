@@ -9,6 +9,7 @@ use baml_bcu::{FuncId, LocalTypeDecl};
 use baml_mir_linker::LinkedMirProgram;
 pub(crate) use baml_native_plan::static_meta::{
     RuntimeTable, instance_value_header, nominal_type_tag, prepare_static_metadata,
+    prepare_static_metadata_with_surfaces,
 };
 use bex2_abi::{
     EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch, ExportedFunc, ExportedGlobal,
@@ -318,8 +319,12 @@ fn emit_static_metadata_blob<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let bytes = symbols.static_meta_plan.meta_bytes.as_slice().into();
-    define_bytes(module, symbols.static_meta_data, bytes)
+    let bytes = symbols.static_meta_plan().meta_bytes.as_slice().into();
+    define_bytes(
+        module,
+        symbols.static_meta_data.expect("static_meta_data"),
+        bytes,
+    )
 }
 
 /// Emits `__baml_static_fn_ptrs` (relocated compiled function pointer table).
@@ -327,7 +332,7 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
     let Some(did) = symbols.static_fn_ptrs_data else {
         return Ok(());
     };
-    let fn_ptrs = &symbols.static_meta_plan.fn_ptrs;
+    let fn_ptrs = &symbols.static_meta_plan().fn_ptrs;
     let mut w = StructWriter::new(fn_ptrs.len() * 8);
     for (i, &cl_id) in fn_ptrs.iter().enumerate() {
         w.write_func_ptr(i * 8, cl_id);
@@ -340,7 +345,7 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     for t in RuntimeTable::ALL {
         if let Some(did) = symbols.table(t) {
-            define_zeroed(module, did, symbols.static_meta_plan.table_len(t) * 8)?;
+            define_zeroed(module, did, symbols.static_meta_plan().table_len(t) * 8)?;
         }
     }
 
@@ -378,7 +383,7 @@ fn emit_static_runtime_tables<M: Module>(
     export_patches: &[PendingExportPatch],
 ) -> EmitResult<()> {
     type T = StaticRuntimeTables;
-    let plan = &symbols.static_meta_plan;
+    let plan = symbols.static_meta_plan();
     let mut w = StructWriter::array::<T>(1);
 
     for t in RuntimeTable::ALL {
@@ -413,7 +418,11 @@ fn emit_static_runtime_tables<M: Module>(
         w.write_data_ptr(at!(T, enum_symbol_slots_ptr), did);
     }
 
-    w.define(module, symbols.static_tables_data, 8)
+    w.define(
+        module,
+        symbols.static_tables_data.expect("static_tables_data"),
+        8,
+    )
 }
 
 /// Emits `baml_export_table` (`ExportTable`, plus writable `.data` arrays for
@@ -574,7 +583,11 @@ fn emit_export_table<M: Module>(
         table.write_usize(at!(ExportTable, global_count), roots.globals.len());
     }
 
-    table.define(module, symbols.export_table_data, 8)?;
+    table.define(
+        module,
+        symbols.export_table_data.expect("export_table_data"),
+        8,
+    )?;
     Ok((exported_funcs, patches))
 }
 
@@ -649,7 +662,11 @@ fn emit_pack_dispatch<M: Module>(
         w.write_data_ptr(at!(D, targets_ptr), t_did);
         w.write_usize(at!(D, target_count), targets.len());
     }
-    w.define(module, symbols.pack_dispatch_data, 8)
+    w.define(
+        module,
+        symbols.pack_dispatch_data.expect("pack_dispatch_data"),
+        8,
+    )
 }
 
 /// Emits `baml_global_count` (`usize` = `program.globals.len()`).
@@ -660,12 +677,20 @@ fn emit_global_count<M: Module>(
 ) -> EmitResult<()> {
     let mut w = StructWriter::new(8);
     w.write_usize(0, program.globals.len());
-    w.define(module, symbols.global_count_data, 8)
+    w.define(
+        module,
+        symbols.global_count_data.expect("global_count_data"),
+        8,
+    )
 }
 
 /// Emits `baml_unwind_table`, an empty `UnwindTable`.
 fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    StructWriter::array::<UnwindTable>(1).define(module, symbols.unwind_table_data, 8)
+    StructWriter::array::<UnwindTable>(1).define(
+        module,
+        symbols.unwind_table_data.expect("unwind_table_data"),
+        8,
+    )
 }
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by
@@ -700,5 +725,5 @@ pub(crate) fn emit_stack_maps<M: Module>(
             Word::Func(func_id) => w.write_func_ptr(i * 8, func_id),
         }
     }
-    w.define(module, symbols.stack_maps_data, 8)
+    w.define(module, symbols.stack_maps_data.expect("stack_maps_data"), 8)
 }
