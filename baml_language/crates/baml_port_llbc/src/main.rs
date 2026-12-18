@@ -82,6 +82,7 @@ use anyhow::{Context, Result, bail};
 use charon_lib::export::CrateData;
 use charon_lib::options::SerializationFormat;
 use clap::{Parser, Subcommand};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -487,23 +488,32 @@ fn write(
             }
         }
     }
-    let mut layout = checks::Layout::default();
-    for (ns, items) in &port.files {
-        let (name, mut text) = if ns.is_empty() {
-            ("root.baml".to_owned(), std::mem::take(&mut root))
+    // The files are independent, and rendering them is most of the work.
+    let pages = port.files.par_iter().map(|(ns, items)| {
+        let mut page = checks::Page::new(if ns.is_empty() {
+            root.clone()
         } else {
-            (format!("{}.baml", ns.join(".")), String::new())
-        };
+            String::new()
+        });
         for item in items {
-            layout.push(&name, &mut text, item);
+            page.push(item);
         }
         if ns.is_empty() {
-            root = text;
-            continue;
+            return Ok(("root.baml".to_owned(), page));
         }
+        let name = format!("{}.baml", ns.join("."));
         let dir = ns_dir(ns);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(name), text)?;
+        std::fs::write(dir.join(&name), std::mem::take(&mut page.text))?;
+        Ok((name, page))
+    });
+    let mut layout = checks::Layout::default();
+    for (name, page) in pages.collect::<Result<Vec<_>>>()? {
+        // Only the root's page still has its text.
+        let text = layout.add(name, page);
+        if !text.is_empty() {
+            root = text;
+        }
     }
     std::fs::write(src.join("root.baml"), root)?;
     let toml = out.join("baml.toml");

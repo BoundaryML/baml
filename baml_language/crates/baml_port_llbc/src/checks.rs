@@ -19,6 +19,39 @@ struct Placed {
     head: String,
 }
 
+/// The text of one file of the port, and where its items are in it.
+pub(crate) struct Page {
+    pub text: String,
+    /// How many lines `text` has, which counting again for every item
+    /// would take the square of.
+    lines: usize,
+    placed: Vec<Placed>,
+}
+
+impl Page {
+    /// A page that starts with `text`, which is whole lines.
+    pub(crate) fn new(text: String) -> Page {
+        Page {
+            lines: text.lines().count(),
+            text,
+            placed: vec![],
+        }
+    }
+
+    /// Appends `item`.
+    pub(crate) fn push(&mut self, item: &Item) {
+        let start = self.text.len();
+        // Writing to a `String` does not fail.
+        let _ = writeln!(self.text, "{item}");
+        let rendered = &self.text[start..];
+        let lo = self.lines + 1;
+        self.lines += rendered.lines().count();
+        let hi = self.lines.max(lo);
+        let head = rendered.lines().next().unwrap_or_default().to_owned();
+        self.placed.push(Placed { lo, hi, head });
+    }
+}
+
 /// Where each item of the port went, by file.
 #[derive(Default)]
 pub(crate) struct Layout {
@@ -26,17 +59,10 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// Appends `item` to the text of the file `name`.
-    pub(crate) fn push(&mut self, name: &str, text: &mut String, item: &Item) {
-        let lo = text.lines().count() + 1;
-        let rendered = format!("{item}\n");
-        text.push_str(&rendered);
-        let hi = lo + rendered.lines().count().saturating_sub(1);
-        let head = rendered.lines().next().unwrap_or_default().to_owned();
-        self.files
-            .entry(name.to_owned())
-            .or_default()
-            .push(Placed { lo, hi, head });
+    /// Records where the items of the file `name` are, and gives its text.
+    pub(crate) fn add(&mut self, name: String, page: Page) -> String {
+        self.files.insert(name, page.placed);
+        page.text
     }
 
     /// Each of `diags` with the item it is in, a line for each.

@@ -2515,6 +2515,13 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
             .map(|(id, why)| format!("{} := {why}", cx.item_key(*id)))
             .collect(),
     );
+    // By function, in the order they are in: looking each function up among
+    // all of them takes the square of their number.
+    let mut uncrossable_uses: BTreeMap<FunDeclId, Vec<String>> = BTreeMap::new();
+    for (i, why) in b.uncrossable.iter().filter(|(i, _)| !i.is_whole()) {
+        let of = uncrossable_uses.entry(i.id).or_default();
+        of.push(format!("<{}>: {why}", i.key()));
+    }
     section(
         "kept in Rust behind a bound function",
         b.unportable
@@ -2522,12 +2529,7 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
             .filter(|(id, _)| !b.unbindable.contains_key(id) && !b.is_bound(**id))
             .map(|(id, bs)| {
                 let why = crossable(cx, &Inst::whole(*id), &b.bound_types, &b.by_value);
-                let uses: Vec<String> = b
-                    .uncrossable
-                    .iter()
-                    .filter(|(i, _)| i.id == *id && !i.is_whole())
-                    .map(|(i, why)| format!("<{}>: {why}", i.key()))
-                    .collect();
+                let uses = uncrossable_uses.remove(id).unwrap_or_default();
                 let uses = if uses.is_empty() {
                     String::new()
                 } else {
