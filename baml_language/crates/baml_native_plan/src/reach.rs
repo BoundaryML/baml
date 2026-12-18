@@ -2607,6 +2607,19 @@ pub fn format_func_display_name(
     }
 }
 
+/// Formats the human-readable package-qualified BAML function name
+/// (e.g. `app::apple`, `app::$init`, `baml_mir_linker::MirLinker::link`).
+pub fn format_baml_fn_qualified_name(pkg_name: &str, display_name: &str) -> String {
+    let already_qualified = display_name.starts_with(pkg_name)
+        && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.');
+    let qualified = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+    qualified.replace('.', "::")
+}
+
 /// Formats a readable, linker-safe Cranelift symbol name for a compiled BAML
 /// function (`__baml_fn_<id>[tag]__<sanitized_pkg_and_name>`), keeping the
 /// unique `<id>` prefix for collision-free linkage while enabling `dladdr`,

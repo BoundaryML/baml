@@ -42,6 +42,7 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::AsyncAwait => baml_rt_async_await as *const (),
 
         RuntimeFunctionId::InitStaticMetadata => baml_rt_init_static_metadata as *const (),
+        RuntimeFunctionId::RegisterFnSymbols => baml_rt_register_fn_symbols as *const (),
         RuntimeFunctionId::Alloc => baml_rt_alloc as *const (),
         RuntimeFunctionId::AllocInstance => baml_rt_alloc_instance as *const (),
         RuntimeFunctionId::AllocString => baml_rt_alloc_string as *const (),

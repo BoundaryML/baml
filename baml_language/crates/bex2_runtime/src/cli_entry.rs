@@ -1500,37 +1500,25 @@ mod crash_signal_handler {
     }
 
     unsafe fn write_frame_line(frame_idx: usize, pc: usize) {
-        // Flush `#N  0x<pc>  ` first so raw PCs always reach stderr even if `dladdr` faults.
-        let mut prefix = [0u8; 48];
-        let mut ppos = 0usize;
-        push_bytes(&mut prefix, &mut ppos, b"  #");
-        push_u64_dec(&mut prefix, &mut ppos, frame_idx as u64);
-        if frame_idx < 10 {
-            push_bytes(&mut prefix, &mut ppos, b"  0x");
-        } else {
-            push_bytes(&mut prefix, &mut ppos, b" 0x");
-        }
-        push_hex(&mut prefix, &mut ppos, pc);
-        push_bytes(&mut prefix, &mut ppos, b"  ");
-        unsafe {
-            let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
-        }
-
-        let mut line = [0u8; 288];
+        // Strictly async-signal-safe: zero `dladdr` / dynamic-loader calls and zero
+        // heap allocations. Resolves compiled BAML frames via the lock-free static
+        // `.rodata` symbol table registered at startup; non-BAML runtime frames
+        // print their raw PC for offline symbolication (`addr2line`/`atos`).
+        let mut line = [0u8; 320];
         let mut pos = 0usize;
-        let mut info: libc::Dl_info = unsafe { mem::zeroed() };
-        let resolved = unsafe { libc::dladdr(pc as *const c_void, &raw mut info) } != 0
-            && !info.dli_sname.is_null();
-        if resolved {
-            let sym_bytes = unsafe { CStr::from_ptr(info.dli_sname) }.to_bytes();
-            demangle_baml_symbol_into(sym_bytes, &mut line, &mut pos);
-            let sym_addr = info.dli_saddr as usize;
-            if pc >= sym_addr {
-                push_bytes(&mut line, &mut pos, b" + 0x");
-                push_hex_compact(&mut line, &mut pos, pc - sym_addr);
-            }
+        push_bytes(&mut line, &mut pos, b"  #");
+        push_u64_dec(&mut line, &mut pos, frame_idx as u64);
+        if frame_idx < 10 {
+            push_bytes(&mut line, &mut pos, b"  0x");
         } else {
-            push_bytes(&mut line, &mut pos, b"<unknown>");
+            push_bytes(&mut line, &mut pos, b" 0x");
+        }
+        push_hex(&mut line, &mut pos, pc);
+        if let Some((name_bytes, offset)) = bex2_abi::lookup_compiled_fn_symbol(pc) {
+            push_bytes(&mut line, &mut pos, b"  ");
+            push_bytes(&mut line, &mut pos, name_bytes);
+            push_bytes(&mut line, &mut pos, b" + 0x");
+            push_hex_compact(&mut line, &mut pos, offset);
         }
         push_bytes(&mut line, &mut pos, b"\n");
         unsafe {
@@ -1539,9 +1527,9 @@ mod crash_signal_handler {
     }
 
     /// Arms a deliverable 2-second `SIGALRM` watchdog (`SIG_DFL` + unblocked on the
-    /// crash owner thread) so neither `dladdr` loader-lock contention nor a full stderr
-    /// pipe can stall termination indefinitely. Returns `true` only if `SIGALRM` was
-    /// successfully reset, unblocked, and armed.
+    /// crash owner thread) so a full blocking stderr pipe can never stall process
+    /// termination indefinitely. Returns `true` only if `SIGALRM` was successfully
+    /// reset, unblocked, and armed.
     unsafe fn arm_crash_watchdog() -> bool {
         let mut set: libc::sigset_t = unsafe { mem::zeroed() };
         if unsafe { libc::sigemptyset(&raw mut set) } != 0
@@ -1584,9 +1572,9 @@ mod crash_signal_handler {
         }
 
         // Arm a deliverable 2-second `SIGALRM` watchdog BEFORE the very first
-        // stderr write so neither a full blocking stderr pipe nor `dladdr`
-        // loader-lock contention can stall process termination. If watchdog
-        // setup fails, exit immediately rather than risking an unbounded block.
+        // stderr write so a full blocking stderr pipe can never stall process
+        // termination. If watchdog setup fails, exit immediately rather than
+        // risking an unbounded block.
         if !unsafe { arm_crash_watchdog() } {
             unsafe { libc::_exit(128 + sig) };
         }
@@ -1903,6 +1891,16 @@ mod crash_handler_tests {
 
     #[test]
     fn live_signal_handler_prints_registers_hint_and_backtrace_on_segv_and_sigill() {
+        static TEST_FN_NAME: &[u8] = b"test_pkg::trigger_near_null_segv";
+        let fn_addr = trigger_near_null_segv as *const () as usize;
+        bex2_abi::register_compiled_fn_symbols(&[bex2_abi::CompiledFnSymbol {
+            start_pc: bex2_heap_types::AbiUsize::new(fn_addr),
+            code_size: 256,
+            #[allow(clippy::cast_possible_truncation)]
+            name_len: TEST_FN_NAME.len() as u32,
+            name_ptr: bex2_heap_types::AbiPtr::new(TEST_FN_NAME.as_ptr()),
+        }]);
+
         let (code_segv, out_segv) = run_forked_crash(trigger_near_null_segv);
         assert_eq!(code_segv, 128 + libc::SIGSEGV, "stderr:\n{out_segv}");
         assert!(out_segv.contains("SIGSEGV"), "stderr:\n{out_segv}");
@@ -1913,6 +1911,10 @@ mod crash_handler_tests {
         assert!(out_segv.contains("+0x20"), "stderr:\n{out_segv}");
         assert!(out_segv.contains("stack backtrace:"), "stderr:\n{out_segv}");
         assert!(out_segv.contains("#0  0x"), "stderr:\n{out_segv}");
+        assert!(
+            out_segv.contains("test_pkg::trigger_near_null_segv + 0x"),
+            "expected lock-free symtab resolution without dladdr, stderr:\n{out_segv}"
+        );
 
         let (code_ill, out_ill) = run_forked_crash(trigger_unreachable_sigill);
         assert_eq!(code_ill, 128 + libc::SIGILL, "stderr:\n{out_ill}");

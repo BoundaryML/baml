@@ -1027,6 +1027,13 @@ pub(crate) fn build_program_init(
             let init_meta_ref = symbols
                 .decls
                 .import_func_in_func(symbols.runtime.init_static_metadata.call_target(), func);
+            let register_fn_syms_ref = symbols.fn_symtab_data.map(|did| {
+                let fref = symbols
+                    .decls
+                    .import_func_in_func(symbols.runtime.register_fn_symbols.call_target(), func);
+                let gv = symbols.decls.import_data_in_func(did, func);
+                (fref, gv)
+            });
             let compiler_init_ref = symbols
                 .native_compiler_init_fn
                 .map(|fid| symbols.decls.import_func_in_func(fid, func));
@@ -1059,6 +1066,7 @@ pub(crate) fn build_program_init(
             );
             (
                 init_meta_ref,
+                register_fn_syms_ref,
                 compiler_init_ref,
                 static_meta_gv,
                 static_fn_ptrs_gv,
@@ -1071,6 +1079,7 @@ pub(crate) fn build_program_init(
          params,
          (
             init_meta_ref,
+            register_fn_syms_ref,
             compiler_init_ref,
             static_meta_gv,
             static_fn_ptrs_gv,
@@ -1107,6 +1116,15 @@ pub(crate) fn build_program_init(
                     tables_ptr,
                 ],
             );
+
+            if let Some((reg_ref, symtab_gv)) = register_fn_syms_ref {
+                let symtab_ptr = builder.ins().symbol_value(types::I64, symtab_gv);
+                let symtab_count = builder.ins().iconst(
+                    types::I64,
+                    i64::try_from(reach.funcs.len()).expect("fn symtab count fits i64"),
+                );
+                let _ = builder.ins().call(reg_ref, &[symtab_ptr, symtab_count]);
+            }
 
             // 1b. If this binary reaches `reflect.Package.compile`, register
             //     the linked `libbaml_native_compiler.a` hooks.

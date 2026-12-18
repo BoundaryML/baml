@@ -8,7 +8,10 @@
 
 use std::{
     ptr,
-    sync::atomic::{AtomicPtr, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicPtr, Ordering},
+    },
 };
 
 use baml_type::RealizedTy;
@@ -17,19 +20,102 @@ use bex2_heap::{AnchorSegment, WORD_SIZE};
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
 
 use crate::{
-    abi::{TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
+    abi::{CompiledFnSymbol, TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
     static_meta::WellKnownClass,
     worker::OSWorker,
 };
 
-/// Process-global PC-to-symbol resolver used to populate `baml.errors.StackTrace`
-/// frames when exceptions or runtime panics are raised from compiled BAML code.
+/// Process-global PC-to-symbol fallback resolver (e.g. `dladdr` outside signal
+/// context) for non-BAML frames when populating `baml.errors.StackTrace`.
 pub type SymbolResolverFn = fn(usize) -> Option<String>;
 
 static SYMBOL_RESOLVER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 
-/// Installs a process-wide PC symbol resolver (called once by `bex2_runtime` on
-/// native targets). Passing a function pointer here is lock-free and idempotent.
+/// Immutable, `start_pc`-sorted table of compiled BAML function ranges published
+/// once via a single `AtomicPtr` swap so readers (including fatal signal handlers)
+/// perform zero allocations, zero locks, and zero dynamic-loader calls.
+struct FnSymbolTable {
+    ptr: *const CompiledFnSymbol,
+    len: usize,
+}
+
+static FN_SYMBOL_TABLE: AtomicPtr<FnSymbolTable> = AtomicPtr::new(ptr::null_mut());
+static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Registers static `.rodata` [`CompiledFnSymbol`] entries (called at startup from
+/// `baml_rt_register_fn_symbols`, outside signal context). Entries are copied,
+/// merged with any previously registered entries, sorted by `start_pc`, and
+/// published atomically for lock-free binary search during crashes and panics.
+pub fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
+    if entries.is_empty() {
+        return;
+    }
+    let Ok(_guard) = FN_SYMBOL_REG_LOCK.lock() else {
+        return;
+    };
+
+    let mut merged: Vec<CompiledFnSymbol> = Vec::with_capacity(entries.len());
+    let prev = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+    if !prev.is_null() {
+        // SAFETY: previously published tables are leaked for the process lifetime.
+        let prev_slice = unsafe { std::slice::from_raw_parts((*prev).ptr, (*prev).len) };
+        merged.extend_from_slice(prev_slice);
+    }
+
+    for &entry in entries {
+        if entry.start_pc.get() != 0
+            && entry.code_size != 0
+            && entry.name_len != 0
+            && !entry.name_ptr.is_null()
+        {
+            merged.push(entry);
+        }
+    }
+    if merged.is_empty() {
+        return;
+    }
+
+    merged.sort_unstable_by_key(|e| (e.start_pc.get(), std::cmp::Reverse(e.code_size)));
+    merged.dedup_by_key(|e| e.start_pc.get());
+
+    // Leak the sorted table for the lifetime of the process so lock-free readers
+    // (including async signal handlers) can dereference it without hazard pointers.
+    let leaked: &'static [CompiledFnSymbol] = Box::leak(merged.into_boxed_slice());
+    let header = Box::into_raw(Box::new(FnSymbolTable {
+        ptr: leaked.as_ptr(),
+        len: leaked.len(),
+    }));
+    FN_SYMBOL_TABLE.store(header, Ordering::Release);
+}
+
+/// Lock-free, zero-allocation, async-signal-safe lookup of `pc` in the registered
+/// compiled BAML function symbol table. Returns `(utf8_name_bytes, offset_from_start)`.
+#[inline]
+pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
+    let header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+    if header.is_null() {
+        return None;
+    }
+    // SAFETY: `header` and its backing slice are leaked `'static` and immutable.
+    let entries = unsafe { std::slice::from_raw_parts((*header).ptr, (*header).len) };
+    let idx = entries.partition_point(|e| e.start_pc.get() <= pc);
+    if idx == 0 {
+        return None;
+    }
+    let entry = &entries[idx - 1];
+    let start = entry.start_pc.get();
+    let offset = pc.checked_sub(start)?;
+    if offset >= entry.code_size as usize {
+        return None;
+    }
+    // SAFETY: `entry.name_ptr` points to `'static` `.rodata` UTF-8 bytes of `name_len`.
+    let name = unsafe { std::slice::from_raw_parts(entry.name_ptr.get(), entry.name_len as usize) };
+    Some((name, offset))
+}
+
+/// Installs a process-wide PC symbol fallback resolver (called once by
+/// `bex2_runtime` on native Unix targets). Passing a function pointer here is
+/// lock-free and idempotent.
 pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
     SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
 }
@@ -37,6 +123,15 @@ pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn resolve_symbol(pc: usize) -> Option<String> {
+    // 1. Prefer the lock-free compiled BAML symbol table (works on macOS,
+    //    Linux gnu/musl including stripped binaries, and Windows).
+    let lookup_pc = pc.saturating_sub(1);
+    if let Some((name_bytes, offset)) = lookup_compiled_fn_symbol(lookup_pc) {
+        let name = String::from_utf8_lossy(name_bytes);
+        return Some(format!("{name} + 0x{offset:x}"));
+    }
+    // 2. Fallback to optional runtime symbol resolver (e.g. `dladdr` on Unix)
+    //    for non-BAML frames.
     let raw = SYMBOL_RESOLVER.load(Ordering::Acquire);
     if raw.is_null() {
         return None;
@@ -345,7 +440,9 @@ impl OSWorker {
         #[cfg(not(target_arch = "wasm32"))]
         let captured_names: Vec<String> = {
             let anchor_head = self.header.anchor_head.get().cast_const();
-            if !anchor_head.is_null() && !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null() {
+            let has_symbols = !FN_SYMBOL_TABLE.load(Ordering::Acquire).is_null()
+                || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
+            if !anchor_head.is_null() && has_symbols {
                 let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
                 // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
                 pcs.reverse();

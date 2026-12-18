@@ -495,10 +495,15 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     let function_count = compiled_units.len();
     let mut all_stack_maps = Vec::new();
+    let mut fn_code_sizes = rustc_hash::FxHashMap::default();
     let mut clif_buf = options.emit_clif.then(String::new);
     let mut disasm_buf = options.emit_disassembly.then(String::new);
 
     for unit in compiled_units {
+        fn_code_sizes.insert(
+            unit.cl_func_id,
+            u32::try_from(unit.bytes.len()).unwrap_or(u32::MAX),
+        );
         module
             .define_function_bytes(unit.cl_func_id, unit.alignment, &unit.bytes, &unit.relocs)
             .map_err(|e| CompileError::Module(e.to_string()))?;
@@ -521,7 +526,15 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     // 5. Emit `baml_stack_maps` and all static `.rodata` descriptors.
     rodata::emit_stack_maps(&mut module, &symbols, &all_stack_maps)?;
-    rodata::emit_all_rodata(&mut module, program, roots, pack, &reach, &symbols)?;
+    rodata::emit_all_rodata(
+        &mut module,
+        program,
+        roots,
+        pack,
+        &reach,
+        &symbols,
+        &fn_code_sizes,
+    )?;
 
     let product = module.finish();
     let object = product
