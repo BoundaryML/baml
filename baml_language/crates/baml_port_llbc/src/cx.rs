@@ -1980,7 +1980,8 @@ impl<'a> Cx<'a> {
     pub(crate) fn builtin_trait_method(&self, id: FunDeclId) -> Option<String> {
         let imp = self.impl_of(id)?;
         let t = self.short(self.k.trait_impls.get(imp)?.impl_trait.id);
-        (self.is_builtin_impl(imp)).then(|| format!("{t}::{}", self.short(id)))
+        let builtin = self.is_builtin_impl(imp) && !self.clones_by_parts(id);
+        builtin.then(|| format!("{t}::{}", self.short(id)))
     }
 
     /// The namespace a local item is declared in: its crate and modules.

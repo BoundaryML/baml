@@ -259,19 +259,33 @@ impl Cx<'_> {
                     })
             }
             "Clone" => {
-                is_derived(imp)
-                    && imp
-                        .impl_trait
-                        .generics
-                        .types
-                        .iter()
-                        .next()
-                        .is_some_and(|t| !self.shares(t) || self.deep_copies(t))
+                let of = imp.impl_trait.generics.types.iter().next();
+                is_derived(imp) && of.is_some_and(|t| self.copy_clones(t))
             }
             _ => false,
         };
         self.builtin_impls.borrow_mut().insert(id, builtin);
         builtin
+    }
+
+    /// Whether a copy BAML makes of a value of type `t` is its derived clone.
+    fn copy_clones(&self, t: &Ty) -> bool {
+        !self.shares(t) || self.deep_copies(t)
+    }
+
+    /// Whether `id` is the copy of a `clone` made for types whose values
+    /// BAML has no copy for, as a handle is one: the impl is built in, and
+    /// this method of it is not.
+    pub(crate) fn clones_by_parts(&self, id: FunDeclId) -> bool {
+        let FunSource::TraitImpl { impl_ref, .. } = &self.k.fun_decls[id].src else {
+            return false;
+        };
+        let imp = &self.k.trait_impls[impl_ref.id];
+        self.copies.contains_key(&id)
+            && self.short(imp.impl_trait.id) == "Clone"
+            && (imp.impl_trait.generics.types.iter().next())
+                .and_then(|t| crate::inst::try_instantiate(t.clone(), &impl_ref.generics))
+                .is_some_and(|t| !self.copy_clones(&t))
     }
 
     /// The first impl the body of `id` uses that BAML has nothing built in for.

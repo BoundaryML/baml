@@ -255,8 +255,55 @@ fn show_inferred() {
     println!("{:?}", chosen(&Infer::<String>::new()));
 }
 
+/// Generic, with a derived `clone`: a copy BAML makes is one of a use that
+/// is no handle, and not of one that is.
+#[derive(Clone)]
+enum Found<T> {
+    Nowhere,
+    At(T),
+}
+
+impl<T> Found<T> {
+    /// Stays in Rust, and so each use of the type is a handle.
+    fn at(at: T) -> Self {
+        let _: [u8; 4] = unsafe { std::mem::transmute(1u32) };
+        Found::At(at)
+    }
+}
+
+/// Holds a handle, which its derived `clone` clones.
+#[derive(Clone)]
+struct Kept {
+    found: Found<()>,
+    times: usize,
+}
+
+impl Kept {
+    fn is_found(&self) -> bool {
+        match self.found {
+            Found::Nowhere => false,
+            Found::At(()) => true,
+        }
+    }
+}
+
+fn show_kept() {
+    let kept = Kept {
+        found: Found::at(()),
+        times: 2,
+    };
+    let again = kept.clone();
+    println!("{} {}", again.is_found(), again.times + kept.times);
+    let nowhere = Kept {
+        found: Found::Nowhere,
+        times: 0,
+    };
+    println!("{}", nowhere.clone().is_found());
+}
+
 fn main() {
     show_kinds();
+    show_kept();
     show_inferred();
     show_seen();
     for rule in RULES {
