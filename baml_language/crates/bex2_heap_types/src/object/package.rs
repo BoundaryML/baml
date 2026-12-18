@@ -1,15 +1,18 @@
 use crate::{
-    ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
-    RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
-    arena::{ArenaList, ArenaMap, PackageArena},
+    AbiSlot, AbiUsize, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object,
+    ObjectHeader, ObjectLayout, RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
+    arena::{ArenaList, ArenaMap, ArenaOption, PackageArena},
 };
 
+#[derive(crate::Bake)]
+#[bake(object_layout = Package)]
 #[repr(C, align(16))]
 pub struct PackageObject {
     pub(crate) header: ObjectHeader,
     pub kind: PackageKind,
     pub claimed_name: SharedStr,
     pub claimed_version: SharedStr,
+    #[bake(as = crate::OwnArena)]
     arena: ThinPtr<PackageArena>,
     /// Lifetime of `arena`
     pub dependencies: ArenaList<Edge>,
@@ -21,13 +24,14 @@ pub struct PackageObject {
     pub type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
     pub global_consts: ArenaMap<LocalName, Value>,
     /// Static global variable slots indexing into per-`Runtime` GC-traced `Runtime::globals`.
+    #[bake(as = ArenaMap<LocalName, crate::BakedGlobalSlot>)]
     pub global_slots: ArenaMap<LocalName, u32>,
     /// What a compiler needs to compile against the package: set on packages
     /// loaded at run time, `None` on packages compiled ahead of time (whose
     /// surface is in the host image).
-    pub surface: Option<PackageSurface>,
+    pub surface: ArenaOption<PackageSurface>,
     /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
-    pub metadata: Option<()>,
+    pub metadata: ArenaOption<()>,
 }
 
 impl PackageObject {
@@ -46,8 +50,8 @@ impl PackageObject {
         type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
         global_consts: ArenaMap<LocalName, Value>,
         global_slots: ArenaMap<LocalName, u32>,
-        surface: Option<PackageSurface>,
-        metadata: Option<()>,
+        surface: ArenaOption<PackageSurface>,
+        metadata: ArenaOption<()>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Package),
@@ -79,14 +83,17 @@ impl PackageObject {
 /// interface, bytecode unit, and dependency edges, in the encoding of the
 /// compiler that produced it. The bytes are owned by the runtime's package
 /// registry and live as long as the package.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct PackageSurface {
-    ptr: core::ptr::NonNull<u8>,
-    len: usize,
+    ptr: AbiSlot<core::ptr::NonNull<u8>>,
+    len: AbiUsize,
 }
 
 impl PackageSurface {
+    pub(crate) const PTR_OFFSET: usize = core::mem::offset_of!(Self, ptr);
+    pub(crate) const LEN_OFFSET: usize = core::mem::offset_of!(Self, len);
+
     /// Refers to `len` bytes at `ptr`.
     ///
     /// # Safety
@@ -95,7 +102,10 @@ impl PackageSurface {
     /// the surface.
     #[expect(unsafe_code)]
     pub const unsafe fn from_raw_parts(ptr: core::ptr::NonNull<u8>, len: usize) -> Self {
-        Self { ptr, len }
+        Self {
+            ptr: AbiSlot::new(ptr),
+            len: AbiUsize::new(len),
+        }
     }
 
     /// The surface bytes.
@@ -103,11 +113,12 @@ impl PackageSurface {
         // SAFETY: `from_raw_parts` guarantees the bytes.
         #[expect(unsafe_code)]
         unsafe {
-            core::slice::from_raw_parts(self.ptr.as_ptr(), self.len)
+            core::slice::from_raw_parts(self.ptr.get().as_ptr(), self.len.get())
         }
     }
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct LocalName {
     pub name: SharedStr,
@@ -116,7 +127,7 @@ pub struct LocalName {
 
 /// What a package is, as opposed to how another package reaches it
 /// ([`EdgeKind`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::Bake)]
 #[repr(C, u8)]
 pub enum PackageKind {
     /// One of the standard library's packages, and which: shipped with the
@@ -133,7 +144,9 @@ pub enum PackageKind {
     Ordinary,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
 #[repr(u8)]
 pub enum LangPackage {
     /// The core package: builtin companion classes, `baml.panics`, `baml.ops`.
@@ -174,9 +187,11 @@ pub enum LangPackage {
 /// An entry of a package's edge table on the heap: a package, or a class or
 /// enum declaration belonging to no package (a `with_types` view's minted
 /// declaration); the object at `target` says which.
-#[derive(Clone)]
+#[derive(Clone, crate::Bake)]
 #[repr(C)]
 pub struct Edge {
+    /// Edge name under which this package reaches `target` (e.g. `"dep"`, `"baml"`).
+    pub name: SharedStr,
     /// Usually a [`PackageObject`] but could also be an anonymous declaration
     pub target: ThinPtr<Object>,
     pub kind: EdgeKind,

@@ -73,7 +73,7 @@ fn split_list(s: &str) -> Vec<String> {
 }
 
 fn parse_imports() -> Vec<Import> {
-    let path = crates_dir().join("baml_native_plan/src/runtime_imports.rs");
+    let path = crates_dir().join("bex2_abi/src/runtime_imports.rs");
     let text = fs::read_to_string(&path).expect("runtime_imports.rs");
     // Entries are `Variant / field : Kind "baml_rt_..." (params) -> (results) [Ret], EFFECTS, Reach;`
     let body = text

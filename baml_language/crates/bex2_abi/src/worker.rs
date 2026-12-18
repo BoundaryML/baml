@@ -16,15 +16,16 @@ use std::{
 
 use baml_type::TyTemplate;
 use bex2_heap::{
-    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
-    MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
-    StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
+    ArenaAlloc, Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET,
+    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
+    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder, PackageArenaSizer,
+    RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size, instance_to_value,
+    rust_instance_to_value,
 };
 use bex2_heap_types::{
-    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, CalleeLayout, CellObject,
-    ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint,
-    EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
+    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
+    CellObject, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject,
+    EntryPoint, EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
     RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
     ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
@@ -52,8 +53,8 @@ fn alloc_synthetic_class(
 ) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(fields.len());
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
     let field_count = u16::try_from(fields.len()).expect("synthetic field count fits in u16");
 
@@ -72,7 +73,7 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -411,10 +412,10 @@ impl Runtime {
             return existing;
         }
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_object::<PackageObject>();
-        sizer.reserve_slice::<RawFunctionTypeParam>(type_arg_count as usize);
-        sizer.reserve_object::<RawFunctionObject>();
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        sizer.alloc_value::<PackageObject>();
+        sizer.alloc_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        sizer.alloc_value::<RawFunctionObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
 
         let pkg = builder.write_object(PackageObject::new(
@@ -431,8 +432,8 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let type_args = builder.write_slice((0..type_arg_count).map(|_| RawFunctionTypeParam {
             name: SharedStr::from("T"),

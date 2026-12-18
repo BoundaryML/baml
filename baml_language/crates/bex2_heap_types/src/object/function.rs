@@ -61,6 +61,7 @@ impl EntryPoint {
 
 /// Optional return & throws type metadata allocated in the owning [`PackageArena`](crate::PackageArena)
 /// only when reflection metadata is materialized, keeping non-reflect binaries lean.
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct FunctionSignatureMeta {
     pub ret_ty: TyTemplate<TypeHead>,
@@ -71,6 +72,8 @@ pub struct FunctionSignatureMeta {
 ///
 /// Every callable has its `entry` at offset 8 and is itself the closure word,
 /// so one call sequence serves all of them.
+#[derive(crate::Bake)]
+#[bake(object_layout = RawFunction)]
 #[repr(C, align(16))]
 pub struct RawFunctionObject {
     pub(crate) header: ObjectHeader,
@@ -128,12 +131,14 @@ impl RawFunctionObject {
     }
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct RawFunctionTypeParam {
     pub name: SharedStr,
     pub bounds: ArenaList<InterfaceBound>,
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct RawFunctionValueParam {
     pub name: SharedStr,
@@ -142,6 +147,7 @@ pub struct RawFunctionValueParam {
     pub ty: TyTemplate<TypeHead>,
 }
 
+#[derive(crate::Bake)]
 #[repr(C, u8)]
 pub enum FunctionIdentity {
     Free(LocalName),

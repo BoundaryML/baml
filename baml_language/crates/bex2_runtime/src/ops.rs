@@ -26,12 +26,13 @@ use bex2_abi::{
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
-    ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject, HostClosureObject,
-    ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapIndexObject, MapObject,
-    Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, Ref, RustInstanceObject,
-    SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr, TupleObject, TypeHead,
-    TypeObject, Value, atomic_load_u128_relaxed, try_lock_object, unlock_object,
+    ArenaOption, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject,
+    CellObject, ClassObject, ClosureObject, EnumObject, EnumVariantObject, FutureObject,
+    HostClosureObject, ImplRuleObject, InstanceObject, InterfaceObject, MapEntriesObject, MapEntry,
+    MapIndexObject, MapObject, Object, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject,
+    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TupleObject, TypeHead, TypeObject, Value, atomic_load_u128_relaxed, try_lock_object,
+    unlock_object,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -5475,7 +5476,7 @@ unsafe fn resolve_virtual_uncached(
 
     if let Some((rule, bindings)) = ctx.resolve_implements_rule(&self_ty, iface_head, &iface_args) {
         let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
-        if let Some(Some(m)) = rule_methods.get(idx) {
+        if let Some(ArenaOption::Some(m)) = rule_methods.get(idx) {
             let fn_ptr = unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
             if !unsafe {
@@ -9197,7 +9198,7 @@ pub(crate) unsafe fn resolve_custom_interface_method(
     let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
     let rule_fn = rule_methods
         .get(method_idx)
-        .and_then(Option::as_ref)
+        .and_then(ArenaOption::as_option)
         .map(|m| unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() })?;
 
     let iface_ref = unsafe { iface_ptr.as_ref() };
@@ -9550,7 +9551,11 @@ pub(crate) unsafe fn new_default_hasher_via_class(w: &mut OSWorker) -> Value {
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "new" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let new_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -9573,7 +9578,11 @@ pub(crate) unsafe fn write_default_hasher_via_class(
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "_write" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let write_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -9592,7 +9601,11 @@ pub(crate) unsafe fn finish_default_hasher_via_class(w: &mut OSWorker, hasher: V
     };
     let cls_ref = unsafe { cls.as_ref() };
     let methods = unsafe { cls_ref.methods().as_slice_unchecked() };
-    for (mname, func) in methods {
+    for MapEntry {
+        key: mname,
+        value: func,
+    } in methods
+    {
         if &**mname == "_finish" {
             let fn_ptr = unsafe { func.as_ref().entry.as_ptr().as_ptr().cast_const() };
             let finish_fn: unsafe extern "C" fn(*mut OSWorker, *const Value, *mut Value) =
@@ -10187,7 +10200,7 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
             let iface_ref = unsafe { iface_ptr.as_ref() };
             let fn_ptr = rule_methods
                 .first()
-                .and_then(Option::as_ref)
+                .and_then(ArenaOption::as_option)
                 .map(|m| unsafe { m.function.as_ref().entry.as_ptr().as_ptr().cast_const() })
                 .or_else(|| {
                     iface_ref

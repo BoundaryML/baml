@@ -14,8 +14,8 @@ use baml_type::{
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
-    ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
-    ThinPtr, TypeAliasObject, TypeHead,
+    ArenaOption, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader,
+    ObjectLayout, ThinPtr, TypeAliasObject, TypeHead,
 };
 
 use crate::static_materialize::MaterializedProgram;
@@ -188,7 +188,7 @@ impl<'a> RuntimeTypeContext<'a> {
         // Structural default fallback (no generic args, no assoc bindings).
         if requested_args.is_empty()
             && requested_assoc.is_empty()
-            && let Some(kind) = *iface_ref.structural_default()
+            && let Some(kind) = iface_ref.structural_default().get()
         {
             return match kind {
                 StructuralInterface::Compare => {
@@ -227,7 +227,7 @@ impl<'a> RuntimeTypeContext<'a> {
             self.resolve_implements_rule(self_ty, iface_head, iface_args)
         {
             let rule_methods = unsafe { rule.methods.as_slice_unchecked() };
-            if let Some(Some(m)) = rule_methods.get(idx) {
+            if let Some(ArenaOption::Some(m)) = rule_methods.get(idx) {
                 let frame_tmpls = unsafe { m.frame.as_slice_unchecked() };
                 let mut frame = Vec::with_capacity(frame_tmpls.len());
                 for tmpl in frame_tmpls {
@@ -245,7 +245,7 @@ impl<'a> RuntimeTypeContext<'a> {
             return None;
         }
 
-        if let Some(kind) = *iface_ref.structural_default()
+        if let Some(kind) = iface_ref.structural_default().get()
             && self.type_implements(self_ty, iface_head, iface_args, &[])
             && let Some(method_meta) = iface_ref.methods().get(idx)
             && let Some(default_fn) = method_meta.default_fn
@@ -1053,8 +1053,7 @@ pub(crate) fn as_type_alias_ref<'a>(head: TypeHead) -> Option<&'a TypeAliasObjec
 
 fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr<ImplRuleObject>>> {
     let iface_ref = unsafe { iface_ptr.as_ref() };
-    let guard = iface_ref.dynamic_rules().read().ok()?;
-    let table_ptr = (*guard)?;
+    let table_ptr = iface_ref.dynamic_rules().load()?;
     Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
 }
 

@@ -1087,6 +1087,7 @@ fn compile_job(
             let pkg = unsafe { pkg.as_ref() };
             // SAFETY: surfaces live as long as the registry.
             pkg.surface
+                .get()
                 .map(|s| (*id, unsafe { &*ptr::from_ref(s.bytes()) }))
         })
         .collect();

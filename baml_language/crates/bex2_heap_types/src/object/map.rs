@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// A live entry of a map: its key, its value and the hash of its key.
-pub type MapEntry = (Value, Value, u32);
+pub type MapSnapshotEntry = (Value, Value, u32);
 
 /// A `map<K, V>`: a table in insertion order.
 ///
@@ -70,7 +70,7 @@ impl MapObject {
     /// `map` must point to a live map, and the collector must not run during
     /// the call.
     #[expect(unsafe_code)]
-    pub unsafe fn try_snapshot(map: *const Self, out: &mut Vec<MapEntry>) -> bool {
+    pub unsafe fn try_snapshot(map: *const Self, out: &mut Vec<MapSnapshotEntry>) -> bool {
         // SAFETY: the caller's contract. Writers change both fields atomically.
         let (header, epoch) = unsafe { (&(*map).header, &(*map).epoch) };
         let before = epoch.load(Ordering::Acquire);
@@ -99,7 +99,7 @@ impl MapObject {
     ///
     /// As for [`try_snapshot`](Self::try_snapshot).
     #[expect(unsafe_code)]
-    pub unsafe fn copy_entries(map: *const Self, out: &mut Vec<MapEntry>) {
+    pub unsafe fn copy_entries(map: *const Self, out: &mut Vec<MapSnapshotEntry>) {
         out.clear();
         // SAFETY: the caller's contract. Writers store `len` atomically.
         unsafe {
@@ -172,11 +172,11 @@ pub struct MapEntries {
 }
 
 impl Iterator for MapEntries {
-    type Item = MapEntry;
+    type Item = MapSnapshotEntry;
 
     #[inline]
     #[expect(unsafe_code)]
-    fn next(&mut self) -> Option<MapEntry> {
+    fn next(&mut self) -> Option<MapSnapshotEntry> {
         while self.left > 0 {
             // SAFETY: `left` records and hashes were not read yet, and they
             // stay in place, as `MapObject::entries` requires. Writers store
