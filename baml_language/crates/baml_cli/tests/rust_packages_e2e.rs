@@ -938,6 +938,11 @@ fn programs_share_what_cargo_compiled() {
     project.replace("packages/search/baml_src/lib.rs", code, broken);
     project.works("packages/auth", &["test", "--native"]);
     project.fails("packages/search", &["test", "--native"], &["not finished"]);
+    let printed = text(&run(
+        &project.path("packages/search"),
+        &["test", "--native"],
+    ));
+    assert!(!printed.contains("profile package spec"), "{printed}");
     project.replace("packages/search/baml_src/lib.rs", broken, code);
     project.works("packages/search", &["test", "--native"]);
     assert_eq!(runs(), ["auth search"]);

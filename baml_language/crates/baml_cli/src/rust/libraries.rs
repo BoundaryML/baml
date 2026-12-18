@@ -8,7 +8,8 @@
 //! use what Cargo compiled for another one.
 //!
 //! Cargo only reads the `Cargo.toml` files for that, so it does not matter
-//! whether the Rust of the other packages compiles.
+//! whether the Rust of the other packages compiles. But the features that they
+//! ask for have to work on the platform of the program.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},

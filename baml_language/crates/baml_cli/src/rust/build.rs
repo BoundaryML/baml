@@ -55,7 +55,14 @@ pub(crate) fn build(
         home.to_path_buf()
     };
     let members = Members::read(&cargo, &every, home)?;
-    let libraries = Libraries::read(&cargo, &every, &members, triple, &versions)?;
+    // A package that is not for wasm can ask for features that do not compile
+    // there, such as the network of `tokio`. Those must not get into a program
+    // without that package, so each one only has the features it asks for.
+    let libraries = if triple == native_link::WASM_TARGET_TRIPLE {
+        Libraries::default()
+    } else {
+        Libraries::read(&cargo, &every, &members, triple, &versions)?
+    };
     let profiles = profiles(
         manifest.table.get("profile"),
         &user_crates(&members, project),

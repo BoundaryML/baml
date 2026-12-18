@@ -176,9 +176,14 @@ pub(super) fn without_progress(stderr: &str) -> String {
                 .contains(&word.trim_start())
         })
     };
+    // Every program has the settings for the crates of all packages.
+    let is_about_another_package = |line: &&str| {
+        line.starts_with("warning: profile package spec `")
+            && line.ends_with("did not match any packages")
+    };
     stderr
         .lines()
-        .filter(|line| !is_progress(line))
+        .filter(|line| !is_progress(line) && !is_about_another_package(line))
         .collect::<Vec<_>>()
         .join("\n")
 }
