@@ -420,6 +420,7 @@ fn check(
     };
     stages.done("fill");
     let errors = checks::rust_check(&out.join("baml_native"))?;
+    stages.done("rust check");
     if !errors.is_empty() {
         bail!(
             "rustc rejects {} places in the bindings, a bug in this tool:\n{}",
