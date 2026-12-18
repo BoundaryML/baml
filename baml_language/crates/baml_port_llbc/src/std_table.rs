@@ -1750,6 +1750,12 @@ pub(crate) fn call(
         "Ord::cmp" | "PartialOrd::partial_cmp" if ordered_option(l, &tys[0]) => {
             rstd(l, "option_cmp", vec![], args)
         }
+        _ if matches!(method, "cmp" | "partial_cmp")
+            && (key.starts_with("Ord for ") || key.starts_with("PartialOrd for "))
+            && ordered_option(l, &tys[0]) =>
+        {
+            rstd(l, "option_cmp", vec![], args)
+        }
         "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => {
             let op = match method {
                 "lt" => "<",
@@ -2271,6 +2277,9 @@ fn held_list(l: &Lower, t: &Ty) -> Option<HeldList> {
 
 /// Whether `t` is an `Option` of what BAML has an order of.
 fn ordered_option(l: &Lower, t: &Ty) -> bool {
-    matches!(l.cx.quiet(|| l.ty(t)), B::Optional(t)
-        if matches!(*t, B::Int | B::BigInt | B::Bool | B::String))
+    matches!(l.cx.quiet(|| l.ty(t)), B::Optional(t) if match &*t {
+        B::Int | B::BigInt | B::Bool | B::String => true,
+        B::Named(class) => matches!(&class[..], "baml.time.Instant" | "baml.time.Duration"),
+        _ => false,
+    })
 }
