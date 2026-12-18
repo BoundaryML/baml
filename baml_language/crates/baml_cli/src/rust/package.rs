@@ -10,7 +10,7 @@ use baml_bcu::{BcuModule, FuncKey, mangle_package_id, mir::MirFunctionKind};
 use baml_db::{
     ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
-    baml_compiler2_hir_ty::package_interface::{interface_digest, package_interface},
+    baml_compiler2_hir_ty::package_interface::{package_interface, rust_interface_digest},
     outside_suffix,
 };
 use baml_rust_workspace::package::{
@@ -70,7 +70,7 @@ pub(crate) fn generate(
                 module,
                 symbol_id: mangle_package_id(
                     language,
-                    &interface_digest(db, *package),
+                    &rust_interface_digest(db, *package),
                     outside_suffix(db, home, *package).as_deref(),
                 ),
                 interface,

@@ -1400,6 +1400,22 @@ impl ProjectDatabase {
         }
     }
 
+    /// Adds the file that runs the tests of `root` ([`SourceRoot::test_driver`]).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSourcePath`] when the path is not within the package.
+    pub fn add_test_driver(
+        &mut self,
+        root: SourceRoot,
+        path: &Path,
+        text: &str,
+    ) -> Result<SourceFile, InvalidSourcePath> {
+        let file = self.add_or_update_file_in(root, path, text)?;
+        root.set_test_driver(self).to(Some(file));
+        Ok(file)
+    }
+
     /// The compiled bytecode of `root`'s program — the root and its
     /// dependency closure, never another workspace root that shares this
     /// database — after the world's check ([`crate::CheckedWorld`]): an

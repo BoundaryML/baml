@@ -1289,7 +1289,7 @@ impl TestArgs {
         let driver_path = synthetic_test_driver_path(session.root(), &occupied);
         session
             .db
-            .add_or_update_file_in(session.package, &driver_path, &driver_source)?;
+            .add_test_driver(session.package, &driver_path, &driver_source)?;
 
         // 3. Re-check with synthetic driver and lower to linked MIR.
         reporter.spin("Checking", "BAML sources");

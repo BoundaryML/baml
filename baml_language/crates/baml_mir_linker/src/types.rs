@@ -61,6 +61,9 @@ pub struct MirPackageInput<'a> {
     /// Keeps the symbols of this package apart from those of another one with
     /// the same interface.
     pub symbol_suffix: Option<String>,
+    /// Names the symbols of this package
+    /// (`baml_compiler2_hir_ty::package_interface::rust_interface_digest`).
+    pub rust_digest: Digest,
     pub meta: &'a BcuMeta,
     pub module: &'a BcuModule,
 }
@@ -74,6 +77,8 @@ pub struct LinkedPackage {
     pub edges: Vec<PackageEdge>,
     /// As in [`MirPackageInput`].
     pub symbol_suffix: Option<String>,
+    /// As in [`MirPackageInput`].
+    pub rust_digest: Digest,
     /// The version its `.bcu` claims.
     pub claimed_version: Option<String>,
     pub meta_digest: Digest,

@@ -124,6 +124,12 @@ pub struct SourceRoot {
     #[returns(clone)]
     pub exclude_tests: bool,
 
+    /// The file that a test runner has added to run the package's tests. It is
+    /// one of [`Self::files`], and nothing that it declares is the user's.
+    #[default]
+    #[returns(clone)]
+    pub test_driver: Option<SourceFile>,
+
     /// What the package's manifest claims it is. Empty for a package with
     /// no manifest. Unlike [`Self::self_name`] it names nothing the compiler
     /// resolves or renders: it is metadata the package's hashes cover. A

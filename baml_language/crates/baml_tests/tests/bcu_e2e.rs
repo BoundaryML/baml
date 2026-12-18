@@ -986,6 +986,7 @@ class PlainData {
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
             symbol_suffix: None,
+            rust_digest: Default::default(),
             meta: &bcu_meta,
             module: &decoded,
         }],
