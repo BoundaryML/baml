@@ -79,7 +79,7 @@ impl Command for CheckArgs {
                 .collect();
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
-                folders.join(", ")
+                baml_db::few(&folders)
             ));
             return Ok(Outcome::new((), ExitCode::Failure));
         }

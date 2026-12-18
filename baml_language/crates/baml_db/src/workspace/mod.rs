@@ -1389,7 +1389,7 @@ mod tests {
         }
         let ignored = ignored_sources(&NativeFiles, &auth).unwrap().to_string();
         assert!(ignored.contains("8 `.baml` files ("), "{ignored}");
-        assert!(ignored.contains(", 3 more)"), "{ignored}");
+        assert!(ignored.contains(" and 3 more)"), "{ignored}");
     }
 
     #[test]

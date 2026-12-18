@@ -179,11 +179,8 @@ impl Command for FormatArgs {
                     .display()
                     .to_string()
             } else {
-                self.paths
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                let paths: Vec<_> = self.paths.iter().map(|path| path.display()).collect();
+                baml_db::few(&paths).to_string()
             };
             crate::reporter::print_error(format_args!("no .baml files found in {search_root}"));
             return Ok(Outcome::new(report, ExitCode::Failure));

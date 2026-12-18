@@ -734,7 +734,7 @@ impl TestArgs {
         {
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
-                empty.join(", ")
+                baml_db::few(&empty)
             ));
             return Ok(crate::ExitCode::Failure);
         }
@@ -764,7 +764,7 @@ impl TestArgs {
         if several && !unfinished.is_empty() {
             crate::reporter::print_error(format_args!(
                 "could not run the tests of {}; see the errors above",
-                unfinished.join(", ")
+                baml_db::few(&unfinished)
             ));
         }
         Ok(status)

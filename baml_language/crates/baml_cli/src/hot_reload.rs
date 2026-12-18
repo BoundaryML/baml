@@ -113,7 +113,7 @@ async fn patch(engine: &Arc<BexEngine>, sources: &BTreeMap<String, String>) {
         Ok(names) => report(
             "Swapped",
             |verb| painter.good(verb),
-            &format!("{} {took}", names.join(", ")),
+            &format!("{} {took}", baml_db::few(&names)),
             &[],
         ),
         Err(HotswapError::Rejected(problems)) => report(

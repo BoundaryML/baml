@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use baml_base::few;
 use baml_project_root::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root};
 
 use super::{APPS_DIR, PACKAGES_DIR, name_for_folder};
@@ -438,16 +439,13 @@ fn listed(top: &Path, files: &[PathBuf]) -> String {
 
 /// `files` in a sentence: how many, and the first few.
 fn counted(top: &Path, files: &[PathBuf]) -> String {
-    let mut names: Vec<String> = files
+    let names: Vec<String> = files
         .iter()
-        .take(NAMED_FILES)
         .map(|file| format!("`{}`", from_top(top, file)))
         .collect();
     if let [only] = names.as_slice() {
         return only.clone();
     }
-    if files.len() > NAMED_FILES {
-        names.push(format!("{} more", files.len() - NAMED_FILES));
-    }
-    format!("{} `.baml` files ({})", files.len(), names.join(", "))
+    let named = few(&names).up_to(NAMED_FILES);
+    format!("{} `.baml` files ({named})", files.len())
 }
