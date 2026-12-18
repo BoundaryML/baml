@@ -893,6 +893,17 @@ mod tests {
             .unwrap();
         db.remove_file(driver);
         assert_eq!(digests(&db), before);
+        // Code of the user at the path of a driver, after it or in its place.
+        let code = "function drive() -> int { 1 }";
+        write(&mut db, "/app/runner/driver.baml", code);
+        assert_ne!(digests(&db), before);
+        db.add_test_driver(app, folder, code).unwrap();
+        assert_eq!(digests(&db), before);
+        db.remove_file(folder);
+        write(&mut db, "/app/runner/driver.baml", code);
+        assert_ne!(digests(&db), before);
+        db.add_test_driver(app, folder, code).unwrap();
+        assert_eq!(digests(&db), before);
         // The digest of the whole interface still has them.
         assert_ne!(
             baml_compiler2_hir_ty::package_interface::interface_digest(&db, app),
