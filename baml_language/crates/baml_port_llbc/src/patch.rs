@@ -12,12 +12,13 @@
 //! tests, which the native build does not have.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Message, Metadata, Package, PackageId, Target};
+use cargo_metadata::{Metadata, Package, PackageId, Target};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::ext::IdentExt;
 
 use crate::cargo::Workspace;
@@ -70,7 +71,40 @@ pub(crate) struct Sources {
     nameable: RefCell<BTreeMap<String, Rc<BTreeSet<String>>>>,
 }
 
+/// What the walk of a crate adds to [`Sources`], which a thread can hand to
+/// another.
+struct Walked {
+    crates: BTreeMap<String, Krate>,
+    test_only: BTreeSet<String>,
+    notes: Vec<String>,
+    aliases: BTreeMap<String, String>,
+    open_types: BTreeSet<String>,
+    originals: BTreeMap<String, PathBuf>,
+}
+
+impl From<Sources> for Walked {
+    fn from(sources: Sources) -> Walked {
+        Walked {
+            crates: sources.crates,
+            test_only: sources.test_only,
+            notes: sources.notes,
+            aliases: sources.aliases,
+            open_types: sources.open_types,
+            originals: sources.originals,
+        }
+    }
+}
+
 impl Sources {
+    fn absorb(&mut self, mut walked: Walked) {
+        self.crates.append(&mut walked.crates);
+        self.test_only.append(&mut walked.test_only);
+        self.notes.append(&mut walked.notes);
+        self.aliases.append(&mut walked.aliases);
+        self.open_types.append(&mut walked.open_types);
+        self.originals.append(&mut walked.originals);
+    }
+
     pub(crate) fn has_crate(&self, name: &str) -> bool {
         self.crates.contains_key(name)
     }
@@ -150,7 +184,12 @@ const DIR: &str = "rust";
 const BINS: &str = "__bins";
 
 /// Copies and patches the workspace at `dir` and every crate it depends on.
-pub(crate) fn from_cargo(dir: &Path, out: &Path, ws: &Workspace) -> Result<Sources> {
+pub(crate) fn from_cargo(
+    dir: &Path,
+    out: &Path,
+    ws: &Workspace,
+    script_cfgs: ScriptCfgs,
+) -> Result<Sources> {
     let (meta, graph) = (&ws.meta, &ws.graph);
     let dest = out.join(DIR);
     if dest.exists() {
@@ -172,10 +211,10 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path, ws: &Workspace) -> Result<Sourc
         sources.lock = Some(lock);
     }
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
-    let units = crate::units::units(meta, graph)?;
+    let units = crate::units::units(ws)?;
     let build = Build {
         cfg: Cfg::host()?,
-        script_cfgs: script_cfgs(ws)?,
+        script_cfgs,
         meta,
         units: &units,
         out,
@@ -207,7 +246,7 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path, ws: &Workspace) -> Result<Sourc
             }
         }
     }
-    for id in &graph.deps {
+    let dep = |id: &PackageId| -> Result<Walked> {
         let p = pkgs[id];
         let root = p
             .manifest_path
@@ -215,10 +254,33 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path, ws: &Workspace) -> Result<Sourc
             .context("manifest has no directory")?;
         let copy = Path::new(DIR).join(format!("{}-{}", p.name, p.version));
         copy_dir(root.as_std_path(), &out.join(&copy))?;
+        let mut of_dep = Sources::default();
         for u in units.iter().filter(|u| u.package == *id) {
-            build.add(&mut sources, p, u, &copy)?;
+            build.add(&mut of_dep, p, u, &copy)?;
+        }
+        Ok(of_dep.into())
+    };
+    // No dependency's copy has to do with another's.
+    let next = AtomicUsize::new(0);
+    let walk = || {
+        let ids = std::iter::from_fn(|| graph.deps.get(next.fetch_add(1, Ordering::Relaxed)));
+        ids.map(&dep).collect::<Result<Vec<Walked>>>()
+    };
+    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let walked: Vec<Result<Vec<Walked>>> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..workers).map(|_| s.spawn(walk)).collect();
+        let join = |w: std::thread::ScopedJoinHandle<_>| match w.join() {
+            Ok(walked) => walked,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        workers.into_iter().map(join).collect()
+    });
+    for walked in walked {
+        for of_dep in walked? {
+            sources.absorb(of_dep);
         }
     }
+    sources.notes.sort();
     Ok(sources)
 }
 
@@ -260,46 +322,15 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
     Ok(sources)
 }
 
-/// The `--cfg`s the build scripts of `graph` pass to rustc, by package.
-fn script_cfgs(ws: &Workspace) -> Result<BTreeMap<PackageId, Vec<String>>> {
-    let (meta, graph) = (&ws.meta, &ws.graph);
-    let built: BTreeSet<&PackageId> = graph.members.iter().chain(&graph.deps).collect();
-    let mut targets = meta
-        .packages
-        .iter()
-        .filter(|p| built.contains(&p.id))
-        .flat_map(|p| &p.targets);
-    if !targets.any(cargo_metadata::Target::is_custom_build) {
-        return Ok(BTreeMap::new());
-    }
-    let output = std::process::Command::new("cargo")
-        .current_dir(&meta.workspace_root)
-        .args(["check", "--quiet", "--locked"])
-        .args(&ws.selection)
-        .args(["--message-format", "json"])
-        .output()
-        .context("running `cargo check`")?;
-    if !output.status.success() {
-        bail!(
-            "`cargo check` failed:\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let mut cfgs = BTreeMap::new();
-    for message in Message::parse_stream(output.stdout.as_slice()) {
-        if let Message::BuildScriptExecuted(script) = message? {
-            cfgs.insert(script.package_id, script.cfgs);
-        }
-    }
-    Ok(cfgs)
-}
+/// The `--cfg`s the build scripts of a build pass to rustc, by package.
+pub(crate) type ScriptCfgs = BTreeMap<PackageId, Vec<String>>;
 
 /// What the copies of a build's crates are made from.
 struct Build<'a> {
     meta: &'a Metadata,
     units: &'a [Unit],
     cfg: Cfg,
-    script_cfgs: BTreeMap<PackageId, Vec<String>>,
+    script_cfgs: ScriptCfgs,
     out: &'a Path,
 }
 

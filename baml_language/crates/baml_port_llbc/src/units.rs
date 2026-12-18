@@ -12,14 +12,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::cargo::Graph;
+use crate::cargo::Workspace;
 
 /// A library or program to port.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(crate) struct Unit {
     pub package: PackageId,
-    /// What `cargo -p` selects the package by.
-    pub spec: String,
+    pub package_name: String,
+    pub version: String,
     /// The directory of the package.
     pub root: PathBuf,
     /// `root` the way Charon writes it in the names of source files.
@@ -31,6 +31,8 @@ pub(crate) struct Unit {
     pub member: bool,
     /// Whether it is of a member the port is of, which it starts from.
     pub selected: bool,
+    /// Whether it is translated as its test harness, which has its unit tests.
+    pub tested: bool,
     /// See `Graph::depths`.
     pub depth: usize,
     /// The name rustc gives it.
@@ -56,7 +58,8 @@ fn cargo_home() -> Result<PathBuf> {
 
 /// The units of `graph`: the dependencies' libraries, then what the members
 /// build, each group in order of name.
-pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
+pub(crate) fn units(ws: &Workspace) -> Result<Vec<Unit>> {
+    let (meta, graph) = (&ws.meta, &ws.graph);
     let pkg: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
     let cargo_home = cargo_home()?;
     let unit = |p: &Package, t: &Target, member: bool| -> Result<Unit> {
@@ -65,7 +68,8 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
         let rustc_name = t.name.replace('-', "_");
         Ok(Unit {
             package: p.id.clone(),
-            spec: format!("{}@{}", p.name, p.version),
+            package_name: p.name.to_string(),
+            version: p.version.to_string(),
             root: root.to_owned(),
             sources: root.strip_prefix(&cargo_home).map_or_else(
                 |_| root.to_owned(),
@@ -75,6 +79,7 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
             bin: t.is_bin().then(|| t.name.clone()),
             member,
             selected: graph.selected.contains(&p.id),
+            tested: ws.tests && graph.selected.contains(&p.id) && t.test,
             depth: graph.depths[&p.id],
             name: rustc_name.clone(),
             rustc_name,

@@ -1,14 +1,17 @@
 //! Translates a Cargo workspace and every crate it depends on into one LLBC crate.
 //!
 //! Each crate is translated as a local crate, so all of them get the same MIR and
-//! all of their bodies; the versions are the ones `Cargo.lock` pins. Workspace
-//! members are translated with their unit tests, dependencies without (their
-//! dev-dependencies are not in the lock file).
+//! all of their bodies; the versions are the ones `Cargo.lock` pins. The
+//! members the port is of are translated with their unit tests, the rest
+//! without, and a crate that stays in Rust whole is not translated: the
+//! translations of the crates that use it declare what they use of it. One
+//! build of the workspace does it all, with Charon's driver as the compiler,
+//! and `cargo` keeps what is still current from one port to the next.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package, PackageId};
+use cargo_metadata::{DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId};
 use charon_lib::ast::{
-    AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, Name, PathElem,
+    AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, ItemId, Name, PathElem,
     TraitDeclId, TranslatedCrate,
 };
 use charon_lib::errors::ErrorCtx;
@@ -23,9 +26,11 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
+use crate::patch::ScriptCfgs;
 use crate::units::{self, Unit, units};
 
 /// Options for every translation.
@@ -100,15 +105,29 @@ pub(crate) struct Workspace {
     pub selection: Vec<String>,
     /// What the port is called: its package, or the workspace's root one.
     pub name: String,
-    /// Whether the members' unit tests are ported, which needs their
-    /// dev-dependencies to build under Charon.
+    /// Whether the unit tests of the members the port is of are ported,
+    /// which needs their dev-dependencies to build under Charon.
     pub tests: bool,
+    /// The crates the user keeps in Rust, by their names in Rust.
+    leaves: BTreeSet<String>,
+    /// See the `--max-depth` option.
+    max_depth: Option<usize>,
+}
+
+/// What of a workspace to port.
+pub(crate) struct Scope<'a> {
+    pub package: Option<&'a str>,
+    pub tests: bool,
+    /// The `--leaf` options.
+    pub leaves: &'a [String],
+    pub max_depth: Option<usize>,
 }
 
 impl Workspace {
     /// The workspace at `dir`, or the part of it that `package` and the
     /// members it depends on are, as `cargo -p` would build.
-    pub(crate) fn load(dir: &Path, package: Option<&str>, tests: bool) -> Result<Workspace> {
+    pub(crate) fn load(dir: &Path, scope: &Scope) -> Result<Workspace> {
+        let package = scope.package;
         let meta = MetadataCommand::new()
             .current_dir(dir)
             .other_options(vec![
@@ -144,8 +163,17 @@ impl Workspace {
             graph,
             selection,
             name,
-            tests,
+            tests: scope.tests,
+            leaves: scope.leaves.iter().map(|l| l.replace('-', "_")).collect(),
+            max_depth: scope.max_depth,
         })
+    }
+
+    /// Whether all of `unit` stays in Rust, so that the port has no use for
+    /// the bodies of its functions.
+    fn keeps_in_rust(&self, unit: &Unit) -> bool {
+        let deep = self.max_depth.is_some_and(|max| unit.depth > max);
+        !unit.selected && (deep || self.leaves.contains(&unit.name))
     }
 }
 
@@ -237,156 +265,251 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
     })
 }
 
-/// Runs `charon cargo` in `dir` with per-crate output in `dest`.
-fn run_charon(
-    charon: &Path,
-    dir: &Path,
-    dest: &Path,
-    test: bool,
-    cargo_args: &[String],
-) -> Result<()> {
-    let mut cmd = Command::new(charon);
-    cmd.current_dir(dir)
-        .arg("cargo")
-        .args(CHARON_FLAGS)
-        .args(PER_CRATE_FLAGS)
-        .arg("--dest")
-        .arg(dest);
-    if test {
-        cmd.arg("--test");
+/// What runs `cargo` so that the compiler is Charon's driver: the toolchain
+/// the driver was built for, and the standard library that has its MIR.
+struct Driver {
+    path: PathBuf,
+    toolchain: Option<String>,
+    sysroot: String,
+}
+
+impl Driver {
+    /// The driver that `charon` runs, as `charon` would run it.
+    fn of(charon: &Path) -> Result<Driver> {
+        let ask = |args: &[&str]| -> Result<String> {
+            let output = Command::new(charon)
+                .args(args)
+                .stderr(Stdio::inherit())
+                .output()
+                .with_context(|| format!("running {}", charon.display()))?;
+            if !output.status.success() {
+                bail!("`{} {}` failed", charon.display(), args.join(" "));
+            }
+            Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+        };
+        // Charon's own name for an environment that has the toolchain on `PATH`.
+        let in_path = std::env::var_os("CHARON_TOOLCHAIN_IS_IN_PATH").is_some();
+        let which = which_charon(charon)?;
+        Ok(Driver {
+            path: which.with_file_name(format!("charon-driver{}", std::env::consts::EXE_SUFFIX)),
+            toolchain: (!in_path)
+                .then(|| ask(&["toolchain-version"]))
+                .transpose()?,
+            sysroot: ask(&["print-sysroot"])?,
+        })
     }
-    cmd.arg("--").args(cargo_args).arg("--locked");
-    let status = cmd
-        .status()
-        .with_context(|| format!("running {}", charon.display()))?;
-    if !status.success() {
-        let hint = if test {
+
+    fn cargo(&self) -> Command {
+        match &self.toolchain {
+            Some(toolchain) => {
+                let mut cmd = Command::new("rustup");
+                cmd.args(["run", toolchain, "cargo"]);
+                cmd
+            }
+            None => Command::new("cargo"),
+        }
+    }
+
+    /// What changes when the driver may translate a crate differently.
+    fn id(&self) -> Result<String> {
+        let built = std::fs::metadata(&self.path).and_then(|m| m.modified());
+        let built = built.with_context(|| format!("finding {}", self.path.display()))?;
+        Ok(format!("{built:?} {}", self.sysroot))
+    }
+}
+
+/// The file `charon` names: itself, or the one of that name on `PATH`.
+fn which_charon(charon: &Path) -> Result<PathBuf> {
+    if charon.components().count() > 1 {
+        return Ok(std::path::absolute(charon)?);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path)
+        .map(|dir| dir.join(charon))
+        .find(|file| file.is_file());
+    found.with_context(|| format!("`{}` is not on `PATH`", charon.display()))
+}
+
+/// What tells one compilation of a build from the others. Charon's driver
+/// (patch 0006 of the fork, `CargoUnit`) makes the same key of what `cargo`
+/// passes it, and reads the variable named by it to know whether to translate.
+fn unit_key(u: &Unit) -> String {
+    let kind = match (u.bin.is_some(), u.tested) {
+        (false, false) => "lib",
+        (true, false) => "bin",
+        (false, true) => "lib_test",
+        (true, true) => "bin_test",
+    };
+    format!("{}-{}-{}-{kind}", u.package_name, u.version, u.rustc_name)
+}
+
+fn unit_var(u: &Unit) -> String {
+    let key = unit_key(u);
+    let name = key.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+    format!("CHARON_UNIT_{name}")
+}
+
+/// Builds the workspace with Charon's driver as the compiler, which writes
+/// a translation of each of `translated` to `dest`. `cargo` decides what to
+/// compile. To it, the translation of a crate is a file the crate was made
+/// from, and the variable that selects a crate one the crate reads, so it
+/// compiles a crate again when either is no longer what it was, as it does
+/// when a source file is not. A crate it finds unchanged keeps the
+/// translation it has.
+fn run_cargo(
+    driver: &Driver,
+    ws: &Workspace,
+    translated: &[&Unit],
+    dest: &Path,
+) -> Result<ScriptCfgs> {
+    let flags = CHARON_FLAGS.iter().chain(PER_CRATE_FLAGS).copied();
+    let mut options = charon_options(flags);
+    options.apply_preset();
+    options.validate()?;
+    options.dest_dir = Some(dest.to_owned());
+    let options = serde_json::to_string(&options)?;
+    let mut state = std::hash::DefaultHasher::new();
+    (driver.id()?, &options).hash(&mut state);
+    let state = format!("{:016x}", state.finish());
+
+    let mut cmd = driver.cargo();
+    cmd.current_dir(&ws.meta.workspace_root)
+        .env("RUSTC_WRAPPER", &driver.path)
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env("CHARON_USING_CARGO", "1")
+        .env("CHARON_SELECT_UNITS", "1")
+        .env("CHARON_RESOLVED_MIRI_SYSROOT", &driver.sysroot)
+        .env("CHARON_ARGS", options)
+        // Nothing of this build runs but build scripts and macros, and the
+        // driver translates a crate whole each time it compiles it.
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .env("CARGO_PROFILE_TEST_DEBUG", "0");
+    for u in translated {
+        cmd.env(unit_var(u), &state);
+    }
+    // The driver takes a compiler that has what `cargo` sets for build
+    // scripts to be one that a build script runs, and leaves it alone.
+    for (var, _) in std::env::vars_os() {
+        if var.to_string_lossy().starts_with("CARGO_CFG_") {
+            cmd.env_remove(var);
+        }
+    }
+    if ws.tests {
+        cmd.args(["test", "--no-run"]);
+    } else {
+        cmd.arg("build");
+    }
+    cmd.args(&ws.selection);
+    // Cargo rejects `--lib` when no package it is given has a library.
+    if translated.iter().any(|u| u.selected && u.bin.is_none()) {
+        cmd.arg("--lib");
+    }
+    cmd.args(["--bins", "--locked", "--target"])
+        .arg(target_lexicon::HOST.to_string())
+        .args(["--message-format", "json-render-diagnostics"])
+        .stdout(Stdio::piped());
+    let mut child = cmd.spawn().context("running `cargo`")?;
+    let messages = child.stdout.take().context("`cargo` has no output")?;
+    let mut cfgs = ScriptCfgs::new();
+    for message in Message::parse_stream(std::io::BufReader::new(messages)) {
+        if let Message::BuildScriptExecuted(script) = message? {
+            cfgs.insert(script.package_id, script.cfgs);
+        }
+    }
+    if !child.wait()?.success() {
+        let hint = if ws.tests {
             "; with `--no-tests` the members' dev-dependencies need not build"
         } else {
             ""
         };
         bail!(
-            "charon failed in {} for {}{hint}",
-            dir.display(),
-            cargo_args.join(" ")
+            "the build under Charon failed in {}{hint}",
+            ws.meta.workspace_root
         );
     }
-    Ok(())
+    Ok(cfgs)
 }
 
-/// One run of Charon.
-struct Batch {
-    /// Indices of the units it is for.
-    units: Vec<usize>,
-    args: Vec<String>,
-    test: bool,
+/// The translation in `dest` of each of `translated`. The driver names the
+/// file of a unit by its key and, after a `-`, by the hash `cargo` has for the
+/// way it compiles the unit, if it has one; it leaves none of another way.
+fn translations(dest: &Path, translated: &[&Unit]) -> Result<Vec<PathBuf>> {
+    let mut stems: Vec<(String, PathBuf)> = vec![];
+    for entry in std::fs::read_dir(dest)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".llbc.postcard")) {
+            stems.push((stem.to_owned(), entry.path()));
+        }
+    }
+    let file = |u: &&Unit| {
+        let key = unit_key(u);
+        let is_of_unit = |stem: &str| {
+            let way = stem.strip_prefix(&key);
+            let hash = way.map(|w| w.strip_prefix('-').unwrap_or(w));
+            hash.is_some_and(|h| h.bytes().all(|c| c.is_ascii_alphanumeric()))
+        };
+        let mut found = stems.iter().filter(|(stem, _)| is_of_unit(stem));
+        match (found.next(), found.next()) {
+            (Some((_, file)), None) => Ok(file.clone()),
+            (Some(_), Some(_)) => bail!("charon left several translations of `{}`", u.name),
+            (None, _) => bail!(
+                "charon wrote no translation of `{}`; its driver must be built with the \
+                 patches this crate has for it",
+                u.name
+            ),
+        }
+    };
+    translated.iter().map(file).collect()
 }
 
-/// The runs that translate `units`. Charon selects and writes crates by name,
-/// so each crate that shares its name has a run of its own.
-fn batches(units: &[Unit], tests: bool) -> Vec<Batch> {
-    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
-    for u in units {
-        *names.entry(&u.rustc_name).or_default() += 1;
-    }
-    let shared: BTreeSet<&PackageId> = units
-        .iter()
-        .filter(|u| names[u.rustc_name.as_str()] > 1)
-        .map(|u| &u.package)
-        .collect();
-    let mut batches = vec![];
-    for member in [true, false] {
-        let of_group = || units.iter().enumerate().filter(|(_, u)| u.member == member);
-        // A library other members need is compiled with and without its tests,
-        // and Charon writes both to one file. One job at a time, the one that
-        // nothing waits for, with the tests, comes last.
-        let jobs = (member && tests).then(|| "--jobs=1".to_owned());
-        let together: Vec<usize> = of_group()
-            .filter(|(_, u)| !shared.contains(&u.package))
-            .map(|(i, _)| i)
-            .collect();
-        if !together.is_empty() {
-            let packages: BTreeSet<&str> = together.iter().map(|&i| &*units[i].spec).collect();
-            let mut args: Vec<String> = packages
-                .into_iter()
-                .flat_map(|p| ["-p".to_owned(), p.to_owned()])
-                .collect();
-            // Cargo rejects `--lib` when no package given has a library.
-            if together.iter().any(|&i| units[i].bin.is_none()) {
-                args.push("--lib".to_owned());
-            }
-            if member {
-                args.push("--bins".to_owned());
-            }
-            args.extend(jobs.clone());
-            batches.push(Batch {
-                units: together,
-                args,
-                test: member && tests,
-            });
-        }
-        for (i, u) in of_group().filter(|(_, u)| shared.contains(&u.package)) {
-            let mut args = vec!["-p".to_owned(), u.spec.clone()];
-            match &u.bin {
-                Some(bin) => args.extend(["--bin".to_owned(), bin.clone()]),
-                None => args.push("--lib".to_owned()),
-            }
-            args.extend(jobs.clone());
-            batches.push(Batch {
-                units: vec![i],
-                args,
-                test: member && tests,
-            });
-        }
-    }
-    batches
+/// Has Charon translate `translated`; gives the file of each, and what the
+/// build scripts of the build told the compiler.
+fn charon_files(
+    charon: &Path,
+    ws: &Workspace,
+    translated: &[&Unit],
+    dest: &Path,
+) -> Result<(Vec<PathBuf>, ScriptCfgs)> {
+    let driver = Driver::of(charon)?;
+    std::fs::create_dir_all(dest)?;
+    // The driver names its files from where `cargo` runs it.
+    let dest = &dest.canonicalize()?;
+    let cfgs = run_cargo(&driver, ws, translated, dest)?;
+    Ok((translations(dest, translated)?, cfgs))
 }
 
 /// Translates the workspace at `dir` and its dependency closure into one crate.
-/// With `kept`, Charon's translations are kept there, and a batch whose
-/// translation is there already is not run again.
+/// Charon's translations are kept in `kept`, or with what the build under
+/// Charon leaves in the target directory. Also gives the `--cfg`s of the
+/// build scripts of that build.
 pub(crate) fn translate(
     charon: &Path,
-    dir: &Path,
     ws: &Workspace,
     kept: Option<&Path>,
-) -> Result<CrateData> {
-    let units = units(&ws.meta, &ws.graph)?;
-
+    stages: &mut crate::Stages,
+) -> Result<(CrateData, ScriptCfgs)> {
+    let units = units(ws)?;
     let tmp = tempfile::tempdir().context("creating a scratch directory")?;
-    let out = kept.unwrap_or(tmp.path());
-    let built = std::fs::metadata(charon).and_then(|m| m.modified());
-    let charon_id = built.with_context(|| format!("finding {}", charon.display()))?;
-    let mut files = vec![None; units.len()];
-    for (n, batch) in batches(&units, ws.tests).iter().enumerate() {
-        let dest = out.join(format!("batch_{n}"));
-        let done = out.join(format!("batch_{n}.done"));
-        // A kept batch is of the same crates when the same Charon was run with
-        // the same arguments.
-        let args = format!("{charon_id:?} {}", batch.args.join(" "));
-        if std::fs::read_to_string(&done).ok().as_ref() != Some(&args) {
-            if dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
-            }
-            run_charon(charon, dir, &dest, batch.test, &batch.args)?;
-            std::fs::write(&done, args)?;
-        }
-        for entry in std::fs::read_dir(&dest)? {
-            let entry = entry?;
-            let file_name = entry.file_name().to_string_lossy().into_owned();
-            let krate = file_name.split('.').next().unwrap_or_default();
-            let own = batch.units.iter().find(|i| units[**i].rustc_name == krate);
-            if let Some(&i) = own {
-                files[i] = Some(entry.path());
-            }
-        }
-    }
-    let files = files
-        .into_iter()
-        .zip(&units)
-        .map(|(f, u)| f.with_context(|| format!("charon wrote no translation of `{}`", u.name)))
-        .collect::<Result<Vec<PathBuf>>>()?;
-    let (files, table) = renumber_all(&files, &units, tmp.path())?;
+    let in_target = ws
+        .meta
+        .target_directory
+        .as_std_path()
+        .join("baml-port-llbc");
+    let dest = kept.unwrap_or(&in_target);
+    // A crate kept in Rust is not translated: what the others use of it is
+    // in their translations, without the bodies.
+    let (translated, in_rust): (Vec<usize>, Vec<usize>) =
+        (0..units.len()).partition(|&i| !ws.keeps_in_rust(&units[i]));
+    let of = |ids: &[usize]| ids.iter().map(|&i| &units[i]).collect::<Vec<&Unit>>();
+    let (files, cfgs) = charon_files(charon, ws, &of(&translated), dest)?;
+    stages.part(&format!(
+        "charon ({} of {} crates)",
+        translated.len(),
+        units.len()
+    ));
+    let (files, table) = renumber_all(&files, &translated, &units, tmp.path())?;
     let mut krates = files
         .iter()
         .map(|f| {
@@ -402,7 +525,28 @@ pub(crate) fn translate(
         assert_eq!(file.name, read.name, "the merge changed the file table");
         file.contents = read.contents;
     }
-    Ok(merged)
+    own_items(&mut merged.translated, &of(&in_rust));
+    Ok((merged, cfgs))
+}
+
+/// Marks the items of `in_rust`, crates of the build that were not
+/// translated, as the build's own, like those of the crates that were: to a
+/// translation, an item of another crate is as foreign as one of `std`.
+fn own_items(k: &mut TranslatedCrate, in_rust: &[&Unit]) {
+    let names: BTreeSet<&str> = in_rust.iter().map(|u| u.name.as_str()).collect();
+    let ids: Vec<ItemId> = k
+        .item_names
+        .iter()
+        .filter(|(_, name)| {
+            matches!(name.first(), Some(PathElem::Ident(krate, _)) if names.contains(krate.as_str()))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(mut item) = k.get_item_mut(id) {
+            item.item_meta().is_local = true;
+        }
+    }
 }
 
 /// Leaves the proofs of their bounds out of the types that impls are named by.
@@ -478,12 +622,13 @@ fn keep_overrides(krates: &mut [CrateData]) {
 // renumbered, alone in its own process, to one shared file table: shared
 // values then carry valid ids, and the merge's remap is the identity.
 
-/// Renumbers the translations in `files`, one for each of `units`, to one file
-/// table, and gives the crates their names in the port; returns the rewritten
-/// files, in the same order, and the table. The text of the files is only in
-/// that, not in every crate.
+/// Renumbers the translations in `files`, of the units numbered `own` among
+/// `units`, to one file table, and gives the crates their names in the port;
+/// returns the rewritten files, in the same order, and the table. The text of
+/// the files is only in that, not in every crate.
 fn renumber_all(
     files: &[PathBuf],
+    own: &[usize],
     units: &[Unit],
     scratch: &Path,
 ) -> Result<(Vec<PathBuf>, Vec<File>)> {
@@ -502,15 +647,15 @@ fn renumber_all(
     let mut table: BTreeMap<FileName, File> = BTreeMap::new();
     // The libraries come first, so what one of them holds is not taken for a
     // file of a program in its package.
-    let mut order: Vec<usize> = (0..units.len()).collect();
-    order.sort_by_key(|&i| units[i].bin.is_some());
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    order.sort_by_key(|&i| units[own[i]].bin.is_some());
     for i in order {
         let l = &lists[i];
         let list: Vec<File> = serde_json::from_reader(std::io::BufReader::new(
             std::fs::File::open(l).with_context(|| format!("opening {}", l.display()))?,
         ))?;
         for mut f in list {
-            units::rename_file(&mut f, &units[i], units);
+            units::rename_file(&mut f, &units[own[i]], units);
             match table.entry(f.name.clone()) {
                 Entry::Vacant(e) => {
                     e.insert(f);
@@ -559,7 +704,7 @@ fn renumber_all(
             vec![
                 "renumber".into(),
                 f.into(),
-                i.to_string().into(),
+                own[i].to_string().into(),
                 table_path.clone().into(),
                 o.into(),
             ]

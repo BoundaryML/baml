@@ -105,16 +105,38 @@ struct Cli {
 struct Stages {
     on: bool,
     since: std::time::Instant,
+    /// When the last part of the stage that is running was done.
+    part_since: std::time::Instant,
 }
 
 impl Stages {
-    fn done(&mut self, stage: &str) {
-        if self.on {
-            let took = self.since.elapsed().as_secs_f64();
-            // Timings are for whoever asked; a closed stderr loses nothing.
-            let _ = writeln!(std::io::stderr().lock(), "{stage}: {took:.1}s");
+    fn new(on: bool) -> Stages {
+        let now = std::time::Instant::now();
+        Stages {
+            on,
+            since: now,
+            part_since: now,
         }
+    }
+
+    fn done(&mut self, stage: &str) {
+        self.print(stage, self.since);
         self.since = std::time::Instant::now();
+        self.part_since = self.since;
+    }
+
+    /// A part of the stage that is running is done; the stage goes on.
+    fn part(&mut self, part: &str) {
+        self.print(&format!("  {part}"), self.part_since);
+        self.part_since = std::time::Instant::now();
+    }
+
+    fn print(&self, what: &str, since: std::time::Instant) {
+        if self.on {
+            let took = since.elapsed().as_secs_f64();
+            // Timings are for whoever asked; a closed stderr loses nothing.
+            let _ = writeln!(std::io::stderr().lock(), "{what}: {took:.1}s");
+        }
     }
 }
 
@@ -151,9 +173,8 @@ enum Cmd {
         no_tests: bool,
         #[arg(long, env = "CHARON", default_value = "charon")]
         charon: PathBuf,
-        /// Keep Charon's translations in this directory, and reuse those a
-        /// run left there instead of running Charon again. For working on
-        /// this tool: nothing checks that they are still current.
+        /// Keep Charon's translations in this directory instead of in the
+        /// target directory of the build under Charon.
         #[arg(long, hide = true)]
         charon_out: Option<PathBuf>,
     },
@@ -179,10 +200,7 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mut stages = Stages {
-        on: cli.timings,
-        since: std::time::Instant::now(),
-    };
+    let mut stages = Stages::new(cli.timings);
     let (mut data, sources) = match &cli.command {
         Cmd::Llbc { file } => (
             CrateData::deserialize_from_file(file, SerializationFormat::Json)
@@ -211,18 +229,29 @@ fn main() -> Result<()> {
         }
         Cmd::Cargo {
             dir,
-            charon,
+            leaves,
+            max_depth,
             package,
             no_tests,
+            charon,
             charon_out,
-            ..
         } => {
             let dir = &dir
                 .canonicalize()
                 .with_context(|| format!("finding {}", dir.display()))?;
-            let ws = cargo::Workspace::load(dir, package.as_deref(), !no_tests)?;
-            let mut data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
-            let sources = patch::from_cargo(dir, &cli.out, &ws)?;
+            let scope = cargo::Scope {
+                package: package.as_deref(),
+                tests: !no_tests,
+                leaves,
+                max_depth: *max_depth,
+            };
+            let ws = cargo::Workspace::load(dir, &scope)?;
+            stages.part("workspace");
+            let (mut data, cfgs) =
+                cargo::translate(charon, &ws, charon_out.as_deref(), &mut stages)?;
+            stages.part("merge");
+            let sources = patch::from_cargo(dir, &cli.out, &ws, cfgs)?;
+            stages.part("sources");
             stages.done("translate");
             let roots = sources.crates.values().filter(|c| c.selected);
             let roots = roots.map(|c| c.name.clone()).collect();
