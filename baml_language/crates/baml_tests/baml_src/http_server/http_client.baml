@@ -458,10 +458,9 @@ test "client_returns_a_redirect_to_an_invalid_url" {
 
 // The message of the error that fetching `url` throws.
 function client_fetch_error(url: string) -> string {
-    baml.http.fetch(url, timeout = baml.time.Duration.from_milliseconds(200n)).text() catch_all (e) {
+    baml.http.fetch(url, timeout = baml.time.Duration.from_milliseconds(200n)).text() catch (e) {
         let io: baml.errors.Io => io.message,
         let timeout: baml.errors.Timeout => timeout.message,
-        _ => e.to_string(),
     }
 }
 

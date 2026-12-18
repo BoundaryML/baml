@@ -486,6 +486,15 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {}
 
 impl ConnectError {
+    /// An address that used up its share of `limit` is a timeout, even when a
+    /// later address failed before the whole limit passed.
+    fn from_tcp(err: &std::io::Error, limit: Option<Duration>) -> Self {
+        match limit {
+            Some(limit) if err.kind() == std::io::ErrorKind::TimedOut => Self::TimedOut(limit),
+            _ => Self::Tcp(err.to_string()),
+        }
+    }
+
     fn to_request_error(&self, parsed: &url::Url) -> HttpRequestError {
         let shown = without_credentials(parsed);
         HttpRequestError::Io(match self {
@@ -594,7 +603,7 @@ impl BexConnector {
             AsyncTcpStream::connect_with_limit(tcp_addr, self.connect_timeout),
         )
         .await?
-        .map_err(|e| ConnectError::Tcp(e.to_string()))?;
+        .map_err(|e| ConnectError::from_tcp(&e, self.connect_timeout))?;
         // Best effort: a connection works without it.
         let _ = tcp.set_keepalive(KEEPALIVE, KEEPALIVE, KEEPALIVE_RETRIES);
 
@@ -891,17 +900,8 @@ async fn execute_http_request_with_options(
                 ))
             })?;
 
-        // Names the page that redirected here, in place of the caller's own
-        // `Referer`.
-        let mut referer: Option<String> = None;
-
         for hop in 0..=MAX_REDIRECTS {
             let shown = without_credentials(&current_url);
-            let mut hop_headers = headers.clone();
-            if let Some(referer) = &referer {
-                hop_headers.retain(|(k, _)| !k.eq_ignore_ascii_case(REFERER.as_str()));
-                hop_headers.push((REFERER.to_string(), referer.clone()));
-            }
             // The total limit bounds the whole exchange below; the connect
             // limit is the pooled client's, so it only covers new connections.
             let hop_started = Instant::now();
@@ -914,7 +914,7 @@ async fn execute_http_request_with_options(
                 &method,
                 &current_url,
                 current_proxy.as_ref(),
-                &hop_headers,
+                &headers,
                 body_bytes.clone(),
                 connect_timeout,
                 transport,
@@ -974,7 +974,11 @@ async fn execute_http_request_with_options(
                     same_proxy,
                 );
 
-                referer = redirect_referer(&current_url, &next_url);
+                // The page that redirected, in place of the caller's own.
+                headers.retain(|(k, _)| !k.eq_ignore_ascii_case(REFERER.as_str()));
+                if let Some(referer) = redirect_referer(&current_url, &next_url) {
+                    headers.push((REFERER.to_string(), referer));
+                }
                 current_url = next_url;
                 current_proxy = next_proxy;
                 continue;
@@ -2692,6 +2696,17 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             redirect_referer(&url("https://a.test/x?q=1#f"), &url("https://a.test/y")).as_deref(),
             Some("https://a.test/x?q=1")
         );
+    }
+
+    #[test]
+    fn an_address_that_used_up_its_share_is_a_connect_timeout() {
+        let limit = Duration::from_secs(10);
+        let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let from = ConnectError::from_tcp;
+        assert!(matches!(from(&timed_out, Some(limit)), ConnectError::TimedOut(l) if l == limit));
+        assert!(matches!(from(&timed_out, None), ConnectError::Tcp(_)));
+        assert!(matches!(from(&refused, Some(limit)), ConnectError::Tcp(_)));
     }
 
     /// A request whose total limit has already passed opens no connection.
