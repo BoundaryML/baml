@@ -38,7 +38,7 @@ tokio = { workspace = true, features = [ "sync" ] }
 tokio-util = { workspace = true }
 tungstenite = { workspace = true }
 webpki-roots = { workspace = true }
-tower-service = "0.3"
+tower-service = { workspace = true }
 
 [dev-dependencies]
 bex2_abi = { workspace = true }

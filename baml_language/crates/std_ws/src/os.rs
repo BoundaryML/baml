@@ -341,6 +341,21 @@ fn is_would_block(err: &WsError) -> bool {
     matches!(err, WsError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
 }
 
+/// Writes everything queued up to the reply to the peer's close. As a server,
+/// tungstenite reports `ConnectionClosed` once it has handed the reply to the
+/// transport, without flushing that, and TLS may still hold it. Called again
+/// after that, it reports `AlreadyClosed`.
+fn flush_close<S: HyperRead + HyperWrite + Unpin>(
+    ws: &mut TungsteniteWs<AsyncIoBridge<S>>,
+) -> Result<(), WsError> {
+    match ws.flush() {
+        Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
+            io::Write::flush(ws.get_mut()).map_err(WsError::Io)
+        }
+        result => result,
+    }
+}
+
 /// Ends the driver after the peer's `close`. `flushed`: everything sent before
 /// it was written.
 fn finish_close(
@@ -387,7 +402,7 @@ async fn run_ws_driver(
         ws.get_mut().set_cx(cx);
 
         if let Some(close) = closing.take() {
-            let flush_res = ws.flush();
+            let flush_res = flush_close(&mut ws);
             ws.get_mut().clear_cx();
             if flush_res.as_ref().is_err_and(is_would_block) {
                 closing = Some(close);
@@ -543,7 +558,7 @@ async fn run_ws_driver(
                         );
                         // tungstenite queued the reply; the connection is
                         // done once it is written.
-                        let flush_res = ws.flush();
+                        let flush_res = flush_close(&mut ws);
                         ws.get_mut().clear_cx();
                         if flush_res.as_ref().is_err_and(is_would_block) {
                             closing = Some(close);
@@ -1166,13 +1181,17 @@ mod tests {
     /// A server-side transport: reads give out `input`, then wait; `gate`
     /// decides what writes and flushes do.
     struct ScriptedIo {
-        input: std::io::Cursor<Vec<u8>>,
         gate: Arc<Mutex<Gate>>,
     }
 
+    #[allow(clippy::struct_excessive_bools)]
     #[derive(Default)]
     struct Gate {
+        /// What is left to read.
+        input: Vec<u8>,
         blocked: bool,
+        /// Holds back flushes only, as TLS does with ciphertext it has buffered.
+        flush_blocked: bool,
         closed: bool,
         written: Vec<u8>,
         waker: Option<Waker>,
@@ -1200,16 +1219,18 @@ mod tests {
 
     impl HyperRead for ScriptedIo {
         fn poll_read(
-            mut self: Pin<&mut Self>,
-            _: &mut Context<'_>,
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
             mut buf: hyper::rt::ReadBufCursor<'_>,
         ) -> Poll<io::Result<()>> {
-            let mut chunk = vec![0; buf.remaining().min(4096)];
-            let n = io::Read::read(&mut self.input, &mut chunk)?;
+            let mut gate = self.gate.lock().unwrap();
+            let n = buf.remaining().min(gate.input.len());
             if n == 0 {
+                gate.waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            buf.put_slice(&chunk[..n]);
+            buf.put_slice(&gate.input[..n]);
+            gate.input.drain(..n);
             Poll::Ready(Ok(()))
         }
     }
@@ -1227,7 +1248,12 @@ mod tests {
         }
 
         fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.gate.lock().unwrap().poll(cx)
+            let mut gate = self.gate.lock().unwrap();
+            if gate.flush_blocked {
+                gate.waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            gate.poll(cx)
         }
 
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -1246,11 +1272,11 @@ mod tests {
 
     fn scripted_socket(input: Vec<u8>, blocked: bool) -> (WebSocketHandle, Arc<Mutex<Gate>>) {
         let gate = Arc::new(Mutex::new(Gate {
+            input,
             blocked,
             ..Gate::default()
         }));
         let io = ScriptedIo {
-            input: std::io::Cursor::new(input),
             gate: Arc::clone(&gate),
         };
         let ws = TungsteniteWs::from_raw_socket(
@@ -1314,6 +1340,38 @@ mod tests {
             assert_eq!(gate.lock().unwrap().written, [0x88, 2, code[0], code[1]]);
             let close = socket.shared.close.get().expect("the close is recorded");
             assert_eq!(close.code, 1000);
+        });
+    }
+
+    /// A send the peer's close overtakes succeeds if it was written, and the
+    /// connection stays until the transport has let go of every byte.
+    #[test]
+    fn ws_close_waits_for_the_transport_and_acknowledges_the_send() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(Vec::new(), false);
+            set_gate(&gate, |gate| gate.flush_blocked = true);
+            let sent = Arc::new(Mutex::new(None));
+            let sent_bg = Arc::clone(&sent);
+            let shared = Arc::clone(&socket.shared);
+            let _send = spawn_native(async move {
+                let result = send_ws_frame(shared, WsMessage::Text("hi".into())).await;
+                *sent_bg.lock().unwrap() = Some(result);
+            });
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            set_gate(&gate, |gate| gate.input = client_frame(8, &code));
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            {
+                let gate = gate.lock().unwrap();
+                let frames = [0x81, 2, b'h', b'i', 0x88, 2, code[0], code[1]];
+                assert_eq!(gate.written, frames);
+                assert!(!gate.dropped, "the reply is still buffered");
+            }
+
+            set_gate(&gate, |gate| gate.flush_blocked = false);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+            bex2_async_io::sleep(Duration::from_millis(50)).await;
+            assert_eq!(*sent.lock().unwrap(), Some(Ok(())));
         });
     }
 

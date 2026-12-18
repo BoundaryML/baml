@@ -465,7 +465,7 @@ impl AsyncTcpStream {
 
     /// [`Self::connect`], trying a host's addresses as hyper-util's
     /// `HttpConnector` does: the family resolved first, then, after
-    /// [`FALLBACK_DELAY`] or a failure, the other one alongside it. Each
+    /// 300ms or a failure, the other one alongside it. Each
     /// address of a family gets an equal share of `limit`, so one that never
     /// answers leaves time for the next. The caller bounds the whole connect.
     pub async fn connect_with_limit(addr: &str, limit: Option<Duration>) -> io::Result<Self> {

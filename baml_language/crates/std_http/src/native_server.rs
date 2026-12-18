@@ -149,7 +149,7 @@ impl TlsKeys {
 }
 
 /// Never constructed: the value of a `baml.http._Upgraded` is an
-/// [`UpgradedConn`]. This struct only names the class for the generated glue.
+/// `UpgradedConn`. This struct only names the class for the generated glue.
 pub struct _Upgraded;
 
 /// The value of a `baml.http._Upgraded`: a connection upgraded to WebSocket,
