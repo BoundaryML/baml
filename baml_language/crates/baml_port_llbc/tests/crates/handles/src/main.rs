@@ -73,6 +73,8 @@ trait Rule: Sync {
     fn apply(&self, text: &str) -> Result<String, String>;
     /// Sets a field of a handle, so implementations stay in Rust.
     fn mark(&self, lines: &mut Lines, with: Mark) -> Result<(), String>;
+    /// Sets a field of the handle it is given, and returns that handle.
+    fn tag<'a>(&self, lines: &'a mut Lines) -> &'a mut Lines;
 }
 
 struct Upper;
@@ -92,6 +94,14 @@ impl Rule for Upper {
             .map_err(|e| e.to_string())
             .and_then(|s| Err(format!("{s}{}", Mark::Plain.text())))
     }
+    /// All of it stays in Rust, for its pointer, behind a binding that
+    /// returns nothing: the method BAML has of it gives back `lines`.
+    fn tag<'a>(&self, lines: &'a mut Lines) -> &'a mut Lines {
+        let prefix: *mut String = &mut lines.prefix;
+        // SAFETY: the pointer is of a reference.
+        unsafe { *prefix = "upper ".to_string() };
+        lines
+    }
 }
 
 struct Pick {
@@ -109,6 +119,10 @@ impl Rule for Pick {
     fn mark(&self, lines: &mut Lines, with: Mark) -> Result<(), String> {
         lines.prefix = with.text().repeat(self.line);
         Ok(())
+    }
+    fn tag<'a>(&self, lines: &'a mut Lines) -> &'a mut Lines {
+        lines.prefix = format!("pick {} ", self.line);
+        lines
     }
 }
 
@@ -131,6 +145,8 @@ fn report(rule: &dyn Rule, text: &str) {
         Ok(()) => println!("{}", lines.next(format_args!("marked"))),
         Err(err) => println!("{err}"),
     }
+    let mut lines = Lines::new(text);
+    println!("{}", rule.tag(&mut lines).next(format_args!("tagged")));
 }
 
 /// Changed by code that could be BAML and read by code that can't, so all of

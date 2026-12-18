@@ -26,6 +26,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
             name,
             types: vec![],
             throws,
+            gives: handed_back(cx, boundary, id),
         }
     };
     for d in cx.k.trait_decls.iter() {
@@ -326,7 +327,8 @@ fn callable(cx: &Cx, boundary: &Boundary, id: FunDeclId) -> bool {
     let found = if boundary.is_bound(id) {
         let found = cx.in_out_params(sig);
         // Its error comes as a value of its own.
-        if !found.is_empty() && cx.result_args(&sig.output).is_some() {
+        let apart = !found.is_empty() || handed_back(cx, boundary, id).is_some();
+        if apart && cx.result_args(&sig.output).is_some() {
             return false;
         }
         found
@@ -334,6 +336,16 @@ fn callable(cx: &Cx, boundary: &Boundary, id: FunDeclId) -> bool {
         cx.in_out(id)
     };
     found == cx.method_in_out(id)
+}
+
+/// The argument that the `rust function` for `id` hands back, so that it
+/// returns nothing itself (see `boundary::returned_param`).
+fn handed_back(cx: &Cx, boundary: &Boundary, id: FunDeclId) -> Option<usize> {
+    let whole = crate::inst::FnInst::whole(id);
+    boundary
+        .is_bound(id)
+        .then(|| crate::boundary::returned_param(cx, &cx.k.fun_decls[id], &whole))
+        .flatten()
 }
 
 /// For each `impl<T> Trait for T`, the types the functions of the program
@@ -746,6 +758,9 @@ enum MethodBody {
         /// Its type arguments, where the method's own don't tell them.
         types: Vec<B>,
         throws: bool,
+        /// The argument that is its value, when `name` returns nothing for
+        /// handing it back.
+        gives: Option<usize>,
     },
     /// A method that needs a body but has no ported one.
     Hole,
@@ -865,7 +880,9 @@ fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Function {
             name,
             types,
             throws,
+            gives,
         } => {
+            let given = gives.map(|i| args[i].clone());
             let mut callee = b::Expr::var(name);
             if !types.is_empty() {
                 callee = b::Expr::TypeArgs(Box::new(callee), types);
@@ -881,7 +898,9 @@ fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Function {
                 }
                 None => call,
             };
-            if throws {
+            if let Some(given) = given {
+                b::Body::Value(vec![b::Stmt::Eval(call)], given)
+            } else if throws {
                 b::Body::Value(vec![], caught_result(call))
             } else if result == B::Void {
                 b::Body::Block(vec![b::Stmt::Eval(call)])
