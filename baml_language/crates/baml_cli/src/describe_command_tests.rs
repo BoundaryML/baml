@@ -2023,3 +2023,97 @@ fn dispatch_root_prefix_nonexistent() {
         "expected NOT FOUND, got: {output}"
     );
 }
+
+#[test]
+fn no_refs_omits_references_section_and_preserves_methods() {
+    let db = make_db(&[(
+        "lib.baml",
+        r#"
+class Counter {
+    n: int
+    function inc(self) -> int { self.n + 1 }
+    function zero() -> Counter { Counter { n: 0 } }
+}
+
+function use_counter() -> int {
+    let c = Counter.zero();
+    c.inc()
+}
+"#,
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let descs = baml_ide::describe::describe(&db, package(&db), &files, "Counter");
+    assert_eq!(descs.len(), 1);
+    let desc = &descs[0];
+    assert!(
+        !desc.references.is_empty(),
+        "fixture should have at least one reference"
+    );
+
+    let with_refs = capture_description(&db, desc, 60);
+    assert!(with_refs.contains("references ("), "{with_refs}");
+
+    let mut buf = Vec::new();
+    crate::describe_command::write_description_with_options(
+        &mut buf,
+        &plain(),
+        &db,
+        desc,
+        60,
+        Path::new("/test"),
+        crate::describe_command::DescribeOptions {
+            include_refs: false,
+            full_body: false,
+        },
+    )
+    .unwrap();
+    let without_refs = String::from_utf8(buf).unwrap();
+    assert!(
+        !without_refs.contains("references ("),
+        "expected --no-refs to omit references section:\n{without_refs}"
+    );
+    assert!(without_refs.contains("methods:"), "{without_refs}");
+    assert!(without_refs.contains("static_methods:"), "{without_refs}");
+}
+
+#[test]
+fn full_body_flag_shows_entire_body_without_truncation() {
+    let mut lines = String::from("function long_fn(x: int) -> int {\n    let acc = x;\n");
+    for i in 0..45 {
+        lines.push_str(&format!("    acc = acc + {i};\n"));
+    }
+    lines.push_str("    acc\n}\n");
+    let db = make_db(&[("long.baml", &lines)]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let descs = baml_ide::describe::describe(&db, package(&db), &files, "long_fn");
+    assert_eq!(descs.len(), 1);
+    let desc = &descs[0];
+
+    let default_out = capture_description(&db, desc, 20);
+    assert!(
+        default_out.contains("skipped") || default_out.contains("[INFO] showing"),
+        "expected default tight budget to truncate long function:\n{default_out}"
+    );
+
+    let mut buf = Vec::new();
+    crate::describe_command::write_description_with_options(
+        &mut buf,
+        &plain(),
+        &db,
+        desc,
+        20,
+        Path::new("/test"),
+        crate::describe_command::DescribeOptions {
+            include_refs: false,
+            full_body: true,
+        },
+    )
+    .unwrap();
+    let full_out = String::from_utf8(buf).unwrap();
+    assert!(
+        !full_out.contains("skipped") && !full_out.contains("[INFO] showing"),
+        "expected --body to render full function without truncation:\n{full_out}"
+    );
+    assert!(full_out.contains("acc = acc + 44;"), "{full_out}");
+    assert!(!full_out.contains("references ("), "{full_out}");
+}

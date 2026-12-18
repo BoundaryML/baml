@@ -242,6 +242,34 @@ impl Scope {
         Err(not_in_a_project(from)?)
     }
 
+    /// Like [`Self::open`], except a dependency that can't be used is no error,
+    /// and a standalone package with `baml_src/` tolerates manifest errors
+    /// (matching [`resolve_leniently`] without weakening explicit `-p <NAME>`
+    /// selection).
+    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
+        let (start, location) = locate(from)?;
+        if location.workspace.is_none()
+            && let Some(root) = location.package.as_ref()
+        {
+            if from.is_some() {
+                refuse_unread_files(&start, &location)?;
+            }
+            let package = Selected::alone(root);
+            if !project_source_root(root).is_dir() {
+                return Err(Problems(package.problems.clone()).into());
+            }
+            return Ok(Self {
+                workspace: None,
+                packages: vec![package],
+                here: Some(root.clone()),
+            });
+        }
+        if let Some(scope) = Self::look(from, true)? {
+            return Ok(scope);
+        }
+        Err(not_in_a_project(from)?)
+    }
+
     /// The package called `name`.
     fn take(&mut self, name: &str) -> Result<Selected> {
         match self
@@ -634,7 +662,7 @@ pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
     Ok(resolved)
 }
 
-fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
+pub(crate) fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
     let mut walk = Walk {
         packages: &selected.packages,
         lenient,

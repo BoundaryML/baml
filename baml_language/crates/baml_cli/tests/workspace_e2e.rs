@@ -589,6 +589,245 @@ fn describe_finds_the_standard_library_from_the_top() {
     assert_eq!(run(dir, "", &["describe", "find", "-p", "search"]).0, 0);
 }
 
+/// `--workspace` resolves, searches, and lists across every workspace member
+/// from the workspace root, and `--no-refs` / `--body` compose cleanly with it.
+#[test]
+fn describe_workspace_flag_resolves_searches_and_lists_across_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+
+    // 1. Bare symbol lookup across workspace members.
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["describe", "--workspace", "find", "--no-refs", "--body"],
+    );
+    assert_eq!(code, 0, "describe --workspace find failed: {stderr}");
+    assert!(stdout.contains("function find"), "{stdout}");
+    assert!(
+        !stdout.contains("references ("),
+        "--no-refs should omit references section:\n{stdout}"
+    );
+
+    // 2. Qualified `<member>.<symbol>` lookup across workspace.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "search.find"]);
+    assert_eq!(code, 0, "describe --workspace search.find failed: {stderr}");
+    assert!(stdout.contains("function find"), "{stdout}");
+
+    // 3. Listing all workspace symbols.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace"]);
+    assert_eq!(code, 0, "describe --workspace list failed: {stderr}");
+    assert!(stdout.contains("find"), "{stdout}");
+
+    // 4. `--workspace --search` finds symbols across workspace members.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "--search", "find"]);
+    assert_eq!(code, 0, "describe --workspace --search failed: {stderr}");
+    assert!(stdout.contains("find"), "{stdout}");
+}
+
+/// Regression tests for `--workspace` edge cases: member-scoped fallback,
+/// non-primary nested `--body`, shared namespace aggregation, `--json`
+/// package export, built-in shadowing, and broken dependencies.
+#[test]
+fn describe_workspace_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+
+    // Add a shared `util` namespace in both `auth` and `search`, a `Filter`
+    // class in `search` with a field named `greet` (to verify exact-name tier
+    // precedence across members), plus a workspace member named `string`.
+    write(
+        dir,
+        "packages/auth/baml_src/util/a.baml",
+        "function auth_helper() -> int {\n    1\n}\n",
+    );
+    write(
+        dir,
+        "packages/search/baml_src/util/b.baml",
+        "function search_helper() -> int {\n    2\n}\n\n\
+         class Filter {\n    greet: string,\n}\n",
+    );
+    write(
+        dir,
+        "packages/string/baml.toml",
+        "[package]\nname = \"string\"\n",
+    );
+    write(
+        dir,
+        "packages/string/baml_src/s.baml",
+        "function custom_str() -> string {\n    \"ok\"\n}\n",
+    );
+
+    // 1. Member-qualified `search.main` must NOT leak `desk`'s `main`, and
+    //    `search.string.length` must NOT resolve builtin `string.length`.
+    let (code, stdout, _) = run(dir, "", &["describe", "--workspace", "search.main"]);
+    assert_ne!(
+        code, 0,
+        "search.main should not resolve desk's main:\n{stdout}"
+    );
+    let (code, stdout, _) = run(
+        dir,
+        "",
+        &["describe", "--workspace", "search.string.length"],
+    );
+    assert_ne!(
+        code, 0,
+        "search.string.length must not resolve builtin string.length:\n{stdout}"
+    );
+
+    // 2. Exact-name fallback for a nested symbol in a non-primary member keeps
+    //    `--body` AND applies global tier precedence (auth's function `greet`
+    //    beats search's field `Filter.greet`).
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "greet", "--body"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace greet --body failed: {stderr}"
+    );
+    assert!(
+        stdout.contains("\"hi \" + name"),
+        "expected function body for non-primary member symbol:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("Filter"),
+        "top-level function `greet` in auth must take precedence over field `Filter.greet` in search:\n{stdout}"
+    );
+
+    // 3. Shared namespace `util` and full workspace listing qualify rows with
+    //    their owning member name so paths round-trip cleanly.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "util"]);
+    assert_eq!(code, 0, "describe --workspace util failed: {stderr}");
+    assert!(stdout.contains("auth.util.auth_helper"), "{stdout}");
+    assert!(stdout.contains("search.util.search_helper"), "{stdout}");
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace"]);
+    assert_eq!(code, 0, "describe --workspace failed: {stderr}");
+    assert!(stdout.contains("search.find"), "{stdout}");
+
+    // 3b. Workspace `--search` emits owning member names (`auth.oauth.greet`)
+    //     rather than another member's dependency alias (`identity.oauth.greet`).
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "--search", "greet"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace --search greet failed: {stderr}"
+    );
+    assert!(stdout.contains("auth.oauth.greet"), "{stdout}");
+    assert!(
+        !stdout.contains("identity.oauth.greet"),
+        "workspace search should emit member name `auth`, not dep alias `identity`:\n{stdout}"
+    );
+
+    // 4. Built-in type methods beat a workspace member named `string`, while
+    //    `string.custom_str` (not a builtin method on `String`) falls through
+    //    to the `string` workspace member.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "string.length"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace string.length failed: {stderr}"
+    );
+    assert!(stdout.contains("method length"), "{stdout}");
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "string.custom_str"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace string.custom_str should fall through to `string` member: {stderr}"
+    );
+    assert!(stdout.contains("function custom_str"), "{stdout}");
+
+    // 4b. Explicitly scoped workspace listings (`search`, `search.util`) and
+    //     spelling suggestions emit member-qualified workspace-addressable paths.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "search"]);
+    assert_eq!(code, 0, "describe --workspace search failed: {stderr}");
+    assert!(stdout.contains("search.find"), "{stdout}");
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "search.util"]);
+    assert_eq!(code, 0, "describe --workspace search.util failed: {stderr}");
+    assert!(stdout.contains("search.util.search_helper"), "{stdout}");
+    let (code, _, stderr) = run(dir, "", &["describe", "--workspace", "fin"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("search.find"),
+        "expected qualified suggestion `search.find` in stderr:\n{stderr}"
+    );
+
+    // 4c. Unique dependency alias (`identity`) resolves across workspace members.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "identity"]);
+    assert_eq!(code, 0, "describe --workspace identity failed: {stderr}");
+    assert!(stdout.contains("auth.oauth.greet"), "{stdout}");
+
+    // 5. `--output-format json --workspace baml` uses the package export schema (not a flat listing).
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["describe", "--output-format", "json", "--workspace", "baml"],
+    );
+    assert_eq!(
+        code, 0,
+        "describe --output-format json --workspace baml failed: {stderr}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
+    assert!(
+        json.is_object(),
+        "expected export_package JSON object (not a flat listing array), got:\n{stdout}"
+    );
+
+    // 6. A broken dependency in one workspace member does not stop `describe --workspace`.
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { path = \"../nope\" }\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "find"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace should be lenient on broken deps: {stderr}"
+    );
+    assert!(stdout.contains("function find"), "{stdout}");
+
+    // 7. Standalone project with `baml_src/` and a manifest missing `[package]`
+    //    succeeds under `describe --workspace` (matching `resolve_leniently`),
+    //    while explicit `-p <name>` preserves manifest validation and missing
+    //    `baml_src/` still fails.
+    let standalone = tempfile::tempdir().unwrap();
+    let standalone_name = standalone
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    write(standalone.path(), "baml.toml", "# missing package table\n");
+    write(
+        standalone.path(),
+        "baml_src/a.baml",
+        "function hello() -> int {\n    1\n}\n",
+    );
+    let (code, stdout, stderr) = run(standalone.path(), "", &["describe", "--workspace", "hello"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace should tolerate standalone manifest errors: {stderr}"
+    );
+    assert!(stdout.contains("function hello"), "{stdout}");
+    let (code, _, _) = run(
+        standalone.path(),
+        "",
+        &["describe", "-p", &standalone_name, "hello"],
+    );
+    assert_ne!(
+        code, 0,
+        "explicit `describe -p <name>` on standalone project with invalid manifest must still fail"
+    );
+
+    let no_src = tempfile::tempdir().unwrap();
+    write(
+        no_src.path(),
+        "baml.toml",
+        "# missing package table and baml_src\n",
+    );
+    let (code, _, _) = run(no_src.path(), "", &["describe", "--workspace", "hello"]);
+    assert_ne!(
+        code, 0,
+        "describe --workspace must still fail when baml_src/ is missing"
+    );
+}
+
 #[test]
 fn codequality_and_generate_add_take_a_package() {
     let tmp = tempfile::tempdir().unwrap();
