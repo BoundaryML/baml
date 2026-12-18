@@ -25,7 +25,7 @@ use super::{
     libraries::Members,
     output::{self, Compiled},
     outside::{Home, OutsidePackage},
-    project::{RustPackage, complete},
+    project::{RustPackage, complete, lock},
     read, relative, slashes, write, write_inside,
 };
 use crate::{
@@ -47,6 +47,9 @@ pub(crate) fn build(
     let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
+    // Builds for several platforms use the same program crate and lockfiles.
+    // Cargo locks only what it compiles.
+    let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
@@ -68,6 +71,7 @@ pub(crate) fn build(
         config.rust.strict,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+    drop(files);
 
     let is_cross = triple != native_link::host_target_triple();
     if is_cross {
@@ -77,15 +81,17 @@ pub(crate) fn build(
         NativeBuildProfile::Dev => "dev",
         NativeBuildProfile::Release => "release",
     };
-    let command = || {
+    // A package that is not for wasm can ask for features that do not compile
+    // there, such as the network of `tokio`. Those must not get into a program
+    // without that package.
+    let can_share =
+        triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
+    let command = |share_features: bool| {
         let mut command = cargo.command(&program.dir);
         command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
         shared_args(&mut command, home, profile, triple, &program.profiles);
-        // A package that is not for wasm can ask for features that do not compile
-        // there, such as the network of `tokio`. Those must not get into a program
-        // without that package.
-        if triple != native_link::WASM_TARGET_TRIPLE {
-            Cargo::share_features(&mut command, &program.dir);
+        if share_features {
+            Cargo::share_features(&mut command);
         }
         if config.rust.locked {
             command.arg("--locked");
@@ -99,9 +105,18 @@ pub(crate) fn build(
         command.args(["--", "--print=native-static-libs"]);
         command
     };
-    let output = cargo.run(command, |command| {
-        output::run_with_progress(command, config.reporter)
-    })?;
+    let run = |share_features| {
+        cargo.run(
+            || command(share_features),
+            |command| output::run_with_progress(command, config.reporter),
+        )
+    };
+    let mut output = run(can_share)?;
+    // Some `build.rs` scripts run a nightly Cargo, which then also believes that
+    // it is another one.
+    if can_share && !output.status.success() && output::build_script_failed(&output.stderr) {
+        output = run(false)?;
+    }
     if !output.status.success() {
         let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
         let hint = is_cross
@@ -266,11 +281,13 @@ impl Program {
         write_inside(home, &program.dir.join(CARGO_TOML), &file)?;
         write_inside(home, &program.dir.join("src").join(LIB_RS), &code)?;
 
-        // Nothing compiles this one.
+        // Nothing compiles this one. Cargo refuses two crates with the same name
+        // and version, and a user's crate can have any name, so it has the id too.
         let folder = program.dir.join("every_package");
+        let name = format!("baml_every_package_{id}");
         let mut file = toml::toml! {
             [package]
-            name = "every_package"
+            name = name
             version = "0.0.0"
             edition = "2024"
             publish = false

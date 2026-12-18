@@ -268,7 +268,7 @@ fn sync_outside(
 /// Keeps other baml processes from changing the files of this home until the
 /// result is dropped. They would undo each other's changes to the root
 /// `Cargo.toml`.
-fn lock(home: &Path) -> Result<fs::File> {
+pub(super) fn lock(home: &Path) -> Result<fs::File> {
     // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;

@@ -67,6 +67,11 @@ pub(super) fn run_with_progress(
     })
 }
 
+/// Whether Cargo stopped because of a `build.rs`, from what it printed.
+pub(super) fn build_script_failed(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).contains("failed to run custom build command")
+}
+
 /// Whether Cargo says in `line` that another one uses the same target folder.
 /// For `.baml/rust/target/`, that is one of baml.
 fn is_waiting(line: &str) -> bool {
