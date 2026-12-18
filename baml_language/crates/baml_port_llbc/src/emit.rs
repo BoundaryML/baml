@@ -1,7 +1,7 @@
 //! IR to BAML syntax, and the crate's items to a BAML file.
 
 use crate::boundary::{Access, Boundary};
-use crate::cx::{Cx, Holes, Support};
+use crate::cx::{Apart, Cx, Holes, Support};
 use crate::inst::{FnInst, Inst, TypeInst};
 use crate::ir::{self, Arm, Block, Expr, Lit, Local, Origin, Pattern, Stmt};
 use crate::lower::Lower;
@@ -857,7 +857,7 @@ pub(crate) fn rust_throws(cx: &Cx, boundary: &Boundary) -> BTreeMap<String, (B, 
             let d = &cx.k.fun_decls[f.id];
             let sig = crate::boundary::signature(cx, d, f);
             // Its error comes with the new contents, not thrown.
-            if !cx.in_out_params(&sig).is_empty() {
+            if !cx.in_out_params(&sig).is_empty() || cx.apart(d, &sig).is_some() {
                 return None;
             }
             let TyKind::Adt(r) = sig.output.kind() else {
@@ -1067,8 +1067,9 @@ fn rust_function(cx: &Cx, d: &FunDecl, f: &FnInst) -> b::Item {
         .enumerate()
         .map(|(i, t)| (param_name(i), cx.ty(t, &d.generics)))
         .collect();
+    let apart = cx.apart(d, &sig);
     let result = match sig.output.kind() {
-        _ if !in_out.is_empty() => cx.ret_ty(&sig.output, &d.generics),
+        _ if !in_out.is_empty() || apart.is_some() => cx.ret_ty(&sig.output, &d.generics),
         TyKind::Adt(r) if cx.adt(r) == crate::cx::Adt::Result => {
             let arg = |i: usize| &r.generics.types[charon_lib::ast::TypeVarId::new(i)];
             B::Throws(
@@ -1085,12 +1086,16 @@ fn rust_function(cx: &Cx, d: &FunDecl, f: &FnInst) -> b::Item {
     // The new contents of each `&mut` parameter that crosses by copy follow
     // the result.
     let outs = in_out.iter().map(|&i| cx.ty(&sig.inputs[i], &d.generics));
-    let result = if in_out.is_empty() {
-        result
-    } else if let Some((ok, error)) = cx.result_args(&sig.output) {
+    let result = if let Some((ok, error, how)) = apart {
         let maybe = |t| B::Optional(Box::new(cx.ty(t, &d.generics)));
-        let value = (!cx.is_unit(ok)).then(|| maybe(ok));
+        let value = match how {
+            Apart::Unit => None,
+            Apart::Nullable => Some(cx.ty(ok, &d.generics)),
+            Apart::Value | Apart::Inner => Some(maybe(ok)),
+        };
         crate::writes::in_out_result(maybe(error), value.into_iter().chain(outs))
+    } else if in_out.is_empty() {
+        result
     } else {
         crate::writes::in_out_result(result, outs)
     };
@@ -1101,9 +1106,10 @@ fn rust_function(cx: &Cx, d: &FunDecl, f: &FnInst) -> b::Item {
         name,
         params,
         result,
-        body: match awaited {
-            true => b::Body::RustAsync,
-            false => b::Body::Rust(None),
+        body: if awaited {
+            b::Body::RustAsync
+        } else {
+            b::Body::Rust(None)
         },
     })
 }

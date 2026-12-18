@@ -11,7 +11,7 @@
 //! other value is owned.
 
 use crate::boundary::{self, Access, Boundary};
-use crate::cx::{Adt, Cx, StdError, Time};
+use crate::cx::{Adt, Apart, Cx, StdError, Time};
 use crate::inst::{FnInst, TypeInst};
 use crate::outline::{self, Exit, Outline, Pass};
 use crate::patch::{Krate, Sources};
@@ -420,9 +420,10 @@ impl Gen<'_, '_> {
         // The future of an `async fn` runs to its end here.
         let rust = boundary::rust_signature(self.cx, d, f);
         let awaited = self.cx.awaited(d, &rust).is_some();
-        let call = match awaited {
-            true => format!("crate::port_futures::block_on({call})"),
-            false => call,
+        let call = if awaited {
+            format!("crate::port_futures::block_on({call})")
+        } else {
+            call
         };
         let out = &sig.output;
         let same = "assert!(::core::ptr::eq(__same, __at), \"returned another value\")";
@@ -431,32 +432,48 @@ impl Gen<'_, '_> {
             Some(_) => format!("{call}.map(|__same| {same})"),
             None => call,
         };
-        let result = if !b.outs.is_empty() {
+        let apart = self.cx.apart(d, &sig);
+        let result = if !b.outs.is_empty() || apart.is_some() {
             let ret = if matches!(out.kind(), TyKind::Never) || self.cx.is_unit(out) {
                 format!("{{ {call}; }}")
-            } else if let Some((ok, error)) = self.cx.result_args(out) {
+            } else if let Some((ok, error, how)) = apart {
                 let some = "::core::option::Option::Some";
                 let none = "::core::option::Option::None";
                 let error = self.result(error, "__e", true)?;
-                let (value, empty) = if self.cx.is_unit(ok) {
-                    (String::new(), String::new())
-                } else {
-                    let ok = self.result(ok, "__v", true)?;
-                    (format!(", {some}({ok})"), format!(", {none}"))
+                let (value, empty) = match how {
+                    Apart::Unit => (String::new(), String::new()),
+                    Apart::Nullable => (
+                        format!(", {}", self.result(ok, "__v", true)?),
+                        format!(", {none}"),
+                    ),
+                    Apart::Value | Apart::Inner => (
+                        format!(", {some}({})", self.result(ok, "__v", true)?),
+                        format!(", {none}"),
+                    ),
                 };
                 b.lets.push(format!("let __r: {} = {call};", self.ty(out)?));
-                let parts = if value.is_empty() {
-                    "__error"
-                } else {
-                    "__error, __value"
+                let (wrap, neither) = match how {
+                    Apart::Inner => (some, format!(" {none} => ({none}{empty}),")),
+                    _ => ("", String::new()),
                 };
-                b.lets.push(format!("let ({parts}) = match __r {{ ::core::result::Result::Ok(__v) => ({none}{value}), ::core::result::Result::Err(__e) => ({some}({error}){empty}) }};"));
-                parts.to_owned()
+                b.lets.push(format!("let __apart = match __r {{{neither} {wrap}(::core::result::Result::Ok(__v)) => ({none}{value}), {wrap}(::core::result::Result::Err(__e)) => ({some}({error}){empty}) }};"));
+                match how {
+                    Apart::Unit => "__apart".to_owned(),
+                    _ => "__apart.0, __apart.1".to_owned(),
+                }
             } else {
                 let r = self.result(out, "__r", true)?;
                 format!("{{ let __r: {} = {call}; {r} }}", self.ty(out)?)
             };
-            format!("({ret}, {})", b.outs.join(", "))
+            if b.outs.is_empty() && apart.is_some_and(|(_, _, how)| how == Apart::Unit) {
+                ret
+            } else {
+                let all = std::iter::once(&ret).chain(&b.outs);
+                format!(
+                    "({})",
+                    all.map(String::as_str).collect::<Vec<_>>().join(", ")
+                )
+            }
         } else if matches!(out.kind(), TyKind::Never) || self.cx.is_unit(out) {
             call
         } else if let TyKind::Adt(r) = out.kind()

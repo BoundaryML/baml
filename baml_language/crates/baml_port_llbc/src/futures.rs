@@ -144,10 +144,12 @@ impl Cx<'_> {
         let output = crate::inst::instantiate(output, &args);
         if mapped {
             let output = self.ty(&output, g);
-            return Some(match crate::tokio_table::is_task(&self.item_key(r.id)) {
-                true => Held::Task(output),
-                false => Held::Future(output),
-            });
+            let held = if crate::tokio_table::is_task(&self.item_key(r.id)) {
+                Held::Task
+            } else {
+                Held::Future
+            };
+            return Some(held(output));
         }
         let poll = imp.methods.iter().next()?.skip_binder.id;
         // The method has lifetimes of its own.
@@ -192,7 +194,7 @@ impl Cx<'_> {
 
     /// The future that `d` gives when it is an `async fn`: the one type
     /// declared in it that it returns.
-    fn own_future<'d>(&self, d: &'d FunDecl) -> Option<&'d TypeDeclRef> {
+    pub(crate) fn own_future<'d>(&self, d: &'d FunDecl) -> Option<&'d TypeDeclRef> {
         let r = d.signature.output.as_adt()?;
         let declared = &self.k.type_decls.get(r.id)?.item_meta.name;
         (self.is_async(r.id) && declared.parent() == Some(&d.item_meta.name)).then_some(r)

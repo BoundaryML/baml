@@ -462,10 +462,15 @@ impl Lower<'_, '_> {
     }
 }
 
-/// The type of a function that returns `output`, then each of `news`.
+/// The type of a function that returns `output`, then each of `news`: a
+/// tuple when there are any.
 pub(crate) fn in_out_result(output: B, news: impl Iterator<Item = B>) -> B {
     let output = if output == B::Void { B::Null } else { output };
-    B::Tuple(std::iter::once(output).chain(news).collect())
+    let mut all: Vec<B> = std::iter::once(output).chain(news).collect();
+    match all.len() {
+        1 => all.remove(0),
+        _ => B::Tuple(all),
+    }
 }
 
 /// Makes a lambda that returns new values of its arguments, as

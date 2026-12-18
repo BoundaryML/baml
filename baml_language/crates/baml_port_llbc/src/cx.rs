@@ -527,6 +527,21 @@ pub(crate) fn is_big(t: IntegerTy) -> bool {
     )
 }
 
+/// How the `T` of a `Result<T, E>` comes from a binding that returns the
+/// error apart; see [`Cx::apart`].
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Apart {
+    /// As a `T?`, `null` beside an error.
+    Value,
+    /// Not at all: it is `()`.
+    Unit,
+    /// As a `T`, which can itself be `null`.
+    Nullable,
+    /// As a `T?`, of an `Option<Result<T, E>>`: `null` also when there is
+    /// no error, for `None`.
+    Inner,
+}
+
 impl<'a> Cx<'a> {
     pub(crate) fn new(k: &'a TranslatedCrate) -> Self {
         Cx {
@@ -1215,6 +1230,33 @@ impl<'a> Cx<'a> {
     /// come back changed; see [`crate::boundary::in_out_params`].
     pub(crate) fn in_out_params(&self, sig: &FunSig) -> Vec<usize> {
         crate::boundary::in_out_params(self, sig, &|r| self.rust_type_ref(r).is_none())
+    }
+
+    /// `T` and `E` of the `Result` that the binding of `d`, of signature
+    /// `sig`, returns as an error and a value apart and does not throw, and
+    /// how the value comes. The new contents of what a binding changes
+    /// follow them, and an `async` binding can't throw a handle.
+    pub(crate) fn apart<'t>(
+        &self,
+        d: &charon_lib::ast::FunDecl,
+        sig: &'t FunSig,
+    ) -> Option<(&'t Ty, &'t Ty, Apart)> {
+        let whole = self.result_args(&sig.output).map(|(ok, e)| {
+            let value = match ok {
+                _ if self.is_unit(ok) => Apart::Unit,
+                _ if self.needs_some(ok) => Apart::Nullable,
+                _ => Apart::Value,
+            };
+            (ok, e, value)
+        });
+        if !self.in_out_params(sig).is_empty() {
+            return whole;
+        }
+        self.own_future(d)?;
+        let inner = || self.transposed(&sig.output);
+        whole
+            .or_else(|| inner().map(|(ok, e)| (ok, e, Apart::Inner)))
+            .filter(|(_, e, _)| self.mentions_rust_type(e))
     }
 
     /// `T` and `E` of an `Option<Result<T, E>>`, which a `rust function`

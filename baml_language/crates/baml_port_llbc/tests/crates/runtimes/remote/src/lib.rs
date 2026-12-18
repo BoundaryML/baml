@@ -8,6 +8,18 @@ pub struct Client {
     delay: Duration,
 }
 
+/// An error that only Rust holds.
+pub struct Failure {
+    code: u32,
+    cause: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl Failure {
+    pub fn code(&self) -> u32 {
+        self.code + self.cause.to_string().len() as u32
+    }
+}
+
 impl Client {
     pub fn new(millis: u64) -> Client {
         Client {
@@ -25,6 +37,37 @@ impl Client {
         }
         let bound = listener.local_addr().is_ok_and(|a| a.port() != 0);
         Ok(if bound { key.len() } else { 0 })
+    }
+
+    async fn waited(&self, key: &str) -> Result<usize, Failure> {
+        tokio::time::sleep(self.delay).await;
+        match key.len() {
+            0 => Err(Failure {
+                code: 2,
+                cause: "no key".into(),
+            }),
+            n => Ok(n),
+        }
+    }
+
+    pub async fn measure(&self, key: &str) -> Result<usize, Failure> {
+        self.waited(key).await
+    }
+
+    pub async fn check(&self, key: &str) -> Result<(), Failure> {
+        self.waited(key).await.map(|_| ())
+    }
+
+    /// `None` in `Ok` for the key `none`.
+    pub async fn find(&self, key: &str) -> Result<Option<usize>, Failure> {
+        let n = self.waited(key).await?;
+        Ok((key != "none").then_some(n))
+    }
+
+    /// `None` for the key `none`.
+    pub async fn next(&self, key: &str) -> Option<Result<usize, Failure>> {
+        let n = self.waited(key).await;
+        (key != "none").then_some(n)
     }
 }
 

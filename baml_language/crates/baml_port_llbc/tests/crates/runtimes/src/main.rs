@@ -76,6 +76,21 @@ async fn fetched(keys: &[&str]) -> Vec<Result<usize, String>> {
     out
 }
 
+/// Each way an error that Rust holds comes from a future that Rust holds.
+async fn found(keys: &[&str]) -> Vec<String> {
+    let client = remote::Client::new(1);
+    let mut out = vec![];
+    for key in keys {
+        let code = |e: remote::Failure| e.code();
+        let measured = client.measure(key).await.map_err(code);
+        let checked = client.check(key).await.map_err(code);
+        let found = client.find(key).await.map_err(code);
+        let next = client.next(key).await.map(|r| r.map_err(code));
+        out.push(format!("{measured:?} {checked:?} {found:?} {next:?}"));
+    }
+    out
+}
+
 #[tokio::main]
 async fn main() {
     println!("{:?}", tokio::task::spawn_blocking(blocks).await.unwrap());
@@ -84,6 +99,7 @@ async fn main() {
     println!("{:?} {:?}", timed(1).await, timed(10_000).await);
     println!("{}", aborted().await);
     println!("{:?}", fetched(&["one", "", "three"]).await);
+    println!("{:?}", found(&["one", "", "none"]).await);
 }
 
 #[cfg(test)]
@@ -122,5 +138,15 @@ mod tests {
     async fn awaits_what_rust_holds() {
         let expected = [Ok(1), Err("no key".to_string()), Ok(42)];
         assert_eq!(fetched(&["a", ""]).await, expected);
+    }
+
+    #[tokio::test]
+    async fn an_error_rust_holds_is_returned() {
+        let expected = [
+            "Ok(2) Ok(()) Ok(Some(2)) Some(Ok(2))",
+            "Err(8) Err(8) Err(8) Some(Err(8))",
+            "Ok(4) Ok(()) Ok(None) None",
+        ];
+        assert_eq!(found(&["ab", "", "none"]).await, expected);
     }
 }

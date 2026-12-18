@@ -7,7 +7,7 @@
 
 use crate::boundary::{self, Access};
 use crate::copies;
-use crate::cx::{Adt, Cx, Support};
+use crate::cx::{Adt, Apart, Cx, Support};
 use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern, Stmt};
 use crate::iter::Source;
 use crate::outline::{Exit, Outline};
@@ -2144,8 +2144,9 @@ impl<'a, 'b> Lower<'a, 'b> {
     ) -> Expr {
         let handed_back = crate::boundary::returned_param(self.cx, d, inst);
         let in_out = self.cx.in_out_params(sig);
-        if !in_out.is_empty() {
-            return self.refilling_call(name, args, &in_out, handed_back, sig);
+        let apart = self.cx.apart(d, sig);
+        if !in_out.is_empty() || apart.is_some() {
+            return self.refilling_call(name, args, &in_out, handed_back, sig, apart);
         }
         if let Some(i) = handed_back {
             return self.handed_back(Expr::Call(vec![name], args), i, sig);
@@ -2164,7 +2165,8 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     /// A call that also returns the new contents of its arguments `in_out`,
-    /// and returns the argument `handed_back`.
+    /// and returns the argument `handed_back`. Its `Result` comes as `apart`
+    /// has it; see [`Cx::apart`].
     fn refilling_call(
         &mut self,
         name: String,
@@ -2172,6 +2174,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         in_out: &[usize],
         handed_back: Option<usize>,
         sig: &FunSig,
+        apart: Option<(&Ty, &Ty, Apart)>,
     ) -> Expr {
         let mut block = vec![];
         let mut outs = vec![];
@@ -2192,28 +2195,36 @@ impl<'a, 'b> Lower<'a, 'b> {
             let new = self.fresh(Some("new".into()), sig.inputs[i].clone(), Origin::Lambda);
             outs.push((i, a, new));
         }
-        let result = self.cx.result_args(&sig.output);
-        let result = result.map(|(ok, error)| (ok.clone(), error.clone()));
+        let result = apart.map(|(ok, error, _)| (ok.clone(), error.clone()));
         let mut binds = vec![];
-        let ret = if let Some((ok, error)) = &result {
+        let ret = if let Some((ok, error, how)) = apart {
             let failed = self.fresh_nullable("error", error);
             binds.push(failed);
             let error = self.ty(error);
-            if self.cx.is_unit(ok) {
-                std_table::rstd(self, "settled_unit", vec![error], vec![Expr::Local(failed)])
-            } else {
-                let value = self.fresh_nullable("value", ok);
-                binds.push(value);
-                let locals = vec![Expr::Local(failed), Expr::Local(value)];
-                std_table::rstd(self, "settled", vec![self.ty(ok), error], locals)
-            }
+            let (settled, value) = match how {
+                Apart::Unit => ("settled_unit", None),
+                Apart::Nullable => {
+                    let value = self.fresh(Some("value".into()), ok.clone(), Origin::Lambda);
+                    ("settled_nullable", Some(value))
+                }
+                Apart::Value => ("settled", Some(self.fresh_nullable("value", ok))),
+                Apart::Inner => ("settled_option", Some(self.fresh_nullable("value", ok))),
+            };
+            binds.extend(value);
+            let generics = value.map(|_| self.ty(ok)).into_iter().chain([error]);
+            let locals = std::iter::once(failed).chain(value).map(Expr::Local);
+            std_table::rstd(self, settled, generics.collect(), locals.collect())
         } else {
             let ret = self.fresh(Some("ret".into()), sig.output.clone(), Origin::Lambda);
             binds.push(ret);
             Expr::Local(ret)
         };
         binds.extend(outs.iter().map(|(_, _, new)| *new));
-        block.push(Stmt::LetTuple(binds, Expr::Call(vec![name], args)));
+        let call = Expr::Call(vec![name], args);
+        block.push(match binds[..] {
+            [one] => Stmt::Let(one, None, call),
+            _ => Stmt::LetTuple(binds, call),
+        });
         for &(i, a, new) in &outs {
             let target = match sig.inputs[i].kind() {
                 TyKind::Ref(_, inner, _) => self.cx.pointee(inner),

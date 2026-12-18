@@ -2942,6 +2942,25 @@ function settled<T, E>(error: E?, value: T?) -> root.Ok<T> | root.Err<E> {
   }
 }
 
+/// The same for an `Option<Result>`, which is `None` when there is neither.
+function settled_option<T, E>(error: E?, value: T?) -> (root.Ok<T> | root.Err<E>)? {
+  match (error) {
+    let e: E => root.Err { error: e },
+    null => match (value) {
+      let x: T => root.Ok { value: x },
+      null => null,
+    },
+  }
+}
+
+/// The same when the value can itself be `null`.
+function settled_nullable<T, E>(error: E?, value: T) -> root.Ok<T> | root.Err<E> {
+  match (error) {
+    let e: E => root.Err { error: e },
+    null => root.Ok { value: value },
+  }
+}
+
 function settled_unit<E>(error: E?) -> root.Ok<null> | root.Err<E> {
   match (error) {
     let e: E => root.Err { error: e },

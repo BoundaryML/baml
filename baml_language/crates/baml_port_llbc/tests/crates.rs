@@ -247,6 +247,51 @@ fn tested() {
 }
 
 #[test]
+fn runtimes() {
+    port_with(
+        "runtimes",
+        &["--leaf", "remote"],
+        &[
+            "runtimes::main",
+            "runtimes::blocks",
+            "runtimes::joined",
+            "runtimes::failing",
+            "runtimes::timed",
+            "runtimes::aborted",
+            "runtimes::fetched",
+            "runtimes::found",
+        ],
+        &[],
+        &[],
+    );
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates/runtimes");
+    let read = |file: &str| std::fs::read_to_string(out.join("baml_src").join(file)).unwrap();
+    // No test stays in Rust, and tokio's runtime is not in the port.
+    let tests = read("runtimes/tests/runtimes.tests.baml");
+    assert!(!tests.contains("rust function"), "{tests}");
+    assert!(!out.join("baml_src/tokio").exists());
+    // The futures of the crate kept in Rust run there, behind `async` bindings.
+    let remote = read("remote/remote.baml");
+    // Such a binding returns an error that is a handle, which it can't throw.
+    let kept = [
+        "double(n: int) -> int",
+        "Client_fetch(this: Client, key: string) -> bigint throws string",
+        "Client_measure(this: Client, key: string) -> (Failure?, bigint?)",
+        "Client_check(this: Client, key: string) -> Failure?",
+    ];
+    for kept in kept {
+        let binding = format!("//rust:async\nrust function {kept}");
+        assert!(remote.contains(&binding), "{remote}");
+    }
+    let ran = run(Command::new(tool("BAML_CLI"))
+        .args(["test", "--native", "--all"])
+        .current_dir(&out));
+    let ran =
+        String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.contains("7 passed, 0 failed"), "{ran}");
+}
+
+#[test]
 fn fallible() {
     port_and_run("fallible", &["fallible::main", "fallible::parse"], &[], &[]);
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates");
