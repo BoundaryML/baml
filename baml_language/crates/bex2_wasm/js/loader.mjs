@@ -1221,8 +1221,15 @@ export class BamlRuntime {
           ).slice();
           let respBytes;
           if (typeof compiler === "function") {
-            const resp = compiler(decoder.decode(reqBytes));
-            respBytes = typeof resp === "string" ? encoder.encode(resp) : new Uint8Array(resp);
+            const resp = compiler(reqBytes);
+            if (!(resp instanceof Uint8Array || resp instanceof ArrayBuffer || ArrayBuffer.isView(resp))) {
+              return -2;
+            }
+            respBytes = new Uint8Array(
+              resp instanceof ArrayBuffer ? resp : resp.buffer,
+              resp instanceof ArrayBuffer ? 0 : resp.byteOffset,
+              resp instanceof ArrayBuffer ? resp.byteLength : resp.byteLength,
+            ).slice();
           } else if (
             compiler?.exports &&
             typeof compiler.exports.baml_compiler_compile === "function"
@@ -1304,8 +1311,12 @@ export class BamlRuntime {
           return -2;
         }
       },
-      instantiate(op, ptr, len) {
+      instantiate(op, ptr, len, roBase, dataBase, tableBase, siteBase) {
         const id = op >>> 0;
+        const roBaseU32 = roBase >>> 0;
+        const dataBaseU32 = dataBase >>> 0;
+        const tableBaseU32 = tableBase >>> 0;
+        const siteBaseU32 = siteBase >>> 0;
         if (self.#closed) {
           // Runtime was closed during the same tick (e.g. from a compiler
           // callback). Defer zero-alloc cancellation so Rust retires the
@@ -1318,19 +1329,30 @@ export class BamlRuntime {
         const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
         (async () => {
           const module = await WebAssembly.compile(bytes);
+          const scionGlobals = {
+            __baml_ro_base: roBaseU32,
+            __baml_data_base: dataBaseU32,
+            __baml_table_base: tableBaseU32,
+            __baml_site_base: siteBaseU32,
+          };
           const imports = {};
           for (const imp of WebAssembly.Module.imports(module)) {
             let value = self.#exports[imp.name];
-            if (
-              value === undefined &&
-              imp.kind === "global" &&
-              imp.name === "BAML_WASM_WORKER" &&
-              typeof self.#exports.baml_wasm_worker_addr === "function"
-            ) {
-              value = new WebAssembly.Global(
-                { value: "i32", mutable: false },
-                self.#exports.baml_wasm_worker_addr() >>> 0,
-              );
+            if (value === undefined && imp.kind === "global") {
+              if (
+                imp.name === "BAML_WASM_WORKER" &&
+                typeof self.#exports.baml_wasm_worker_addr === "function"
+              ) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  self.#exports.baml_wasm_worker_addr() >>> 0,
+                );
+              } else if (Object.prototype.hasOwnProperty.call(scionGlobals, imp.name)) {
+                value = new WebAssembly.Global(
+                  { value: "i32", mutable: false },
+                  scionGlobals[imp.name],
+                );
+              }
             }
             if (value === undefined) {
               throw new Error(`runtime module does not export \`${imp.name}\``);
@@ -1338,12 +1360,8 @@ export class BamlRuntime {
             (imports[imp.module] ??= {})[imp.name] = value;
           }
           if (self.#closed || self.#ops.get(id) !== entry) return null;
-          const instance = await WebAssembly.instantiate(module, imports);
-          const descriptor = instance.exports.BAML_PROGRAM?.value;
-          if (typeof descriptor !== "number") {
-            throw new Error("module does not export BAML_PROGRAM");
-          }
-          return fsCodec.encodeU32(descriptor);
+          await WebAssembly.instantiate(module, imports);
+          return new Uint8Array([1]);
         })().then(
           (out) => {
             if (out === null || self.#closed || self.#ops.get(id) !== entry) {

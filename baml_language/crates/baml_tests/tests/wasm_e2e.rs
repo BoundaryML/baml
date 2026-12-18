@@ -141,8 +141,19 @@ fn compile_link_and_run_wasm(
         export_functions: false,
     };
 
-    let wasm_obj = baml_wasm::compile_object(program, &roots, Some(&pack_mode), &wasm_opts)
-        .unwrap_or_else(|e| panic!("baml_wasm::compile_object failed for `{suite_name}`: {e}"));
+    let can_compile = baml_wasm::reaches_runtime_compile(program, &roots);
+    let wasm_obj = if can_compile {
+        baml_wasm::compile_object_with_image(
+            program,
+            &roots,
+            Some(&pack_mode),
+            &wasm_opts,
+            Vec::new(),
+        )
+    } else {
+        baml_wasm::compile_object(program, &roots, Some(&pack_mode), &wasm_opts)
+    }
+    .unwrap_or_else(|e| panic!("baml_wasm::compile_object failed for `{suite_name}`: {e}"));
 
     let runtime_lib = resolve_wasm_runtime_lib().expect("prebuilt wasm runtime archive");
     let std_libs = native_link::resolve_wasm_std_libs(
@@ -151,6 +162,28 @@ fn compile_link_and_run_wasm(
         &runtime_lib,
     )
     .unwrap_or_else(|e| panic!("resolve wasm std libs failed for `{suite_name}`: {e:#}"));
+    let compiler_wasm = if can_compile {
+        Some(
+            native_link::resolve_wasm_compiler()
+                .map_err(|e| format!("{e:#}"))
+                .or_else(|err| {
+                    let cand = runtime_lib
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(native_link::WASM_COMPILER_FILENAME);
+                    if cand.is_file() {
+                        Ok(cand)
+                    } else {
+                        Err(format!("{err}; also missing {}", cand.display()))
+                    }
+                })
+                .unwrap_or_else(|e| {
+                    panic!("resolve wasm compiler sidecar failed for `{suite_name}`: {e}")
+                }),
+        )
+    } else {
+        None
+    };
 
     let dir = tempfile::Builder::new()
         .prefix(&format!("baml-wasm-e2e-{suite_name}-"))
@@ -165,8 +198,8 @@ fn compile_link_and_run_wasm(
         &wasm_path,
         false,
         false,
-        false,
-        &[],
+        can_compile,
+        &wasm_obj.rust_fn_symbols,
     )
     .unwrap_or_else(|e| panic!("wasm link failed for `{suite_name}`: {e:#}"));
 
@@ -177,13 +210,16 @@ fn compile_link_and_run_wasm(
         "import * as fs from 'node:fs/promises';\n\
          import {{ runNodeCli }} from './run-node.mjs';\n\
          const bytes = await fs.readFile(new URL('./program.wasm', import.meta.url));\n\
-         process.exitCode = await runNodeCli(bytes, {{ progName: {prog_json}, argv: process.argv.slice(2), cliMode: 'packed', outputFormat: 'text' }});\n"
+         process.exitCode = await runNodeCli(bytes, {{ progName: {prog_json}, argv: process.argv.slice(2), cliMode: 'packed', outputFormat: 'text', supportsRuntimeCompile: {can_compile} }});\n"
     );
     let entry_mjs = dir.path().join("entry.mjs");
     std::fs::write(&entry_mjs, entry_src).expect("write entry.mjs");
 
     let mut cmd = Command::new("node");
     cmd.arg(&entry_mjs).env("BAML_GC_STRESS", "1");
+    if let Some(ref compiler_path) = compiler_wasm {
+        cmd.env("BAML_WASM_COMPILER", compiler_path);
+    }
     for &(k, v) in envs {
         cmd.env(k, v);
     }
@@ -523,6 +559,8 @@ fn e2e_baml_suite_http_client() {
             // Connection-reuse tests bind a `baml.net.TcpListener` directly
             // (`HostUnavailable` on WASM) and test native reqwest pool keying.
             "*::connection_reuse::*",
+            // These tests bind a `baml.http.Server` to see what the client sends.
+            "*::redirects_and_headers::*",
         ],
         &fixture.envs(),
     )

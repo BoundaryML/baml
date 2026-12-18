@@ -1463,6 +1463,8 @@ jobs:
     name: "wasm backend build libs (wasm32-unknown-unknown)"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
     timeout-minutes: 25
+    outputs:
+      baml-git-sha: ${{ steps.git-sha.outputs.baml-git-sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1470,6 +1472,7 @@ jobs:
           persist-credentials: false
 
       - name: "Backdate the git refs baml_artifact tracks"
+        id: git-sha
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
           basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
@@ -1486,9 +1489,12 @@ jobs:
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
             echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "baml-git-sha=${basis}" >> "$GITHUB_OUTPUT"
             echo "stamping BAML_GIT_SHA=${basis}"
           else
-            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+            head_sha="$(git rev-parse HEAD)"
+            echo "baml-git-sha=${head_sha}" >> "$GITHUB_OUTPUT"
+            echo "no warm template; build.rs reads HEAD (${head_sha}), which matches a cold tree"
           fi
 
       - name: "Install Rust toolchain"
@@ -1605,6 +1611,12 @@ jobs:
           else
             echo "no warm template; build.rs reads HEAD, which matches a cold tree"
           fi
+
+      - name: "Align BAML_GIT_SHA with wasm-backend-libs"
+        if: ${{ !startsWith(matrix.runs-on, 'trunk=') && needs.wasm-backend-libs.outputs.baml-git-sha != '' }}
+        run: |
+          echo "BAML_GIT_SHA=${{ needs.wasm-backend-libs.outputs.baml-git-sha }}" >> "$GITHUB_ENV"
+          echo "stamping BAML_GIT_SHA=${{ needs.wasm-backend-libs.outputs.baml-git-sha }}"
 
       - name: "Install Rust toolchain"
         run: |

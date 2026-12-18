@@ -80,3 +80,9 @@ rust "std_ws" function _connect(
     headers: map<string, string>,
     timeout_nanos: bigint,
 ) -> WebSocket throws root.errors.Io | root.errors.Timeout
+
+/// (internal) The server side of a connection `baml.http.Server` upgraded to
+/// WebSocket. Each connection can be taken once.
+//baml:effects Net
+//rust:async
+rust "std_ws" function _accept_upgraded(conn: root.http._Upgraded) -> WebSocket

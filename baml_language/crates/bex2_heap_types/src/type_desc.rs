@@ -78,10 +78,12 @@ pub enum TypeDesc<Head> {
     /// The type argument in this slot of whatever the template is
     /// instantiated for.
     TypeArgRef(u32),
-    /// `(base as interface).member`, not yet resolved.
+    /// `(base as interface<args, assoc>).member`, not yet resolved.
     AssociatedTypeProjection {
         base: ImageTypeId,
         interface: Head,
+        interface_args: Vec<ImageTypeId>,
+        interface_assoc: Vec<(String, ImageTypeId)>,
         member: String,
     },
 }
@@ -157,10 +159,14 @@ impl<Head> TypeDesc<Head> {
             Self::AssociatedTypeProjection {
                 base,
                 interface,
+                interface_args,
+                interface_assoc,
                 member,
             } => TypeDesc::AssociatedTypeProjection {
                 base,
                 interface: rename(interface)?,
+                interface_args,
+                interface_assoc,
                 member,
             },
         })

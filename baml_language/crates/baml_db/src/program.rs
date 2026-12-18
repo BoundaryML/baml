@@ -833,6 +833,13 @@ mod tests {
                         rust function open(box: Box, key: dep.Key) -> string";
         write(&mut db, "/dep/main.baml", dep_code);
         write(&mut db, "/app/main.baml", app_code);
+        // `one/two/` comes before the file of `one/`.
+        write(&mut db, "/app/one/z.baml", "function one() -> int { 1 }");
+        write(
+            &mut db,
+            "/app/one/two/q.baml",
+            "function two() -> int { 2 }",
+        );
         let digests = |db: &ProjectDatabase| [dep, app].map(|root| rust_interface_digest(db, root));
         let before = digests(&db);
         let interface = baml_compiler2_hir_ty::package_interface::interface_digest(&db, app);
@@ -866,14 +873,22 @@ mod tests {
         db.add_test_driver(app, driver, "function drive() -> int { 1 }")
             .unwrap();
         assert_eq!(digests(&db), before);
+        // With these tests, `one/` is the first folder.
+        write(
+            &mut db,
+            "/app/one/a.baml",
+            "test \"e\" { assert.equal(1, 1) }",
+        );
+        assert_eq!(digests(&db), before);
+
         // A folder with only tests, and a driver in a folder of its own.
         write(
             &mut db,
-            "/app/ns_checks/some.baml",
+            "/app/checks/some.baml",
             "test \"d\" { assert.equal(1, 1) }",
         );
         assert_eq!(digests(&db), before);
-        let folder = std::path::Path::new("/app/ns_runner/driver.baml");
+        let folder = std::path::Path::new("/app/runner/driver.baml");
         db.add_test_driver(app, folder, "function drive() -> int { 1 }")
             .unwrap();
         db.remove_file(driver);

@@ -68,6 +68,25 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_ws_9__uconnect(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_2_ws_18__uaccept_uupgraded(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            __glue::spawn_gc_async(ctx, |cx| {
+                let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
+                async move {
+                    let mut cx = cx;
+                    <crate::Natives as crate::bindings::ws::Rust>::_accept_upgraded(&mut cx, val_0)
+                        .await
+                }
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_2_ws_9_WebSocket_4_send(
     ctx: *mut BamlCtx,
     argv: *const RawVal,

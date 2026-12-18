@@ -1441,19 +1441,19 @@ enum StdlibProvenance {
 }
 
 /// One embedded stdlib package as its manifest declares it.
-struct StdlibPackage {
-    name: &'static str,
+pub(crate) struct StdlibPackage {
+    pub(crate) name: &'static str,
     /// `[package] prelude = true`: implicitly reachable from every package.
-    prelude: bool,
+    pub(crate) prelude: bool,
     /// `[dependencies]`: the edge name and the stdlib package it reaches,
     /// resolved from the manifest's `path`.
-    dependencies: Vec<(Name, &'static str)>,
+    pub(crate) dependencies: Vec<(Name, &'static str)>,
 }
 
 /// The embedded stdlib's package graph, in dependency order (every package
 /// after the packages it depends on).
-struct StdlibLayout {
-    packages: Vec<StdlibPackage>,
+pub(crate) struct StdlibLayout {
+    pub(crate) packages: Vec<StdlibPackage>,
 }
 
 /// Parse the embedded stdlib manifests once per process.
@@ -1463,7 +1463,7 @@ struct StdlibLayout {
 /// The stdlib ships with the compiler, so a manifest that does not parse, a
 /// `path` that leaves the stdlib, or a dependency cycle is a build defect,
 /// not a runtime condition: each panics with the offending package.
-fn stdlib_layout() -> &'static StdlibLayout {
+pub(crate) fn stdlib_layout() -> &'static StdlibLayout {
     static LAYOUT: std::sync::OnceLock<StdlibLayout> = std::sync::OnceLock::new();
     LAYOUT.get_or_init(|| {
         let known: Vec<&'static str> = baml_builtins2::MANIFESTS

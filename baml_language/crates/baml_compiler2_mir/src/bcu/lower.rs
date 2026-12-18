@@ -6,14 +6,14 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use baml_base::{LangItem, LangPackage, SourceFile, SourceRoot, lang_item};
+use baml_base::{LangItem, LangPackage, SourceRoot, lang_item};
 use baml_bcu::{
     BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
     LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, WellKnownType, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    item_data::{file_impls, function_data, function_llm_meta, let_source_map},
+    item_data::{function_data, function_llm_meta, let_source_map},
     loc::{FunctionLoc, LetLoc},
     package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
@@ -283,7 +283,6 @@ fn build_package_local_inner(
     let mut interner = ModuleInterner::new(db, root);
     let worker_base = interner.checkpoint();
     let lowering = RuntimeLowering::of(db, root);
-    let root_files: Vec<SourceFile> = root.files(db).clone();
 
     // 1. Populate local nominal type definitions in reserved order.
     let local_type_count = interner.local_type_specs.len();
@@ -358,13 +357,13 @@ fn build_package_local_inner(
         lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
     };
 
-    // 4. Package-local `implements` rules.
+    // 4. Package-local `implements` rules, in the exact canonical order used by
+    //    `PackageInterface::impls` (`BcuMeta::rows.impls`) so dynamic scion
+    //    `DependencyItemKind::ImplMethod(impl_idx)` indices match 1-for-1.
     let mut impl_rules = Vec::new();
-    for &file in &root_files {
-        for &block in file_impls(db, file) {
-            if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
-                impl_rules.push(rule);
-            }
+    for block in baml_compiler2_hir_ty::package_interface::sorted_package_impl_locs(db, root) {
+        if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
+            impl_rules.push(rule);
         }
     }
 

@@ -20,17 +20,25 @@ baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+base64 = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 bex2_async_io = { workspace = true, features = [ "tls", "hyper", "proxy" ] }
 bytes = { workspace = true }
+futures = { workspace = true }
+h2 = { workspace = true }
 http-body-util = { workspace = true }
-hyper = { workspace = true, features = [ "client", "http1", "http2" ] }
+hyper = { workspace = true, features = [ "client", "server", "http1", "http2" ] }
+hyper-util = { workspace = true, features = [ "client-legacy", "server-auto", "http1", "http2" ] }
 rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
+tokio = { workspace = true, features = [ "sync" ] }
+tokio-util = { workspace = true }
+tungstenite = { workspace = true }
 webpki-roots = { workspace = true }
+tower-service = { workspace = true }
 
 [dev-dependencies]
 bex2_abi = { workspace = true }

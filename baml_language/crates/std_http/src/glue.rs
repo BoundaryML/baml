@@ -27,6 +27,9 @@ impl ::baml_native_rt::RustClassBacking for crate::http::_ServerState {
 impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
     type Marker = crate::bindings::http::_TlsKeys::Instance;
 }
+impl ::baml_native_rt::RustClassBacking for crate::http::_Upgraded {
+    type Marker = crate::bindings::http::_Upgraded::Instance;
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_4_http_7__ufetch(
     ctx: *mut BamlCtx,
@@ -172,19 +175,20 @@ pub extern "C" fn __baml_rust_M_4_baml_1_4_http_6_Server_7__userve(
                 let val_0 = __glue::root_async(&cx, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
                 let val_2 = __glue::root_async(&cx, __glue::arg(argv, 2usize));
-                let val_3 = __glue::root_opt_async(&cx, __glue::arg(argv, 3usize));
-                let val_4 = __glue::take_owned(ctx, __glue::arg(argv, 4usize));
-                let val_5 = __glue::root_async(&cx, __glue::arg(argv, 5usize));
-                let val_6 = __glue::take_owned(ctx, __glue::arg(argv, 6usize));
+                let val_3 = __glue::root_async(&cx, __glue::arg(argv, 3usize));
+                let val_4 = __glue::root_opt_async(&cx, __glue::arg(argv, 4usize));
+                let val_5 = __glue::take_owned(ctx, __glue::arg(argv, 5usize));
+                let val_6 = __glue::root_async(&cx, __glue::arg(argv, 6usize));
                 let val_7 = __glue::take_owned(ctx, __glue::arg(argv, 7usize));
                 let val_8 = __glue::take_owned(ctx, __glue::arg(argv, 8usize));
                 let val_9 = __glue::take_owned(ctx, __glue::arg(argv, 9usize));
-                let val_10 = __glue::root_async(&cx, __glue::arg(argv, 10usize));
+                let val_10 = __glue::take_owned(ctx, __glue::arg(argv, 10usize));
+                let val_11 = __glue::root_async(&cx, __glue::arg(argv, 11usize));
                 async move {
                     let mut cx = cx;
                     <crate::Natives as crate::bindings::http::Server::Rust>::_serve(
                         &mut cx, val_0, val_1, val_2, val_3, val_4, val_5, val_6, val_7, val_8,
-                        val_9, val_10,
+                        val_9, val_10, val_11,
                     )
                     .await
                 }

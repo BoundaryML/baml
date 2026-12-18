@@ -243,6 +243,7 @@ impl io::IoClassHttpServer for WebHttp {
         _state: io::owned::http::ServerState,
         _handler: Handle,
         _websocket: Handle,
+        _run_websocket: Handle,
         _tls_keys: Option<io::owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
