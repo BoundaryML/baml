@@ -606,6 +606,18 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         .for_each(|f| crate::passes::finish(&mut f.locals, &mut f.body));
     crate::views::apply(&mut fns);
     for mut f in fns {
+        // A test that gives an `Err` fails.
+        if f.is_test
+            && let Some((ok, error)) = crate::results::result_parts(&f.result)
+        {
+            cx.need(crate::cx::Support::Std);
+            let body = std::mem::take(&mut f.body);
+            let run = Expr::Lambda(vec![], std::mem::replace(&mut f.result, B::Void), body);
+            let given = Expr::Invoke(Box::new(run), vec![]);
+            let check = Expr::Path(vec!["root.rstd.test_result".into()]);
+            let check = Expr::TypeArgs(Box::new(check), vec![ok, error]);
+            f.body = vec![Stmt::Expr(Expr::Invoke(Box::new(check), vec![given]))];
+        }
         if f.should_panic {
             cx.need(crate::cx::Support::Std);
             let body = Expr::Lambda(vec![], B::Void, std::mem::take(&mut f.body));

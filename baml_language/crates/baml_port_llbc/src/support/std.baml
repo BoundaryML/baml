@@ -1615,6 +1615,14 @@ function unsigned(n: bigint) -> bigint {
   n
 }
 
+/// Fails the test that gave `r` if that is an `Err`.
+function test_result<T, E>(r: root.Ok<T> | root.Err<E>) -> void {
+  match (r) {
+    root.Ok<T> => {},
+    root.Err<E> => baml.sys.panic("the test returned an `Err`"),
+  }
+}
+
 /// Whether `f` panics.
 function panics(f: () -> void) -> bool {
   {
