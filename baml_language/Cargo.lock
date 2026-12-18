@@ -1160,6 +1160,7 @@ dependencies = [
  "baml_syntax",
  "baml_test_support",
  "baml_type",
+ "baml_wasm",
  "bex2_abi",
  "bex2_heap_types",
  "bex2_runtime",
@@ -1344,6 +1345,7 @@ dependencies = [
  "bex2_heap_types",
  "borsh",
  "rustc-hash 2.1.2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1395,6 +1397,7 @@ dependencies = [
  "baml_type",
  "bex2_heap_types_macros",
  "bitflags 2.11.1",
+ "borsh",
  "paste",
  "ptr_meta",
 ]

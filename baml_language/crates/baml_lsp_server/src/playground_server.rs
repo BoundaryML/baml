@@ -1320,7 +1320,7 @@ fn apply_disk_text(owner: &baml_lsp::OwnerHandle, path: PathBuf, text: String) {
         }
         let applied = state.apply(vec![baml_lsp::SourceMutation::SetDisk { path, text }]);
         for (mutation, error) in &applied.rejected {
-            tracing::debug!(?mutation, %error, "disk watcher change not applied");
+            tracing::debug!(%mutation, %error, "disk watcher change not applied");
         }
     })));
 }

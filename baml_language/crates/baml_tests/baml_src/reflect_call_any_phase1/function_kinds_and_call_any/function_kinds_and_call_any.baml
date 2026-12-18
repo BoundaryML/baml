@@ -33,6 +33,7 @@ test "the function view lists parameters with optionality" {
     assert.is_true(ps[1].type == int.type())
     assert.is_true(ps[1].optional)
     assert.is_true(f.return_type() == int.type())
+    assert.is_true(f.throws_type() == string.type())
 }
 
 test "signature splits required and optional parameters" {

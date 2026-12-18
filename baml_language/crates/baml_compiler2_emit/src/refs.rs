@@ -33,13 +33,12 @@ use baml_compiler2_hir_ty::{
     impls::{ResolvedImplFacts, impl_facts},
     layout,
     lower::qualify_def,
-    package_interface::interface_digest,
 };
 use baml_compiler2_mir::{
     BcuLookup, InlineCallee, ResolvedFunc, RuntimeLowering, SyntheticKind, TypeDefId,
     bound_sort_key_decl, tir2_to_template,
 };
-use baml_linker_types::{DeclKey, ImportEntry, Locator, import_operand};
+use baml_linker_types::{DeclKey, ImportEntry, import_operand};
 use baml_type::DeclName;
 use bex_vm_types::{
     BodyKey, DeclPath, FnPath, GlobalIndex, ImplBodyCoherence, ImplBodyKey, InterfaceKey,
@@ -355,16 +354,6 @@ pub fn extern_function_coords<'db>(
 }
 
 // ── Interned tables ──────────────────────────────────────────────────────────
-
-/// A unit's or tail's dependency table as the unit carries it
-/// ([`DependencyTable::locators`]): each direct entry fingerprinted with the
-/// digest of the interface its owner compiled against ([`interface_digest`]),
-/// the value the linker checks the bound package's record against; a
-/// prelude entry and a transitive entry carry none — the toolchain pairing
-/// covers the prelude, the parent's digest covers a transitive root.
-pub(crate) fn dependency_locators(db: &dyn crate::Db, deps: &DependencyTable) -> Vec<Locator> {
-    deps.locators(db, |root| interface_digest(db, root))
-}
 
 /// One index space's import table, interned on first use.
 #[derive(Default)]

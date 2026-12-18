@@ -32,8 +32,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
@@ -63,7 +61,7 @@ jobs:
           workspaces: "baml_language -> target"
           cache-all-crates: true
           cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
+          save-if: ${{ github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo
       - name: Load CI compiler cache configuration
         run: |

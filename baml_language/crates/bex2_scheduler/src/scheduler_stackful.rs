@@ -223,7 +223,7 @@ pub(super) struct TaskTurn;
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(_worker: &mut OSWorker) -> Self {
+    pub(super) fn begin(_worker: &mut OSWorker, _ws: &WorkerSlot) -> Self {
         Self
     }
 

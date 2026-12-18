@@ -566,7 +566,7 @@ impl PackArgs {
             &mut program,
             btel_types::BuildOrigin::Pack,
             &telemetry,
-            root.path(&db),
+            db.root_directory(root),
         );
         // Mirror `baml run`'s format advisory: if any source file
         // round-trips through `baml fmt` differently, surface a
@@ -793,6 +793,7 @@ impl PackArgs {
         let crate::wasm_build::WasmPackOutcome {
             entrypoint_mjs,
             wasm_path,
+            compiler_wasm_path,
             dts_path,
             size_bytes,
         } = crate::wasm_build::pack_wasm_artifacts(
@@ -809,11 +810,31 @@ impl PackArgs {
             reporter,
         )?;
         let detail = if let Some(wp) = wasm_path {
+            let mut companions = vec![
+                wp.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            if let Some(cp) = compiler_wasm_path {
+                companions.push(
+                    cp.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            companions.push(
+                dts_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
             format!(
-                "{} (+ {}, {}) [{label}, wasm32]",
+                "{} (+ {}) [{label}, wasm32]",
                 entrypoint_mjs.display(),
-                wp.file_name().unwrap_or_default().to_string_lossy(),
-                dts_path.file_name().unwrap_or_default().to_string_lossy(),
+                companions.join(", "),
             )
         } else {
             format!(

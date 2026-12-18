@@ -11,6 +11,7 @@ mod codegen;
 mod gc_verify;
 mod lower;
 mod rodata;
+pub mod scion_module;
 mod symbols;
 mod trampoline;
 

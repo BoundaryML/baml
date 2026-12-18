@@ -5,10 +5,7 @@
 //! (rust-analyzer's `SourceRoot` shape).
 
 #[cfg(feature = "salsa")]
-use std::path::PathBuf;
-
-#[cfg(feature = "salsa")]
-use crate::{FileId, Name};
+use crate::{FileId, Name, SourcePath};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
 /// diagnostics publication, dependency resolution policy, and the position
@@ -49,13 +46,17 @@ pub struct Dependency {
     pub root: SourceRoot,
 }
 
-/// What a package's manifest claims it is: a name, a version, and where and
-/// by whom it is published (BEP-085).
+/// Which package a manifest claims to be: a name, and where and by whom it is
+/// published (BEP-085).
 ///
 /// A claim is an assertion, not an identity: the compiler and runtime never
 /// compare or index packages by it, and two packages may make the same
 /// claim. It is hashed into the package's interface and so into its
 /// compilation unit, and tooling decides what the claim is worth.
+///
+/// The version is not here but beside it, in [`PackageClaim`]: this is in the
+/// interface that dependents compile against, and a release that leaves the
+/// interface alone must leave their builds alone.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
 )]
@@ -66,18 +67,28 @@ pub struct ClaimedIdentity {
     /// or builtin package.
     pub organization: Option<String>,
     pub name: Option<String>,
+}
+
+/// All that a package's manifest claims (BEP-085): which package it is, which
+/// its interface states, and which version, which only its compiled unit does.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub struct PackageClaim {
+    pub identity: ClaimedIdentity,
     pub version: Option<String>,
 }
 
-/// Input: one source root — a directory subtree holding the files of exactly
-/// one package. The root IS the package: package identity is this input's
-/// id, and every package-level query is keyed on it.
+/// Input: one source root — the files of exactly one package. The root IS
+/// the package: package identity is this input's id, and every package-level
+/// query is keyed on it.
 ///
-/// Every file under the root belongs to the package, and namespaces are
-/// named by the folders between `path` and the file ([`crate::namespace`]).
-/// Per-root inputs (rather than one big table payload) keep invalidation
-/// scoped: adding or removing a file in one root bumps only that root's
-/// `files`, so another package's file-set-derived queries are untouched.
+/// A root has no location. Each file's path is relative to it, namespaces are
+/// named by the folders in that path ([`crate::namespace`]), and whoever loaded
+/// the package knows which directory it came from. Per-root inputs
+/// (rather than one big table payload) keep invalidation scoped: adding or
+/// removing a file in one root bumps only that root's `files`, so another
+/// package's file-set-derived queries are untouched.
 // NOT `(debug)`: `SourceRoot::files` and `SourceFile::source_root` point at
 // each other, so field-printing Debug impls on both sides would recurse
 // until stack overflow the first time anyone logs a file. The root prints
@@ -86,12 +97,6 @@ pub struct ClaimedIdentity {
 #[cfg(feature = "salsa")]
 #[salsa::input]
 pub struct SourceRoot {
-    /// Root directory. A real filesystem path for `Workspace` and on-disk
-    /// `Dependency` roots; a virtual `<builtin>/<pkg>` path for `Stdlib` and
-    /// embedded dependency roots.
-    #[returns(ref)]
-    pub path: PathBuf,
-
     #[returns(clone)]
     pub kind: SourceRootKind,
 
@@ -106,7 +111,8 @@ pub struct SourceRoot {
     #[returns(clone)]
     pub self_name: Option<Name>,
 
-    /// Files in this root, in insertion order.
+    /// Files in this root. A `ProjectDatabase` keeps them in path order, so a
+    /// package's artifacts do not depend on the order its files were loaded in.
     #[returns(ref)]
     pub files: Vec<SourceFile>,
 
@@ -120,10 +126,11 @@ pub struct SourceRoot {
 
     /// What the package's manifest claims it is. Empty for a package with
     /// no manifest. Unlike [`Self::self_name`] it names nothing the compiler
-    /// resolves or renders: it is metadata the package's hashes cover.
+    /// resolves or renders: it is metadata the package's hashes cover. A
+    /// package served from its interface has no version here.
     #[default]
     #[returns(clone)]
-    pub claim: ClaimedIdentity,
+    pub claim: PackageClaim,
 
     /// The package's serialized compiler interface (`borsh(PackageInterface)`,
     /// versioned as a `baml_artifact`), when the package is served from one
@@ -155,12 +162,13 @@ impl std::fmt::Debug for SourceRoot {
 /// Session-local order: by salsa id, i.e. creation order.
 ///
 /// The type algebra requires `Ord` on a nominal head (`baml_type::Head`) to
-/// sort union members into canonical form and to pick a μ-binder's rendering
-/// representative, and a package IS a root, so the root must be orderable.
-/// This order is deterministic for every artifact-producing path (stdlib
-/// roots in manifest order, then the workspace root, then runtime mounts in
-/// alias order) and is never serialized or rendered: every artifact boundary
-/// spells a root by name and orders by that spelling.
+/// keep its working forms sorted, and a package IS a root, so the root must
+/// be orderable. This order is a fact about the session and nothing else: a
+/// loader may create the same roots in another order. Nothing written or
+/// rendered may follow it. A type the checker normalizes is written in the
+/// order of the package it is compiled for
+/// (`baml_compiler2_hir::package::written_package_order`), and every
+/// artifact boundary spells a root by how it is reached.
 #[cfg(feature = "salsa")]
 impl PartialOrd for SourceRoot {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -203,9 +211,10 @@ pub struct SourceFile {
     #[returns(ref)]
     pub text: String,
 
-    /// File path (for diagnostics and error reporting)
-    #[returns(clone)]
-    pub path: PathBuf,
+    /// Where the file is within its package. Where it is on disk is not an
+    /// input of the compiler.
+    #[returns(ref)]
+    pub path: SourcePath,
 
     /// The FileId associated with this source file.
     ///

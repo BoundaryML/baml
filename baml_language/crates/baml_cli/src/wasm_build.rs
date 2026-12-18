@@ -310,6 +310,7 @@ pub(crate) fn publish_staged_file_if_absent(
 pub(crate) struct WasmPackOutcome {
     pub(crate) entrypoint_mjs: PathBuf,
     pub(crate) wasm_path: Option<PathBuf>,
+    pub(crate) compiler_wasm_path: Option<PathBuf>,
     pub(crate) dts_path: PathBuf,
     pub(crate) size_bytes: u64,
 }
@@ -493,6 +494,7 @@ pub(crate) fn pack_wasm_artifacts(
     } else {
         drop(staged_wasm_path);
     }
+    let compiler_wasm_path = compiler_sidecar.as_ref().map(|(dst, _, _)| dst.clone());
     if let Some((compiler_dst, _, staged_compiler)) = compiler_sidecar {
         to_publish.push((compiler_dst, staged_compiler));
     }
@@ -503,6 +505,7 @@ pub(crate) fn pack_wasm_artifacts(
     Ok(WasmPackOutcome {
         entrypoint_mjs: mjs_path,
         wasm_path: (!embed).then_some(wasm_path),
+        compiler_wasm_path,
         dts_path,
         size_bytes,
     })
@@ -568,7 +571,7 @@ export async function instantiate(options = {}) {
     } else if (typeof fetch === "function") {
       const resp = await fetch(compilerUrl);
       if (resp.ok) {
-        resolvedOptions = { ...options, compiler: await resp.arrayBuffer() };
+        resolvedOptions = { ...options, compiler: resp };
       }
     }
   }
@@ -1321,12 +1324,14 @@ export interface BamlInstantiateOptions {
   taskStackSize?: number;
   timeSliceMs?: number;
   fuel?: number;
+  maxTurnPolls?: number;
+  maxTickPolls?: number;
   tickBudgetMs?: number;
   gcStress?: boolean;
   /** Detect when all pending BAML calls are blocked with no timers or host ops (default `true`). */
   detectDeadlocks?: boolean;
-  /** Optional sidecar `compiler.wasm` module/instance/bytes or JS compile callback for `reflect.Package.compile`. Passing a `WebAssembly.Module` or `BufferSource` lets the loader re-instantiate a fresh sidecar after a trap. */
-  compiler?: WebAssembly.Module | WebAssembly.Instance | BufferSource | ((requestJson: string) => string | Uint8Array);
+  /** Optional sidecar `compiler.wasm` module/instance/bytes/Response or JS compile callback for `reflect.Package.compile`. Passing a `WebAssembly.Module`, `BufferSource`, or `Response` instantiates asynchronously during `instantiate()` and lets the loader re-instantiate a fresh sidecar after a trap. */
+  compiler?: WebAssembly.Module | WebAssembly.Instance | BufferSource | Response | Promise<Response> | ((requestJson: string) => string | Uint8Array);
   fetch?: typeof globalThis.fetch;
   WebSocket?: typeof globalThis.WebSocket;
 }

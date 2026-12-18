@@ -529,7 +529,7 @@ impl<'db> Groups<'db> {
         }
 
         let slot_of = |place: &mut Place| replace_field(place, &replaced, &slots);
-        let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(db, BcuLookup::root(interner));
         let MirFunctionBody {
             blocks,
             locals,

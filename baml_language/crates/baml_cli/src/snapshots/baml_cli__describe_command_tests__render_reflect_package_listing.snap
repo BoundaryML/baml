@@ -10,8 +10,8 @@ class            reflect.Array                    <builtin>/reflect/kinds.baml:3
 class            reflect.Map                      <builtin>/reflect/kinds.baml:322
 class            reflect.Interface                <builtin>/reflect/kinds.baml:355
 class            reflect.Primitive                <builtin>/reflect/kinds.baml:378
-class            reflect.Function                 <builtin>/reflect/kinds.baml:397
-class            reflect.Tuple                    <builtin>/reflect/kinds.baml:420
+class            reflect.Function                 <builtin>/reflect/kinds.baml:396
+class            reflect.Tuple                    <builtin>/reflect/kinds.baml:422
 class            reflect.Arg                      <builtin>/reflect/reflect.baml:2
 class            reflect.Meta                     <builtin>/reflect/reflect.baml:14
 class            reflect.WithMeta                 <builtin>/reflect/reflect.baml:27

@@ -93,7 +93,7 @@ impl Command for CheckArgs {
         };
         // One database for all of them, so an error in a package that others
         // depend on is reported once.
-        let (db, roots) = build_db_from_packages(&packages);
+        let (db, roots) = build_db_from_packages(&packages)?;
 
         reporter.spin("Checking", &what);
         let diagnostics = ProjectDiagnostics::collect(&db);
@@ -260,7 +260,7 @@ pub(crate) fn render_project_diagnostics(
     for source_file in baml_db::baml_compiler2_hir::compiler2_all_files(db) {
         let file_id = source_file.file_id(db);
         sources.insert(file_id, source_file.text(db).to_string());
-        file_paths.insert(file_id, source_file.path(db));
+        file_paths.insert(file_id, db.file_location(source_file).to_path_buf());
         source_files.insert(file_id, source_file);
     }
     let diagnostics = &with_undeclared_packages(diagnostics, &sources, &file_paths)[..];

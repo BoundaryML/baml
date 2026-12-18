@@ -35,7 +35,8 @@ fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
         .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
     for (path, content) in files {
         let full_path = root.join(path);
-        db.add_or_update_file_in(workspace, &full_path, content);
+        db.add_or_update_file_in(workspace, &full_path, content)
+            .unwrap();
     }
     db
 }
@@ -700,14 +701,15 @@ implement Scale<string> for Meters {
     let labels: Vec<Option<&str>> = drill_ins.iter().map(|d| d.kind.implements()).collect();
     assert_eq!(
         labels,
+        // In file order, which is path order: `extra.baml`, then `scale.baml`.
         [
+            Some("Scale<string>"),
             Some("Scale<int>"),
-            Some("Scale<float>"),
-            Some("Scale<string>")
+            Some("Scale<float>")
         ]
     );
     // The cross-file method drills into ITS file, not the class's.
-    let cross_file = &drill_ins[2];
+    let cross_file = &drill_ins[0];
     assert!(
         cross_file.file_path.ends_with("extra.baml") && cross_file.full_body.contains("return 0"),
         "the drill-in must read the method from its own file, got {} with body:\n{}",

@@ -791,7 +791,10 @@ pub fn object_literal_at<'db>(
             let Some(baml_type::Ty::Class(qtn, ..)) = inference.type_of_expr.get(&expr_id) else {
                 continue;
             };
-            let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+            let facts = baml_compiler2_hir_ty::facts::Facts::judging(
+                db,
+                std::collections::HashMap::default(),
+            );
             let Some(Definition::Class(class)) = facts.definition_of(qtn) else {
                 continue;
             };

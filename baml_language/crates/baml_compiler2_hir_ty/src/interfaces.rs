@@ -1726,7 +1726,7 @@ pub fn type_generic_bound_errors(
     scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
     ty: &baml_type::LoweringTy,
 ) -> Vec<TirTypeError> {
-    let facts = crate::facts::Facts::with_bounds(db, scope_bounds.clone());
+    let facts = crate::facts::Facts::judging(db, scope_bounds.clone());
     let mut errors = Vec::new();
     let mut seen_aliases = FxHashSet::default();
     collect_type_generic_bound_errors(db, &facts, ty, &mut seen_aliases, &mut errors);
@@ -2018,7 +2018,7 @@ pub fn determine_member_interface(
     member: &Name,
     ns: MemberNamespace,
 ) -> (Determination, Vec<TirTypeError>) {
-    let facts = crate::facts::Facts::with_bounds(db, scope_bounds.clone());
+    let facts = crate::facts::Facts::with_bounds(db, viewer, scope_bounds.clone());
     determine_member_interface_with_facts(db, viewer, &facts, base, explicit_interface, member, ns)
 }
 
@@ -2848,7 +2848,7 @@ pub fn interface_base_without_member_pin(
     member: &Name,
 ) -> Option<DeclName> {
     use baml_type::normalize::TypeContext as _;
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let mut seen: FxHashSet<DeclName> = FxHashSet::default();
     let mut current = base_ty.clone();
     loop {

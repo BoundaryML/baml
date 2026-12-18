@@ -488,7 +488,7 @@ impl SerializedProgram {
 /// Compile `root`'s world through the pure per-package O0 `.bmeta` + `.bcu` →
 /// `baml_mir_linker::link` + `baml_mir_linker::optimize` pipeline.
 fn compile_program_linked_mir(
-    db: &dyn baml_compiler2_emit::Db,
+    db: &ProjectDatabase,
     root: SourceRoot,
     opt: OptLevel,
 ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
@@ -512,7 +512,7 @@ fn compile_program_linked_mir(
 /// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
 /// artifacts.
 fn program_packages<'db, A>(
-    db: &'db dyn baml_compiler2_emit::Db,
+    db: &'db ProjectDatabase,
     root: SourceRoot,
     mut artifacts: impl FnMut(
         SourceRoot,
@@ -746,7 +746,8 @@ mod tests {
             root,
             std::path::Path::new("main.baml"),
             "function f() -> int { 0 }",
-        );
+        )
+        .unwrap();
         (db, root)
     }
 
@@ -761,7 +762,8 @@ mod tests {
         let mut add = |path: &str, kind, code: &str| {
             let dir = files.path().join(path);
             let root = db.add_source_root(SourceRootSpec::new(&dir, kind)).unwrap();
-            db.add_or_update_file_in(root, &dir.join("main.baml"), code);
+            db.add_or_update_file_in(root, &dir.join("main.baml"), code)
+                .unwrap();
             root
         };
         let app = add(
@@ -805,11 +807,12 @@ mod tests {
             root,
             std::path::Path::new("/version-test/main.baml"),
             "function f() -> int { 0 }",
-        );
+        )
+        .unwrap();
         for version in [None, Some("1.2.3+build.4"), Some("2.0.0-beta.1"), None] {
-            db.set_claimed_identity(
+            db.set_package_claim(
                 root,
-                baml_base::ClaimedIdentity {
+                baml_base::PackageClaim {
                     version: version.map(str::to_owned),
                     ..Default::default()
                 },

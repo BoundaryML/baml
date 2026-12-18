@@ -8,6 +8,8 @@ use crate::{ObjectHeader, ObjectLayout, PackageObject, SharedStr, ThinPtr, TypeH
 /// aliases are expanded inline. Storing the declaration in the package arena lets
 /// `RealizedTy::TypeAlias(TypeHead)` dereference its definition directly without
 /// any side-table lookup.
+#[derive(crate::Bake)]
+#[bake(object_layout = TypeAlias)]
 #[repr(C, align(16))]
 pub struct TypeAliasObject {
     pub(crate) header: ObjectHeader,

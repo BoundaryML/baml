@@ -16,17 +16,18 @@ use bex2_abi::{
     WellKnownClass, fnv1a_32,
 };
 use bex2_heap::{
-    PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
+    ArenaAlloc, ArenaCapacity, PackageArenaBuilder, PackageArenaSizer, class_alloc_size,
+    enum_alloc_size, interface_alloc_size,
 };
 use bex2_heap_types::{
-    AbiPtr, ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes,
-    ClassField, ClassFieldAttributes, ClassKind, ClassObject, DynamicRules, Edge, EdgeKind,
-    EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
+    AbiPtr, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
+    CalleeLayout, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge,
+    EdgeKind, EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
     FunctionIdentity, FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod,
-    InterfaceObject, LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr,
-    SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead,
-    TypeObject, TypeTag, usize_from_u64, write_header,
+    InterfaceObject, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena,
+    PackageObject, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind,
+    SharedStr, SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject,
+    TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -137,7 +138,11 @@ impl ClassHooks {
     pub(crate) fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
         let mut hooks = Self::default();
         let methods = unsafe { cls.methods().as_slice_unchecked() };
-        for (mname, fn_ptr) in methods {
+        for MapEntry {
+            key: mname,
+            value: fn_ptr,
+        } in methods
+        {
             let entry = Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
             match &**mname {
                 CLASS_HOOK_EQ => hooks.eq = entry,
@@ -285,8 +290,10 @@ impl MaterializedProgram {
         let entries = unsafe { pkg.classes.as_slice_unchecked() };
         entries
             .iter()
-            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
-            .map(|(_, cls)| *cls)
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: cls, .. }| *cls)
     }
 
     /// Looks up an interface declared in the `reflect` language package by `(namespace, name)`.
@@ -299,8 +306,10 @@ impl MaterializedProgram {
         let entries = unsafe { pkg.interfaces.as_slice_unchecked() };
         entries
             .iter()
-            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
-            .map(|(_, iface)| *iface)
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: iface, .. }| *iface)
     }
 
     /// Returns the declared associated-type names of `iface` (indexed by `AssocIndex`).
@@ -727,7 +736,7 @@ fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Opt
     (alias_idx, existing_type_idx)
 }
 
-fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize {
+fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> ArenaCapacity {
     let mut sizer = PackageArenaSizer::new();
     let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
     let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
@@ -735,21 +744,21 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
     // Pass 1: Object slots (no drops yet).
     for bound in &binding.packages {
         if bound.is_none() {
-            sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
+            sizer.alloc_data(size_of::<PackageObject>(), align_of::<PackageObject>());
         }
     }
     for (ci, cls) in meta.classes.iter().enumerate() {
         if binding.classes[ci].is_none() {
-            sizer.reserve_raw(class_alloc_size(cls.fields.len()), 16);
+            sizer.alloc_data(class_alloc_size(cls.fields.len()), 16);
         }
     }
     for (ei, en) in meta.enums.iter().enumerate() {
         if binding.enums[ei].is_some() {
             continue;
         }
-        sizer.reserve_raw(enum_alloc_size(en.variants.len()), 16);
+        sizer.alloc_data(enum_alloc_size(en.variants.len()), 16);
         for _ in &en.variants {
-            sizer.reserve_raw(
+            sizer.alloc_data(
                 size_of::<EnumVariantObject>(),
                 align_of::<EnumVariantObject>(),
             );
@@ -757,30 +766,30 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
     }
     for (ii, iface) in meta.interfaces.iter().enumerate() {
         if binding.interfaces[ii].is_none() {
-            sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
+            sizer.alloc_data(interface_alloc_size(iface.method_names.len()), 16);
         }
     }
     for bound in &binding.aliases {
         if bound.is_none() {
-            sizer.reserve_raw(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
+            sizer.alloc_data(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
         }
     }
     for bound in &binding.functions {
         if bound.is_none() {
-            sizer.reserve_raw(
+            sizer.alloc_data(
                 size_of::<RawFunctionObject>(),
                 align_of::<RawFunctionObject>(),
             );
         }
     }
     for _ in &meta.types {
-        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+        sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     if needs_extra_json_type {
-        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+        sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     for _ in &meta.strings {
-        sizer.reserve_raw(size_of::<StringObject>(), align_of::<StringObject>());
+        sizer.alloc_data(size_of::<StringObject>(), align_of::<StringObject>());
     }
 
     // Pass 2a: Class methods maps + drop nodes.
@@ -788,9 +797,9 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
         if binding.classes[ci].is_some() {
             continue;
         }
-        sizer.reserve_map::<SharedStr, ThinPtr<RawFunctionObject>>(cls.methods.len());
+        sizer.alloc_slice::<MapEntry<SharedStr, ThinPtr<RawFunctionObject>>>(cls.methods.len());
         if const { needs_drop::<ClassObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -801,11 +810,11 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
         }
         if const { needs_drop::<EnumVariantObject>() } {
             for _ in &en.variants {
-                sizer.reserve_drop();
+                sizer.alloc_drop_node();
             }
         }
         if const { needs_drop::<EnumObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -813,7 +822,7 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
     if const { needs_drop::<TypeAliasObject>() } {
         for bound in &binding.aliases {
             if bound.is_none() {
-                sizer.reserve_drop();
+                sizer.alloc_drop_node();
             }
         }
     }
@@ -823,13 +832,13 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
         if binding.functions[fi].is_some() {
             continue;
         }
-        sizer.reserve_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
-        sizer.reserve_slice::<RawFunctionValueParam>(func.params.len());
+        sizer.alloc_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
+        sizer.alloc_slice::<RawFunctionValueParam>(func.params.len());
         if func.ret_ty_idx.is_some() && func.throws_ty_idx.is_some() {
-            sizer.reserve_value::<FunctionSignatureMeta>();
+            sizer.alloc_value::<FunctionSignatureMeta>();
         }
         if const { needs_drop::<RawFunctionObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -843,51 +852,49 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
             new_rules += 1;
             for bounds in &rule.generic_param_bounds {
                 for b in bounds {
-                    sizer.reserve_slice::<TyTemplate<TypeHead>>(b.args_ty_indices.len());
-                    sizer.reserve_slice::<AssocBinding<TyTemplate<TypeHead>>>(
-                        b.assoc_bindings.len(),
-                    );
+                    sizer.alloc_slice::<TyTemplate<TypeHead>>(b.args_ty_indices.len());
+                    sizer.alloc_slice::<AssocBinding<TyTemplate<TypeHead>>>(b.assoc_bindings.len());
                 }
-                sizer.reserve_slice::<InterfaceBound>(bounds.len());
+                sizer.alloc_slice::<InterfaceBound>(bounds.len());
             }
-            sizer.reserve_slice::<ArenaList<InterfaceBound>>(rule.generic_param_bounds.len());
-            sizer.reserve_slice::<TyTemplate<TypeHead>>(rule.interface_args_ty_indices.len());
-            sizer.reserve_slice::<AssocBinding<TyTemplate<TypeHead>>>(rule.interface_assoc.len());
+            sizer.alloc_slice::<ArenaList<InterfaceBound>>(rule.generic_param_bounds.len());
+            sizer.alloc_slice::<TyTemplate<TypeHead>>(rule.interface_args_ty_indices.len());
+            sizer.alloc_slice::<AssocBinding<TyTemplate<TypeHead>>>(rule.interface_assoc.len());
             for (mi, opt_fi) in rule.method_fn_indices.iter().enumerate() {
                 if opt_fi.is_some() {
                     let frame_len = rule.method_frames.get(mi).map_or(0, Vec::len);
-                    sizer.reserve_slice::<TyTemplate<TypeHead>>(frame_len);
+                    sizer.alloc_slice::<TyTemplate<TypeHead>>(frame_len);
                 }
             }
-            sizer.reserve_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
-            sizer.reserve_slice::<SlotIndex>(rule.field_links.len());
+            sizer.alloc_slice::<ArenaOption<MethodImpl>>(rule.method_fn_indices.len());
+            sizer.alloc_slice::<SlotIndex>(rule.field_links.len());
         }
         if binding.interfaces[ii].is_some() {
             if new_rules > 0 {
-                sizer.reserve_slice::<ImplRuleObject>(new_rules);
+                sizer.alloc_slice::<ImplRuleObject>(new_rules);
             }
             continue;
         }
-        sizer.reserve_slice::<ImplRuleObject>(new_rules);
+        sizer.alloc_slice::<ImplRuleObject>(new_rules);
         if const { needs_drop::<InterfaceObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2e: Type drop nodes.
     if const { needs_drop::<TypeObject>() } {
         for _ in &meta.types {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
         if needs_extra_json_type {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2f: String drop nodes.
     if const { needs_drop::<StringObject>() } {
         for _ in &meta.strings {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -935,19 +942,25 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
         if binding.packages[pkg_idx].is_some() {
             continue;
         }
-        sizer.reserve_slice::<Edge>(pkg_count.saturating_sub(1));
-        sizer.reserve_map::<LocalName, ThinPtr<ClassObject>>(pkg_class_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<EnumObject>>(pkg_enum_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<RawFunctionObject>>(pkg_func_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<InterfaceObject>>(pkg_iface_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<TypeAliasObject>>(pkg_alias_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, u32>(pkg_global_counts[pkg_idx]);
+        sizer.alloc_slice::<Edge>(pkg_count.saturating_sub(1));
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<ClassObject>>>(pkg_class_counts[pkg_idx]);
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<EnumObject>>>(pkg_enum_counts[pkg_idx]);
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<RawFunctionObject>>>(
+            pkg_func_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<InterfaceObject>>>(
+            pkg_iface_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<TypeAliasObject>>>(
+            pkg_alias_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, u32>>(pkg_global_counts[pkg_idx]);
         if const { needs_drop::<PackageObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
-    sizer.finish()
+    sizer.capacity()
 }
 
 /// Decodes Borsh-serialized [`StaticProgramMetadata`], materializes all static
@@ -1040,8 +1053,7 @@ pub(crate) unsafe fn materialize_bound(
     tables: &StaticRuntimeTables,
     binding: &Binding,
 ) -> BoundMaterialization {
-    let data_bytes = compute_arena_bytes(meta, binding);
-    let mut builder = PackageArenaBuilder::with_capacity(data_bytes);
+    let mut builder = PackageArenaBuilder::new(compute_arena_capacity(meta, binding));
     let arena_ptr = builder.arena_ptr();
 
     // Pass 1: Reserve addresses for all objects so cyclic/cross references can
@@ -1228,7 +1240,7 @@ pub(crate) unsafe fn materialize_bound(
                 .write(cls.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
-            (&raw mut (*prefix).cleanup).write(cls.cleanup);
+            (&raw mut (*prefix).cleanup).write(cls.cleanup.into());
             (&raw mut (*prefix).attrs).write(ClassAttributes {
                 description: cls.description.as_deref().map(SharedStr::from),
                 alias: cls.alias.as_deref().map(SharedStr::from),
@@ -1462,7 +1474,7 @@ pub(crate) unsafe fn materialize_bound(
                         frame,
                     }
                 });
-                method_impls.push(entry);
+                method_impls.push(ArenaOption::from(entry));
             }
             let methods = builder.write_slice(method_impls.into_iter());
             let field_links =
@@ -1509,9 +1521,9 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).namespace_path)
                 .write(iface.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).static_rules).write(static_rules);
-            (&raw mut (*prefix).dynamic_rules).write(DynamicRules::new(None));
+            (&raw mut (*prefix).dynamic_rules).write(AtomicOptionThinPtr::none());
             (&raw mut (*prefix).method_count).write(method_count);
-            (&raw mut (*prefix).structural_default).write(iface.structural_default);
+            (&raw mut (*prefix).structural_default).write(iface.structural_default.into());
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
             for (mi, name) in iface.method_names.iter().enumerate() {
                 let default_fn = iface
@@ -1667,7 +1679,8 @@ pub(crate) unsafe fn materialize_bound(
             .iter()
             .enumerate()
             .filter(|&(oi, _)| oi != pi)
-            .map(|(_, &p)| Edge {
+            .map(|(oi, &p)| Edge {
+                name: SharedStr::from(meta.packages[oi].name.as_str()),
                 target: unsafe { p.cast::<Object>() },
                 kind: EdgeKind::Dependency,
             })
@@ -1694,8 +1707,8 @@ pub(crate) unsafe fn materialize_bound(
                 aliases_map,
                 ArenaMap::empty(),
                 globals_map,
-                None,
-                None,
+                ArenaOption::None,
+                ArenaOption::None,
             ));
             if const { needs_drop::<PackageObject>() } {
                 builder.register_object_drop(pkg_ptrs[pi].cast());
@@ -1703,11 +1716,6 @@ pub(crate) unsafe fn materialize_bound(
         }
     }
 
-    debug_assert_eq!(
-        builder.used_bytes(),
-        data_bytes,
-        "PackageArenaSizer and PackageArenaBuilder must match byte-for-byte"
-    );
     let arena = builder.finish();
 
     // Pass 3: Populate writable runtime tables and apply export type patches.

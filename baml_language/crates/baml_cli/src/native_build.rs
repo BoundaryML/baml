@@ -315,19 +315,10 @@ fn build_wasm_host_image(
         let files: Vec<serde_json::Value> = if is_lang {
             Vec::new()
         } else if let Some(&pkg_root) = ordered_roots.get(idx) {
-            let base = pkg_root.path(db);
             pkg_root
                 .files(db)
                 .iter()
-                .map(|f| {
-                    let abs = f.path(db);
-                    let rel = abs
-                        .strip_prefix(base)
-                        .unwrap_or(abs.as_path())
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    serde_json::json!([rel, f.text(db)])
-                })
+                .map(|f| serde_json::json!([f.path(db).as_str(), f.text(db)]))
                 .collect()
         } else {
             Vec::new()

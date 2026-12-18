@@ -9,7 +9,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
-    file_package::file_package,
+    file_package::{artifact_source_path, file_package},
     item_data::{
         MethodOwner, class_data, enum_data, file_classes, file_enums, file_interfaces, file_lets,
         file_type_aliases, function_data, interface_data, is_required_interface_method, let_data,
@@ -33,7 +33,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::{
     BcuLookup, BcuResolveError, BcuResolver, DeclBound, DeclImplKey, ResolvedFunc,
-    decl_impl_key_for_source_block, decl_impl_key_from_identity, relative_source_path,
+    decl_impl_key_for_source_block, decl_impl_key_from_identity,
     remap::remap_func_key_with_delta,
     resolve::{resolve_func_key_with, resolve_global_by_decl},
     runtime_fields,
@@ -243,7 +243,7 @@ impl<'db> ModuleInterner<'db> {
         let mut known_files = FxHashMap::default();
         for &file in &root_files {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
-            let rel_path = relative_source_path(db, file);
+            let rel_path = artifact_source_path(db, file);
             files.push(rel_path.clone());
             file_line_starts.push(build_line_starts(file.text(db)));
             file_sources.push(Some(file));
@@ -718,13 +718,13 @@ impl<'db> ModuleInterner<'db> {
             return id;
         }
         let file_root = file.source_root(self.db);
-        let rel_path = relative_source_path(self.db, file);
+        let rel_path = artifact_source_path(self.db, file);
         debug_assert!(
             !self
                 .file_by_root_path
                 .contains_key(&(file_root, rel_path.clone())),
-            "relative_source_path collision `{rel_path}` within package `{}` across distinct FileIds",
-            file_root.path(self.db).display(),
+            "artifact_source_path collision `{rel_path}` within package `{}` across distinct FileIds",
+            baml_compiler2_hir::package::package_label(self.db, file_root),
         );
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
         self.files.push(rel_path.clone());
@@ -913,7 +913,10 @@ impl<'db> ModuleInterner<'db> {
                 self.init_func.expect("package has $init")
             }
             ResolvedFunc::TestInit(root) => {
-                unreachable!("unexpected TestInit reference for {:?}", root.path(self.db))
+                unreachable!(
+                    "unexpected TestInit reference for {}",
+                    baml_compiler2_hir::package::package_label(self.db, root)
+                )
             }
         }
     }

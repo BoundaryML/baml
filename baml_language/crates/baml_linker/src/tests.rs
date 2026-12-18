@@ -1,5 +1,5 @@
 use baml_linker_types::{
-    DeclKey, DepSlot, Digest, ExportTable, ImportEntry, LocalRef, Locator, import_operand,
+    DeclKey, DepSlot, Digest, ExportTable, ImportEntry, LocalRef, import_operand,
 };
 use baml_type::typetag::TypeTag;
 use bex_vm_types::{
@@ -139,18 +139,14 @@ fn declared(name: &str, target: u32) -> ProgramEdge {
     }
 }
 
-/// A direct dependency entry: `edge` in the owner's own table, bound to a
-/// package whose interface payload has `digest`.
-fn direct(edge: &str, digest: Digest) -> Locator {
-    Locator::Direct {
-        edge: Name::new(edge),
-        digest,
+/// A table of direct dependencies: each `edge` of the owner's own table,
+/// bound to a package whose interface payload has the digest beside it.
+fn direct(edges: &[(&str, Digest)]) -> baml_linker_types::Dependencies {
+    let mut table = baml_linker_types::Dependencies::default();
+    for (edge, digest) in edges {
+        table.add_direct(Name::new(*edge), *digest);
     }
-}
-
-/// A prelude entry: the language package by identity, no payload.
-fn prelude(language: baml_base::LangPackage) -> Locator {
-    Locator::Prelude(language)
+    table
 }
 
 /// A record carrying a valid interface artifact around `payload`: the linker
@@ -278,7 +274,7 @@ fn import_of_one_kind_never_binds_an_export_of_another() {
     let mut consumer = unit_with_fn("user.g", vec![load_import(0), Instruction::Return]);
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     consumer.global_imports.push(import(1, free_fn("Foo")));
     let set = LinkSet {
         root: LinkPackageId(1),
@@ -447,7 +443,7 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     // `user` imports `f`'s slot and carries its own copy of `f<int>`
     // (code 0) and a distinct `f<string>` (code 1); `g` references both.
     let mut user = CompilationUnit {
-        dependencies: vec![direct("lib", fingerprint_of(&record))],
+        dependencies: direct(&[("lib", fingerprint_of(&record))]),
         global_imports: vec![import(1, free_fn("f"))],
         code: vec![
             generic_value(import_operand(0), vec![RealizedTy::Int]),
@@ -461,7 +457,7 @@ fn generic_values_are_interned_by_base_slot_across_packages_and_tails() {
     // The user tail carries a third copy of `f<int>` and one of `f<string>`,
     // plus an `$init` that references them.
     let tail = InitTail {
-        dependencies: vec![direct("lib", fingerprint_of(&record))],
+        dependencies: direct(&[("lib", fingerprint_of(&record))]),
         objects: vec![
             generic_value(import_operand(0), vec![RealizedTy::Int]),
             generic_value(import_operand(0), vec![RealizedTy::String]),
@@ -512,7 +508,7 @@ fn dependency_slots_bind_through_edge_tables() {
     // The consumer reaches `app` under its own edge name.
     consumer
         .dependencies
-        .push(direct("gadgets", fingerprint_of(&record)));
+        .add_direct(Name::new("gadgets"), fingerprint_of(&record));
     consumer
         .object_imports
         .push(import(1, DeclPath::Class(item("Widget"))));
@@ -556,12 +552,12 @@ fn transitive_dependencies_bind_by_digest_independent_of_edges() {
     let leaf = unit_with_class("Leaf", "Leaf");
     let middle = CompilationUnit::default();
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-    consumer.dependencies = vec![
-        direct("b", fingerprint_of(&mid_record)),
-        Locator::Transitive {
-            digest: fingerprint_of(&leaf_record),
-        },
-    ];
+    let b = consumer
+        .dependencies
+        .add_direct(Name::new("b"), fingerprint_of(&mid_record));
+    consumer
+        .dependencies
+        .add_via(b, Name::new("core"), fingerprint_of(&leaf_record));
     consumer
         .object_imports
         .push(import(2, DeclPath::Class(item("Leaf"))));
@@ -569,8 +565,8 @@ fn transitive_dependencies_bind_by_digest_independent_of_edges() {
         root: LinkPackageId(2),
         packages: vec![
             package("c", vec![], &leaf, &leaf_record),
-            // Even with `b`'s edge renamed or omitted, `Transitive { digest }` binds `c` directly!
-            package("b", vec![("renamed_core", 0)], &middle, &mid_record),
+            // `c` is found by walking `b`'s edge `core`, then checked by digest.
+            package("b", vec![("core", 0)], &middle, &mid_record),
             package("user", vec![("b", 1)], &consumer, &user_record),
         ],
     };
@@ -845,7 +841,7 @@ fn heads_and_switch_keys_relocate_to_the_assigned_tags() {
     )];
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     consumer
         .object_imports
         .push(import(1, DeclPath::Class(item("Foo"))));
@@ -948,7 +944,7 @@ fn a_switch_over_many_sparse_declarations_links() {
     );
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     for &class in &armed {
         consumer
             .object_imports
@@ -1058,7 +1054,7 @@ fn impl_body_import_from_a_dependency_binds_its_slot() {
     let mut consumer = unit_with_fn("user.g", vec![call(0), call(1), Instruction::Return]);
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     consumer.global_imports.push(import(1, body.clone()));
     consumer.global_imports.push(import(1, free_fn("f")));
     let set = LinkSet {
@@ -1175,7 +1171,7 @@ fn a_unit_compiled_against_another_interface_is_refused() {
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&other)));
+        .add_direct(Name::new("app"), fingerprint_of(&other));
     consumer
         .object_imports
         .push(import(1, DeclPath::Class(item("Widget"))));
@@ -1206,7 +1202,7 @@ fn a_prelude_entry_for_an_absent_language_package_is_refused() {
     // binding — an edge named like the package does not stand in for it.
     consumer
         .dependencies
-        .push(prelude(baml_base::LangPackage::Baml));
+        .add_language(baml_base::LangPackage::Baml);
     consumer
         .object_imports
         .push(import(1, DeclPath::Class(item("Widget"))));
@@ -1235,7 +1231,7 @@ fn a_prelude_entry_binds_through_no_edge() {
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
     consumer
         .dependencies
-        .push(prelude(baml_base::LangPackage::Baml));
+        .add_language(baml_base::LangPackage::Baml);
     consumer
         .object_imports
         .push(import(1, DeclPath::Class(item("S"))));
@@ -1269,10 +1265,10 @@ fn a_prelude_entry_binds_language_package_even_when_only_reached_transitively() 
     let stdlib = unit_with_class("S", "S");
     let middle = unit_with_fn("lib.noop", vec![Instruction::Return]);
     let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-    consumer.dependencies = vec![
-        direct("lib", fingerprint_of(&record)),
-        Locator::Prelude(baml_base::LangPackage::Baml),
-    ];
+    consumer.dependencies = direct(&[("lib", fingerprint_of(&record))]);
+    consumer
+        .dependencies
+        .add_language(baml_base::LangPackage::Baml);
     consumer
         .object_imports
         .push(import(2, DeclPath::Class(item("S"))));
@@ -1305,10 +1301,12 @@ fn a_prelude_dependency_carries_no_fingerprint() {
     let stdlib = unit_with_class("S", "S");
     let make_consumer = |fingerprint: Option<Digest>| {
         let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-        consumer.dependencies.push(match fingerprint {
-            Some(digest) => direct("baml", digest),
-            None => prelude(baml_base::LangPackage::Baml),
-        });
+        match fingerprint {
+            Some(digest) => consumer.dependencies.add_direct(Name::new("baml"), digest),
+            None => consumer
+                .dependencies
+                .add_language(baml_base::LangPackage::Baml),
+        };
         consumer
             .object_imports
             .push(import(1, DeclPath::Class(item("S"))));
@@ -1356,25 +1354,28 @@ fn a_declared_dependency_without_an_interface_payload_is_refused() {
         metadata: None,
     };
     let provider = unit_with_class("Widget", "Widget");
-    let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
-    consumer.dependencies.push(direct("app", [7; 32]));
-    consumer
-        .object_imports
-        .push(import(1, DeclPath::Class(item("Widget"))));
-    let set = LinkSet {
-        root: LinkPackageId(1),
-        packages: vec![
-            package("app", vec![], &provider, &empty),
-            package("user", vec![("app", 0)], &consumer, &empty),
-        ],
-    };
-    assert_eq!(
-        link(&set).err(),
-        Some(LinkError::MissingInterface {
-            package: Name::new("user"),
-            edge: Name::new("app"),
-        })
-    );
+    // Whatever digest is recorded, all zeros included.
+    for digest in [[7; 32], [0; 32]] {
+        let mut consumer = unit_with_fn("user.make", vec![alloc_import(0), Instruction::Return]);
+        consumer.dependencies = direct(&[("app", digest)]);
+        consumer
+            .object_imports
+            .push(import(1, DeclPath::Class(item("Widget"))));
+        let set = LinkSet {
+            root: LinkPackageId(1),
+            packages: vec![
+                package("app", vec![], &provider, &empty),
+                package("user", vec![("app", 0)], &consumer, &empty),
+            ],
+        };
+        assert_eq!(
+            link(&set).err(),
+            Some(LinkError::MissingInterface {
+                package: Name::new("user"),
+                edge: Name::new("app"),
+            })
+        );
+    }
 }
 
 /// Link `set`, and hold the result to the executable's laws: what the link
@@ -1483,7 +1484,7 @@ fn a_head_naming_a_code_object_is_refused() {
     )];
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     consumer.object_imports.push(import(1, free_fn("make")));
     let set = LinkSet {
         root: LinkPackageId(1),
@@ -1550,15 +1551,17 @@ fn a_tail_part_nothing_names_is_refused() {
 }
 
 #[test]
-fn an_unknown_transitive_digest_is_refused() {
+fn a_transitive_dependency_with_another_interface_is_refused() {
     let record = interface_record(b"iface");
     let leaf = unit_with_class("Leaf", "Leaf");
     let middle = CompilationUnit::default();
     let mut consumer = unit_with_fn("user.f", vec![Instruction::Return]);
-    consumer.dependencies = vec![
-        direct("b", fingerprint_of(&record)),
-        Locator::Transitive { digest: [0xEE; 32] },
-    ];
+    let b = consumer
+        .dependencies
+        .add_direct(Name::new("b"), fingerprint_of(&record));
+    consumer
+        .dependencies
+        .add_via(b, Name::new("inner"), [0xEE; 32]);
     let set = LinkSet {
         root: LinkPackageId(2),
         packages: vec![
@@ -1569,7 +1572,7 @@ fn an_unknown_transitive_digest_is_refused() {
     };
     assert!(matches!(
         link(&set),
-        Err(LinkError::InvalidUnit(message)) if message.contains("transitive dependency slot 2")
+        Err(LinkError::InvalidUnit(message)) if message.contains("dependency slot 2")
     ));
 }
 
@@ -1580,7 +1583,7 @@ fn a_runtime_only_edge_kind_is_refused() {
     let mut consumer = unit_with_fn("user.f", vec![Instruction::Return]);
     consumer
         .dependencies
-        .push(direct("app", fingerprint_of(&record)));
+        .add_direct(Name::new("app"), fingerprint_of(&record));
     let mut set = LinkSet {
         root: LinkPackageId(1),
         packages: vec![

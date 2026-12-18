@@ -2060,8 +2060,8 @@ mod tests {
         "#;
 
         let (mut db, _) = BridgeTestDb::new_with_stdlib();
-        let workspace = db.add_package("/workspace", SourceRootKind::Workspace, None, vec![]);
-        let _ = db.add_file(workspace, "/workspace/roundtrip.baml", source);
+        let workspace = db.add_package(SourceRootKind::Workspace, None, vec![]);
+        let _ = db.add_file(workspace, "roundtrip.baml", source);
 
         let module = lower_package_local(&db, workspace, OptLevel::Zero)
             .as_ref()

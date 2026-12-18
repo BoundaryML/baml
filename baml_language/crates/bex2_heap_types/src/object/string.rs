@@ -61,6 +61,8 @@ impl SmallStringObject {
     }
 }
 
+#[derive(crate::Bake)]
+#[bake(object_layout = String)]
 #[repr(C, align(16))]
 pub struct StringObject {
     pub(crate) header: ObjectHeader,

@@ -26,7 +26,10 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
     ptr,
-    sync::{Arc, Mutex, Once},
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicBool, AtomicU32},
+    },
 };
 
 use bex2_abi::{
@@ -43,7 +46,10 @@ pub(super) use crate::task_stack::{
     BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
 use crate::{
-    stackless::{ActiveWorkerGuard, call_resume_thunk, fuel_refill, time_slice_ns},
+    stackless::{
+        ActiveWorkerGuard, call_resume_thunk, fuel_refill, max_tick_polls, max_turn_polls,
+        time_slice_ns,
+    },
     task::{
         BexTask, NativeFutureTask, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, RunItem, TASK_DEAD,
         TASK_RUNNABLE,
@@ -151,13 +157,44 @@ impl LocalCacheExtra {
     }
 }
 
-/// Zero-sized per-worker slot extension (stackless uses a single FIFO run queue).
-pub(super) struct WorkerSlotExtra;
+/// Per-worker stackless preemption counters (fuel-poll fallback for hosts
+/// whose monotonic clock stays frozen during synchronous CPU work, such as
+/// Cloudflare Workers).
+pub(super) struct WorkerSlotExtra {
+    /// Number of `safepoint_poll` calls during the current task turn.
+    pub(super) turn_polls: AtomicU32,
+    /// Number of `safepoint_poll` calls during the current host driver tick.
+    pub(super) tick_polls: AtomicU32,
+    /// Whether the active host driver tick has a finite non-zero budget.
+    pub(super) tick_budget_bounded: AtomicBool,
+}
 
 impl WorkerSlotExtra {
     #[inline]
     pub(super) const fn new() -> Self {
-        Self
+        Self {
+            turn_polls: AtomicU32::new(0),
+            tick_polls: AtomicU32::new(0),
+            tick_budget_bounded: AtomicBool::new(false),
+        }
+    }
+}
+
+struct TickPollGuard<'a>(&'a WorkerSlotExtra);
+
+impl<'a> TickPollGuard<'a> {
+    #[inline]
+    fn enter(extra: &'a WorkerSlotExtra, bounded: bool) -> Self {
+        extra.tick_polls.store(0, Ordering::Relaxed);
+        extra.tick_budget_bounded.store(bounded, Ordering::Relaxed);
+        Self(extra)
+    }
+}
+
+impl Drop for TickPollGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.tick_budget_bounded.store(false, Ordering::Relaxed);
     }
 }
 
@@ -190,9 +227,10 @@ pub(super) struct TaskTurn {
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(worker: &mut OSWorker) -> Self {
+    pub(super) fn begin(worker: &mut OSWorker, ws: &WorkerSlot) -> Self {
         let start_ns = monotonic_now_ns();
         worker.set_fuel(fuel_refill());
+        ws.extra.turn_polls.store(0, Ordering::Relaxed);
         Self { start_ns }
     }
 
@@ -502,14 +540,37 @@ impl BexScheduler {
     }
 
     /// Returns `true` if the task running on `slot` should let other work run:
-    /// its turn has lasted a time slice, or a yield was requested.
+    /// its turn has lasted a time slice, its fuel-poll cap ran out (protecting
+    /// hosts with frozen clocks like Cloudflare Workers), or a yield was requested.
     pub(super) fn should_yield(&self, slot: usize) -> bool {
         let ws = &self.workers[slot];
+        let turn = ws
+            .extra
+            .turn_polls
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        let tick = ws
+            .extra
+            .tick_polls
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if ws.preempt_requested.load(Ordering::Acquire) {
+            return true;
+        }
+        let slice = time_slice_ns();
+        let turn_cap = max_turn_polls();
+        if slice != u64::MAX && turn_cap > 0 && turn >= turn_cap {
+            return true;
+        }
+        let tick_cap = max_tick_polls();
+        if ws.extra.tick_budget_bounded.load(Ordering::Relaxed) && tick_cap > 0 && tick >= tick_cap
+        {
+            return true;
+        }
         // Only called while a task runs, so `run_start_ns` holds its start
         // time; 0 is a valid clock reading, not "not running".
         let start = ws.run_start_ns.load(Ordering::Acquire);
-        ws.preempt_requested.load(Ordering::Acquire)
-            || monotonic_now_ns().saturating_sub(start) >= time_slice_ns()
+        monotonic_now_ns().saturating_sub(start) >= slice
     }
 
     // ========================================================================
@@ -547,6 +608,10 @@ impl BexScheduler {
         REGISTER_RUNNING_STACK.call_once(|| set_running_stack_fn(running_stack));
         let _active = ActiveWorkerGuard::enter(ptr::from_mut(worker));
         let _slot = WorkerSlotGuard::enter(ptr::from_ref(&**self), 0);
+        let _tick_polls = TickPollGuard::enter(
+            &self.workers[0].extra,
+            matches!(budget_ns, Some(b) if b > 0),
+        );
         let start = match budget_ns {
             Some(b) if b > 0 => monotonic_now_ns(),
             _ => 0,
@@ -555,7 +620,12 @@ impl BexScheduler {
             match budget_ns {
                 None => false,
                 Some(0) => items_run > 0,
-                Some(b) => monotonic_now_ns().saturating_sub(start) >= b,
+                Some(b) => {
+                    let tick_cap = max_tick_polls();
+                    (tick_cap > 0
+                        && self.workers[0].extra.tick_polls.load(Ordering::Relaxed) >= tick_cap)
+                        || monotonic_now_ns().saturating_sub(start) >= b
+                }
             }
         };
         let mut items_run: u32 = 0;
@@ -629,6 +699,10 @@ impl BexScheduler {
         REGISTER_RUNNING_STACK.call_once(|| set_running_stack_fn(running_stack));
         let _active = ActiveWorkerGuard::enter(ptr::from_mut(worker));
         let _slot = WorkerSlotGuard::enter(ptr::from_ref(&**self), 0);
+        let _tick_polls = TickPollGuard::enter(
+            &self.workers[0].extra,
+            matches!(budget_ns, Some(b) if b > 0),
+        );
         let start = match budget_ns {
             Some(b) if b > 0 => monotonic_now_ns(),
             _ => 0,
@@ -637,7 +711,12 @@ impl BexScheduler {
             match budget_ns {
                 None => false,
                 Some(0) => items_run > 0,
-                Some(b) => monotonic_now_ns().saturating_sub(start) >= b,
+                Some(b) => {
+                    let tick_cap = max_tick_polls();
+                    (tick_cap > 0
+                        && self.workers[0].extra.tick_polls.load(Ordering::Relaxed) >= tick_cap)
+                        || monotonic_now_ns().saturating_sub(start) >= b
+                }
             }
         };
         let is_cancelled_bex = |item: RunItem| {

@@ -1366,10 +1366,49 @@ impl<'s> Gc<'s> {
         }
     }
 
+    /// Allocates an [`ArrayBuilder`] tagged with the runtime `baml.json.json`
+    /// element type so `reflect.Type.of_value` and `is` checks observe `baml.json.json[]`.
+    #[inline]
+    pub fn json_array_builder(&mut self, cap: usize) -> ArrayBuilder<'s, Any> {
+        let elem_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_array_new_typed(self.ctx, &raw const elem_ty, cap, &raw mut out);
+        }
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        ArrayBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline]
     pub fn map_builder<K: ?Sized, V: ?Sized>(&mut self, cap: usize) -> MapBuilder<'s, K, V> {
         let mut out = __glue::RawVal::NULL;
         unsafe { ffi::baml_native_rt_map_new(self.ctx, cap, &raw mut out) };
+        let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
+        MapBuilder {
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    /// Allocates a [`MapBuilder`] tagged with runtime types `(string, baml.json.json)`
+    /// so `reflect.Type.of_value`, `is`, and `_entry_at` observe `map<string, baml.json.json>`.
+    #[inline]
+    pub fn json_map_builder(&mut self, cap: usize) -> MapBuilder<'s, Str, Any> {
+        let key_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_STRING) };
+        let val_ty = unsafe { __glue::type_prim(self.ctx, __glue::PRIM_JSON) };
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_map_new_typed(
+                self.ctx,
+                &raw const key_ty,
+                &raw const val_ty,
+                cap,
+                &raw mut out,
+            );
+        }
         let slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const out) };
         MapBuilder {
             slot,
@@ -2010,6 +2049,12 @@ mod ffi {
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_array_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_array_new_typed(
+            ctx: *mut BamlCtx,
+            elem_ty: *const RawVal,
+            cap: usize,
+            out: *mut RawVal,
+        );
         pub(crate) fn baml_native_rt_array_push(
             ctx: *mut BamlCtx,
             arr_slot: usize,
@@ -2049,6 +2094,13 @@ mod ffi {
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_map_new(ctx: *mut BamlCtx, cap: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_map_new_typed(
+            ctx: *mut BamlCtx,
+            key_ty: *const RawVal,
+            val_ty: *const RawVal,
+            cap: usize,
+            out: *mut RawVal,
+        );
         pub(crate) fn baml_native_rt_map_set(
             ctx: *mut BamlCtx,
             map_slot: usize,

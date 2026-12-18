@@ -1174,6 +1174,30 @@ pub unsafe extern "C" fn reflect_function_return_type(
     }
 }
 
+/// `reflect.Function.throws_type(self) -> reflect.Type throws never`
+#[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_12_throws_utype")]
+pub unsafe extern "C" fn reflect_function_throws_type(
+    worker: *mut OSWorker,
+    argv: *const Value,
+    out: *mut Value,
+) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    let w = unsafe { &mut *worker };
+    let self_val = unsafe { arg_at(argv, 0) };
+    let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Function) else {
+        return;
+    };
+    let RealizedTy::Function { throws, .. } = ty else {
+        unreachable!("Function-kind type must be RealizedTy::Function");
+    };
+    let res = alloc_type_val(w, *throws);
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
 // ============================================================================
 // `reflect.Tuple`
 // ============================================================================

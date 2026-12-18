@@ -11,7 +11,7 @@ use baml_compiler2_hir::{
 };
 use baml_compiler2_hir_ty::{
     layout::class_cleanup_method,
-    package_interface::{COMPILER_VERSION, export_interface, interface_digest},
+    package_interface::{COMPILER_VERSION, dependencies_of, export_interface, interface_digest},
 };
 use baml_compiler2_mir::{BcuLookup, BcuModule};
 use baml_linker_types::{
@@ -76,7 +76,7 @@ pub(super) fn finish<'db>(
         .map(|parts| seal_tail(db, (parts.tail, parts.refs)));
 
     let unit = CompilationUnit {
-        dependencies: crate::refs::dependency_locators(db, &refs.deps),
+        dependencies: dependencies_of(db, &refs.deps),
         classes,
         enums,
         interfaces,
@@ -86,7 +86,8 @@ pub(super) fn finish<'db>(
         global_imports: refs.imports.globals.into_entries(),
         exports,
         impl_rules,
-    };
+    }
+    .in_deterministic_form();
     let record = package_record(db, root, &unit, tail.as_ref());
 
     EmittedPackage { unit, record, tail }
@@ -276,10 +277,10 @@ fn bake_rules<'db>(
 
 /// Give a tail its tables: the resolver's dependency and import tables.
 fn seal_tail(db: &dyn crate::Db, (mut tail, tail_refs): (InitTail, RefTables)) -> InitTail {
-    tail.dependencies = crate::refs::dependency_locators(db, &tail_refs.deps);
+    tail.dependencies = dependencies_of(db, &tail_refs.deps);
     tail.object_imports = tail_refs.imports.objects.into_entries();
     tail.global_imports = tail_refs.imports.globals.into_entries();
-    tail
+    tail.in_deterministic_form()
 }
 
 /// The whole-package product beside the unit: the interface a dependent
@@ -331,7 +332,8 @@ fn package_metadata(
     if let Some(tail) = &mut content.1 {
         normalize_for_unit_hash(&mut tail.objects);
     }
-    let mut hasher = CompilationUnitHasher::new(package_interface);
+    let claimed = root.claim(db);
+    let mut hasher = CompilationUnitHasher::new(package_interface, claimed.version.as_deref());
     borsh::BorshSerialize::serialize(&content, &mut hasher)
         .unwrap_or_else(|_| unreachable!("hashing a compiled package cannot fail"));
     let mut dependencies = Vec::new();
@@ -345,7 +347,7 @@ fn package_metadata(
         compilation_unit_hash: hasher.finish(),
         package_interface,
         dependencies,
-        claimed: root.claim(db),
+        claimed,
         compiler_version: COMPILER_VERSION.to_owned(),
     }
 }
@@ -412,7 +414,7 @@ fn emit_tail<'db>(
     }
     Some(TailParts {
         tail: InitTail {
-            dependencies: Vec::new(),
+            dependencies: baml_linker_types::Dependencies::default(),
             objects: objects.into_iter().collect(),
             object_imports: Vec::new(),
             global_imports: Vec::new(),

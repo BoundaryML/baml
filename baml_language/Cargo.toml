@@ -541,6 +541,16 @@ strip = false
 debug-assertions = true
 overflow-checks = true
 
+# Tests run the compiler thousands of times, in process and through spawned
+# debug `baml-cli`s, so test time dwarfs build time. At opt-level 0 the
+# compiler test suite takes about four times as long as at opt-level 1, and
+# its two slowest type-quiz tests exceed their timeout. Raising dependencies
+# alone to opt-level 3 does not help: the time is spent in our own crates.
+# The `test` profile inherits this, and debug assertions and overflow checks
+# stay on.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package.insta]
 opt-level = 3
 

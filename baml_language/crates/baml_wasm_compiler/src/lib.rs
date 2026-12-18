@@ -11,14 +11,15 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
-    collections::{BTreeMap, HashMap, VecDeque},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
 };
 
 use baml_bcu::mir::OptLevel;
 use baml_db::{
-    CheckedWorld, Dependency, Name, ProjectDatabase, ProjectDiagnostics, SourceRoot,
-    SourceRootKind, SourceRootSpec, baml_compiler_diagnostics::DiagnosticPhase,
+    CheckedWorld, Dependency, Name, ProjectDatabase, SourceRoot, SourceRootKind, SourceRootSpec,
+    baml_compiler_diagnostics::DiagnosticPhase, collect_compiler2_diagnostics_narrowed,
 };
 use baml_native_plan::{CompileRoots, reloc::IdRelocation};
 use baml_wasm::{CompileOptions, DynamicSpec, ModuleBases, RuntimeProfile};
@@ -26,7 +27,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 /// Serialized compile surface for one host or dynamically loaded package.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageSurfaceJson {
     pub id: u32,
     pub name: String,
@@ -46,7 +47,7 @@ pub struct PackageSurfaceJson {
 
 /// Host program metadata embedded in `host_image` by `baml_cli` when
 /// `reflect.Package.compile` is reachable.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostImageJson {
     #[serde(default)]
     pub host_package_ids: BTreeMap<String, u32>,
@@ -250,26 +251,163 @@ fn validate_package_root_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Compiles a standalone dynamic BAML package in memory and emits a single-pass
-/// dynamic `.wasm` module for the host's reserved bases.
-pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
-    if let Err(msg) = validate_package_root_name(&req.package_name) {
-        return err_response("E_INVALID_PACKAGE_NAME", msg, "invalid package name");
-    }
-    let mut db = ProjectDatabase::new();
-    db.ensure_stdlib_sources();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DryRunKey {
+    package_name: String,
+    files: Vec<(String, String)>,
+    mounts: Vec<(String, u32)>,
+    host_package_ids: BTreeMap<String, u32>,
+    host_image: Option<HostImageJson>,
+    dynamic_packages: Vec<PackageSurfaceJson>,
+}
 
-    let mut host_package_ids = req.host_package_ids.clone();
+impl DryRunKey {
+    fn from_req(req: &SidecarCompileRequest) -> Self {
+        Self {
+            package_name: req.package_name.clone(),
+            files: req.files.clone(),
+            mounts: req.mounts.clone(),
+            host_package_ids: req.host_package_ids.clone(),
+            host_image: req.host_image.clone(),
+            dynamic_packages: req.dynamic_packages.clone(),
+        }
+    }
+}
+
+struct PreparedCompile {
+    key: DryRunKey,
+    linked: baml_mir_linker::LinkedMirProgram,
+    roots: CompileRoots,
+    normalized_files: Vec<(String, String)>,
+}
+
+/// Cap on distinct temporary virtual file paths retained in `ProjectDatabase`'s
+/// `removed_file_tombstones` before rotating the scratch database. Re-compiling
+/// the same filenames reuses tombstoned `SourceFile`s without growing this set.
+const MAX_RETAINED_TEMP_PATHS: usize = 256;
+
+struct SidecarState {
+    db: ProjectDatabase,
+    last_dry_run: Option<PreparedCompile>,
+    temp_file_paths: HashSet<String>,
+}
+
+/// Collects all temporary virtual file paths (workspace + transitively mounted
+/// non-lang packages) that `prepare_linked_mir` will insert into the scratch DB.
+fn collect_request_temp_paths(req: &SidecarCompileRequest) -> Vec<String> {
+    let mut paths = Vec::with_capacity(req.files.len());
+    for (rel, _) in &req.files {
+        if let Ok(norm) = normalize_package_relative_path(rel) {
+            paths.push(format!("/{}/{norm}", req.package_name));
+        }
+    }
+    if req.mounts.is_empty() {
+        return paths;
+    }
     let mut pkg_by_id: HashMap<u32, &PackageSurfaceJson> = HashMap::new();
     if let Some(img) = &req.host_image {
-        for (name, &id) in &img.host_package_ids {
-            host_package_ids.insert(name.clone(), id);
-        }
         for p in &img.packages {
             pkg_by_id.insert(p.id, p);
-            if p.is_lang {
-                host_package_ids.insert(p.name.clone(), p.id);
+        }
+    }
+    for p in &req.dynamic_packages {
+        pkg_by_id.insert(p.id, p);
+    }
+    let mut queue: VecDeque<u32> = req.mounts.iter().map(|(_, id)| *id).collect();
+    let mut visited: HashSet<u32> = HashSet::new();
+    while let Some(pid) = queue.pop_front() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        let Some(surf) = pkg_by_id.get(&pid).copied() else {
+            continue;
+        };
+        if surf.is_lang {
+            continue;
+        }
+        for (rel, _) in &surf.files {
+            if let Ok(norm) = normalize_package_relative_path(rel) {
+                paths.push(format!("/__mount_{pid}/{norm}"));
             }
+        }
+        for (_, target_id) in &surf.edges {
+            if !visited.contains(target_id) {
+                queue.push_back(*target_id);
+            }
+        }
+    }
+    paths
+}
+
+impl SidecarState {
+    fn new() -> Self {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        Self {
+            db,
+            last_dry_run: None,
+            temp_file_paths: HashSet::new(),
+        }
+    }
+
+    fn maybe_rotate_db(&mut self, incoming_paths: Vec<String>) -> bool {
+        for p in &incoming_paths {
+            self.temp_file_paths.insert(p.clone());
+        }
+        if self.temp_file_paths.len() > MAX_RETAINED_TEMP_PATHS {
+            let mut db = ProjectDatabase::new();
+            db.ensure_stdlib_sources();
+            self.db = db;
+            self.temp_file_paths.clear();
+            for p in incoming_paths {
+                self.temp_file_paths.insert(p);
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+thread_local! {
+    static SIDECAR_STATE: RefCell<Option<SidecarState>> = const { RefCell::new(None) };
+}
+
+struct TempRootsGuard<'a> {
+    db: &'a mut ProjectDatabase,
+    roots: Vec<SourceRoot>,
+}
+
+impl<'a> TempRootsGuard<'a> {
+    fn new(db: &'a mut ProjectDatabase) -> Self {
+        Self {
+            db,
+            roots: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, root: SourceRoot) {
+        self.roots.push(root);
+    }
+}
+
+impl Drop for TempRootsGuard<'_> {
+    fn drop(&mut self) {
+        for root in self.roots.drain(..).rev() {
+            self.db.remove_source_root(root);
+        }
+    }
+}
+
+fn prepare_linked_mir(
+    db: &mut ProjectDatabase,
+    req: &SidecarCompileRequest,
+    key: DryRunKey,
+) -> Result<PreparedCompile, SidecarCompileResponse> {
+    let mut pkg_by_id: HashMap<u32, &PackageSurfaceJson> = HashMap::new();
+    if let Some(img) = &req.host_image {
+        for p in &img.packages {
+            pkg_by_id.insert(p.id, p);
         }
     }
     for p in &req.dynamic_packages {
@@ -279,9 +417,11 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     let stdlib_roots_by_name: HashMap<String, SourceRoot> = db
         .source_roots()
         .into_iter()
-        .filter(|r| r.kind(&db) == SourceRootKind::Stdlib)
-        .filter_map(|r| Some((r.claim(&db).name?, r)))
+        .filter(|r| r.kind(db) == SourceRootKind::Stdlib)
+        .filter_map(|r| Some((r.claim(db).identity.name?, r)))
         .collect();
+
+    let mut guard = TempRootsGuard::new(db);
 
     // Discover the transitive closure of non-lang packages referenced by `req.mounts`.
     let mut mounted_roots: HashMap<u32, SourceRoot> = HashMap::new();
@@ -294,11 +434,11 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         }
         visited.insert(pid, true);
         let Some(surf) = pkg_by_id.get(&pid).copied() else {
-            return err_response(
+            return Err(err_response(
                 "E_MOUNT_MISSING",
                 format!("mounted package {pid} has no available compile surface"),
                 "missing mounted package surface",
-            );
+            ));
         };
         if surf.is_lang {
             continue;
@@ -310,44 +450,51 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         if !surf.name.is_empty() {
             spec = spec.named(Name::new(&surf.name));
         }
-        let dep_root = match db.add_source_root(spec) {
+        let dep_root = match guard.db.add_source_root(spec) {
             Ok(r) => r,
             Err(e) => {
-                return err_response(
+                return Err(err_response(
                     "E_MOUNT_ROOT",
                     e.to_string(),
                     "failed to register mounted package root",
-                );
+                ));
             }
         };
-        if surf.exclude_tests {
-            db.exclude_tests(dep_root);
-        }
+        guard.push(dep_root);
+        guard
+            .db
+            .set_root_exclude_tests(dep_root, surf.exclude_tests);
         let mut seen_mount_files: HashMap<String, &str> = HashMap::new();
         for (rel, content) in &surf.files {
             let norm = match normalize_package_relative_path(rel) {
                 Ok(p) => p,
                 Err(msg) => {
-                    return err_response(
+                    return Err(err_response(
                         "E_INVALID_PATH",
                         msg,
                         "invalid mounted package file path",
-                    );
+                    ));
                 }
             };
             if let Some(&prev) = seen_mount_files.get(&norm) {
                 if prev != content.as_str() {
-                    return err_response(
+                    return Err(err_response(
                         "E_CONFLICTING_PATH",
                         format!("conflicting mounted source files normalize to {norm:?}"),
                         "conflicting mounted source file path",
-                    );
+                    ));
                 }
                 continue;
             }
             seen_mount_files.insert(norm.clone(), content.as_str());
             let p = PathBuf::from(format!("/__mount_{pid}/{norm}"));
-            db.add_or_update_file_in(dep_root, &p, content);
+            if let Err(e) = guard.db.add_or_update_file_in(dep_root, &p, content) {
+                return Err(err_response(
+                    "E_INVALID_PATH",
+                    e.to_string(),
+                    "invalid mounted package file path",
+                ));
+            }
         }
         mounted_roots.insert(pid, dep_root);
         mount_order.push(pid);
@@ -361,7 +508,8 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     // Wire dependency edges between mounted packages, including non-prelude
     // aliases pointing at stdlib/language packages (skipping names already
     // supplied by the implicit stdlib prelude).
-    let prelude_names: std::collections::HashSet<String> = db
+    let prelude_names: HashSet<String> = guard
+        .db
         .stdlib_prelude()
         .iter()
         .map(|d| d.name.as_str().to_owned())
@@ -385,47 +533,57 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             } else {
                 continue;
             };
-            if let Err(e) = db.add_dependency(
+            if let Err(e) = guard.db.add_dependency(
                 from_root,
                 Dependency {
                     name: Name::new(edge_name),
                     root: to_root,
                 },
             ) {
-                return err_response(
+                return Err(err_response(
                     "E_MOUNT_EDGE",
                     e.to_string(),
                     "failed to register mounted dependency edge",
-                );
+                ));
             }
         }
     }
 
-    let root = match db.add_source_root(SourceRootSpec::new(
+    let root = match guard.db.add_source_root(SourceRootSpec::new(
         PathBuf::from(format!("/{}", req.package_name)),
         SourceRootKind::Workspace,
     )) {
         Ok(r) => r,
         Err(e) => {
-            return err_response("E_ROOT", e.to_string(), "failed to register source root");
+            return Err(err_response(
+                "E_ROOT",
+                e.to_string(),
+                "failed to register source root",
+            ));
         }
     };
+    guard.push(root);
+
     let mut normalized_files = Vec::with_capacity(req.files.len());
     let mut seen_files: HashMap<String, &str> = HashMap::new();
     for (rel, content) in &req.files {
         let norm = match normalize_package_relative_path(rel) {
             Ok(p) => p,
             Err(msg) => {
-                return err_response("E_INVALID_PATH", msg, "invalid source file path");
+                return Err(err_response(
+                    "E_INVALID_PATH",
+                    msg,
+                    "invalid source file path",
+                ));
             }
         };
         if let Some(&prev) = seen_files.get(&norm) {
             if prev != content.as_str() {
-                return err_response(
+                return Err(err_response(
                     "E_CONFLICTING_PATH",
                     format!("conflicting source files normalize to {norm:?}"),
                     "conflicting source file path",
-                );
+                ));
             }
             continue;
         }
@@ -434,7 +592,13 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     }
     for (rel, content) in &normalized_files {
         let p = PathBuf::from(format!("/{}/{rel}", req.package_name));
-        db.add_or_update_file_in(root, &p, content);
+        if let Err(e) = guard.db.add_or_update_file_in(root, &p, content) {
+            return Err(err_response(
+                "E_INVALID_PATH",
+                e.to_string(),
+                "invalid source file path",
+            ));
+        }
     }
 
     for (alias, target_id) in &req.mounts {
@@ -446,29 +610,40 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         {
             r
         } else {
-            return err_response(
+            return Err(err_response(
                 "E_MOUNT_MISSING",
                 format!("mounted package {target_id} could not be resolved"),
                 "missing mounted package",
-            );
+            ));
         };
-        if let Err(e) = db.add_dependency(
+        if let Err(e) = guard.db.add_dependency(
             root,
             Dependency {
                 name: Name::new(alias),
                 root: target_root,
             },
         ) {
-            return err_response(
+            return Err(err_response(
                 "E_MOUNT_EDGE",
                 e.to_string(),
                 "failed to mount dependency package",
-            );
+            ));
         }
     }
 
-    let diagnostics = ProjectDiagnostics::collect(&db);
-    let world = match CheckedWorld::check(&diagnostics, root) {
+    // Only check files belonging to the newly compiled package and its mounted
+    // non-stdlib dependencies; embedded stdlib sources are immutable and already
+    // verified clean.
+    let mut non_stdlib_files = HashSet::new();
+    for &r in &guard.roots {
+        non_stdlib_files.extend(r.files(&*guard.db).iter().copied());
+    }
+    let narrowed = collect_compiler2_diagnostics_narrowed(
+        &*guard.db,
+        &|file| non_stdlib_files.contains(&file),
+        Vec::new(),
+    );
+    let world = match CheckedWorld::check(&narrowed.merged, root) {
         Ok(w) => w,
         Err(refused) => {
             let diags = refused
@@ -481,7 +656,8 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                         .find(|a| a.is_primary)
                         .and_then(|a| a.message.clone());
                     let span = d.primary_span().map(|s| SidecarSpan {
-                        file: db
+                        file: guard
+                            .db
                             .file_id_to_path(s.file_id)
                             .map(|p| strip_virtual_root(p, &req.package_name)),
                         start: usize::from(s.range.start()),
@@ -498,20 +674,57 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                     }
                 })
                 .collect();
-            return SidecarCompileResponse::Err { diagnostics: diags };
+            return Err(SidecarCompileResponse::Err { diagnostics: diags });
         }
     };
 
     let mut linked = match world.compile_linked_mir(OptLevel::One) {
         Ok(p) => p,
         Err(e) => {
-            return err_response("E_MIR_COMPILE", e.to_string(), "MIR lowering failed");
+            return Err(err_response(
+                "E_MIR_COMPILE",
+                e.to_string(),
+                "MIR lowering failed",
+            ));
         }
     };
 
     let pkg_idx = linked.root_package;
     linked.init_order = vec![pkg_idx];
     let roots = CompileRoots::root_package(&linked);
+
+    Ok(PreparedCompile {
+        key,
+        linked,
+        roots,
+        normalized_files,
+    })
+}
+
+fn emit_from_prepared(
+    req: &SidecarCompileRequest,
+    prepared: &PreparedCompile,
+) -> SidecarCompileResponse {
+    let linked = &prepared.linked;
+    let roots = &prepared.roots;
+    let pkg_idx = linked.root_package;
+
+    let mut host_package_ids = req.host_package_ids.clone();
+    let mut pkg_by_id: HashMap<u32, &PackageSurfaceJson> = HashMap::new();
+    if let Some(img) = &req.host_image {
+        for (name, &id) in &img.host_package_ids {
+            host_package_ids.insert(name.clone(), id);
+        }
+        for p in &img.packages {
+            pkg_by_id.insert(p.id, p);
+            if p.is_lang {
+                host_package_ids.insert(p.name.clone(), p.id);
+            }
+        }
+    }
+    for p in &req.dynamic_packages {
+        pkg_by_id.insert(p.id, p);
+    }
 
     // Map every linked package to its runtime package id by walking the
     // dependency edge graph from `root_package` first, then falling back to
@@ -679,7 +892,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             name: req.package_name.clone(),
             is_lang: false,
             exclude_tests: false,
-            files: normalized_files,
+            files: prepared.normalized_files.clone(),
             edges: req.mounts.clone(),
             type_defs: new_type_def_map,
             globals: new_global_map,
@@ -687,7 +900,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         .unwrap_or_default()
     };
 
-    match baml_wasm::compile_dynamic(&linked, &roots, bases, &options, spec) {
+    match baml_wasm::compile_dynamic(linked, roots, bases, &options, spec) {
         Ok(obj) => SidecarCompileResponse::Ok {
             wasm_b64: if req.dry_run {
                 String::new()
@@ -705,6 +918,41 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         },
         Err(e) => err_response("E_WASM_EMIT", e.to_string(), "WebAssembly emission failed"),
     }
+}
+
+/// Compiles a standalone dynamic BAML package in memory and emits a single-pass
+/// dynamic `.wasm` module for the host's reserved bases.
+pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
+    if let Err(msg) = validate_package_root_name(&req.package_name) {
+        return err_response("E_INVALID_PACKAGE_NAME", msg, "invalid package name");
+    }
+    let key = DryRunKey::from_req(req);
+    SIDECAR_STATE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let state = slot.get_or_insert_with(SidecarState::new);
+
+        if !req.dry_run
+            && state
+                .last_dry_run
+                .as_ref()
+                .is_some_and(|cached| cached.key == key)
+        {
+            let prepared = state.last_dry_run.take().expect("checked is_some");
+            return emit_from_prepared(req, &prepared);
+        }
+
+        state.last_dry_run = None;
+        state.maybe_rotate_db(collect_request_temp_paths(req));
+        let prepared = match prepare_linked_mir(&mut state.db, req, key) {
+            Ok(p) => p,
+            Err(err_resp) => return err_resp,
+        };
+        let resp = emit_from_prepared(req, &prepared);
+        if req.dry_run && matches!(resp, SidecarCompileResponse::Ok { .. }) {
+            state.last_dry_run = Some(prepared);
+        }
+        resp
+    })
 }
 
 /// Allocates `len` bytes inside `compiler.wasm`'s linear memory.
@@ -793,7 +1041,8 @@ mod tests {
             host_root,
             &PathBuf::from("/__test_host/main.baml"),
             "function noop() -> int { return 0; }",
-        );
+        )
+        .expect("host file");
         let world = CheckedWorld::collect(&db, host_root).expect("host world");
         let linked = world
             .compile_linked_mir(OptLevel::One)
@@ -1094,5 +1343,139 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
                 panic!("expected unmapped foreign declaration to fail compilation");
             }
         }
+    }
+
+    #[test]
+    fn sidecar_reuses_dry_run_cache_and_cleans_up_persistent_db() {
+        let mut dry = base_req(
+            "cached_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function twice(n: int) -> int { return n * 2; }".to_string(),
+            )],
+        );
+        dry.dry_run = true;
+
+        let dry_metrics = match compile_package(&dry) {
+            SidecarCompileResponse::Ok {
+                wasm_b64,
+                data_len,
+                table_len,
+                type_def_count,
+                global_count,
+                ..
+            } => {
+                assert!(wasm_b64.is_empty(), "dry_run must omit wasm bytes");
+                (data_len, table_len, type_def_count, global_count)
+            }
+            SidecarCompileResponse::Err { diagnostics } => {
+                panic!("dry_run failed: {diagnostics:?}");
+            }
+        };
+
+        // Pass 2 hits the dry-run cache and emits valid Wasm relocated to real bases.
+        let mut full = dry;
+        full.dry_run = false;
+        full.data_base = 0x0020_0000;
+        full.table_base = 42;
+        full.site_base = 200;
+        full.package_id = 9;
+        match compile_package(&full) {
+            SidecarCompileResponse::Ok {
+                wasm_b64,
+                data_len,
+                table_len,
+                type_def_count,
+                global_count,
+                descriptor_addr,
+                ..
+            } => {
+                assert_eq!(
+                    (data_len, table_len, type_def_count, global_count),
+                    dry_metrics
+                );
+                assert!(descriptor_addr >= full.data_base);
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(wasm_b64)
+                    .expect("valid base64");
+                baml_wasm::validate_module(&bytes).expect("cached emit validates");
+            }
+            SidecarCompileResponse::Err { diagnostics } => {
+                panic!("cached pass 2 failed: {diagnostics:?}");
+            }
+        }
+
+        // Subsequent compile error must leave the persistent DB clean for later compiles
+        // reusing the exact same package name.
+        let bad = base_req(
+            "cached_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function broken() -> int { return \"nope\"; }".to_string(),
+            )],
+        );
+        assert!(matches!(
+            compile_package(&bad),
+            SidecarCompileResponse::Err { .. }
+        ));
+
+        let next = base_req(
+            "cached_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function ok() -> int { return 99; }".to_string(),
+            )],
+        );
+        match compile_package(&next) {
+            SidecarCompileResponse::Ok { wasm_b64, .. } => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(wasm_b64)
+                    .expect("valid base64");
+                baml_wasm::validate_module(&bytes).expect("post-error compile validates");
+            }
+            SidecarCompileResponse::Err { diagnostics } => {
+                panic!("subsequent compile after error failed: {diagnostics:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sidecar_rotates_db_when_mounted_temp_files_exceed_cap() {
+        let mut state = SidecarState::new();
+        let mut req = base_req(
+            "fixed_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function f() -> int { return 1; }".to_string(),
+            )],
+        );
+        req.mounts = vec![("dep".to_string(), 77)];
+        let mut rotated_count = 0usize;
+        for i in 0..=MAX_RETAINED_TEMP_PATHS {
+            req.dynamic_packages = vec![PackageSurfaceJson {
+                id: 77,
+                name: "dep".to_string(),
+                is_lang: false,
+                exclude_tests: false,
+                files: vec![(
+                    format!("gen_{i}.baml"),
+                    "function g() -> int { return 2; }".to_string(),
+                )],
+                edges: Vec::new(),
+                type_defs: BTreeMap::new(),
+                globals: BTreeMap::new(),
+            }];
+            if state.maybe_rotate_db(collect_request_temp_paths(&req)) {
+                rotated_count += 1;
+            }
+        }
+        assert_eq!(
+            rotated_count, 1,
+            "expected mounted file churn to trigger scratch DB rotation"
+        );
+        assert!(
+            state.temp_file_paths.len() <= MAX_RETAINED_TEMP_PATHS,
+            "retained temp file paths must stay bounded after rotation"
+        );
     }
 }

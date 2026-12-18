@@ -128,6 +128,7 @@ jobs:
           WORKFLOW_SOURCE_SHA: ${{ github.sha }}
           WORKFLOW_REF_NAME: ${{ github.ref_name }}
           WORKFLOW_REF_TYPE: ${{ github.ref_type }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [[ "$INPUT_DRY_RUN" != "false" ]]; then
@@ -182,9 +183,10 @@ jobs:
             if [[ "$workflow_name" != "CI - BAML Language" ||
                   "$workflow_path" != ".github/workflows/ci.yaml" ||
                   "$event" != "push" ||
-                  "$branch" != "canary" ||
+                  "$branch" != "$DEFAULT_BRANCH" ||
+                  ( "$branch" != "canary" && "$branch" != "main" ) ||
                   "$head_sha" != "$INPUT_SOURCE_SHA" ]]; then
-              echo "::error::source CI run does not attest this canary commit"
+              echo "::error::source CI run does not attest this default-branch commit (expected $DEFAULT_BRANCH)"
               echo "workflow=$workflow_name path=$workflow_path event=$event branch=$branch head_sha=$head_sha"
               exit 1
             fi
@@ -660,7 +662,7 @@ jobs:
   publish-pypi:
     name: Publish Python PyPI
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     # Registry OIDC jobs stay in this top-level workflow because PyPI trusted
     # publishing is bound to the workflow identity that performs the upload.
     runs-on: ubuntu-latest
@@ -695,7 +697,7 @@ jobs:
   publish-nodejs-sdk:
     name: Publish Node.js npm
     needs: [plan, build-nodejs-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     # npm OIDC is pinned to release-baml-language.yml
     uses: ./.github/workflows/publish2-nodejs-sdk.yaml
     permissions:
@@ -709,7 +711,7 @@ jobs:
   publish-web-sdk:
     name: Publish Web npm
     needs: [plan, build-web-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     # npm OIDC is pinned to release-baml-language.yml
     uses: ./.github/workflows/publish2-web-sdk.yaml
     permissions:
@@ -723,7 +725,7 @@ jobs:
   publish-csharp-sdk:
     name: Publish C# NuGet
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     uses: ./.github/workflows/publish2-csharp-sdk.yaml
     permissions:
       id-token: write
@@ -735,7 +737,7 @@ jobs:
   publish-maven:
     name: Publish Java Maven Central
     needs: [plan, build-java-sdk, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     # Maven Central is its own registry (like PyPI/npm/crates.io): a leaf
     # publisher that does not feed the pkg.boundaryml.com manifest, so it is not
     # in that aggregator's needs. It gates on all-builds like every sibling
@@ -979,7 +981,7 @@ jobs:
     # future stable channel while excluding nightly. Nightlies still reach Gradle
     # consumers — they ride Maven Central via the publish-maven bundle above (add
     # mavenCentral() to pluginManagement to resolve the plugin from there).
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' && needs.plan.outputs.channel != 'nightly' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) && needs.plan.outputs.channel != 'nightly' }}
     runs-on: ubuntu-latest
     # GRADLE_PUBLISH_KEY / GRADLE_PUBLISH_SECRET are Infisical-synced Environment
     # secrets (see publish-maven), not repository secrets.
@@ -1036,7 +1038,7 @@ jobs:
   publish-toolchain-release:
     name: Publish toolchain release assets
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1085,7 +1087,7 @@ jobs:
   publish-wrapper-release:
     name: Publish wrapper release assets
     needs: [plan, all-builds]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1156,7 +1158,7 @@ jobs:
     # After the toolchain publisher so the shared `baml-language-<version>`
     # release already exists (both add assets to the same tag).
     needs: [plan, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}
@@ -1227,7 +1229,7 @@ jobs:
         needs.all-builds.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'canary'
+        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
       }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
@@ -1334,7 +1336,7 @@ jobs:
     # release exists (we add the XCFramework asset to that tag), then push
     # the passive baml-swift mirror pinned at that asset.
     needs: [plan, build-swift-sdk, all-builds, publish-toolchain-release]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     env:
@@ -1417,7 +1419,7 @@ jobs:
     # assets must be live before the crate that fetches them lands on crates.io.
     needs: [plan, all-builds, build-rust-sdk, publish-bridge-cffi-release]
     # Publishes on every real canary release, like PyPI/npm above.
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     # crates.io trusted publishing is bound to this top-level workflow identity,
     # like PyPI/npm above. Match the builder's runner + toolchain so the
     # repackaged `.crate` is byte-reproducible.
@@ -1528,7 +1530,7 @@ jobs:
       - publish-crates-io
       - publish-homebrew
       - publish-aur
-    if: ${{ always() && needs.all-builds.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ always() && needs.all-builds.result == 'success' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Require every enabled immutable publisher
@@ -1608,7 +1610,7 @@ jobs:
         needs.plan.result == 'success' &&
         needs.release-prerequisites-complete.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'canary'
+        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
       }}
     runs-on: ubuntu-latest
     permissions:
@@ -1767,7 +1769,7 @@ jobs:
         needs.publish-go-sdk.result == 'success' &&
         needs.publish-pkg-boundaryml-com.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'canary'
+        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
       }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1798,7 +1800,7 @@ jobs:
     # URL + checksum, mirror sources at the v<version> tag) from a clean
     # project — proves the whole publish chain, not just the built artifact.
     needs: [plan, publish-swift-sdk]
-    if: ${{ needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: macos-15
     steps:
       - name: Resolve, link, and run the published package
@@ -1839,7 +1841,7 @@ jobs:
   release-complete:
     name: All enabled publishers complete
     needs: [plan, release-prerequisites-complete, publish-go-sdk]
-    if: ${{ always() && needs.release-prerequisites-complete.result == 'success' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ always() && needs.release-prerequisites-complete.result == 'success' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Require pre-manifest publishers and Go
@@ -1875,7 +1877,7 @@ jobs:
         needs.smoke-swift-release.result == 'success' &&
         needs.publish-developer-docs.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'canary'
+        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
       }}
     runs-on: ubuntu-latest
     permissions:
@@ -1917,7 +1919,7 @@ jobs:
         needs.smoke-go-release.result == 'success' &&
         needs.smoke-swift-release.result == 'success' &&
         needs.plan.outputs.dry_run == 'false' &&
-        needs.plan.outputs.source_branch == 'canary'
+        (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main'))
       }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
@@ -2030,7 +2032,7 @@ jobs:
   publish-homebrew:
     name: Publish Homebrew wrapper formula
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: macos-15
     environment: infisical-github-baml-language-release
     steps:
@@ -2086,7 +2088,7 @@ jobs:
   publish-aur:
     name: Publish AUR wrapper packages
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:
@@ -2151,7 +2153,7 @@ jobs:
   publish-winget:
     name: Submit winget manifest update
     needs: [plan, all-builds, publish-wrapper-release]
-    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && needs.plan.outputs.source_branch == 'canary' }}
+    if: ${{ needs.plan.outputs.wrapper_changed == 'true' && needs.plan.outputs.dry_run == 'false' && (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     env:
@@ -2289,13 +2291,13 @@ jobs:
           path: dry-run
           include-hidden-files: true # AUR metadata is named .SRCINFO.
       - uses: aws-actions/configure-aws-credentials@v6
-        if: ${{ needs.plan.outputs.source_branch == 'canary' }}
+        if: ${{ (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: baml-language-dry-run-${{ github.run_id }}
       - name: Upload public dry-run manifests
-        if: ${{ needs.plan.outputs.source_branch == 'canary' }}
+        if: ${{ (needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) }}
         run: |
           set -euo pipefail
           aws s3 sync dry-run/manifest/v1 "s3://$PKG_BUCKET/dryrun/${{ github.run_id }}/manifest/v1" \
@@ -2431,7 +2433,7 @@ jobs:
       - run: |
           base="https://pkg.boundaryml.com/dryrun/${{ github.run_id }}/manifest/v1"
           {
-            if [[ "${{ github.ref }}" == "refs/heads/canary" ]]; then
+            if [[ "${{ github.ref }}" == "refs/heads/${{ github.event.repository.default_branch }}" && ( "${{ github.ref }}" == "refs/heads/canary" || "${{ github.ref }}" == "refs/heads/main" ) ]]; then
               echo "Dry-run manifest base: $base"
             else
               echo "Dry-run files were uploaded as the dry-run-release-files workflow artifact."
@@ -2500,7 +2502,7 @@ jobs:
       - verify-release
     # Use the dispatch input so a failure in plan itself is still reportable.
     # This job must run after failed dependencies. Every production release result notifies Slack, including successful nightlies.
-    if: ${{ always() && inputs.dry_run == false && (needs.plan.outputs.source_branch == 'canary' || (needs.plan.result == 'failure' && github.ref_type == 'tag' && github.ref_name == format('baml-language-source-{0}', inputs.source_sha))) }}
+    if: ${{ always() && inputs.dry_run == false && ((needs.plan.outputs.source_branch == github.event.repository.default_branch && (needs.plan.outputs.source_branch == 'canary' || needs.plan.outputs.source_branch == 'main')) || (needs.plan.result == 'failure' && github.ref_type == 'tag' && github.ref_name == format('baml-language-source-{0}', inputs.source_sha))) }}
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     permissions:

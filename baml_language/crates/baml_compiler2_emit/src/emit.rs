@@ -4476,7 +4476,7 @@ impl EmitTarget for PackageEmitTarget<'_, '_, '_, '_> {
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(db)
                     .display_label(file.source_root(db))
             }),
-            source_file: crate::relative_source_path(db, file),
+            source_file: baml_compiler2_hir::file_package::artifact_source_path(db, file),
         }
     }
 

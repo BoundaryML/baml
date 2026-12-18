@@ -51,11 +51,27 @@ use crate::{
 /// Default number of back-edge polls between calls to `baml_rt_safepoint_poll`.
 pub const DEFAULT_FUEL: i32 = 10_000;
 
-/// Default time a task runs before the fuel poll asks it to yield (10 ms).
+/// Default time a task may run before the fuel poll asks it to yield (10 ms).
 pub const DEFAULT_TIME_SLICE_NS: u64 = 10_000_000;
+
+/// Default safepoint-poll cap per task turn (250 × 10,000 = 2.5M back-edges).
+/// Ensures cooperative preemption still fires when the host clock is frozen
+/// during synchronous execution (e.g. Cloudflare Workers Spectre mitigation).
+/// Set to `0` to disable the poll cap.
+pub const DEFAULT_MAX_TURN_POLLS: u32 = 250;
+
+/// Default safepoint-poll cap per bounded host tick (1,000 × 10,000 = 10M
+/// back-edges). Ensures `run_until_idle` with `Some(budget_ns)` returns
+/// `DriverStatus::Yielded` even when the host monotonic clock does not advance
+/// between I/O events. Set to `0` to disable the poll cap.
+pub const DEFAULT_MAX_TICK_POLLS: u32 = 1_000;
 
 static FUEL_REFILL: AtomicI32 = AtomicI32::new(DEFAULT_FUEL);
 static TIME_SLICE_NS: AtomicU64 = AtomicU64::new(DEFAULT_TIME_SLICE_NS);
+static MAX_TURN_POLLS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_MAX_TURN_POLLS);
+static MAX_TICK_POLLS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_MAX_TICK_POLLS);
 
 /// Settings of the stackless model, applied with [`StacklessConfig::apply`].
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +81,14 @@ pub struct StacklessConfig {
     /// Time a task may run before the fuel poll asks it to yield, which is
     /// also how often the driver can return to the host.
     pub time_slice_ns: u64,
+    /// Maximum `baml_rt_safepoint_poll` calls per task turn before yielding
+    /// even if the monotonic clock has not advanced (`0` disables; also
+    /// bypassed when `time_slice_ns == u64::MAX`).
+    pub max_turn_polls: u32,
+    /// Maximum `baml_rt_safepoint_poll` calls per bounded host tick
+    /// (`budget_ns = Some(b)` with `b > 0`) before returning `Yielded` even if
+    /// the monotonic clock has not advanced (`0` disables).
+    pub max_tick_polls: u32,
     /// Size of each task stack in bytes (see `set_task_stack_size`).
     pub task_stack_size: usize,
 }
@@ -74,6 +98,8 @@ impl Default for StacklessConfig {
         Self {
             fuel: DEFAULT_FUEL,
             time_slice_ns: DEFAULT_TIME_SLICE_NS,
+            max_turn_polls: DEFAULT_MAX_TURN_POLLS,
+            max_tick_polls: DEFAULT_MAX_TICK_POLLS,
             task_stack_size: crate::task_stack::DEFAULT_TASK_STACK_USABLE,
         }
     }
@@ -84,6 +110,8 @@ impl StacklessConfig {
     pub fn apply(&self) {
         FUEL_REFILL.store(self.fuel.max(1), Ordering::Relaxed);
         TIME_SLICE_NS.store(self.time_slice_ns, Ordering::Relaxed);
+        MAX_TURN_POLLS.store(self.max_turn_polls, Ordering::Relaxed);
+        MAX_TICK_POLLS.store(self.max_tick_polls, Ordering::Relaxed);
         crate::task_stack::set_task_stack_size(self.task_stack_size);
     }
 }
@@ -98,6 +126,18 @@ pub fn fuel_refill() -> i32 {
 #[inline]
 pub fn time_slice_ns() -> u64 {
     TIME_SLICE_NS.load(Ordering::Relaxed)
+}
+
+/// Maximum safepoint polls per task turn before yielding (`0` = unlimited).
+#[inline]
+pub fn max_turn_polls() -> u32 {
+    MAX_TURN_POLLS.load(Ordering::Relaxed)
+}
+
+/// Maximum safepoint polls per bounded host tick before yielding (`0` = unlimited).
+#[inline]
+pub fn max_tick_polls() -> u32 {
+    MAX_TICK_POLLS.load(Ordering::Relaxed)
 }
 
 // ============================================================================

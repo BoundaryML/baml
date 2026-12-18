@@ -76,7 +76,7 @@ fn is_ours(db: &ProjectDatabase, root: SourceRoot, home: &Home) -> bool {
 }
 
 fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
-    Ok(real_path(&std::path::absolute(root.path(db))?))
+    Ok(real_path(&std::path::absolute(db.root_directory(root))?))
 }
 
 /// [`sync`] for the packages at `roots`, the packages of the project at `home`
@@ -163,7 +163,7 @@ pub(crate) fn sync(
     }
     let manifest = manifest?;
 
-    let Some(name) = root.claim(db).name.clone() else {
+    let Some(name) = root.claim(db).identity.name else {
         bail!(
             "Rust functions need a package. Run `baml init` in `{}` to create a `baml.toml`",
             dir.display()
@@ -187,7 +187,7 @@ pub(crate) fn sync(
         let uses: Vec<PathBuf> = root
             .dependencies(db)
             .iter()
-            .map(|edge| real_path(edge.root.path(db)))
+            .map(|edge| real_path(db.root_directory(edge.root)))
             .collect();
         files::check_dependencies(&package, manifest, &uses)?;
     } else if package.dir.join(CARGO_TOML).exists() {

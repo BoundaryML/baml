@@ -561,6 +561,26 @@ pub unsafe extern "C" fn baml_native_rt_array_new(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_new_typed(
+    worker: *mut OSWorker,
+    elem_ty: *const Value,
+    cap: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let r_ty = (!elem_ty.is_null()).then(|| w.push_root(unsafe { *elem_ty }));
+    let elem_ty_ptr = r_ty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or_else(|| w.sentinels().unknown_type);
+    let arr_val = w.alloc_array_val(cap, elem_ty_ptr);
+    w.pop_roots_to(mark);
+    if !out.is_null() {
+        unsafe { *out = arr_val };
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_array_push(
     worker: *mut OSWorker,
     arr_slot: usize,
@@ -703,6 +723,32 @@ pub unsafe extern "C" fn baml_native_rt_map_new(
     let w = unsafe { &mut *worker };
     let unknown_ty = w.sentinels().unknown_type;
     let map_val = w.alloc_map_val(cap, unknown_ty, unknown_ty);
+    if !out.is_null() {
+        unsafe { *out = map_val };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_new_typed(
+    worker: *mut OSWorker,
+    key_ty: *const Value,
+    val_ty: *const Value,
+    cap: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let r_kty = (!key_ty.is_null()).then(|| w.push_root(unsafe { *key_ty }));
+    let r_vty = (!val_ty.is_null()).then(|| w.push_root(unsafe { *val_ty }));
+    let unknown_ty = w.sentinels().unknown_type;
+    let k_ty_ptr = r_kty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let v_ty_ptr = r_vty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let map_val = w.alloc_map_val(cap, k_ty_ptr, v_ty_ptr);
+    w.pop_roots_to(mark);
     if !out.is_null() {
         unsafe { *out = map_val };
     }

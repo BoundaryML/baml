@@ -6,6 +6,12 @@
 //! source-root model: files are grouped into [`SourceRoot`]s (one package
 //! each), the roots live in a single [`SourceRootTable`] input, and every
 //! file-level mutation goes through the root that owns the file.
+//!
+//! It is also the one place that knows where packages and files are on disk.
+//! The compiler's inputs hold each file's path within its package and nothing
+//! about the directory ([`SourcePath`]); a location handed in here is taken
+//! apart once, and a tool that shows one reads it back through
+//! [`LocatedDb`], which no compiler query can.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,8 +23,8 @@ use std::{
 };
 
 use baml_base::{
-    ClaimedIdentity, Dependency, FileId, Name, SourceFile, SourceRoot, SourceRootKind,
-    SourceRootTable,
+    Dependency, FileId, InvalidSourcePath, Name, PackageClaim, SourceFile, SourcePath, SourceRoot,
+    SourceRootKind, SourceRootTable,
 };
 use baml_compiler2_hir::{
     inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
@@ -26,6 +32,26 @@ use baml_compiler2_hir::{
 };
 use baml_parser::names::{Position, why_refused};
 use salsa::Setter;
+
+/// A compiler database that also knows where its files are.
+///
+/// For tools that show a file to a person or an editor. It is deliberately
+/// not a Salsa database trait: no tracked query can take one, so nothing the
+/// compiler computes depends on a location.
+pub trait LocatedDb: baml_compiler2_hir::Db {
+    /// Where `file` is: its path under its root's directory, virtual for a
+    /// file that is not on disk.
+    fn file_location(&self, file: SourceFile) -> &Path;
+}
+
+impl LocatedDb for ProjectDatabase {
+    fn file_location(&self, file: SourceFile) -> &Path {
+        ProjectDatabase::file_location(self, file)
+    }
+}
+
+/// Where a file is in its package, and the location it is kept under.
+type Place = (SourcePath, PathBuf);
 
 /// Type alias for Salsa event callbacks.
 pub type EventCallback = Box<dyn Fn(salsa::Event) + Send + Sync + 'static>;
@@ -48,8 +74,9 @@ pub struct SourceRootSpec {
     /// here, and every root they name must already be live.
     pub dependencies: Vec<Dependency>,
     /// What the package's manifest claims it is. Ignored for a root served
-    /// from an interface, whose blob states the claim it was compiled under.
-    pub claim: ClaimedIdentity,
+    /// from an interface, whose blob states the claim it was compiled under,
+    /// without a version.
+    pub claim: PackageClaim,
 }
 
 impl SourceRootSpec {
@@ -61,7 +88,7 @@ impl SourceRootSpec {
             self_name: None,
             interface: None,
             dependencies: Vec::new(),
-            claim: ClaimedIdentity::default(),
+            claim: PackageClaim::default(),
         }
     }
 
@@ -84,7 +111,7 @@ impl SourceRootSpec {
     }
 
     #[must_use]
-    pub fn claiming(mut self, claim: ClaimedIdentity) -> Self {
+    pub fn claiming(mut self, claim: PackageClaim) -> Self {
         self.claim = claim;
         self
     }
@@ -188,8 +215,9 @@ pub struct ProjectDatabase {
     /// runs before any other root exists, and added to every later root's
     /// edges at creation (see [`Self::add_source_root`]).
     stdlib_prelude: Arc<[Dependency]>,
-    /// Maps canonical file paths to their live `SourceFile` handles (every
-    /// root's files, stdlib included).
+    /// Maps file locations to their live `SourceFile` handles (every root's
+    /// files, stdlib included). A location is the root's canonical directory
+    /// and the path the file was found at below it, links left as they are.
     ///
     /// `Arc`-wrapped (with `Arc::make_mut` at the mutation sites) so cloning a
     /// database handle stays O(1): the parallel check and emit drivers mint a
@@ -197,8 +225,8 @@ pub struct ProjectDatabase {
     /// N-entry `PathBuf` map made every clone O(files) — quadratic CPU and
     /// peak RSS across a whole compile.
     file_map: Arc<HashMap<PathBuf, SourceFile>>,
-    /// Maps `FileId` to canonical file path for reverse lookup (live files
-    /// only). `Arc`-wrapped for the same reason as `file_map`.
+    /// Maps `FileId` to file location for reverse lookup (live files only).
+    /// `Arc`-wrapped for the same reason as `file_map`.
     file_id_to_path: Arc<HashMap<FileId, PathBuf>>,
     /// `SourceFile` inputs of removed paths. Salsa never frees inputs, so a
     /// delete/recreate cycle (branch switch, codegen rewriting `.baml`
@@ -208,6 +236,9 @@ pub struct ProjectDatabase {
     /// whichever root then owns it. `Arc`-wrapped for the same reason as
     /// `file_map`.
     removed_file_tombstones: Arc<HashMap<PathBuf, SourceFile>>,
+    /// Each root's canonical directory, removed roots' included.
+    /// `Arc`-wrapped for the same reason as `file_map`.
+    root_directories: Arc<HashMap<SourceRoot, PathBuf>>,
     /// Live roots keyed by canonical path, for the longest-prefix lookup in
     /// [`Self::source_root_for_path`]. `Arc`-wrapped for the same reason as
     /// `file_map`.
@@ -335,6 +366,36 @@ pub fn canonicalize_lossy(path: &Path) -> PathBuf {
     normalized
 }
 
+/// `path`'s location, spelled from the canonical directory of the outermost
+/// package it is in (`is_root`) and, below that, as it is written.
+///
+/// A root is found whichever way its directory is spelled (`/tmp` and
+/// `/private/tmp` on macOS), and a link inside a package is left alone: the
+/// package is the tree its directory shows, not what its links lead to. A path
+/// in no package is [`canonicalize_lossy`]'s, or stays as it is when relative.
+pub fn locate_under(path: &Path, is_root: impl Fn(&Path) -> bool) -> PathBuf {
+    let in_package = |path: &Path| path.ancestors().any(&is_root);
+    let normalized = lexically_normalize(path);
+    if in_package(&normalized) {
+        return normalized;
+    }
+    let ancestors: Vec<&Path> = normalized.ancestors().skip(1).collect();
+    for ancestor in ancestors.into_iter().rev() {
+        if let Ok(directory) = ancestor.canonicalize()
+            && in_package(&directory)
+            && let Ok(rest) = normalized.strip_prefix(ancestor)
+        {
+            return directory.join(rest);
+        }
+    }
+    let canonical = canonicalize_lossy(path);
+    if path.is_absolute() || in_package(&canonical) {
+        canonical
+    } else {
+        normalized
+    }
+}
+
 /// Drop `.` components and resolve `..` lexically (popping at a root or
 /// prefix is a no-op, matching `..` at `/`).
 ///
@@ -409,13 +470,14 @@ impl ProjectDatabase {
             file_map: Arc::new(HashMap::new()),
             file_id_to_path: Arc::new(HashMap::new()),
             removed_file_tombstones: Arc::new(HashMap::new()),
+            root_directories: Arc::new(HashMap::new()),
             roots_by_path: Arc::new(BTreeMap::new()),
             removed_root_tombstones: Arc::new(HashMap::new()),
         };
         db.source_roots = Some(SourceRootTable::new(&db, Vec::new()));
-        db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, BTreeMap::new()));
+        db.seeded_throw_facts = Some(SeededThrowFacts::new(&db, HashMap::new()));
         db.seeded_stdlib_interface = Some(SeededStdlibInterface::new(&db, BTreeMap::new()));
-        db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, BTreeMap::new()));
+        db.seeded_callable_throws = Some(SeededCallableThrows::new(&db, HashMap::new()));
         db
     }
 
@@ -489,7 +551,10 @@ impl ProjectDatabase {
             late.is_none(),
             "the stdlib must be installed before any other source root is added (found {:?} at {})",
             late.map(|root| root.kind(self)),
-            late.map_or_else(String::new, |root| root.path(self).display().to_string()),
+            late.map_or_else(String::new, |root| self
+                .root_directory(*root)
+                .display()
+                .to_string()),
         );
         let layout = stdlib_layout();
         let mut roots: HashMap<&'static str, SourceRoot> = HashMap::new();
@@ -540,7 +605,8 @@ impl ProjectDatabase {
                     files
                         .iter()
                         .map(|(path, contents)| (path.as_path(), *contents)),
-                );
+                )
+                .unwrap_or_else(|err| panic!("stdlib package `{}`: {err}", package.name));
             }
             roots.insert(package.name, root);
         }
@@ -638,10 +704,11 @@ impl ProjectDatabase {
             .as_deref()
             .map(|bytes| Self::decode_interface(kind, bytes))
             .transpose()?;
-        let dependencies = self.complete_dependencies(kind, dependencies)?;
-        let claim = wire_interface
-            .as_ref()
-            .map_or(claim, |wire| wire.claimed.clone());
+        let dependencies = self.in_edge_order(self.complete_dependencies(kind, dependencies)?);
+        let claim = wire_interface.as_ref().map_or(claim, |wire| PackageClaim {
+            identity: wire.claimed.clone(),
+            version: None,
+        });
 
         // Revive the tombstoned input if a root lived at this path before —
         // creating a fresh input would leak the old one forever.
@@ -655,21 +722,14 @@ impl ProjectDatabase {
                 root.set_kind(self).to(kind);
                 root.set_self_name(self).to(self_name);
                 root.set_exclude_tests(self).to(false);
-                root.set_claim(self).to(ClaimedIdentity::default());
+                root.set_claim(self).to(PackageClaim::default());
                 root.set_interface(self).to(interface);
                 root.set_dependencies(self).to(dependencies);
                 root
             }
-            None => SourceRoot::new(
-                self,
-                path.clone(),
-                kind,
-                self_name,
-                Vec::new(),
-                interface,
-                dependencies,
-            ),
+            None => SourceRoot::new(self, kind, self_name, Vec::new(), interface, dependencies),
         };
+        Arc::make_mut(&mut self.root_directories).insert(root, path.clone());
 
         // Insert at the end of this kind's bucket. The table is sorted by
         // kind rank, so `partition_point` finds the boundary.
@@ -713,9 +773,10 @@ impl ProjectDatabase {
     }
 
     /// State what `root`'s manifest claims the package is. A tracked input
-    /// change: the claim is part of the package's interface, so the root's
-    /// interface digest and everything compiled against it follow.
-    pub fn set_claimed_identity(&mut self, root: SourceRoot, claim: ClaimedIdentity) {
+    /// change: the identity is part of the package's interface, so the root's
+    /// interface digest and everything compiled against it follow. The version
+    /// is part of its compiled unit alone.
+    pub fn set_package_claim(&mut self, root: SourceRoot, claim: PackageClaim) {
         debug_assert!(
             root.interface(self).is_none(),
             "a root served from an interface takes its claim from the blob"
@@ -744,6 +805,7 @@ impl ProjectDatabase {
         }
         let mut edges = from.dependencies(self).clone();
         edges.push(dependency);
+        let edges = self.in_edge_order(edges);
         from.set_dependencies(self).to(edges);
         Ok(())
     }
@@ -758,8 +820,8 @@ impl ProjectDatabase {
         let changed: Vec<(SourceRoot, Vec<Dependency>)> = declared
             .into_iter()
             .filter(|(root, edges)| {
-                let now = root.dependencies(self);
-                now.len() != prelude.len() + edges.len() || !now.ends_with(edges)
+                let declared = prelude.iter().chain(edges).cloned().collect();
+                self.in_edge_order(declared) != *root.dependencies(self)
             })
             .collect();
         // All of them first lose their old edges, which could close a cycle
@@ -776,6 +838,37 @@ impl ProjectDatabase {
             }
         }
         refused
+    }
+
+    /// `edges` in the one order a root holds its edges in: the language's own
+    /// packages first, as given, then every other edge by name.
+    ///
+    /// A package's artifacts list its edges, so their order must come from the
+    /// package and not from the order a loader declared them in. A root's edge
+    /// names are distinct, so the name alone orders them.
+    fn in_edge_order(&self, mut edges: Vec<Dependency>) -> Vec<Dependency> {
+        use std::cmp::Ordering;
+        let is_language = |edge: &Dependency| edge.root.kind(self) == SourceRootKind::Stdlib;
+        // Stable, and language edges compare equal, so they keep their order.
+        edges.sort_by(|a, b| match (is_language(a), is_language(b)) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => a.name.as_str().cmp(b.name.as_str()),
+        });
+        edges
+    }
+
+    /// Writes `root`'s file list, in path order.
+    ///
+    /// A package's artifacts number its files and emit its items file by
+    /// file, so the order must come from the package and not from the order a
+    /// loader read a directory in. Every write of the list goes through here.
+    fn set_files_in_path_order(&mut self, root: SourceRoot, mut files: Vec<SourceFile>) {
+        files.sort_by_key(|file| file.path(self));
+        if files != *root.files(self) {
+            root.set_files(self).to(files);
+        }
     }
 
     /// The full edge list of a new root of `kind`: the stdlib prelude (for
@@ -897,7 +990,7 @@ impl ProjectDatabase {
         root.set_files(self).to(Vec::new());
         root.set_dependencies(self).to(Vec::new());
 
-        let path = root.path(self).clone();
+        let path = self.root_directory(root).to_path_buf();
         Arc::make_mut(&mut self.roots_by_path).remove(&path);
         Arc::make_mut(&mut self.removed_root_tombstones).insert(path, root);
     }
@@ -922,10 +1015,10 @@ impl ProjectDatabase {
             .find(|root| root.kind(self) == SourceRootKind::Workspace)
     }
 
-    /// The live root whose path is the longest prefix of `path` (after
-    /// canonicalization), if any.
+    /// The live root whose directory is the longest prefix of `path`'s
+    /// location, if any.
     pub fn source_root_for_path(&self, path: &Path) -> Option<SourceRoot> {
-        let path = canonicalize_lossy(path);
+        let path = self.location(path);
         // Every prefix of `path` sorts at or before `path` in `PathBuf`'s
         // component-wise order, and among prefixes of one path the longer
         // sorts later — so the first prefix met walking backwards from
@@ -942,13 +1035,61 @@ impl ProjectDatabase {
 
     // ── Files ────────────────────────────────────────────────────────────────
 
+    /// Where `file` is: its path under its root's directory, virtual for a
+    /// file that is not on disk.
+    pub fn file_location(&self, file: SourceFile) -> &Path {
+        self.file_id_to_path(file.file_id(self))
+            .map_or_else(|| file.path(self).as_path(), PathBuf::as_path)
+    }
+
+    /// The directory `root`'s files are under: canonical when it is on disk,
+    /// `<builtin>/<package>` for the language's.
+    pub fn root_directory(&self, root: SourceRoot) -> &Path {
+        self.root_directories
+            .get(&root)
+            .unwrap_or_else(|| unreachable!("every root this database made has a directory"))
+    }
+
+    /// The spelling this database keeps `path` under: see [`locate_under`].
+    pub fn location(&self, path: &Path) -> PathBuf {
+        locate_under(path, |directory| self.roots_by_path.contains_key(directory))
+    }
+
+    /// Where `path` is in `root`, and the location to keep it under, which is
+    /// the one every lookup of `path` finds. A relative `path` that does not
+    /// start with the root's own directory is taken as a path within the
+    /// package. One that is in another package is refused.
+    fn place(&self, root: SourceRoot, path: &Path) -> Result<Place, InvalidSourcePath> {
+        let directory = self.root_directory(root);
+        let location = self.location(path);
+        if let Ok(within) = location.strip_prefix(directory) {
+            return Ok((SourcePath::from_relative(within)?, location));
+        }
+        let within = SourcePath::from_relative(path)?;
+        let location = directory.join(within.as_path());
+        Ok((within, location))
+    }
+
+    /// [`Self::place`] for every file, before any of them changes the
+    /// database.
+    fn place_all<'a>(
+        &self,
+        root: SourceRoot,
+        files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+    ) -> Result<Vec<(Place, &'a str)>, InvalidSourcePath> {
+        files
+            .into_iter()
+            .map(|(path, text)| Ok((self.place(root, path)?, text)))
+            .collect()
+    }
+
     /// Mint a fresh `SourceFile` input owned by `root`.
-    fn new_file(&mut self, root: SourceRoot, path: PathBuf, text: &str) -> SourceFile {
+    fn new_file(&mut self, root: SourceRoot, path: SourcePath, text: &str) -> SourceFile {
         let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
         SourceFile::new(self, text.to_owned(), path, file_id, root)
     }
 
-    /// Create, revive, or update the file at `path` so that it is owned by
+    /// Create, revive, or update the file at a place so that it is owned by
     /// `root` with content `text`, registering it in the path maps.
     ///
     /// Returns the file and whether it is *newly* owned by `root` — in which
@@ -957,8 +1098,12 @@ impl ProjectDatabase {
     /// moved: removed from the old root's `files` here and re-pointed at
     /// `root`, so a root added or removed under an existing file never
     /// leaves the file attributed to the wrong package.
-    fn upsert_file(&mut self, root: SourceRoot, path: &Path, text: &str) -> (SourceFile, bool) {
-        let path = canonicalize_lossy(path);
+    fn upsert_placed(
+        &mut self,
+        root: SourceRoot,
+        (within, path): Place,
+        text: &str,
+    ) -> (SourceFile, bool) {
         let text = &*normalize_newlines(text);
         // A served root is its interface alone: consumers read its items from
         // the interface, so a file under it would be read by nothing.
@@ -987,20 +1132,22 @@ impl ProjectDatabase {
                 .collect();
             current_root.set_files(self).to(remaining);
             existing.set_source_root(self).to(root);
+            existing.set_path(self).to(within);
             return (existing, true);
         }
 
         // Revive the tombstoned input if this path existed before — creating
         // a fresh input would leak the old one forever. The owning root may
-        // have changed since, so `source_root` is always re-set.
+        // have changed since, so it and the path within it are always re-set.
         let file = match self.removed_file_tombstones.get(&path).copied() {
             Some(file) => {
                 Arc::make_mut(&mut self.removed_file_tombstones).remove(&path);
                 file.set_text(self).to(text.to_owned());
                 file.set_source_root(self).to(root);
+                file.set_path(self).to(within);
                 file
             }
-            None => self.new_file(root, path.clone(), text),
+            None => self.new_file(root, within, text),
         };
         let file_id = file.file_id(self);
         Arc::make_mut(&mut self.file_map).insert(path.clone(), file);
@@ -1012,7 +1159,7 @@ impl ProjectDatabase {
     /// text (releasing the source string and its downstream memos). Does not
     /// touch the owning root's `files` — callers batch that write.
     fn park_file(&mut self, file: SourceFile) {
-        let path = file.path(self);
+        let path = self.file_location(file).to_path_buf();
         let file_id = file.file_id(self);
         Arc::make_mut(&mut self.file_map).remove(&path);
         Arc::make_mut(&mut self.file_id_to_path).remove(&file_id);
@@ -1026,20 +1173,30 @@ impl ProjectDatabase {
     /// `set_text` method; otherwise a `SourceFile` is created (or a
     /// tombstoned one revived — with `source_root` re-set to `root`).
     ///
+    /// `path` is the file's location, under `root`'s directory, or its path
+    /// within the package. Links in it are not followed: a package is the
+    /// tree below its root as it is written, so a file reached by two paths
+    /// is two files.
+    ///
     /// Returns the `SourceFile` handle.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSourcePath`] when `path` is not within the package.
     pub fn add_or_update_file_in(
         &mut self,
         root: SourceRoot,
         path: &Path,
         text: &str,
-    ) -> SourceFile {
-        let (file, newly_owned) = self.upsert_file(root, path, text);
+    ) -> Result<SourceFile, InvalidSourcePath> {
+        let place = self.place(root, path)?;
+        let (file, newly_owned) = self.upsert_placed(root, place, text);
         if newly_owned {
             let mut files = root.files(self).clone();
             files.push(file);
-            root.set_files(self).to(files);
+            self.set_files_in_path_order(root, files);
         }
-        file
+        Ok(file)
     }
 
     /// Bulk [`Self::add_or_update_file_in`]: identical per-file semantics
@@ -1048,13 +1205,23 @@ impl ProjectDatabase {
     /// new file. The per-file path clones and re-sets the whole `files` Vec
     /// and bumps the salsa revision each time — O(files²) copies plus one
     /// revision per file during initial project load.
-    pub fn add_or_update_files_in<'a, I>(&mut self, root: SourceRoot, files: I)
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSourcePath`] when a path is not within the package. No file is
+    /// added then.
+    pub fn add_or_update_files_in<'a, I>(
+        &mut self,
+        root: SourceRoot,
+        files: I,
+    ) -> Result<(), InvalidSourcePath>
     where
         I: IntoIterator<Item = (&'a Path, &'a str)>,
     {
+        let files = self.place_all(root, files)?;
         let mut added: Vec<SourceFile> = Vec::new();
-        for (path, text) in files {
-            let (file, newly_owned) = self.upsert_file(root, path, text);
+        for (place, text) in files {
+            let (file, newly_owned) = self.upsert_placed(root, place, text);
             if newly_owned {
                 added.push(file);
             }
@@ -1062,22 +1229,33 @@ impl ProjectDatabase {
         if !added.is_empty() {
             let mut root_files = root.files(self).clone();
             root_files.extend(added);
-            root.set_files(self).to(root_files);
+            self.set_files_in_path_order(root, root_files);
         }
+        Ok(())
     }
 
-    /// Replace `root`'s file set: every listed file is added or updated (in
-    /// the given order), and every file currently in the root that is not
-    /// listed is tombstoned. One `files` write on the root.
-    pub fn set_root_files<'a, I>(&mut self, root: SourceRoot, files: I)
+    /// Replace `root`'s file set: every listed file is added or updated, and
+    /// every file currently in the root that is not listed is tombstoned. One
+    /// `files` write on the root, which holds them in path order.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSourcePath`] when a path is not within the package. The root
+    /// is left as it was then.
+    pub fn set_root_files<'a, I>(
+        &mut self,
+        root: SourceRoot,
+        files: I,
+    ) -> Result<(), InvalidSourcePath>
     where
         I: IntoIterator<Item = (&'a Path, &'a str)>,
     {
+        let files = self.place_all(root, files)?;
         let previous: Vec<SourceFile> = root.files(self).clone();
         let mut next: Vec<SourceFile> = Vec::new();
         let mut kept: std::collections::HashSet<SourceFile> = std::collections::HashSet::new();
-        for (path, text) in files {
-            let (file, _) = self.upsert_file(root, path, text);
+        for (place, text) in files {
+            let (file, _) = self.upsert_placed(root, place, text);
             if kept.insert(file) {
                 next.push(file);
             }
@@ -1087,11 +1265,10 @@ impl ProjectDatabase {
                 self.park_file(*file);
             }
         }
-        // A no-op replacement must not bump the `files` revision: dependents
+        // A no-op replacement does not bump the `files` revision: dependents
         // of the file *set* would re-run for a change that isn't one.
-        if next != previous {
-            root.set_files(self).to(next);
-        }
+        self.set_files_in_path_order(root, next);
+        Ok(())
     }
 
     /// Remove a file from the database.
@@ -1101,7 +1278,7 @@ impl ProjectDatabase {
     /// its root's file list, and parked in a tombstone map for reuse if the
     /// same path is re-added later.
     pub fn remove_file(&mut self, path: &Path) {
-        let path = canonicalize_lossy(path);
+        let path = self.location(path);
         let Some(&file) = self.file_map.get(&path) else {
             return;
         };
@@ -1131,12 +1308,12 @@ impl ProjectDatabase {
             .collect()
     }
 
-    /// Get a `SourceFile` by its path.
+    /// Get a `SourceFile` by its location.
     pub fn get_file(&self, path: &Path) -> Option<SourceFile> {
-        self.file_map.get(&canonicalize_lossy(path)).copied()
+        self.file_map.get(&self.location(path)).copied()
     }
 
-    /// Get the file path for a `FileId`.
+    /// Get the location of a `FileId`'s file.
     pub fn file_id_to_path(&self, file_id: FileId) -> Option<&PathBuf> {
         self.file_id_to_path.get(&file_id)
     }
@@ -1144,7 +1321,7 @@ impl ProjectDatabase {
     // ── Seeds and mounts ─────────────────────────────────────────────────────
 
     /// Seed per-file throw facts from a previous compile of identical file
-    /// content; keys are full source-file path strings, heads are located by
+    /// content; heads are located by
     /// edge path from the file's own package.
     ///
     /// This mutates the always-present `SeededThrowFacts` input (created in
@@ -1153,15 +1330,15 @@ impl ProjectDatabase {
     /// call before *or* after queries have run.
     pub fn set_seeded_throw_facts(
         &mut self,
-        by_path: BTreeMap<
-            String,
+        by_file: HashMap<
+            SourceFile,
             Vec<baml_type::throw_facts::FunctionThrowFacts<baml_type::PathName>>,
         >,
     ) {
         let seeds = self.seeded_throw_facts.unwrap_or_else(|| {
             unreachable!("SeededThrowFacts input is created in ProjectDatabase::new")
         });
-        seeds.set_by_path(self).to(by_path);
+        seeds.set_by_file(self).to(by_file);
     }
 
     /// Seed the stdlib packages' typed interfaces from a previous compile;
@@ -1181,8 +1358,7 @@ impl ProjectDatabase {
     }
 
     /// Seed per-function `callable_throws` values from a previous compile of
-    /// identical file content; the outer key is a full source-file path string,
-    /// the inner key an item-tree `LocalItemId::as_u32`.
+    /// identical file content; the inner key is an item-tree `LocalItemId::as_u32`.
     ///
     /// Mutates the always-present `SeededCallableThrows` input (created in `new`)
     /// through its Salsa setter, so it bumps the revision and correctly
@@ -1193,12 +1369,12 @@ impl ProjectDatabase {
     /// infers honestly.
     pub fn set_seeded_callable_throws(
         &mut self,
-        by_path: BTreeMap<String, BTreeMap<u32, baml_type::Ty<baml_type::PathName>>>,
+        by_file: HashMap<SourceFile, BTreeMap<u32, baml_type::Ty<baml_type::PathName>>>,
     ) {
         let seeds = self.seeded_callable_throws.unwrap_or_else(|| {
             unreachable!("SeededCallableThrows input is created in ProjectDatabase::new")
         });
-        seeds.set_by_path(self).to(by_path);
+        seeds.set_by_file(self).to(by_file);
     }
 
     // ── Bytecode ─────────────────────────────────────────────────────────────
@@ -1213,6 +1389,14 @@ impl ProjectDatabase {
         let roots = baml_compiler2_hir::package::world_roots(self, root).clone();
         for root in roots {
             root.set_exclude_tests(self).to(true);
+        }
+    }
+
+    /// Sets `exclude_tests` on `root` alone without mutating transitive
+    /// dependencies (such as shared stdlib roots in a long-lived database).
+    pub fn set_root_exclude_tests(&mut self, root: SourceRoot, exclude: bool) {
+        if root.exclude_tests(self) != exclude {
+            root.set_exclude_tests(self).to(exclude);
         }
     }
 
@@ -1368,13 +1552,42 @@ mod tests {
         SourceRootSpec::new(path, SourceRootKind::Dependency).named(Name::new(package))
     }
 
+    /// The compiler writes the language's heads in the order the linker
+    /// places the language's packages in.
+    #[test]
+    fn the_language_s_written_order_is_its_place_in_a_program() {
+        use baml_compiler2_hir::package::{program_order, written_package_order};
+        use baml_type::normalize::{PackageOrder, Relation};
+
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let app = db.add_source_root(workspace_spec("/app")).unwrap();
+        let language: Vec<SourceRoot> = program_order(&db, app, &db.source_roots())
+            .into_iter()
+            .filter(|root| root.kind(&db) == SourceRootKind::Stdlib)
+            .collect();
+        assert!(language.len() > 1, "the stdlib is installed");
+        let order = written_package_order(&db, app);
+        for pair in language.windows(2) {
+            assert_eq!(
+                order.relation(&pair[0], &pair[1]),
+                Relation::Known(std::cmp::Ordering::Less),
+                "{:?} is placed before {:?}",
+                pair[0].self_name(&db),
+                pair[1].self_name(&db)
+            );
+        }
+    }
+
     #[test]
     fn add_and_update_file_in_root() {
         let mut db = ProjectDatabase::new();
         let root = db.add_source_root(workspace_spec("/virt")).unwrap();
         let path = Path::new("/virt/test.baml");
 
-        let file1 = db.add_or_update_file_in(root, path, "class Foo {}");
+        let file1 = db
+            .add_or_update_file_in(root, path, "class Foo {}")
+            .unwrap();
         assert_eq!(file1.text(&db), "class Foo {}");
         assert_eq!(file1.source_root(&db), root);
         assert_eq!(db.root_files(root), vec![file1]);
@@ -1384,7 +1597,9 @@ mod tests {
             Some(&path.to_path_buf())
         );
 
-        let file2 = db.add_or_update_file_in(root, path, "class Bar {}");
+        let file2 = db
+            .add_or_update_file_in(root, path, "class Bar {}")
+            .unwrap();
         assert_eq!(file1.file_id(&db), file2.file_id(&db));
         assert_eq!(file1.text(&db), "class Bar {}");
         assert_eq!(db.root_files(root).len(), 1);
@@ -1396,11 +1611,13 @@ mod tests {
         db.ensure_stdlib_sources();
         let root = db.add_source_root(workspace_spec("/churn")).unwrap();
         let path = Path::new("/churn/churn.baml");
-        let original = db.add_or_update_file_in(
-            root,
-            path,
-            "function a(input: string) -> string {\n  input\n}\n",
-        );
+        let original = db
+            .add_or_update_file_in(
+                root,
+                path,
+                "function a(input: string) -> string {\n  input\n}\n",
+            )
+            .unwrap();
         let original_id = original.file_id(&db);
         let baseline = crate::check::collect_compiler2_diagnostics(&db).len();
 
@@ -1415,11 +1632,13 @@ mod tests {
                 crate::check::collect_compiler2_diagnostics(&db).len() >= baseline,
                 "diagnostics must still compute while the file is removed"
             );
-            let revived = db.add_or_update_file_in(
-                root,
-                path,
-                &format!("function a(input: string) -> string {{\n  //# v{i}\n  input\n}}\n"),
-            );
+            let revived = db
+                .add_or_update_file_in(
+                    root,
+                    path,
+                    &format!("function a(input: string) -> string {{\n  //# v{i}\n  input\n}}\n"),
+                )
+                .unwrap();
             assert_eq!(
                 revived.file_id(&db),
                 original_id,
@@ -1625,7 +1844,7 @@ mod tests {
         // filesystem root, which the ancestor walk must not canonicalize:
         // on Windows that succeeds by resolving to the current drive and
         // grafts the path onto `\\?\C:\…`, so relative rendering (describe
-        // listings, `relative_source_path`) diverges from every other
+        // listings, diagnostics) diverges from every other
         // platform's snapshot.
         let fixture = Path::new("/no-such-fixture-root/x/file.baml");
         assert_eq!(canonicalize_lossy(fixture).as_os_str(), fixture.as_os_str());
@@ -1650,7 +1869,7 @@ mod tests {
         db.ensure_stdlib_sources();
         for root in db.source_roots() {
             for file in db.root_files(root) {
-                let path = file.path(&db);
+                let path = db.file_location(file);
                 assert!(
                     path.to_string_lossy().starts_with("<builtin>/"),
                     "stdlib path lost its wire spelling: {}",
@@ -1739,7 +1958,7 @@ mod tests {
                 claimed: baml_base::ClaimedIdentity::default(),
                 compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION
                     .to_owned(),
-                dependencies: Vec::new(),
+                dependencies: baml_type::wire::Dependencies::default(),
                 rows: baml_compiler2_hir_ty::package_interface::PackageInterface::<
                     baml_type::WireName,
                 > {
@@ -1827,7 +2046,7 @@ mod tests {
         let mut db = ProjectDatabase::new();
         let dep = db.add_source_root(dependency_spec("/dep", "dep")).unwrap();
         let path = Path::new("/dep/a.baml");
-        let file = db.add_or_update_file_in(dep, path, "class A {}");
+        let file = db.add_or_update_file_in(dep, path, "class A {}").unwrap();
         let file_id = file.file_id(&db);
         db.exclude_tests(dep);
 
@@ -1845,8 +2064,9 @@ mod tests {
             revived.self_name(&db).as_ref().map(Name::as_str),
             Some("dep2")
         );
-        let file_again =
-            db.add_or_update_file_in(revived, path, "class B {} test \"restored\" { null }");
+        let file_again = db
+            .add_or_update_file_in(revived, path, "class B {} test \"restored\" { null }")
+            .unwrap();
         assert_eq!(file_again.file_id(&db), file_id);
         assert_eq!(file_again.source_root(&db), revived);
         assert_eq!(db.root_files(revived), vec![file_again]);
@@ -1899,8 +2119,12 @@ mod tests {
     fn set_root_files_replaces_and_tombstones() {
         let mut db = ProjectDatabase::new();
         let root = db.add_source_root(workspace_spec("/ws")).unwrap();
-        let a = db.add_or_update_file_in(root, Path::new("/ws/a.baml"), "class A {}");
-        let b = db.add_or_update_file_in(root, Path::new("/ws/b.baml"), "class B {}");
+        let a = db
+            .add_or_update_file_in(root, Path::new("/ws/a.baml"), "class A {}")
+            .unwrap();
+        let b = db
+            .add_or_update_file_in(root, Path::new("/ws/b.baml"), "class B {}")
+            .unwrap();
 
         db.set_root_files(
             root,
@@ -1908,10 +2132,14 @@ mod tests {
                 (Path::new("/ws/c.baml"), "class C {}"),
                 (Path::new("/ws/b.baml"), "class B2 {}"),
             ],
-        );
+        )
+        .unwrap();
         let files = db.root_files(root);
+        // In path order, whatever order they were listed in.
         assert_eq!(files.len(), 2);
-        assert_eq!(files[1], b);
+        assert_eq!(files[0], b);
+        assert_eq!(files[1].path(&db).as_str(), "c.baml");
+        assert_eq!(db.file_location(files[1]), Path::new("/ws/c.baml"));
         assert_eq!(b.text(&db), "class B2 {}");
         assert!(db.get_file(Path::new("/ws/a.baml")).is_none());
         assert_eq!(a.text(&db), "");
@@ -1923,16 +2151,169 @@ mod tests {
         let mut db = ProjectDatabase::new();
         let ws = db.add_source_root(workspace_spec("/ws")).unwrap();
         let path = Path::new("/ws/vendor/dep/a.baml");
-        let file = db.add_or_update_file_in(ws, path, "class A {}");
+        let file = db.add_or_update_file_in(ws, path, "class A {}").unwrap();
         let dep = db
             .add_source_root(dependency_spec("/ws/vendor/dep", "dep"))
             .unwrap();
         assert_eq!(db.source_root_for_path(path), Some(dep));
 
-        let moved = db.add_or_update_file_in(dep, path, "class A {}");
+        let moved = db.add_or_update_file_in(dep, path, "class A {}").unwrap();
         assert_eq!(moved, file);
         assert_eq!(moved.source_root(&db), dep);
+        // Where it is has not changed; where it is in its package has.
+        assert_eq!(moved.path(&db).as_str(), "a.baml");
+        assert_eq!(db.file_location(moved), path);
         assert!(db.root_files(ws).is_empty());
         assert_eq!(db.root_files(dep), vec![moved]);
+    }
+
+    /// A root holds its edges in one order, so declaring the same ones in
+    /// another is no change, and must not invalidate what was computed.
+    #[test]
+    fn declaring_the_same_dependencies_again_changes_nothing() {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let ws = db.add_source_root(workspace_spec("/ws")).unwrap();
+        let edge = |db: &mut ProjectDatabase, name: &str| Dependency {
+            name: Name::new(name),
+            root: db
+                .add_source_root(dependency_spec(&format!("/{name}"), name))
+                .unwrap(),
+        };
+        let (a, z) = (edge(&mut db, "a"), edge(&mut db, "z"));
+
+        let declared = vec![(ws, vec![z.clone(), a.clone()])];
+        assert!(db.replace_dependencies(declared).is_empty());
+        let before = salsa::plumbing::current_revision(&db);
+        for edges in [vec![z.clone(), a.clone()], vec![a, z.clone()]] {
+            assert!(db.replace_dependencies(vec![(ws, edges)]).is_empty());
+        }
+        assert_eq!(salsa::plumbing::current_revision(&db), before);
+
+        assert!(db.replace_dependencies(vec![(ws, vec![z])]).is_empty());
+        assert_ne!(salsa::plumbing::current_revision(&db), before);
+    }
+
+    #[test]
+    fn a_file_outside_its_package_is_refused() {
+        let mut db = ProjectDatabase::new();
+        let root = db.add_source_root(workspace_spec("/ws")).unwrap();
+        for path in ["/elsewhere/a.baml", "/ws/../a.baml", "../a.baml", "/ws"] {
+            assert!(
+                db.add_or_update_file_in(root, Path::new(path), "").is_err(),
+                "{path}"
+            );
+        }
+        // One bad path leaves the package as it was.
+        let refused = db.add_or_update_files_in(
+            root,
+            [
+                (Path::new("/ws/a.baml"), ""),
+                (Path::new("/elsewhere/b.baml"), ""),
+            ],
+        );
+        assert!(refused.is_err());
+        assert!(db.root_files(root).is_empty());
+    }
+
+    /// A package is the tree below its root as it is written: what a link
+    /// leads to is not in the file's path.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_a_package_are_files_of_the_package() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let at = |path: &str| temp.path().join(path);
+        for directory in ["ws/real", "dep", "outside"] {
+            std::fs::create_dir_all(at(directory)).unwrap();
+        }
+        for file in ["ws/real/a.baml", "dep/d.baml", "outside/o.baml"] {
+            std::fs::write(at(file), "").unwrap();
+        }
+        for (target, link) in [
+            ("ws/real", "ws/again"),
+            ("dep", "ws/dep"),
+            ("outside", "ws/out"),
+        ] {
+            std::os::unix::fs::symlink(at(target), at(link)).unwrap();
+        }
+
+        let mut db = ProjectDatabase::new();
+        let dep = db
+            .add_source_root(dependency_spec(at("dep").to_str().unwrap(), "dep"))
+            .unwrap();
+        let ws = db
+            .add_source_root(workspace_spec(at("ws").to_str().unwrap()))
+            .unwrap();
+        let own = db
+            .add_or_update_file_in(dep, &at("dep/d.baml"), "")
+            .unwrap();
+        let files = ["real/a.baml", "again/a.baml", "dep/d.baml", "out/o.baml"];
+        for file in files {
+            db.add_or_update_file_in(ws, &at("ws").join(file), "")
+                .unwrap();
+        }
+
+        let paths: Vec<&str> = ws
+            .files(&db)
+            .iter()
+            .map(|file| file.path(&db).as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["again/a.baml", "dep/d.baml", "out/o.baml", "real/a.baml"]
+        );
+        // The dependency keeps the file the workspace links to.
+        assert_eq!(db.root_files(dep), vec![own]);
+        assert_eq!(db.get_file(&at("dep/d.baml")), Some(own));
+        assert_ne!(db.get_file(&at("ws/dep/d.baml")), Some(own));
+        assert!(db.get_file(&at("ws/out/o.baml")).is_some());
+        // Spelled through the workspace, the file is the workspace's, as any
+        // lookup of that path finds.
+        assert!(
+            db.add_or_update_file_in(dep, &at("ws/dep/new.baml"), "")
+                .is_err()
+        );
+    }
+
+    /// A path within the package names the same file as its location, and two
+    /// packages can each have a file of one name.
+    #[test]
+    fn a_relative_path_is_a_path_within_the_package() {
+        let mut db = ProjectDatabase::new();
+        let a = db.add_source_root(workspace_spec("/fixture-a")).unwrap();
+        let b = db.add_source_root(workspace_spec("/fixture-b")).unwrap();
+        let name = Path::new("main.baml");
+        let in_a = db.add_or_update_file_in(a, name, "a").unwrap();
+        let in_b = db.add_or_update_file_in(b, name, "b").unwrap();
+
+        assert_ne!(in_a, in_b);
+        assert_eq!(db.root_files(a), vec![in_a]);
+        assert_eq!(db.root_files(b), vec![in_b]);
+        assert_eq!(in_a.text(&db), "a");
+        assert_eq!(db.file_location(in_a), Path::new("/fixture-a/main.baml"));
+        assert_eq!(db.get_file(Path::new("/fixture-b/main.baml")), Some(in_b));
+    }
+
+    /// A root is one package however its directory is spelled.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_reached_by_a_link_is_the_same_package() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let at = |path: &str| temp.path().join(path);
+        std::fs::create_dir(at("real")).unwrap();
+        std::os::unix::fs::symlink(at("real"), at("alias")).unwrap();
+
+        let mut db = ProjectDatabase::new();
+        let root = db
+            .add_source_root(workspace_spec(at("alias").to_str().unwrap()))
+            .unwrap();
+        // Neither file exists: an editor's unsaved buffer.
+        let file = db
+            .add_or_update_file_in(root, &at("alias/a/new.baml"), "")
+            .unwrap();
+        assert_eq!(file.path(&db).as_str(), "a/new.baml");
+        assert_eq!(db.get_file(&at("real/a/new.baml")), Some(file));
+        assert_eq!(db.get_file(&at("alias/a/new.baml")), Some(file));
+        assert_eq!(db.source_root_for_path(&at("alias/other.baml")), Some(root));
     }
 }

@@ -39,6 +39,7 @@ macro_rules! artifact_methods {
     };
 }
 
+pub mod deterministic;
 pub mod ids;
 pub mod mangle;
 pub mod meta;
@@ -65,9 +66,10 @@ pub use meta::{
 };
 pub use mir::RustFnMeta;
 pub use module::{
-    BcuModule, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant,
-    LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
-    LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
+    BcuModule, BcuModuleTables, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
+    LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
+    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, NotDeterministic, RustClassMeta,
+    WellKnownType,
 };
 pub use rust_abi::{RustCallAbi, ScalarAbi};
 pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

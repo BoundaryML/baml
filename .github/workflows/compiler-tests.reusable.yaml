@@ -29,10 +29,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  # Match Cargo CI: these binaries repeatedly execute the compiler, so opt-level
-  # 1 matters for runtime as well as sharing compiled dependencies in sccache.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
@@ -59,12 +55,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then

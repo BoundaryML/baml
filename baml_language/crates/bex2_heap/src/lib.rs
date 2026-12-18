@@ -10,7 +10,6 @@
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
 pub mod addr;
-pub mod arena_builder;
 pub mod card_table;
 pub mod clock;
 pub mod collector;
@@ -19,6 +18,7 @@ pub mod heap;
 pub mod immix;
 pub mod large_object_space;
 pub mod layout;
+pub mod package_arena;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;
@@ -27,7 +27,6 @@ pub mod stack_maps;
 pub mod va_arena;
 
 pub use addr::{AddrRange, HeapAddr, HeapRegion};
-pub use arena_builder::{PackageArenaBuilder, PackageArenaSizer};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
 pub use collector::{
@@ -67,6 +66,10 @@ pub use layout::{
     map_index_alloc_size, read_string_bytes, read_string_object_str, read_string_str,
     realized_function_alloc_size, rust_instance_alloc_size, rust_instance_to_value,
     truncate_class_tag, truncate_enum_tag, tuple_alloc_size,
+};
+pub use package_arena::{
+    ARENA_DATA_MAX_ALIGN, ArenaAlloc, ArenaCapacity, ImageSections, PackageArenaBuilder,
+    PackageArenaSizer,
 };
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{

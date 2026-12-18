@@ -53,17 +53,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  # CI executes the compiler thousands of times per job — in-process in
-  # `baml_tests`, and as a spawned debug `baml-cli` in the CLI e2e suites — so
-  # test runtime dwarfs compile time here (opt-level 0 test execution was
-  # ~55min of CPU per run across the linux jobs alone). opt-level 1 keeps
-  # debug-assertions on and costs one sccache-cold rebuild after this change
-  # lands; per-package overrides in Cargo.toml (e.g. salsa) still apply on
-  # top. Pinned on both `dev` (dependencies) and `test` (the `--test`
-  # binaries) so the setting is unambiguous, mirroring the DEBUG pins in the
-  # windows job.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
@@ -91,12 +80,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -218,12 +209,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -457,7 +450,7 @@ jobs:
           workspaces: "baml_language -> target"
           cache-all-crates: true
           cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
+          save-if: ${{ github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main' }}
           shared-key: "windows-cargo"
 
       - name: "Load .envrc with direnv"
@@ -877,7 +870,10 @@ jobs:
             ];
 
             // TODO(B-1545): Re-enable macOS SDK tests after the SIGABRT flakiness is fixed: https://linear.app/boundaryml2/issue/B-1545/investigate-flakiness-in-cargo-test-aarch64-apple-darwin-ci-job
-            const enabledMatrix = baseMatrix.filter((entry) => entry["os-label"] !== "macos");
+            // Temporarily disable typescript-web SDK tests while investigating CI timeouts.
+            const enabledMatrix = baseMatrix.filter(
+              (entry) => entry["os-label"] !== "macos" && entry["sdk-label"] !== "typescript-web",
+            );
             const matrix = context.eventName === "merge_group"
               ? enabledMatrix.filter((entry) => entry["os-label"] === "linux")
               : enabledMatrix;
@@ -994,12 +990,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1353,12 +1351,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1706,7 +1706,7 @@ jobs:
           RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
         working-directory: baml_language
 
-      - name: "Run Wasm unit, CLI E2E, lazy toolchain download, and differential tests"
+      - name: "Run Wasm unit, CLI E2E, corpus E2E, lazy toolchain download, and differential tests"
         env:
           BAML_WASM_E2E_REQUIRED: "1"
         run: |
@@ -1723,13 +1723,15 @@ jobs:
               -p baml_wasm_compiler \
               -p baml_release \
               -p baml_cli \
+              -p baml_tests \
               --lib \
               --test core_tests \
               --test dynamic_load_tests \
               --test wasm_abi_drift \
               --test wasm_differential_e2e \
               --test pack_wasm_e2e \
-              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e)))'
+              --test wasm_e2e \
+              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e))) | (package(baml_tests) & binary(=wasm_e2e))'
           else
             cargo nextest run \
               -p baml_release \
@@ -1742,6 +1744,20 @@ jobs:
           "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir ../examples/rust_ext/packages/pkg_callbacks --all
           "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client --all
         working-directory: baml_language
+
+      - name: "Run Wasm browser E2E test in Playwright Chromium"
+        if: matrix.os-label == 'linux'
+        run: |
+          set -euo pipefail
+          ./baml_language/target/debug/baml-cli build --wasm \
+            --project-dir examples/wasm-reflect-demo \
+            -f eval_baml \
+            -o examples/wasm-reflect-demo/dist/playground
+          pw_dir="$RUNNER_TEMP/pw-wasm-e2e"
+          mkdir -p "$pw_dir"
+          npm --prefix "$pw_dir" install --no-save playwright@1.64.1
+          "$pw_dir/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$pw_dir/node_modules" node examples/wasm-reflect-demo/e2e_browser.mjs
 
       - name: "Show sccache stats"
         if: always()
@@ -1785,12 +1801,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then

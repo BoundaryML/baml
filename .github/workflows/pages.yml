@@ -43,7 +43,7 @@ name: Pages
 
 on:
   push:
-    branches: [canary]
+    branches: [main, canary]
     paths:
       # The quiz.
       - "typescript2/app-type-quiz/**"
@@ -493,6 +493,8 @@ jobs:
       !cancelled()
       && github.event_name != 'pull_request'
       && github.repository == 'BoundaryML/baml'
+      && github.ref_name == github.event.repository.default_branch
+      && (github.ref_name == 'canary' || github.ref_name == 'main')
       && needs.quiz.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10

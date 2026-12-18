@@ -36,7 +36,7 @@ fn describe(
             build_id,
             timestamp_unix_ns,
             origin,
-            git: git_info(package.path(&db)),
+            git: git_info(db.root_directory(package)),
             program: linked,
         };
         match registration(&db, package, &metadata, facts) {

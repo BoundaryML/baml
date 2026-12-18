@@ -232,7 +232,7 @@ impl ListingEntry {
 /// `types` and `values` from each `NamespaceItems`. The FQN is constructed
 /// as `ns_path.join(".") + "." + item_name` (or bare `item_name` for root namespace).
 pub fn list_package_items(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     package_id: baml_base::SourceRoot,
     internals: Internals,
@@ -244,7 +244,7 @@ pub fn list_package_items(
 
 /// Collect listing entries from a `PackageItems`, including all namespaces.
 fn collect_entries_from_package(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     pkg: &PackageItems<'_>,
     package_name: &Name,
     is_own: bool,
@@ -294,7 +294,7 @@ fn collect_entries_from_package(
 /// includes items from child namespaces (e.g., `baml describe baml`
 /// includes `baml.env.GetEnv`).
 pub fn list_namespace_items(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     package_id: baml_base::SourceRoot,
     namespace_path: &[Name],
@@ -383,7 +383,7 @@ struct ListedPackage<'n> {
 }
 
 fn make_entry<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_db::LocatedDb,
     line_indexes: &mut HashMap<SourceFile, LineIndex<'db>>,
     package: &ListedPackage<'_>,
     ns_path: Vec<Name>,
@@ -395,7 +395,7 @@ fn make_entry<'db>(
         return None;
     }
     let (file, name_span) = crate::syntax::definition_span(db, def)?;
-    let file_path = file.path(db).display().to_string();
+    let file_path = db.file_location(file).display().to_string();
     let line = entry_line(db, line_indexes, file, name_span.start());
 
     Some(ListingEntry {
@@ -460,13 +460,7 @@ mod tests {
 
     /// Format a `ListingEntry` for snapshot comparison.
     fn format_listing_entry(project: &ProjectTest, entry: &ListingEntry) -> String {
-        let filename = entry
-            .file
-            .path(&project.db)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let filename = entry.file.path(&project.db).file_name().to_string();
         format!(
             "{:<16} {:<32} {filename}:{}",
             entry.kind.as_str(),

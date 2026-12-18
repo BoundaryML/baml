@@ -13,6 +13,7 @@ pub mod namespace;
 pub mod num_lit;
 pub mod package_order;
 pub mod qualified_name;
+pub mod source_path;
 
 // Re-export everything for convenience
 pub use core_types::*;
@@ -20,6 +21,7 @@ pub use files::*;
 pub use lang::*;
 pub use language::*;
 pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
+pub use source_path::{InvalidSourcePath, SourcePath};
 
 /// The method name of the `baml.Cleanup` finalizer interface (BEP-042 / BEP-093).
 pub const CLEANUP_METHOD: &str = "cleanup";

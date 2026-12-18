@@ -392,8 +392,7 @@ class Primitive {
     }
 }
 
-/// A function-kind view of a `type` value. Throws are intentionally not part
-/// of the function reflection surface.
+/// A function-kind view of a `type` value.
 class Function {
     /// The wrapped `type` value. Private by invariant: reflection natives are
     /// its only readers, and each kind method panics if the held type no longer
@@ -415,6 +414,9 @@ class Function {
     /// The function's return type.
     //rust:allow_object_writes
     rust function return_type(self) -> root.Type throws never
+    /// The function's throws type; `never` when the function cannot throw.
+    //rust:allow_object_writes
+    rust function throws_type(self) -> root.Type throws never
 }
 
 class Tuple {

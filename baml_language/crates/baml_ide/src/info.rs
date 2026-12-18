@@ -406,7 +406,7 @@ impl TypeInfo {
 /// Returns `None` if the cursor is not on an identifier, or if the name
 /// cannot be resolved.
 pub fn type_at(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     file: SourceFile,
     offset: TextSize,
 ) -> Option<TypeInfo> {
@@ -503,7 +503,7 @@ form stringifies each value and produces a `string`."
 /// answer is spelled as source in that file writes it, a served package's
 /// rows (which have no file of their own) included.
 fn target_type_info(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     cursor_file: SourceFile,
     target: crate::resolve::SymbolTarget<'_>,
 ) -> Option<TypeInfo> {
@@ -1191,7 +1191,7 @@ fn generic_type_parameter_info_at(
 /// Build `TypeInfo` for a top-level item definition. `viewer` is the package
 /// the reader is in: the addressable paths in the result are spelled from it.
 pub fn type_info_for_definition(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
     def: baml_compiler2_hir_ty::extern_loc::DefinitionRef<'_>,
 ) -> TypeInfo {
@@ -1202,7 +1202,7 @@ pub fn type_info_for_definition(
 }
 
 fn type_info_for_source_definition(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
     def: Definition<'_>,
 ) -> TypeInfo {
@@ -1940,7 +1940,7 @@ fn interface_method_sigs(
 }
 
 pub(crate) fn type_method_sigs(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
     definition: Definition<'_>,
 ) -> Vec<MethodSig> {
@@ -2012,7 +2012,7 @@ pub(crate) struct CollectedImpl<'db> {
 /// skipping language-internal plumbing. Empty for a declaration that is no
 /// concrete type.
 pub(crate) fn collect_type_surface<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_db::LocatedDb,
     reader: &render::Reader<'_>,
     definition: Definition<'db>,
 ) -> TypeSurface<'db> {
@@ -2042,7 +2042,7 @@ pub(crate) fn collect_type_surface<'db>(
             docstring,
             location: Some(crate::describe::MemberLocation {
                 file: method_file,
-                file_path: method_file.path(db).display().to_string(),
+                file_path: db.file_location(method_file).display().to_string(),
                 item_range: item_data::function_source_map(db, method_loc).span,
             }),
             is_instance,

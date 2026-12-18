@@ -234,7 +234,12 @@ function nextMacrotask(fn) {
     browserMacrotask(fn);
     return;
   }
-  setTimeout(fn, 0);
+  // On Cloudflare Workers (`workerd`), a chained 0 ms timer is immediately
+  // expired and can be re-dispatched back-to-back by the KJ event loop before
+  // polling inbound HTTP requests. Use a 1 ms delay when yielding after a full
+  // CPU tick slice so concurrent requests and I/O completions can interleave
+  // (normal sub-budget requests never hit `nextMacrotask`).
+  setTimeout(fn, isCloudflareWorkers ? 1 : 0);
 }
 
 function makeDefaultSink(stream) {
@@ -739,6 +744,52 @@ function isBufferSource(value) {
   );
 }
 
+async function instantiateCompilerModule(module) {
+  try {
+    const instance = await WebAssembly.instantiate(module, {});
+    return { compiler: instance, compilerModule: module };
+  } catch {
+    // Isolate compiler instantiation failure from host startup so non-reflective
+    // exports stay usable; `reflect.Package.compile` will report the failure if called.
+    return { compiler: null, compilerModule: module };
+  }
+}
+
+async function resolveCompilerOption(raw) {
+  let value = raw;
+  if (value && typeof value.then === "function") {
+    value = await value;
+  }
+  if (value === undefined || value === null) {
+    return { compiler: null, compilerModule: null };
+  }
+  if (typeof value === "function") {
+    return { compiler: value, compilerModule: null };
+  }
+  if (isWasmModule(value)) {
+    return instantiateCompilerModule(value);
+  }
+  if (typeof Response !== "undefined" && value instanceof Response) {
+    let module;
+    if (typeof WebAssembly.compileStreaming === "function") {
+      try {
+        module = await WebAssembly.compileStreaming(value.clone());
+      } catch {
+        // Fallback when the server does not send `application/wasm` MIME type.
+        module = await WebAssembly.compile(await value.arrayBuffer());
+      }
+    } else {
+      module = await WebAssembly.compile(await value.arrayBuffer());
+    }
+    return instantiateCompilerModule(module);
+  }
+  if (isBufferSource(value)) {
+    const module = await WebAssembly.compile(value);
+    return instantiateCompilerModule(module);
+  }
+  return { compiler: value, compilerModule: null };
+}
+
 export class BamlRuntime {
   /**
    * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
@@ -746,17 +797,25 @@ export class BamlRuntime {
    * registers the statically linked program (unless `options.register === false`).
    */
   static async instantiate(source, options = {}) {
+    const compilerPromise =
+      options.compiler !== undefined && options.compiler !== null
+        ? resolveCompilerOption(options.compiler)
+        : Promise.resolve(null);
+    const [resolved, resolvedCompiler] = await Promise.all([
+      Promise.resolve(source),
+      compilerPromise,
+    ]);
     let normalizedOptions = options;
-    if (isBufferSource(options.compiler)) {
+    if (resolvedCompiler !== null) {
       normalizedOptions = {
         ...options,
-        compiler: await WebAssembly.compile(options.compiler),
+        compiler: resolvedCompiler.compiler,
+        _compilerModule: resolvedCompiler.compilerModule,
       };
     }
     const rt = new BamlRuntime(normalizedOptions);
     const imports = rt.#imports();
     let instance;
-    const resolved = await source;
     if (resolved instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(resolved, imports);
     } else if (typeof Response !== "undefined" && resolved instanceof Response) {
@@ -869,7 +928,7 @@ export class BamlRuntime {
       this.#compilerModule = options.compiler;
       this.#compiler = null;
     } else {
-      this.#compilerModule = null;
+      this.#compilerModule = isWasmModule(options._compilerModule) ? options._compilerModule : null;
       this.#compiler = options.compiler ?? null;
     }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
@@ -1217,6 +1276,18 @@ export class BamlRuntime {
               }
               if (!cleanedUp) {
                 self.#compiler = null;
+                if (self.#compilerModule) {
+                  // Re-instantiate asynchronously so browser main threads do not
+                  // hit V8's 8 MiB synchronous `new WebAssembly.Instance()` cap
+                  // on subsequent compiles after a sidecar trap.
+                  WebAssembly.instantiate(self.#compilerModule, {})
+                    .then((inst) => {
+                      if (!self.#closed && self.#compiler === null) {
+                        self.#compiler = inst;
+                      }
+                    })
+                    .catch(() => {});
+                }
               }
             }
           } else {
@@ -1316,6 +1387,8 @@ export class BamlRuntime {
     if (o.taskStackSize !== undefined) cfg.task_stack_size = o.taskStackSize;
     if (o.timeSliceMs !== undefined) cfg.time_slice_ns = Math.round(o.timeSliceMs * 1e6);
     if (o.fuel !== undefined) cfg.fuel = o.fuel;
+    if (o.maxTurnPolls !== undefined) cfg.max_turn_polls = o.maxTurnPolls;
+    if (o.maxTickPolls !== undefined) cfg.max_tick_polls = o.maxTickPolls;
     if (o.gcStress) cfg.gc_stress = true;
     if (o.args !== undefined) cfg.args = o.args.map(String);
     try {

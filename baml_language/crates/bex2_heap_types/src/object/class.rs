@@ -3,10 +3,12 @@ use bitflags::bitflags;
 
 use crate::{
     ObjectHeader, ObjectTail, PackageObject, RawFunctionObject, SharedStr, ThinAccess, ThinPtr,
-    TypeHead, TypeTag, arena::ArenaMap,
+    TypeHead, TypeTag,
+    arena::{ArenaMap, ArenaOption},
 };
 
-#[derive(ThinAccess)]
+#[derive(ThinAccess, crate::Bake)]
+#[bake(object_layout = Class)]
 #[repr(C, align(16))]
 pub struct ClassObject {
     pub(crate) header: ObjectHeader,
@@ -30,7 +32,7 @@ pub struct ClassObject {
     /// At most `1<<32 - 1` methods
     pub methods: ArenaMap<SharedStr, ThinPtr<RawFunctionObject>>,
     /// Which method is its cleanup
-    pub cleanup: Option<u32>,
+    pub cleanup: ArenaOption<u32>,
     pub attrs: ClassAttributes,
     pub rust_payload: RustPayloadKind,
     /// Empty for rust type classes
@@ -38,6 +40,7 @@ pub struct ClassObject {
     pub fields: [ClassField],
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassField {
     pub name: SharedStr,
@@ -46,6 +49,7 @@ pub struct ClassField {
     pub attrs: ClassFieldAttributes,
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassFieldAttributes {
     pub description: Option<SharedStr>,
@@ -76,6 +80,7 @@ pub struct ClassFieldAttributes {
     pub other: (),
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassAttributes {
     pub description: Option<SharedStr>,
@@ -102,6 +107,7 @@ unsafe impl ObjectTail for ClassObject {
 bitflags! {
     /// What a class object describes.
     #[derive(Clone, Copy)]
+    #[repr(transparent)]
     pub struct ClassKind: u16 {
         /// A class whose state is Rust's: an instance is a
         /// [`RustInstanceObject`](crate::RustInstanceObject).

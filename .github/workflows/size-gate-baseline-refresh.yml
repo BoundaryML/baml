@@ -27,9 +27,9 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "Branch whose latest CI sizes to adopt"
+        description: "Branch whose latest CI sizes to adopt (defaults to repo default branch)"
         required: false
-        default: "canary"
+        default: ""
       margin_pct:
         description: "Ceiling margin above each recorded size (percent)"
         required: false
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: canary
+          ref: ${{ github.event.repository.default_branch || 'canary' }}
           persist-credentials: false
 
       - name: "Install Rust toolchain"
@@ -79,7 +79,7 @@ jobs:
           # them, and adopt them. This is the SAME path a developer runs
           # locally to fix a stale baseline — one tool, one code path.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH: ${{ inputs.branch || 'canary' }}
+          BRANCH: ${{ inputs.branch || github.event.repository.default_branch || 'canary' }}
           MARGIN_PCT: ${{ inputs.margin_pct || '3.0' }}
           REPO: ${{ github.repository }}
         run: |
@@ -121,7 +121,7 @@ jobs:
           # PAT (not GITHUB_TOKEN) so the PR triggers its own CI, including
           # the size-gate check that confirms the new baseline is green.
           token: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE }}
-          base: canary
+          base: ${{ github.event.repository.default_branch || 'canary' }}
           branch: chore/size-gate-baseline-refresh
           delete-branch: true
           title: "chore: refresh size-gate baselines"

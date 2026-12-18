@@ -548,7 +548,7 @@ fn split<'db>(
         // the member's type; when the member is not a subtype of the union
         // (a literal's primitive), through the union's members it covers.
         let source_decl_ty = interner.resolve_runtime_ty(&body.local(source).ty);
-        let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+        let facts = baml_compiler2_hir_ty::facts::Facts::new(db, BcuLookup::root(interner));
         let source = match contract::meet(&facts, &source_decl_ty, &narrowed_decl_ty) {
             Some(meet_decl) => {
                 let meet_bcu = interner.intern_runtime_ty(&meet_decl);

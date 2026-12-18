@@ -18,10 +18,13 @@
 /// Each bound is load-bearing, not defensive:
 ///
 /// - `Clone` — the family requires it (a `Ty` is a cloneable value tree).
-/// - `Ord` — heads are interned into a `BTreeMap` for integer comparison, union
-///   members are sorted into canonical form by it, and μ-canonicalization picks
-///   the least head of a state as its rendering representative. Canonical form
-///   is therefore only as deterministic as this ordering.
+/// - `Ord` — heads are interned into a `BTreeMap` for integer comparison, and
+///   the algebra keeps union members sorted by it so that equal forms are
+///   equal. It is the order of the algebra's working forms only. What
+///   `normalize` writes follows the context's
+///   [`HeadOrder`](crate::normalize::HeadOrder) when it has one, and this
+///   ordering otherwise, so a context whose heads order by something a
+///   session assigned must supply one before anything it writes is kept.
 /// - `Eq` + `Hash` — the normalized form is compared and memoized by value, and
 ///   head identity is decided by `==` against a head obtained from the context
 ///   (see [`TypeContext::well_known`](crate::normalize::TypeContext::well_known)).

@@ -18,7 +18,7 @@ pub(super) fn location(
     target: baml_ide::resolve::Location,
 ) -> Option<lsp_types::Location> {
     let db = snap.db();
-    let uri = paths::uri_for_db_path(snap.roots(), &target.file.path(db))?;
+    let uri = paths::uri_for_db_path(snap.roots(), db.file_location(target.file))?;
     let codec = PositionCodec::new(target.file.text(db), snap.cx().encoding);
     Some(lsp_types::Location {
         uri,

@@ -148,8 +148,11 @@ pub fn members_for_receiver<'db>(
     owner: BodyOwnerId<'db>,
     receiver: &baml_type::Ty,
 ) -> Vec<crate::method_resolution::MemberCandidate<'db>> {
-    let facts =
-        crate::facts::Facts::with_bounds(db, crate::infer::owner_declared_bounds(db, owner));
+    let facts = crate::facts::Facts::with_bounds(
+        db,
+        owner.file(db).source_root(db),
+        crate::infer::owner_declared_bounds(db, owner),
+    );
     // Total: a plain receiver has no inference variables to begin with, so
     // the proof is constructed, never checked.
     let receiver = baml_type::interned::ClosedTy::from_plain(receiver);
