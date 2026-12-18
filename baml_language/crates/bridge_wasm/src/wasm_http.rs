@@ -386,6 +386,7 @@ impl io::IoClassHttpServer for WasmHttp {
         _state: io::owned::http::ServerState,
         _handler: sys_types::Handle,
         _websocket: sys_types::Handle,
+        _run_websocket: sys_types::Handle,
         _tls_keys: Option<io::owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,

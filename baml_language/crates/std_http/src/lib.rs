@@ -107,10 +107,27 @@ pub(crate) fn collect_response_headers<'a>(
     grouped
 }
 
+/// Errors and limits the native and host-fetch backends share, so both raise
+/// the same message for the same mistake.
+pub(crate) mod messages {
+    /// Reading a response body a second time.
+    pub(crate) const BODY_CONSUMED: &str = "Response body has already been consumed";
+
+    /// A request whose method is empty.
+    pub(crate) const NO_METHOD: &str = "Invalid HTTP method '': the request has no method set";
+
+    /// How much of a non-2xx body `send_sse` quotes in its error.
+    pub(crate) const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
+
+    /// The error `send_sse` raises for a non-2xx response, quoting its body.
+    pub(crate) fn sse_status_error(status: i64, body: &str) -> String {
+        format!("SSE request failed with status {status}: {body}")
+    }
+}
+
 /// Shared WHATWG-compliant incremental Server-Sent Events parser.
-#[cfg_attr(not(any(test, target_family = "wasm")), allow(dead_code))]
 pub(crate) mod sse {
-    use std::sync::Arc;
+    use std::{fmt::Write as _, sync::Arc};
 
     /// One parsed Server-Sent Event.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,6 +457,49 @@ pub(crate) mod sse {
             }
             Ok(())
         }
+    }
+
+    pub(crate) fn write_json_str(out: &mut String, s: &str) {
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{08}' => out.push_str("\\b"),
+                '\u{0C}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => {
+                    let _ = write!(out, "\\u{:04x}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+
+    /// Encodes a batch of events as the JSON array `SseStream.next()` returns:
+    /// `[{"event": ..., "data": ..., "id": ...}, ...]`, keys in that order.
+    pub(crate) fn encode_sse_batch(events: &[SseEvent]) -> String {
+        let mut out = String::from("[");
+        for (i, e) in events.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(r#"{"event":"#);
+            write_json_str(&mut out, &e.event);
+            out.push_str(r#","data":"#);
+            write_json_str(&mut out, &e.data);
+            out.push_str(r#","id":"#);
+            match e.id.as_deref() {
+                Some(id) => write_json_str(&mut out, id),
+                None => out.push_str("null"),
+            }
+            out.push('}');
+        }
+        out.push(']');
+        out
     }
 
     fn find_line_end(bytes: &[u8]) -> Option<(usize, usize)> {

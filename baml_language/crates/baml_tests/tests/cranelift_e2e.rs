@@ -3663,6 +3663,28 @@ function __cranelift_run_tests() -> string {{
 
 corpus_suites::for_each_corpus_suite!(emit_cranelift_corpus_suites);
 
+// Suites that start their own `baml.http.Server`. `wasm_e2e.rs` runs the client
+// and SSE ones against an external server instead.
+emit_cranelift_corpus_suites! {
+    e2e_baml_suite_http_server:
+        root = "baml_src",
+        suite = "http_server",
+        files = ["http_server/http_server.baml", "http_server/http_client.baml"],
+        excludes = [],
+        cranelift_excludes = [],
+        wasm_excludes = [],
+        cranelift_envs = [];
+
+    e2e_baml_suite_streaming_sse_primitives:
+        root = "baml_src",
+        suite = "streaming_sse_primitives",
+        files = ["streaming_sse_primitives/streaming_sse_primitives.baml"],
+        excludes = [],
+        cranelift_excludes = [],
+        wasm_excludes = [],
+        cranelift_envs = [];
+}
+
 // ============================================================================
 // Multi-package `reflect.Package.current()` vs `root()`
 // ============================================================================
@@ -3881,7 +3903,7 @@ function build_dyn() -> int {
 fn e2e_baml_http_fetch_accepts_a_url_value() {
     use std::io::{Read as _, Write as _};
 
-    // A loopback HTTP/1.1 server in Rust: `baml.http.Server` is not implemented natively yet.
+    // A loopback HTTP/1.1 server in Rust, independent of `baml.http.Server`.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
     let server_thread = std::thread::spawn(move || {

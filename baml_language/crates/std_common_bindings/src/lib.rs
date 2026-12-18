@@ -1911,6 +1911,20 @@ impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_Tls
         Self::Error(err)
     }
 }
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::http::_Upgraded::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::http::_Upgraded::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
 impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::iter::ArrayIterator::Instance>>
     for GcThrow<'s, ::baml_native_rt::Root<'s, crate::iter::ArrayIterator::Instance>>
 {
@@ -11872,6 +11886,46 @@ pub mod http {
                 ::baml_native_rt::__glue::alloc_rust_instance_by_class(
                     gc.as_mut(),
                     __baml_class_4_baml_1_4_http_9__uTlsKeys,
+                    value,
+                )
+            }
+        }
+    }
+    pub mod _Upgraded {
+        pub struct Instance;
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
+                )
+            }
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: ::baml_native_rt::RustClassBacking<Marker = Instance>,
+        >(
+            gc: &mut __G,
+            value: T,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_4_http_10__uUpgraded: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_by_class(
+                    gc.as_mut(),
+                    __baml_class_4_baml_1_4_http_10__uUpgraded,
                     value,
                 )
             }

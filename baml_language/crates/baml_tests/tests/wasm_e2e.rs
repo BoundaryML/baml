@@ -559,6 +559,8 @@ fn e2e_baml_suite_http_client() {
             // Connection-reuse tests bind a `baml.net.TcpListener` directly
             // (`HostUnavailable` on WASM) and test native reqwest pool keying.
             "*::connection_reuse::*",
+            // These tests bind a `baml.http.Server` to see what the client sends.
+            "*::redirects_and_headers::*",
         ],
         &fixture.envs(),
     )

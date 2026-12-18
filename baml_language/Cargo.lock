@@ -1373,6 +1373,7 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bytes",
+ "futures",
  "http",
  "http-body-util",
  "hyper",
@@ -1382,6 +1383,7 @@ dependencies = [
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
+ "socket2",
  "url",
 ]
 
@@ -8147,6 +8149,7 @@ name = "std_http"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "base64 0.22.1",
  "bex2_abi",
  "bex2_async_io",
  "bex2_heap",
@@ -8155,15 +8158,22 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bytes",
+ "futures",
+ "h2",
  "http",
  "http-body-util",
  "hyper",
+ "hyper-util",
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
  "rustls-pki-types",
  "serde_json",
  "std_common_bindings",
+ "tokio",
+ "tokio-util",
+ "tower-service",
+ "tungstenite",
  "url",
  "webpki-roots",
 ]
@@ -8469,6 +8479,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_env",
  "baml_type",
+ "base64 0.22.1",
  "bex_external_types",
  "bex_heap",
  "bex_resource_types",

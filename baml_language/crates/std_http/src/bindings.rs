@@ -66,7 +66,7 @@ pub mod host {
 }
 pub mod http {
     pub use ::std_common_bindings::http::{
-        _ServerState, _TlsKeys, Request, ServerRequest, SseStream,
+        _ServerState, _TlsKeys, _Upgraded, Request, ServerRequest, SseStream,
     };
     #[derive(Debug)]
     pub enum FetchError<'s> {
@@ -421,6 +421,19 @@ pub mod http {
                     crate::bindings::__rt::Func<
                         (crate::bindings::http::ServerRequest::Instance,),
                         crate::bindings::__rt::Any,
+                    >,
+                >,
+                run_websocket: crate::bindings::__rt::AsyncRoot<
+                    's,
+                    crate::bindings::__rt::Func<
+                        (
+                            crate::bindings::http::_Upgraded::Instance,
+                            crate::bindings::__rt::Func<
+                                (crate::bindings::ws::WebSocket::Instance,),
+                                (),
+                            >,
+                        ),
+                        (),
                     >,
                 >,
                 tls_keys: ::core::option::Option<

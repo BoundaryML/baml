@@ -66,8 +66,8 @@ pub mod host {
 }
 pub mod http {
     pub use ::std_common_bindings::http::{
-        _ResponseBody, _ServerState, _SseState, _TlsKeys, Request, Response, Server, ServerRequest,
-        SseStream, TlsConfig,
+        _ResponseBody, _ServerState, _SseState, _TlsKeys, _Upgraded, Request, Response, Server,
+        ServerRequest, SseStream, TlsConfig,
     };
 }
 pub mod iter {
@@ -208,6 +208,15 @@ pub mod ws {
             timeout_nanos: crate::bindings::__rt::BigInt,
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<crate::ws::WebSocket, ConnectError>,
+        > + ::core::marker::Send;
+        fn _accept_upgraded<'s>(
+            cx: &mut crate::bindings::__rt::AsyncCx<'s>,
+            conn: crate::bindings::__rt::AsyncRoot<'s, crate::bindings::http::_Upgraded::Instance>,
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<
+                crate::bindings::__rt::AsyncRoot<'s, crate::bindings::ws::WebSocket::Instance>,
+                crate::bindings::AsyncPanic<'s>,
+            >,
         > + ::core::marker::Send;
     }
     pub mod WebSocket {

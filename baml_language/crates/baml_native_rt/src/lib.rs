@@ -410,6 +410,39 @@ pub trait RustClassBacking: Send + Sync + 'static {
     type Marker: ?Sized;
 }
 
+/// The Rust value of a `rust class` instance that one native crate makes and
+/// another reads.
+///
+/// Each standard library crate is linked as a static library of its own, so
+/// a type that one of them defines is not a type another can name, and a
+/// crate cannot depend on another without linking its `extern "C"` glue
+/// twice. A value that crosses between two of them is a `Shared<T, M>`
+/// instead: `T` is a type of a crate both depend on, and `M` the class's
+/// marker. Reading it checks its type like that of any `rust class` value.
+pub struct Shared<T, M: ?Sized> {
+    value: T,
+    _class: PhantomData<MarkerFn<M>>,
+}
+
+impl<T, M: ?Sized> Shared<T, M> {
+    #[inline]
+    pub const fn new(value: T) -> Self {
+        Self {
+            value,
+            _class: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub const fn get(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: Send + Sync + 'static, M: ?Sized + 'static> RustClassBacking for Shared<T, M> {
+    type Marker = M;
+}
+
 type MarkerFn<M> = fn() -> *const M;
 type MapMarkerFn<K, V> = fn() -> (*const K, *const V);
 type InvariantLifetime<'s> = fn(&'s ()) -> &'s ();
@@ -851,6 +884,13 @@ impl<'a, M: ?Sized> Ref<'a, M> {
     #[inline]
     pub fn instance_field(self, idx: usize) -> Ref<'a, Any> {
         Ref::from_raw(unsafe { __glue::instance_get_field(self.raw, idx) })
+    }
+
+    /// Shares the Rust value behind an instance of a `rust class`.
+    #[inline]
+    pub fn rust_arc<T: RustClassBacking<Marker = M>>(self) -> Arc<T> {
+        // SAFETY: A `Ref` to `T::Marker` is an instance of the class `T` backs.
+        unsafe { __glue::share_rust_class::<T>(self.raw) }
     }
 }
 
@@ -1497,6 +1537,57 @@ impl<M: ?Sized> std::fmt::Debug for AsyncRoot<'_, M> {
     }
 }
 
+/// A call of a BAML function from an async Rust function; see [`AsyncCx::call`].
+#[must_use = "a BAML call does nothing unless polled"]
+pub struct AsyncCall<'s> {
+    op_ptr: usize,
+    func_slot: u32,
+    arg_slots: Vec<u32>,
+    task: Option<call::CallTask>,
+    _scope: PhantomData<fn(&'s ()) -> &'s ()>,
+}
+
+impl<'s> Future for AsyncCall<'s> {
+    type Output = Result<AsyncRoot<'s, Any>, AsyncRoot<'s, Any>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = &mut *self;
+        let task = match &mut this.task {
+            Some(task) => task,
+            None => {
+                let op_ptr = this.op_ptr;
+                let arg_slots = &this.arg_slots;
+                // SAFETY: `func_slot` and `arg_slots` are roots of the operation
+                // being polled, as `AsyncCx::call` requires of its caller, and
+                // the runtime checks the arguments against the function.
+                let task = unsafe {
+                    call::CallTask::start(op_ptr, this.func_slot, |_ctx| {
+                        arg_slots
+                            .iter()
+                            .map(|&slot| {
+                                let mut out = __glue::RawVal::NULL;
+                                ffi::baml_native_rt_async_root_get(
+                                    op_ptr as *mut c_void,
+                                    slot,
+                                    &raw mut out,
+                                );
+                                out
+                            })
+                            .collect()
+                    })
+                };
+                this.task.insert(task)
+            }
+        };
+        task.poll(cx).map(|outcome| match outcome {
+            call::CallOutcome::Returned(slot) => Ok(AsyncRoot::from_slot(slot)),
+            call::CallOutcome::Thrown(slot) | call::CallOutcome::Cancelled(slot) => {
+                Err(AsyncRoot::from_slot(slot))
+            }
+        })
+    }
+}
+
 /// Synchronous GC handle yielded inside [`AsyncCx::with_gc`].
 ///
 /// `!Send + !Sync`, `DerefMut<Target = Gc<'gc>>`.
@@ -1560,6 +1651,33 @@ impl<'s> AsyncCx<'s> {
     #[inline]
     pub fn is_cancelled(&self) -> bool {
         is_cancelled()
+    }
+
+    /// Calls the BAML function in `function` with `args`, on a BAML thread of
+    /// its own. The call starts when the returned future is first polled, and
+    /// dropping the future cancels it.
+    ///
+    /// The future does not borrow `self`, so a Rust function can wait on many
+    /// calls at once and still use [`with_gc`](Self::with_gc) between polls.
+    /// `function` and `args` must stay rooted until the call has started, that
+    /// is until the future is first polled.
+    ///
+    /// Resolves to `Ok` with what the function returned, or `Err` with what it
+    /// threw: an error, or a panic, including `Cancelled` if its thread was
+    /// cancelled. Either root belongs to this operation: release it with
+    /// [`AsyncGc::release`] once read, if the function makes many calls.
+    pub fn call<A: ?Sized, R: ?Sized>(
+        &self,
+        function: &AsyncRoot<'s, Func<A, R>>,
+        args: &[&AsyncRoot<'s, Any>],
+    ) -> AsyncCall<'s> {
+        AsyncCall {
+            op_ptr: self.op_ptr,
+            func_slot: function.slot,
+            arg_slots: args.iter().map(|arg| arg.slot).collect(),
+            task: None,
+            _scope: PhantomData,
+        }
     }
 
     /// Spawns a Tokio-coupled async future onto the opt-in [`TokioBridge`] runtime,
@@ -1656,6 +1774,18 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
     pub fn alloc_async<T: ToBaml>(&mut self, val: T) -> AsyncRoot<'s, T::Marker> {
         let local = self.gc.alloc_owned(val);
         self.promote(local)
+    }
+
+    /// Releases `root`, so its slot can be reused. A long-running async
+    /// function that roots a value per item of work releases each when done,
+    /// or its table of roots grows until it returns.
+    #[inline]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn release<M: ?Sized>(&mut self, root: AsyncRoot<'s, M>) {
+        // SAFETY: `root` is a slot of this operation, consumed here so it is
+        // not read again. The worker is RUNNING, so no collection traces the
+        // table meanwhile.
+        unsafe { ffi::baml_native_rt_async_root_free(self.op_ptr, root.slot) };
     }
 }
 
