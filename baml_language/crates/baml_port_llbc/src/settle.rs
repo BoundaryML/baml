@@ -24,12 +24,25 @@ pub(crate) struct Choices {
 
 impl Choices {
     pub(crate) fn cx<'k>(&self, k: &'k TranslatedCrate) -> cx::Cx<'k> {
-        let mut cx = cx::Cx::new(k);
-        cx.scalars.clone_from(&self.scalars);
-        cx.conventions.clone_from(&self.conventions);
-        cx.copies.clone_from(&self.specializer.names);
-        cx.copy_ids.clone_from(&self.specializer.copies);
-        cx
+        self.fresh(k)()
+    }
+
+    /// What makes a context of these choices for `k`, as each thread that
+    /// reads the crate needs one of its own.
+    fn fresh<'s, 'k: 's>(
+        &'s self,
+        k: &'k TranslatedCrate,
+    ) -> impl Fn() -> cx::Cx<'k> + Sync + use<'s, 'k> {
+        let (scalars, conventions) = (&self.scalars, &self.conventions);
+        let (names, copies) = (&self.specializer.names, &self.specializer.copies);
+        move || {
+            let mut cx = cx::Cx::new(k);
+            cx.scalars.clone_from(scalars);
+            cx.conventions.clone_from(conventions);
+            cx.copies.clone_from(names);
+            cx.copy_ids.clone_from(copies);
+            cx
+        }
     }
 
     /// Makes the copies `plan` asks for, and those that the new ones ask for.
@@ -63,7 +76,7 @@ impl Choices {
         let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
-        let mentioned = self.mentions.of(cx, &self.ov);
+        let mentioned = self.mentions.of(cx, &self.ov, &self.fresh(cx.k));
         stages.part("mentions");
         let memos = (&self.scans, &self.found);
         // Of a crate that is only depended on, the port has what the

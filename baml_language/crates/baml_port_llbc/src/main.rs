@@ -48,6 +48,7 @@ mod noted;
 mod os;
 mod outline;
 mod overflow;
+mod par;
 mod parts;
 mod passes;
 mod patch;

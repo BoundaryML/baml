@@ -6,6 +6,7 @@ use crate::cx::Cx;
 use crate::dispatch::{Calls, Dispatch};
 use crate::inst::{self, FnInst, Inst};
 use crate::noted::Noted;
+use crate::par;
 use crate::specialize::Key;
 use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
@@ -108,21 +109,19 @@ struct TypeUses {
 }
 
 impl TypeUses {
-    /// Counts the uses `d` names, and says which they are.
-    fn read(&mut self, d: &FunDecl) -> Vec<usize> {
+    /// Counts the uses `refs` that a function names, and says which they
+    /// are.
+    fn count(&mut self, refs: Vec<TypeDeclRef>) -> Vec<usize> {
         let mut named = BTreeSet::new();
-        d.visit_once(|r: &TypeDeclRef| {
-            if r.generics.types.is_empty() {
-                return;
-            }
-            let known = self.index.get(r).copied();
+        for r in refs {
+            let known = self.index.get(&r).copied();
             named.insert(known.unwrap_or_else(|| {
                 self.uses.push(r.clone());
                 self.named_by.push(0);
-                self.index.insert(r.clone(), self.uses.len() - 1);
+                self.index.insert(r, self.uses.len() - 1);
                 self.uses.len() - 1
             }));
-        });
+        }
         for u in &named {
             self.named_by[*u] += 1;
         }
@@ -177,6 +176,72 @@ impl Local {
 
 type Passed = (FunDeclId, FunDeclId, TraitDeclId, TraitMethodId);
 
+/// What a function names, local or not.
+struct Named {
+    calls: Calls,
+    /// Whether it is drop glue or a `Drop::drop`.
+    drop: bool,
+    /// Whether it is a local function the user keeps in Rust.
+    leaf: bool,
+    /// The types it has a raw pointer to.
+    pointed: BTreeSet<TypeDeclId>,
+    globals: BTreeSet<GlobalDeclId>,
+}
+
+impl Named {
+    fn of(cx: &Cx, ov: &Overrides, d: &FunDecl) -> Self {
+        let f = d.def_id;
+        let mut pointed = BTreeSet::new();
+        d.visit_once(|t: &Ty| {
+            if let TyKind::RawPtr(inner, _) = t.kind()
+                && let TyKind::Adt(r) = inner.kind()
+            {
+                pointed.insert(r.id);
+            }
+        });
+        let mut globals = BTreeSet::new();
+        d.body.visit_once(|g: &GlobalDeclId| {
+            globals.insert(*g);
+        });
+        Named {
+            calls: Calls::of(cx, d),
+            drop: is_drop(cx, f),
+            leaf: d.item_meta.is_local && in_leaf(cx, ov, f),
+            pointed,
+            globals,
+        }
+    }
+}
+
+/// What reading the body of a local function gives.
+struct Read {
+    found: Found,
+    /// The generic functions it would call a copy of, if its use of them
+    /// had one.
+    without_copy: BTreeSet<FunDeclId>,
+    /// The uses of generic types it names.
+    type_uses: Vec<TypeDeclRef>,
+}
+
+impl Read {
+    fn of(cx: &Cx, d: &FunDecl) -> Self {
+        let mut without_copy = BTreeSet::new();
+        let (mut found, noted) = Noted::of(cx, || Found::of(cx, d, &mut without_copy));
+        found.noted = noted;
+        let mut type_uses = vec![];
+        d.visit_once(|r: &TypeDeclRef| {
+            if !r.generics.types.is_empty() {
+                type_uses.push(r.clone());
+            }
+        });
+        Read {
+            found,
+            without_copy,
+            type_uses,
+        }
+    }
+}
+
 /// What the body of a function says of what it mentions, which holds until
 /// the body changes or a use it has gets a copy.
 struct Found {
@@ -208,15 +273,22 @@ impl Mentions {
         state.run_by_drop.clear();
     }
 
-    pub(crate) fn of(&self, cx: &Cx, ov: &Overrides) -> Mentioned {
+    /// What the functions mention; `fresh` makes a context like `cx` for
+    /// each thread that reads bodies.
+    pub(crate) fn of<'k>(
+        &self,
+        cx: &Cx<'k>,
+        ov: &Overrides,
+        fresh: &(dyn Fn() -> Cx<'k> + Sync),
+    ) -> Mentioned {
         let state = &mut *self.state.borrow_mut();
-        state.update(cx, ov);
+        state.update(cx, ov, fresh);
         state.all.clone()
     }
 }
 
 impl State {
-    fn update(&mut self, cx: &Cx, ov: &Overrides) {
+    fn update<'k>(&mut self, cx: &Cx<'k>, ov: &Overrides, fresh: &(dyn Fn() -> Cx<'k> + Sync)) {
         let k = cx.k;
         let mut stale = std::mem::take(&mut self.changed);
         for (key, _) in cx.copy_ids.iter().filter(|(k, _)| !self.copies.contains(k)) {
@@ -228,29 +300,27 @@ impl State {
         let globals = Rc::make_mut(&mut self.all.globals);
         let drops = Rc::make_mut(&mut self.all.drops);
         let leaves = Rc::make_mut(&mut self.all.leaves);
-        for d in k.fun_decls.iter() {
+        let unread = |d: &&FunDecl| !self.calls.contains_key(&d.def_id) || stale.contains(&d.def_id);
+        let unread: Vec<&FunDecl> = k.fun_decls.iter().filter(unread).collect();
+        let named = par::map(&unread, cx, fresh, &|cx, d| Named::of(cx, ov, d));
+        for (d, named) in unread.into_iter().zip(named) {
             let f = d.def_id;
-            if self.calls.contains_key(&f) && !stale.contains(&f) {
-                continue;
-            }
-            let calls = Calls::of(cx, d);
+            let Named {
+                calls,
+                drop,
+                leaf,
+                pointed,
+                globals: named,
+            } = named;
             rewired |= self.calls.get(&f) != Some(&calls);
             self.calls.insert(f, calls);
             reread = true;
-            if is_drop(cx, f) {
+            if drop {
                 drops.insert(f);
             }
-            if d.item_meta.is_local && in_leaf(cx, ov, f) {
+            if leaf {
                 leaves.insert(f);
             }
-            let mut pointed = BTreeSet::new();
-            d.visit_once(|t: &Ty| {
-                if let TyKind::RawPtr(inner, _) = t.kind()
-                    && let TyKind::Adt(r) = inner.kind()
-                {
-                    pointed.insert(r.id);
-                }
-            });
             for t in &pointed {
                 *self.pointing.entry(*t).or_default() += 1;
             }
@@ -261,10 +331,6 @@ impl State {
                     self.pointing.remove(&t);
                 }
             }
-            let mut named = BTreeSet::new();
-            d.body.visit_once(|g: &GlobalDeclId| {
-                named.insert(*g);
-            });
             if named.is_empty() {
                 globals.remove(&f);
             } else {
@@ -296,25 +362,44 @@ impl State {
                 unmentioned.extend(by.map(|u| u.caller));
             }
         }
+        let unread = |d: &&FunDecl| {
+            d.item_meta.is_local
+                && (!self.local.contains_key(&d.def_id) || stale.contains(&d.def_id))
+        };
+        let unread: Vec<&FunDecl> = k.fun_decls.iter().filter(unread).collect();
+        let read = par::map(&unread, cx, fresh, &|cx, d| Read::of(cx, d));
+        let mut read: HashMap<FunDeclId, Read> =
+            unread.iter().map(|d| d.def_id).zip(read).collect();
+        // What dropping each type runs, for the types not asked about yet.
+        let unasked = read.values().flat_map(|r| &r.found.dropped);
+        let unasked: HashSet<&Ty> = unasked
+            .filter(|t| !self.run_by_drop.contains_key(*t))
+            .collect();
+        let unasked: Vec<&Ty> = unasked.into_iter().collect();
+        let run = par::map(&unasked, cx, fresh, &|cx, t| {
+            cx.run_by_drop(t, &|_| false)
+        });
+        for (t, run) in unasked.into_iter().zip(run) {
+            self.run_by_drop.insert(t.clone(), run);
+        }
         for d in k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
             let f = d.def_id;
-            let read = !self.local.contains_key(&f) || stale.contains(&f);
-            let again = read || unmentioned.contains(&f);
+            let read = read.remove(&f);
+            let again = read.is_some() || unmentioned.contains(&f);
             if !again && !rewired {
                 continue;
             }
             let old = self.local.remove(&f);
-            let found = match &old {
-                Some(old) if !read => Rc::clone(&old.found),
-                _ => {
-                    let mut without = BTreeSet::new();
-                    let (mut found, noted) = Noted::of(cx, || Found::of(cx, d, &mut without));
-                    found.noted = noted;
-                    found.type_uses = self.type_uses.read(d);
+            let found = match (read, &old) {
+                (None, Some(old)) => Rc::clone(&old.found),
+                (None, None) => unreachable!("a function not read before is read"),
+                (Some(read), _) => {
+                    let mut found = read.found;
+                    found.type_uses = self.type_uses.count(read.type_uses);
                     if let Some(old) = &old {
                         self.type_uses.forget(&old.found.type_uses);
                     }
-                    for g in without {
+                    for g in read.without_copy {
                         self.without_copy.entry(g).or_default().push(f);
                     }
                     Rc::new(found)
