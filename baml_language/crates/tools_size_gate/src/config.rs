@@ -88,6 +88,10 @@ pub(crate) struct ArtifactConfig {
     /// Pack configuration. Required for `kind = "pack"`.
     pub pack: Option<PackConfig>,
 
+    /// Cargo profile to build with (`cargo build --profile <name>`).
+    /// None means `release`. Not supported for `pack`.
+    pub profile: Option<String>,
+
     /// Target triple. None means native host target.
     pub target: Option<String>,
 
@@ -151,6 +155,20 @@ impl ArtifactConfig {
             ArtifactKind::Bin => true,
             ArtifactKind::Cdylib => !self.is_wasm(),
             ArtifactKind::Pack => false,
+        }
+    }
+
+    /// The cargo profile this artifact is built with.
+    pub(crate) fn profile(&self) -> &str {
+        self.profile.as_deref().unwrap_or("release")
+    }
+
+    /// The `target/` subdirectory cargo writes this artifact's profile to.
+    pub(crate) fn profile_dir(&self) -> &str {
+        match self.profile() {
+            "dev" | "test" => "debug",
+            "bench" => "release",
+            custom => custom,
         }
     }
 
@@ -255,6 +273,7 @@ impl Config {
                 // than measure an artifact that diverges from the config.
                 let ignored = [
                     ("package", artifact.package.is_some()),
+                    ("profile", artifact.profile.is_some()),
                     ("target", artifact.target.is_some()),
                     ("no_default_features", artifact.no_default_features),
                     ("features", !artifact.features.is_empty()),
@@ -302,5 +321,57 @@ pub(crate) fn host_triple() -> String {
         ("x86_64", "windows") => "x86_64-pc-windows-msvc".to_owned(),
         ("aarch64", "windows") => "aarch64-pc-windows-msvc".to_owned(),
         _ => format!("{arch}-unknown-{os}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(toml_src: &str) -> Result<Config> {
+        let config: Config = toml::from_str(toml_src)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    #[test]
+    fn profile_defaults_to_release() {
+        let config = parse("[artifacts.cli]\nkind = \"bin\"\npackage = \"baml_cli\"\n").unwrap();
+        let cli = &config.artifacts["cli"];
+        assert_eq!(cli.profile(), "release");
+        assert_eq!(cli.profile_dir(), "release");
+    }
+
+    #[test]
+    fn custom_profile_builds_into_its_own_dir() {
+        let config = parse(
+            "[artifacts.cli]\nkind = \"bin\"\npackage = \"baml_cli\"\nprofile = \"release-cli\"\n",
+        )
+        .unwrap();
+        let cli = &config.artifacts["cli"];
+        assert_eq!(cli.profile(), "release-cli");
+        assert_eq!(cli.profile_dir(), "release-cli");
+    }
+
+    #[test]
+    fn builtin_profiles_map_to_cargo_dirs() {
+        for (profile, dir) in [("dev", "debug"), ("test", "debug"), ("bench", "release")] {
+            let config = parse(&format!(
+                "[artifacts.cli]\nkind = \"bin\"\npackage = \"baml_cli\"\nprofile = \"{profile}\"\n"
+            ))
+            .unwrap();
+            assert_eq!(config.artifacts["cli"].profile_dir(), dir);
+        }
+    }
+
+    #[test]
+    fn pack_rejects_profile() {
+        let err = parse(
+            "[artifacts.p]\nkind = \"pack\"\nprofile = \"release-cli\"\n\
+             [artifacts.p.pack]\ncli_package = \"a\"\ncli_bin = \"a\"\nhost_package = \"b\"\n\
+             host_bin = \"b\"\nfixture = \"f.baml\"\nfunction = \"F\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("`profile`"), "{err}");
     }
 }
