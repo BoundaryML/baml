@@ -1,0 +1,12 @@
+[package]
+name = "runtimes"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+remote = { path = "remote" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[workspace]
+

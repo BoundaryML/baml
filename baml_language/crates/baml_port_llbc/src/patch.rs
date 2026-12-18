@@ -1483,6 +1483,16 @@ fn forwarder(
     if sig.unsafety.is_some() {
         call = quote::quote!(unsafe { #call });
     }
+    // `#[tokio::main]` and `#[tokio::test]` make a function of an `async`
+    // one that blocks on its body.
+    let blocks = attrs.iter().any(|a| {
+        let mut path = a.path().segments.iter().map(|s| s.ident.to_string());
+        path.next().as_deref() == Some(crate::tokio_table::CRATE)
+            && matches!(path.next().as_deref(), Some("main" | "test"))
+    });
+    if blocks {
+        sig.asyncness = None;
+    }
     if sig.asyncness.is_some() {
         call = quote::quote!(#call.await);
     }

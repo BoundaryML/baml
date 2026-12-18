@@ -11,6 +11,7 @@ pub(crate) fn namespace(s: Support) -> Option<(&'static str, &'static str)> {
         Support::Threads => Some(("rstd", "threads")),
         Support::Process => Some(("rstd", "process")),
         Support::Futures => Some(("rstd", "futures")),
+        Support::Tokio => Some(("rstd", "tokio")),
         Support::Some | Support::Result | Support::Cell | Support::BigConv | Support::Todo => None,
     }
 }
@@ -27,5 +28,6 @@ pub(crate) fn source(s: Support) -> &'static str {
         Support::Threads => include_str!("support/threads.baml"),
         Support::Process => include_str!("support/process.baml"),
         Support::Futures => include_str!("support/futures.baml"),
+        Support::Tokio => include_str!("support/tokio.baml"),
     }
 }

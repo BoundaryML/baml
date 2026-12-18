@@ -1,4 +1,4 @@
-//! Keys the std table matches calls on.
+//! Keys the std table and the tokio table match calls on.
 //!
 //! A key names the callee the way a reader of the Rust source would: an
 //! inherent method is `Type::method` (`String::push`, `[T]::len`), a trait
@@ -13,18 +13,28 @@ use charon_lib::ast::{
     RefKind, ScalarTy, TraitRefKind, Ty, TyKind,
 };
 
+/// The function `f` names, when it is one function: a method of a trait
+/// that no impl is known for is none.
+pub(crate) fn callee(cx: &Cx, f: &FnPtr) -> Option<FunDeclId> {
+    match &*f.kind {
+        FnPtrKind::Fun(id) => Some(*id),
+        FnPtrKind::Trait(tref, mid) => {
+            let TraitRefKind::TraitImpl(iref) = &tref.kind else {
+                return None;
+            };
+            let m = cx.k.trait_impls.get(iref.id)?.methods.get(*mid)?;
+            Some(m.skip_binder.id)
+        }
+    }
+}
+
 pub(crate) fn std_key(cx: &Cx, f: &FnPtr) -> String {
+    if let Some(id) = callee(cx, f) {
+        return fn_key(cx, id);
+    }
     match &*f.kind {
         FnPtrKind::Fun(id) => fn_key(cx, *id),
         FnPtrKind::Trait(tref, mid) => {
-            if let TraitRefKind::TraitImpl(iref) = &tref.kind
-                && let Some(m) =
-                    cx.k.trait_impls
-                        .get(iref.id)
-                        .and_then(|i| i.methods.get(*mid))
-            {
-                return fn_key(cx, m.skip_binder.id);
-            }
             let tid = tref.trait_decl_ref.id;
             let m =
                 cx.k.assoc_item_names
@@ -36,7 +46,7 @@ pub(crate) fn std_key(cx: &Cx, f: &FnPtr) -> String {
     }
 }
 
-fn fn_key(cx: &Cx, id: FunDeclId) -> String {
+pub(crate) fn fn_key(cx: &Cx, id: FunDeclId) -> String {
     match cx.k.fun_decls.get(id).map(|d| &d.src) {
         // A provided trait method keys like a call through the trait.
         Some(FunSource::TraitDefault { trait_ref, .. }) => {

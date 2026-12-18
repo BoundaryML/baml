@@ -118,6 +118,8 @@ pub(crate) fn text(l: &mut Lower, x: Expr, t: &Ty) -> Expr {
             l.cx.hole("`{:?}` of a `dyn Error`")
         }
         _ if is_support(l, t, "IoError") => rstd(l, "debug_io", vec![], vec![x]),
+        _ if is_support(l, t, "JoinError") => x.method("debug", vec![]),
+        _ if is_support(l, t, "Elapsed") => Expr::str("Elapsed(())"),
         _ if is_support(l, t, "Command") => rstd(l, "debug_command", vec![], vec![x]),
         _ if is_support(l, t, "Metadata") => rstd(l, "debug_metadata", vec![], vec![x]),
         TyKind::Adt(r) if matches!(l.cx.adt(r), Adt::Foreign(k) if k == "std::fs::FileType") => {

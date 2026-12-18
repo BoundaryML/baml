@@ -27,12 +27,14 @@ pub(crate) enum Held {
     Future(B),
     /// A local type, with the `poll` of its impl of `Future`.
     Local(FnPtr, B),
+    /// A `rstd.Task`, which a `JoinHandle` of tokio is.
+    Task(B),
 }
 
 impl Held {
     pub(crate) fn output(self) -> B {
         match self {
-            Held::Future(output) | Held::Local(_, output) => output,
+            Held::Future(output) | Held::Local(_, output) | Held::Task(output) => output,
         }
     }
 }
@@ -130,13 +132,23 @@ impl Cx<'_> {
         Some(self.ty(&output, g))
     }
 
+    /// The future that a local type is by its impl of `Future`, or that a
+    /// type of tokio is which BAML has a form for.
     fn local_future(&self, r: &TypeDeclRef, g: &GenericParams) -> Option<Held> {
-        let mut impls = self
-            .impls_for(r.id)
-            .filter(|imp| imp.item_meta.is_local && self.item_key(imp.impl_trait.id) == FUTURE);
+        let mapped = crate::tokio_table::ty(&self.item_key(r.id)).is_some();
+        let mut impls = self.impls_for(r.id).filter(|imp| {
+            (imp.item_meta.is_local || mapped) && self.item_key(imp.impl_trait.id) == FUTURE
+        });
         let (imp, mut args) = impls.find_map(|imp| Some((imp, crate::inst::impl_args(imp, r)?)))?;
         let output = imp.types.iter().next()?.skip_binder.value.clone();
         let output = crate::inst::instantiate(output, &args);
+        if mapped {
+            let output = self.ty(&output, g);
+            return Some(match crate::tokio_table::is_task(&self.item_key(r.id)) {
+                true => Held::Task(output),
+                false => Held::Future(output),
+            });
+        }
         let poll = imp.methods.iter().next()?.skip_binder.id;
         // The method has lifetimes of its own.
         let own = &self.k.fun_decls.get(poll)?.generics.regions;
@@ -236,10 +248,15 @@ impl Cx<'_> {
     }
 }
 
-/// `x` of type `t`, the future `held`, as a `rstd.Future`.
-fn given(l: &mut Lower, x: Expr, held: &Held) -> Expr {
+/// `x`, the future `held`, as a `rstd.Future`.
+pub(crate) fn given(l: &mut Lower, x: Expr, held: &Held) -> Expr {
     match held {
         Held::Future(_) => x,
+        Held::Task(output) => {
+            let whole = vec![Stmt::Tail(x.method("run", vec![]))];
+            let whole = Expr::Lambda(vec![], output.clone(), whole);
+            rstd(l, "future", vec![output.clone()], vec![whole])
+        }
         Held::Local(poll, output) => {
             let poll = poller(l, x, poll, output);
             rstd(l, "polled", vec![output.clone()], vec![poll])
@@ -315,18 +332,23 @@ pub(crate) fn poll(l: &mut Lower, f: &FnOperand, args: &[Expr], tys: &[Ty]) -> O
             let t = l.cx.ty_str(&tys[0]);
             l.cx.hole(format!("await of {t}"))
         }
-        (Some(Held::Future(_)), [_]) => match whole(&of) {
-            Some(value) => value,
-            None => of.method("run", vec![]),
-        },
-        (Some(Held::Local(poll, output)), [_]) => {
-            let poll = poller(l, of, &poll, &output);
-            rstd(l, "run_polled", vec![output], vec![poll])
-        }
+        (Some(held), [_]) => run(l, of, held),
         (Some(Held::Future(_)), [_, cx, ..]) => of.method("poll", vec![cx.clone()]),
         // A call of a method of its own.
         _ => return None,
     }))
+}
+
+/// Runs `of`, the future `held`, to its end, as an `.await` does.
+pub(crate) fn run(l: &mut Lower, of: Expr, held: Held) -> Expr {
+    match held {
+        Held::Future(_) => whole(&of).unwrap_or_else(|| of.method("run", vec![])),
+        Held::Task(_) => of.method("run", vec![]),
+        Held::Local(poll, output) => {
+            let poll = poller(l, of, &poll, &output);
+            rstd(l, "run_polled", vec![output], vec![poll])
+        }
+    }
 }
 
 /// The future of a local type that `f`, a `poll`, is of.

@@ -90,6 +90,8 @@ pub(crate) enum Support {
     Process,
     /// Its futures.
     Futures,
+    /// tokio's tasks and timers (see `tokio_table`).
+    Tokio,
 }
 
 pub(crate) struct Cx<'a> {
@@ -279,6 +281,8 @@ pub(crate) enum Foreign {
     Process(&'static str),
     /// A class of `support/futures.baml`.
     Future(&'static str),
+    /// A class of `support/tokio.baml`, with the type arguments given.
+    Tokio(&'static str),
     /// An iterator over the elements of type argument 0, as a list.
     ListOf(usize),
     /// A list of lists of a type argument.
@@ -324,6 +328,9 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
     }
     if let Some(class) = crate::futures::class(key) {
         return Some(Foreign::Future(class));
+    }
+    if let Some(mapped) = crate::tokio_table::ty(key) {
+        return Some(mapped);
     }
     Some(match key {
         "std::process::ExitCode" => Foreign::Is(B::Int),
@@ -1436,8 +1443,11 @@ impl<'a> Cx<'a> {
                     }
                     B::Apply(format!("root.rstd.{name}"), args)
                 }
-                Some(Foreign::Thread(name)) => {
-                    self.need(Support::Threads);
+                Some(mapped @ (Foreign::Thread(name) | Foreign::Tokio(name))) => {
+                    self.need(match mapped {
+                        Foreign::Thread(_) => Support::Threads,
+                        _ => Support::Tokio,
+                    });
                     let class = format!("root.rstd.{name}");
                     match args() {
                         args if args.is_empty() => B::Named(class),

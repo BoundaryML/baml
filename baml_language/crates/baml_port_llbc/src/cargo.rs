@@ -186,7 +186,8 @@ impl Workspace {
     /// the bodies of its functions.
     fn keeps_in_rust(&self, unit: &Unit) -> bool {
         let deep = self.max_depth.is_some_and(|max| unit.depth > max);
-        !unit.selected && (deep || self.leaves.contains(&unit.name))
+        let mapped = unit.name == crate::tokio_table::CRATE;
+        !unit.selected && (deep || mapped || self.leaves.contains(&unit.name))
     }
 }
 
@@ -586,16 +587,20 @@ impl Translations {
 /// Marks the items of `in_rust`, crates of the build that were not
 /// translated, as the build's own, like those of the crates that were: to a
 /// translation, an item of another crate is as foreign as one of `std`.
+/// What of tokio BAML has a form for stays foreign, as std is.
 fn own_items(k: &mut TranslatedCrate, in_rust: &[&Unit]) {
     let names: BTreeSet<&str> = in_rust.iter().map(|u| u.name.as_str()).collect();
+    let cx = crate::cx::Cx::new(k);
     let ids: Vec<ItemId> = k
         .item_names
         .iter()
-        .filter(|(_, name)| {
+        .filter(|(id, name)| {
             matches!(name.first(), Some(PathElem::Ident(krate, _)) if names.contains(krate.as_str()))
+                && !crate::tokio_table::maps(&cx, **id)
         })
         .map(|(id, _)| *id)
         .collect();
+    drop(cx);
     for id in ids {
         if let Some(mut item) = k.get_item_mut(id) {
             item.item_meta().is_local = true;

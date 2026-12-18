@@ -1712,6 +1712,11 @@ impl<'a, 'b> Lower<'a, 'b> {
             let (stmts, ret) = self.in_out_call(call, &in_out, &places, &arg_tys, &dest.ty);
             return Mapped::StmtsThen(stmts, ret);
         }
+        let key = crate::names::std_key(self.cx, f);
+        if let Some(mapped) = crate::tokio_table::call(self, f, &key, &mut args, &arg_tys, &dest.ty)
+        {
+            return mapped;
+        }
         if let Some(e) = self.trait_call(f, &args, &arg_tys) {
             let in_out = self.declared_in_out(f);
             if in_out.is_empty() {
@@ -1730,7 +1735,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             return Mapped::Expr(self.converted_residual(&from, args, &arg_tys[0], &dest.ty));
         }
         self.own_iterators(f, &mut args, &mut arg_tys);
-        let key = crate::names::std_key(self.cx, f);
         let targs: Vec<Ty> = f.generics.types.iter().cloned().collect();
         if let Some(imp) = self.cx.hand_written_arg(f)
             && !((key.contains("BTree") || key.starts_with("Entry::")) && self.cx.orders_keys(imp))

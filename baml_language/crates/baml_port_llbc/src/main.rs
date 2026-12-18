@@ -74,6 +74,7 @@ mod std_sync;
 mod std_table;
 mod support;
 mod threads;
+mod tokio_table;
 mod traits;
 mod units;
 mod views;
@@ -326,7 +327,11 @@ fn main() -> Result<()> {
                 let deeper = |c: &&patch::Krate| max_depth.is_some_and(|max| c.depth > max);
                 let deep = sources.crates.values().filter(deeper);
                 let named = leaves.iter().map(|l| l.replace('-', "_"));
-                named.chain(deep.map(|c| c.name.clone())).collect()
+                let mapped = std::iter::once(tokio_table::CRATE.to_owned());
+                named
+                    .chain(deep.map(|c| c.name.clone()))
+                    .chain(mapped)
+                    .collect()
             }
             _ => BTreeSet::new(),
         },
