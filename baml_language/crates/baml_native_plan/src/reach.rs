@@ -1855,16 +1855,42 @@ impl<'a> ReachState<'a> {
         }
         // Structural hooks are the methods of the impl rules for `tid` of `FromJson`,
         // `ToJson`, `Equals` and `ToString`.
-        for (_, rule) in &program.impl_rules {
-            if !matches!(
-                &rule.for_ty_pattern,
-                TyTemplate::Class(c, _) | TyTemplate::Enum(c) if *c == tid
-            ) {
+        //
+        // A `ClassObject` `$hook.*` entry is invoked unconditionally for *every*
+        // instance of `tid` without checking type-argument patterns or generic
+        // bounds (`lookup_class_hook`). Only attach rules that hold for ALL
+        // instantiations of `tid` (unconstrained `TypeArgRef(0..N)` and no
+        // `generic_param_bounds`); specialized impls (e.g. `Boxed<PkgA>`, `Wrap<int>`)
+        // and conditional impls (e.g. `implements<H extends HeadDisplay> ToString for Outer<H>`)
+        // must NOT be attached unconditionally (`SEED-06`), otherwise calling
+        // `.to_string()` / `==` / `.hash()` / `to_json()` on a non-matching instantiation
+        // invokes the specialized body with the wrong field layout.
+        //
+        // Instead, specialized/conditional structural rules are registered on their
+        // `InterfaceObject` (with compiled method trampolines) so `bex2_runtime`
+        // performs type-aware dispatch for matching instances even when nested inside
+        // containers or class fields, while non-matching instances fall back to
+        // structural behavior.
+        for (rule_idx, (_, rule)) in program.impl_rules.iter().enumerate() {
+            let matches_tid = match &rule.for_ty_pattern {
+                TyTemplate::Enum(c) | TyTemplate::Class(c, _) => *c == tid,
+                _ => false,
+            };
+            if !matches_tid {
                 continue;
             }
             let Some(kind) = structural_interface_kind(program, rule.interface) else {
                 continue;
             };
+            let applies_unconditionally = rule.interface_args.is_empty()
+                && rule.generic_param_bounds.iter().all(Vec::is_empty)
+                && match &rule.for_ty_pattern {
+                    TyTemplate::Enum(_) => true,
+                    TyTemplate::Class(_, args) => args.iter().enumerate().all(
+                        |(i, a)| matches!(a, TyTemplate::TypeArgRef(slot) if *slot as usize == i),
+                    ),
+                    _ => false,
+                };
             for &(method_name, _) in kind.native_methods() {
                 let Some(&(_, fid)) = rule.methods.iter().find(|(n, _)| n.as_str() == method_name)
                 else {
@@ -1890,8 +1916,21 @@ impl<'a> ReachState<'a> {
                     (StructuralInterface::ToString, _) => HookKind::ToString,
                     _ => continue,
                 };
-                hooks[hook as usize] = Some(fid);
-                self.enqueue_func(fid);
+                // `FromJson` is static (there is no `self` instance carrying
+                // realized type arguments), so for any generic class we must
+                // route it through the `InterfaceObject` trampoline path where
+                // `resolve_custom_from_json_hook` realizes the type-arg frame.
+                let is_generic_class =
+                    matches!(&rule.for_ty_pattern, TyTemplate::Class(_, args) if !args.is_empty());
+                if applies_unconditionally && !(hook == HookKind::FromJson && is_generic_class) {
+                    hooks[hook as usize] = Some(fid);
+                    self.enqueue_func(fid);
+                } else {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                    self.enqueue_func(fid);
+                    self.mark_needs_trampoline_top(fid);
+                }
             }
         }
         if hooks.iter().any(Option::is_some) {

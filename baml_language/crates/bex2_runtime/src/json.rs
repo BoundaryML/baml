@@ -23,7 +23,8 @@ use num_bigint::BigInt;
 use crate::{
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        instance_class_ref, lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
+        has_custom_structural_hook, instance_class_ref, map_set, read_str,
+        resolve_custom_from_json_hook, sentinel_type_ptr_for_realized,
         snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
         unwrap_cells,
     },
@@ -974,14 +975,14 @@ fn member_fit(
         }
         RealizedTy::List(_) => rank(kind == JsonKind::Array, 0),
         RealizedTy::Tuple(_) => rank(kind == JsonKind::Array, 1),
-        RealizedTy::Class(head, _) => {
+        RealizedTy::Class(head, args) => {
             if kind == JsonKind::Object {
                 return Some(UnionFit::Keys);
             }
             // A class with a custom `FromJson` hook can decode non-object JSON values
             // (e.g. `Tag::from_json(1)`), ranked below matching primitives.
-            let cls = unsafe { head.declaration().cast::<ClassObject>().as_ref() };
-            lookup_class_hook(w, cls, HookKind::FromJson).map(|_| UnionFit::Any)
+            let cls = unsafe { head.declaration().cast::<ClassObject>() };
+            unsafe { resolve_custom_from_json_hook(w, cls, args) }.map(|_| UnionFit::Any)
         }
         RealizedTy::Map { .. } | RealizedTy::Interface(..) => {
             (kind == JsonKind::Object).then_some(UnionFit::Keys)
@@ -1265,7 +1266,7 @@ unsafe fn decode_class_fast(
     let cls_ref = unsafe { class.as_ref() };
 
     if !opts.skip_top_custom_hook
-        && lookup_class_hook(worker, cls_ref, HookKind::FromJson).is_some()
+        && unsafe { resolve_custom_from_json_hook(worker, class, child_type_args) }.is_some()
     {
         return Err(FastDecodeErr::NeedsResumable);
     }
@@ -2412,7 +2413,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
         ObjectLayout::RustInstance => {
             let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
             if !opts.skip_top_custom_hook
-                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToJson) }
             {
                 return Err(FastSerializeErr::NeedsResumable);
             }
@@ -2444,7 +2445,7 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
             let cls_ref = unsafe { class.as_ref() };
 
             if !opts.skip_top_custom_hook
-                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+                && unsafe { has_custom_structural_hook(worker, cls_ref, val, HookKind::ToJson) }
             {
                 active.pop();
                 worker.pop_roots_to(mark);
