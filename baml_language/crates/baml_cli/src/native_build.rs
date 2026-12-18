@@ -96,7 +96,7 @@ pub(crate) fn build_native_artifact(
             .collect();
         config.reporter.spin(
             "Compiling",
-            format!("BAML and the Rust of {}", names.join(", ")),
+            format!("BAML and the Rust of {}", baml_db::few(&names)),
         );
         let (object, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
@@ -200,7 +200,10 @@ pub(crate) fn build_wasm_linked_module(
             .collect();
         config.reporter.spin(
             "Compiling",
-            format!("BAML and the Rust of {} ({wasm_target})", names.join(", ")),
+            format!(
+                "BAML and the Rust of {} ({wasm_target})",
+                baml_db::few(&names)
+            ),
         );
         let (wasm_obj, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);

@@ -89,7 +89,7 @@ fn leak_message(leaks: &[bex_engine::LeakedFuture]) -> String {
         .map(|(origin, count)| (count, origin))
         .collect();
     groups.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
-    let listed = groups
+    let origins: Vec<String> = groups
         .iter()
         .map(|(count, origin)| {
             if *count == 1 {
@@ -98,8 +98,8 @@ fn leak_message(leaks: &[bex_engine::LeakedFuture]) -> String {
                 format!("{origin} x{count}")
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
+        .collect();
+    let listed = baml_db::few(&origins);
     let futures = if leaks.len() == 1 {
         "future"
     } else {

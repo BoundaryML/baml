@@ -15,6 +15,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use baml_db::few;
 use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
@@ -456,7 +457,7 @@ fn lock_program(
             bail!(
                 "`--locked` is set, and the program needs Rust libraries that are not in {}: {}",
                 home.join(CARGO_LOCK).display(),
-                added.join(", ")
+                few(&added)
             );
         }
     }
@@ -481,16 +482,12 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
         // has to have every library for `--locked`.
         let added = added_libraries(&before, &after)?;
         if locked && !added.is_empty() {
-            let more = match added.len() {
-                ..=3 => String::new(),
-                n => format!(" and {} more", n - 3),
-            };
             bail!(
                 "`--locked` is set, and the program needs Rust libraries that are not in {}: \
-                 {}{more}. baml does not change that file, because the {CARGO_TOML} next to it \
+                 {}. baml does not change that file, because the {CARGO_TOML} next to it \
                  has nothing to do with BAML",
                 path.display(),
-                added[..added.len().min(3)].join(", ")
+                few(&added)
             );
         }
         return Ok(after);
