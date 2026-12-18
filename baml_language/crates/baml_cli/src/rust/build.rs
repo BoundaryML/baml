@@ -73,6 +73,7 @@ pub(crate) fn build(
         &manifest,
         profiles,
         &libraries,
+        triple,
         config.rust.strict,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
@@ -213,6 +214,7 @@ impl Program {
         manifest: &HomeManifest,
         profiles: toml::Table,
         libraries: &Libraries,
+        triple: &str,
         strict: bool,
     ) -> Result<Self> {
         check_names(packages)?;
@@ -225,6 +227,9 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
+        // The libraries and their features are not the same on every platform,
+        // and two platforms can be built at the same time.
+        id.update(triple);
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
             profiles,

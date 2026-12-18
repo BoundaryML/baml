@@ -19,6 +19,7 @@
 
 use std::{
     cell::OnceCell,
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -253,8 +254,8 @@ impl OutsidePackage {
     }
 
     /// An empty crate that names the libraries of this one. All are optional, so
-    /// nothing compiles them. Its feature [`USED_FEATURE`] turns on those that are
-    /// not optional for the author.
+    /// nothing compiles them. Its feature [`USED_FEATURE`] turns on those that
+    /// the package uses unless someone asks for more.
     fn versions_toml(&self, home: &Path, folder: &Path) -> Result<toml::Table> {
         let shared = self.shared()?;
         let mut table = toml::Table::new();
@@ -272,7 +273,7 @@ impl OutsidePackage {
         {
             platform.remove("dev-dependencies");
         }
-        let mut used = Vec::new();
+        let (mut required, mut optional) = (BTreeSet::new(), BTreeSet::new());
         each_dependency(&mut table, &mut |name, dependency| {
             let (mut dependency, target) = self.written_out(home, &shared, name, dependency)?;
             match target {
@@ -285,13 +286,22 @@ impl OutsidePackage {
                 None => {}
             }
             let was_optional = dependency.insert("optional".into(), true.into());
-            if was_optional != Some(true.into()) && !used.iter().any(|other| other == name) {
-                used.push(name.to_owned());
-            }
+            let names = if was_optional == Some(true.into()) {
+                &mut optional
+            } else {
+                &mut required
+            };
+            names.insert(name.to_owned());
             Ok(Some(dependency))
         })?;
         let name = format!("{VERSIONS_CRATE}_{}", self.folder_name());
         let mut manifest = empty_crate(&name);
+        let features = self.manifest.table.get("features");
+        let used = used_by_default(
+            features.and_then(toml::Value::as_table),
+            &required,
+            &optional,
+        );
         let features = toml::Table::from_iter([(USED_FEATURE.to_owned(), used.into())]);
         manifest.insert("features".into(), features.into());
         manifest.extend(table);
@@ -419,6 +429,38 @@ impl OutsidePackage {
             self.home.join(CARGO_TOML).display()
         )
     }
+}
+
+/// What turns on the libraries of a package with these `features`, when all of
+/// them are optional: those in `required`, and what its default features need.
+fn used_by_default(
+    features: Option<&toml::Table>,
+    required: &BTreeSet<String>,
+    optional: &BTreeSet<String>,
+) -> Vec<String> {
+    // A name can be optional in one section and required in another, such as
+    // `[build-dependencies]`. A feature would turn on both.
+    let mut used: BTreeSet<String> = required.difference(optional).cloned().collect();
+    let mut seen = BTreeSet::new();
+    let mut next = vec!["default"];
+    while let Some(name) = next.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        if let Some(needs) = features.and_then(|features| features.get(name)?.as_array()) {
+            next.extend(needs.iter().filter_map(toml::Value::as_str));
+            continue;
+        }
+        // `library`, `dep:library`, `library/feature` or `library?/feature`.
+        let name = name.strip_prefix("dep:").unwrap_or(name);
+        let library = name.split('/').next().unwrap_or(name);
+        let library = library.strip_suffix('?').unwrap_or(library);
+        // Other BAML packages are not among them.
+        if required.contains(library) || optional.contains(library) {
+            used.insert(name.to_owned());
+        }
+    }
+    used.into_iter().collect()
 }
 
 /// Writes the crates that put the libraries of all outside packages into a
@@ -665,6 +707,24 @@ fn remove_link(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_features_turn_on_optional_libraries() {
+        let features = toml::toml! {
+            default = ["fast", "tool"]
+            fast = ["dep:simd", "json/arbitrary", "weak?/more", "default", "other_package/x"]
+            extra = ["dep:unused"]
+        };
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        // `both` is also optional in another section.
+        let required = names(&["json", "both"]);
+        let optional = names(&["simd", "tool", "weak", "unused", "both"]);
+        assert_eq!(
+            used_by_default(Some(&features), &required, &optional),
+            ["json", "json/arbitrary", "simd", "tool", "weak?/more"]
+        );
+        assert_eq!(used_by_default(None, &required, &optional), ["json"]);
+    }
 
     #[test]
     fn links_lead_to_folders_with_any_name() {
