@@ -700,13 +700,53 @@ fn patch_crate(
         .parent()
         .context("crate root has no directory")?
         .to_owned();
+    let mut derefs = BTreeSet::new();
+    deref_types(&dir, &mut derefs)?;
     let mut p = Patcher {
         sources,
         cfg,
         seen: BTreeSet::new(),
         rustc_name,
+        derefs,
     };
     p.file(root, &dir, name, false)
+}
+
+/// The names of the types that the source files in `dir` implement `Deref`
+/// for, as far as their text tells: a macro can write such an impl too.
+fn deref_types(dir: &Path, out: &mut BTreeSet<String>) -> Result<()> {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            deref_types(&path, out)?;
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        // A file that is no text is none of the crate's modules.
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for (at, _) in text.match_indices("Deref") {
+            let rest = &text[at + "Deref".len()..];
+            let rest = rest.strip_prefix("Mut").unwrap_or(rest);
+            let Some(of) = rest.trim_start().strip_prefix("for") else {
+                continue;
+            };
+            if !rest.starts_with(char::is_whitespace) || !of.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let of = of.trim_start();
+            let end = of.find(|c| !(is_name(c) || c == ':')).unwrap_or(of.len());
+            let name = of[..end].rsplit("::").next().unwrap_or_default();
+            if !name.is_empty() {
+                out.insert(name.to_owned());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Prints `ast`. `prettyplease` cannot print an item `syn` only keeps as
@@ -749,6 +789,8 @@ struct Patcher<'s> {
     seen: BTreeSet<PathBuf>,
     /// What the crates that depend on this one call it.
     rustc_name: &'s str,
+    /// See [`deref_types`].
+    derefs: BTreeSet<String>,
 }
 
 impl Patcher<'_> {
@@ -881,12 +923,16 @@ impl Patcher<'_> {
                 }
                 syn::Item::Struct(s) => {
                     s.vis = public();
-                    self.sources
-                        .open_types
-                        .insert(format!("{path}::{}", s.ident.unraw()));
                     strip_non_exhaustive(&mut s.attrs);
-                    for f in &mut s.fields {
-                        f.vis = public();
+                    let name = s.ident.unraw().to_string();
+                    // `x.f` is a field of what `x` dereferences to where its
+                    // own `f` is hidden, and would be its own if that were
+                    // public.
+                    if !self.derefs.contains(&name) {
+                        self.sources.open_types.insert(format!("{path}::{name}"));
+                        for f in &mut s.fields {
+                            f.vis = public();
+                        }
                     }
                 }
                 syn::Item::Enum(e) => {
@@ -1328,7 +1374,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.path().join("a.rs"),
-            "pub(crate) struct S;\nimpl S { fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
+            "pub(crate) struct S;\nstruct Held(u8);\npub struct Holder<T>(T, u8);\nimpl<T> std::ops::Deref\n    for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\nimpl S { fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
@@ -1343,6 +1389,10 @@ mod tests {
         assert!(lib.contains("pub mod a;"));
         assert!(lib.contains("pub fn f()"));
         assert!(a.contains("pub struct S;"));
+        // The fields of a type that dereferences to another stay hidden.
+        assert!(a.contains("pub struct Held(pub u8);"), "{a}");
+        assert!(a.contains("pub struct Holder<T>(T, u8);"), "{a}");
+        assert!(sources.is_open("k::a::Held") && !sources.is_open("k::a::Holder"));
         // A method keeps its visibility, and has a public twin that calls it.
         assert!(
             a.contains("pub fn __baml_port_n(&self, __p1: u8) {\n        Self::n(self, __p1)"),
