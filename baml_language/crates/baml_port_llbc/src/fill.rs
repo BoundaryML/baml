@@ -139,6 +139,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     // `baml_native/crates/default` is three levels below the output.
     add_dependencies(&krate.join("Cargo.toml"), 3, &spec.crates)?;
     add_patches(&native.join("Cargo.toml"), &spec.crates)?;
+    cap_lints(&native)?;
     if let Some(lock) = &spec.lock
         && !native.join("Cargo.lock").exists()
     {
@@ -465,18 +466,38 @@ fn add_named_crates(
     add_dependencies(&manifest, own.path.components().count(), missing)
 }
 
+/// Has every build in the workspace `native` cap lints at warnings, as Cargo
+/// does for the crates of a registry: their copies are local packages, whose
+/// lints a `deny` in a manifest, or one newer than the crate, would make
+/// errors. Cargo reads the configuration of the directories above the one it
+/// runs in, which for `baml pack` is in the workspace's target directory.
+fn cap_lints(native: &Path) -> Result<()> {
+    let dir = native.join(".cargo");
+    std::fs::create_dir_all(&dir)?;
+    let config = "[target.'cfg(all())']\nrustflags = [\"--cap-lints\", \"warn\"]\n";
+    std::fs::write(dir.join("config.toml"), config)?;
+    Ok(())
+}
+
 fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
     let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?.parse()?;
-    let mut table = toml_edit::Table::new();
+    // The bindings name each copy as a crate of the registry; a member of
+    // the ported workspace can name one in its repository.
+    let mut sources: BTreeMap<&str, toml_edit::Table> = BTreeMap::new();
     for k in crates.iter().filter(|k| !k.member) {
         let mut t = toml_edit::InlineTable::new();
         t.insert("package", k.package.as_str().into());
         t.insert("path", from_out(1, &k.path).into());
-        table.insert(&k.name, toml_edit::value(t));
+        for source in std::iter::once("crates-io").chain(k.git.as_deref()) {
+            let table = sources.entry(source).or_default();
+            table.insert(&k.name, toml_edit::value(t.clone()));
+        }
     }
     let mut patch = toml_edit::Table::new();
     patch.set_implicit(true);
-    patch.insert("crates-io", toml_edit::Item::Table(table));
+    for (source, table) in sources {
+        patch.insert(source, toml_edit::Item::Table(table));
+    }
     doc.insert("patch", toml_edit::Item::Table(patch));
     std::fs::write(manifest, doc.to_string())?;
     Ok(())
