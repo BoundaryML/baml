@@ -1049,6 +1049,12 @@ impl Gen<'_, '_> {
                         array_len(n)?,
                         self.nested(e, "x")?
                     ),
+                    // The text it borrows through other borrows arrives as a
+                    // top-level one does, borrowed for as long as the call,
+                    // which no arena can keep.
+                    TyKind::Ref(..) if *kind == RefKind::Shared && self.borrows_text(inner) => {
+                        self.param(b, inner, v)?
+                    }
                     _ => self.top(inner, v)?,
                 };
                 let t = b.temp(&value);
@@ -1072,6 +1078,17 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// Whether `t` is a `&str`, or a shared borrow of one through others.
+    fn borrows_text(&self, t: &Ty) -> bool {
+        match t.kind() {
+            TyKind::Ref(_, inner, RefKind::Shared) => match inner.kind() {
+                TyKind::Adt(r) => self.cx.adt(r) == Adt::Str,
+                _ => self.borrows_text(inner),
+            },
+            _ => false,
+        }
+    }
+
     /// A top-level parameter by value: a `string` arrives as `&str`, a
     /// `rust class` as `&Class`.
     fn top(&self, t: &Ty, v: &str) -> Result<String, String> {
@@ -1082,13 +1099,6 @@ impl Gen<'_, '_> {
             }
             TyKind::Adt(r) if self.cx.is_arguments(r) => {
                 Ok(format!("::core::format_args!(\"{{}}\", {v})"))
-            }
-            // The text it arrives as is borrowed for as long as the call.
-            TyKind::Ref(region, inner, RefKind::Shared)
-                if *region != Region::Static
-                    && matches!(inner.kind(), TyKind::Adt(r) if self.cx.adt(r) == Adt::Str) =>
-            {
-                Ok(v.to_owned())
             }
             _ => self.nested(t, v),
         }

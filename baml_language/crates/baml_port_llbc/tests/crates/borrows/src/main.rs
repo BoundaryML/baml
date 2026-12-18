@@ -117,7 +117,18 @@ fn is_owned(text: &str, owned: bool) -> bool {
     }
 }
 
+/// Stays in Rust for the same reason, with texts it borrows through other
+/// borrows: each arrives borrowed for as long as the call.
+fn longer(text: &&&str, than: &&str) -> bool {
+    match stored(&Named { name: Cow::Borrowed(**text) }) {
+        Cow::Borrowed(text) => text.len() > than.len(),
+        Cow::Owned(_) => false,
+    }
+}
+
 fn main() {
+    let word = "four";
+    println!("{} {}", longer(&&word, &"one"), longer(&&"a", &word));
     // Only an owned one: a `Cow` crosses into Rust as text, which is owned.
     println!("{}", is_owned("a", true));
     let text = b"a;bb;c".to_vec();
