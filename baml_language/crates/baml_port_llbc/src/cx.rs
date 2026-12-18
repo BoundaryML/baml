@@ -618,29 +618,52 @@ impl<'a> Cx<'a> {
         if let Some(known) = self.not_send.borrow().get(&id) {
             return known.clone();
         }
-        // A type that holds itself is `Send` if nothing else says otherwise.
-        self.not_send.borrow_mut().insert(id, None);
+        let mut seen = BTreeSet::new();
+        let why = self.holds_not_send(id, &mut seen);
+        let mut known = self.not_send.borrow_mut();
+        if why.is_some() {
+            // Which of the others are in the way is not known: the search
+            // stopped at the first, and went into each type once.
+            known.insert(id, why.clone());
+        } else {
+            known.extend(seen.into_iter().map(|t| (t, None)));
+        }
+        why
+    }
+
+    /// [`Self::not_send`] for a type a search from another reached, which
+    /// has gone into `seen`. A type that holds itself is `Send` if nothing
+    /// else says otherwise.
+    fn holds_not_send(&self, id: TypeDeclId, seen: &mut BTreeSet<TypeDeclId>) -> Option<String> {
+        if let Some(None) = self.not_send.borrow().get(&id) {
+            return None;
+        }
+        if !seen.insert(id) {
+            return None;
+        }
         let declared_send = self
             .impls_for(id)
             .any(|imp| self.item_key(imp.impl_trait.id) == "core::marker::Send");
-        let why = if declared_send {
-            None
-        } else {
-            let decl = self.k.type_decls.get(id)?;
-            let mut fields = vec![];
-            decl.kind.visit_once(|f: &Field| fields.push(f.ty.clone()));
-            if let TypeDeclKind::Alias(t) = &decl.kind {
-                fields.push(t.clone());
-            }
-            fields.iter().find_map(|t| self.ty_not_send(t, id))
-        };
-        self.not_send.borrow_mut().insert(id, why.clone());
-        why
+        if declared_send {
+            return None;
+        }
+        let decl = self.k.type_decls.get(id)?;
+        let mut fields = vec![];
+        decl.kind.visit_once(|f: &Field| fields.push(f.ty.clone()));
+        if let TypeDeclKind::Alias(t) = &decl.kind {
+            fields.push(t.clone());
+        }
+        fields.iter().find_map(|t| self.ty_not_send(t, id, seen))
     }
 
     /// Why a field of type `t` in the type `owner` is not `Send`. A function
     /// pointer is, whatever its signature.
-    fn ty_not_send(&self, t: &Ty, owner: TypeDeclId) -> Option<String> {
+    fn ty_not_send(
+        &self,
+        t: &Ty,
+        owner: TypeDeclId,
+        seen: &mut BTreeSet<TypeDeclId>,
+    ) -> Option<String> {
         match t.kind() {
             TyKind::RawPtr(..) => Some(format!("raw pointer {}", self.ty_str(t))),
             TyKind::DynTrait(p) if !self.dyn_is_send(p) => {
@@ -659,7 +682,8 @@ impl<'a> Cx<'a> {
                         .get(r.id)
                         .is_some_and(|d| d.item_meta.is_local)
                     {
-                        self.not_send(r.id).map(|w| format!("{key}: {w}"))
+                        self.holds_not_send(r.id, seen)
+                            .map(|w| format!("{key}: {w}"))
                     } else {
                         None
                     }
@@ -668,11 +692,11 @@ impl<'a> Cx<'a> {
                     r.generics
                         .types
                         .iter()
-                        .find_map(|a| self.ty_not_send(a, owner))
+                        .find_map(|a| self.ty_not_send(a, owner, seen))
                 })
             }
             TyKind::Ref(_, inner, _) | TyKind::Slice(inner, _) | TyKind::Array(inner, ..) => {
-                self.ty_not_send(inner, owner)
+                self.ty_not_send(inner, owner, seen)
             }
             _ => None,
         }
