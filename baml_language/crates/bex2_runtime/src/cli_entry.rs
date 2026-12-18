@@ -821,6 +821,7 @@ unsafe fn report_synthetic_context_chain(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
     ctx_root: usize,
+    top_msg: &str,
     stderr: &mut dyn Write,
 ) {
     let mark = worker.root_mark();
@@ -835,9 +836,9 @@ unsafe fn report_synthetic_context_chain(
     }
 
     // Print outermost (original) cause first, down to the top-level context.
-    // Top-level error was already printed by `report_exception`, so for the
-    // final link emit only its traceback; for earlier causes emit both traceback
-    // and superseded error separated by the standard chain banner.
+    // When there is no cause chain (`total == 1`), `report_exception` already printed
+    // the top error headline so emit only the traceback. When chained (`total > 1`),
+    // print `top_msg` after the final chain banner so the banner is never dangling.
     let total = links.len();
     for (idx, &(r_err, r_trace)) in links.iter().rev().enumerate() {
         let is_top = idx + 1 == total;
@@ -845,7 +846,11 @@ unsafe fn report_synthetic_context_chain(
         if !tb.is_empty() {
             let _ = writeln!(stderr, "{tb}");
         }
-        if !is_top {
+        if is_top {
+            if total > 1 {
+                let _ = writeln!(stderr, "{top_msg}");
+            }
+        } else {
             let cause_err = worker.get_root(r_err);
             let cause_msg =
                 if let Some(s) = unsafe { cli_format_value(scheduler, worker, cause_err) } {
@@ -894,7 +899,7 @@ unsafe fn report_exception(
             if trimmed.starts_with("Context {") {
                 // Synthetic `Context` (e.g. `--no-stdlib` binary without `Context.to_string()`
                 // hook): format its `stack_trace` and any `cause` chain directly.
-                unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, stderr) };
+                unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
             } else if !trimmed.is_empty() && trimmed != msg.trim() {
                 for line in trimmed.lines() {
                     let _ = writeln!(stderr, "{line}");
@@ -903,7 +908,7 @@ unsafe fn report_exception(
         } else {
             let _ = worker.take_exception();
             // Fallback: still emit stack trace and cause chain even if `Context.to_string()` threw.
-            unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, stderr) };
+            unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, &msg, stderr) };
         }
     }
 
@@ -1494,7 +1499,7 @@ mod crash_signal_handler {
         }
     }
 
-    unsafe fn write_frame_line(frame_idx: usize, pc: usize) {
+    unsafe fn write_frame_line(frame_idx: usize, pc: usize, symbolicate: bool) {
         // Flush `#N  0x<pc>  ` first so raw PCs always reach stderr even if `dladdr` faults.
         let mut prefix = [0u8; 48];
         let mut ppos = 0usize;
@@ -1506,6 +1511,13 @@ mod crash_signal_handler {
             push_bytes(&mut prefix, &mut ppos, b" 0x");
         }
         push_hex(&mut prefix, &mut ppos, pc);
+        if !symbolicate {
+            push_bytes(&mut prefix, &mut ppos, b"\n");
+            unsafe {
+                let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
+            }
+            return;
+        }
         push_bytes(&mut prefix, &mut ppos, b"  ");
         unsafe {
             let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
@@ -1531,6 +1543,30 @@ mod crash_signal_handler {
         unsafe {
             let _ = libc::write(2, line.as_ptr().cast(), pos);
         }
+    }
+
+    /// Arms a deliverable 2-second `SIGALRM` watchdog (`SIG_DFL` + unblocked on the
+    /// crash owner thread) so neither `dladdr` loader-lock contention nor a full stderr
+    /// pipe can stall termination indefinitely. Returns `true` only if `SIGALRM` was
+    /// successfully reset, unblocked, and armed.
+    unsafe fn arm_crash_watchdog() -> bool {
+        let mut set: libc::sigset_t = unsafe { mem::zeroed() };
+        if unsafe { libc::sigemptyset(&raw mut set) } != 0
+            || unsafe { libc::sigaddset(&raw mut set, libc::SIGALRM) } != 0
+        {
+            return false;
+        }
+        if unsafe { libc::signal(libc::SIGALRM, libc::SIG_DFL) } == libc::SIG_ERR {
+            return false;
+        }
+        if unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, ptr::null_mut()) } != 0
+        {
+            return false;
+        }
+        unsafe {
+            let _ = libc::alarm(2);
+        }
+        true
     }
 
     unsafe extern "C" fn handle_crash_signal(
@@ -1616,14 +1652,21 @@ mod crash_signal_handler {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
         }
 
-        // 2. Collect preserved frame-pointer PCs purely in memory (zero libc calls),
-        //    bounding `fp` against `regs.sp` before any dereference so a corrupted frame
-        //    register cannot fault on frame #0.
+        // 2. Arm a deliverable `SIGALRM` watchdog, flush the backtrace header and
+        //    faulting frame `#0` BEFORE touching `fp` (so a bad frame record can
+        //    never discard `#0`), then walk caller frames purely in memory before
+        //    symbolicating `#1..`.
         if regs.has_regs && regs.pc != 0 {
-            let mut pcs = [0usize; MAX_BACKTRACE_FRAMES];
-            let mut pc_count = 0usize;
-            pcs[pc_count] = regs.pc;
-            pc_count += 1;
+            let watchdog_armed = unsafe { arm_crash_watchdog() };
+
+            let hdr = b"stack backtrace:\n";
+            unsafe {
+                let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
+                write_frame_line(0, regs.pc, watchdog_armed);
+            }
+
+            let mut caller_pcs = [0usize; MAX_BACKTRACE_FRAMES - 1];
+            let mut caller_count = 0usize;
 
             let word = mem::size_of::<usize>();
             let mut fp = regs.fp;
@@ -1638,19 +1681,19 @@ mod crash_signal_handler {
             // frame record. Include `lr` as frame #1 if it differs from the first
             // saved return address on the frame chain.
             #[cfg(target_arch = "aarch64")]
-            if regs.lr != 0 && regs.lr != regs.pc && pc_count < MAX_BACKTRACE_FRAMES {
+            if regs.lr != 0 && regs.lr != regs.pc && caller_count < caller_pcs.len() {
                 let first_saved_lr = if fp_in_stack_bounds(fp) {
                     unsafe { *((fp + word) as *const usize) }
                 } else {
                     0
                 };
                 if first_saved_lr != regs.lr {
-                    pcs[pc_count] = regs.lr;
-                    pc_count += 1;
+                    caller_pcs[caller_count] = regs.lr;
+                    caller_count += 1;
                 }
             }
 
-            while pc_count < MAX_BACKTRACE_FRAMES && fp_in_stack_bounds(fp) {
+            while caller_count < caller_pcs.len() && fp_in_stack_bounds(fp) {
                 let next_fp = unsafe { *(fp as *const usize) };
                 let ret_pc = unsafe { *((fp + word) as *const usize) };
                 if ret_pc == 0 {
@@ -1658,29 +1701,16 @@ mod crash_signal_handler {
                 }
                 // `ret_pc` points to the instruction after the call; look up `ret_pc - 1`
                 // so tail/noreturn calls at the end of a function stay inside the caller.
-                pcs[pc_count] = ret_pc.saturating_sub(1);
-                pc_count += 1;
+                caller_pcs[caller_count] = ret_pc.saturating_sub(1);
+                caller_count += 1;
                 if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
                     break;
                 }
                 fp = next_fp;
             }
 
-            let hdr = b"stack backtrace:\n";
-            unsafe {
-                let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
-            }
-
-            // Arm a 2-second `SIGALRM` watchdog (`SIG_DFL`) before calling `dladdr` so
-            // even if another parked thread died while holding glibc's loader mutex,
-            // the process is guaranteed to terminate promptly rather than hanging.
-            unsafe {
-                let _ = libc::signal(libc::SIGALRM, libc::SIG_DFL);
-                let _ = libc::alarm(2);
-            }
-
-            for (frame_idx, &pc) in pcs[..pc_count].iter().enumerate() {
-                unsafe { write_frame_line(frame_idx, pc) };
+            for (idx, &pc) in caller_pcs[..caller_count].iter().enumerate() {
+                unsafe { write_frame_line(idx + 1, pc, watchdog_armed) };
             }
         }
 

@@ -2618,9 +2618,8 @@ pub fn format_baml_fn_symbol(
     display_name: &str,
 ) -> String {
     const MAX_SUFFIX_LEN: usize = 80;
-    let already_qualified = display_name == pkg_name
-        || (display_name.starts_with(pkg_name)
-            && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.'));
+    let already_qualified = display_name.starts_with(pkg_name)
+        && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.');
     let qualified: String = if !pkg_name.is_empty() && !already_qualified {
         format!("{pkg_name}.{display_name}")
     } else {
@@ -3157,6 +3156,10 @@ mod tests {
         assert_eq!(
             format_baml_fn_symbol(4, "_lam_0", "app", "apple"),
             "__baml_fn_4_lam_0__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(5, "", "app", "app"),
+            "__baml_fn_5__app__app"
         );
     }
 }
