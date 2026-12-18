@@ -2945,3 +2945,56 @@ fn cmp_written_is_a_total_order_over_a_varied_sample() {
         }
     }
 }
+
+#[test]
+fn wide_nominal_union_normalization_preserves_distinct_classes_and_absorbs_literals() {
+    let ctx = Ctx::default();
+    let mut members: Vec<Ty> = (0..80).map(|i| class(&format!("Node{i}"))).collect();
+    // Duplicate some classes and add literals subsumed by `int` / `string`.
+    members.push(class("Node0"));
+    members.push(class("Node79"));
+    members.push(lit_int(42));
+    members.push(Ty::int());
+    members.push(Ty::string());
+    let u = union(members);
+    let norm = ctx.normalize(&u);
+    let Ty::Union(out) = &norm else {
+        panic!("expected normalized union, got {norm:?}");
+    };
+    assert_eq!(out.len(), 82, "expected 80 distinct classes + int + string");
+    assert!(ctx.is_subtype(&class("Node42"), &norm));
+    assert!(ctx.is_subtype(&lit_int(99), &norm));
+    assert!(!ctx.is_subtype(&Ty::bool(), &norm));
+}
+
+#[test]
+fn fast_subtype_preserves_unknown_precedence_for_error_target() {
+    let mut ctx = Ctx::default();
+    ctx.aliases.insert(qtn("MyUnknown"), Ty::unknown());
+    let err = Ty::error();
+    let unknown_union = union(vec![Ty::unknown(), Ty::int()]);
+    let unknown_alias = alias("MyUnknown");
+
+    let check_all = |sub: &Ty, expected: bool, label: &str| {
+        assert_eq!(ctx.is_subtype(sub, &err), expected, "plain: {label}");
+        let sub_i = interned::ClosedTy::from_plain(sub);
+        let err_i = interned::ClosedTy::from_plain(&err);
+        assert_eq!(
+            is_subtype_interned(&sub_i, &err_i, &ctx),
+            expected,
+            "interned: {label}"
+        );
+        let session = InternedCanonicalCache::default();
+        assert_eq!(
+            session.is_subtype(&sub_i, &err_i, &ctx),
+            expected,
+            "session: {label}"
+        );
+    };
+
+    check_all(&Ty::unknown(), false, "unknown <: error");
+    check_all(&unknown_union, false, "(unknown | int) <: error");
+    check_all(&unknown_alias, false, "MyUnknown <: error");
+    check_all(&Ty::int(), true, "int <: error");
+    check_all(&Ty::error(), true, "error <: error");
+}
