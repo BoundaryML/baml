@@ -124,7 +124,7 @@ test "foreign interface and foreign receiver violate local ownership" {
                 function rejects(value: contracts.Box<int>) -> int { 0 }
             `,
         },
-        "expected `contracts.Named`, found `int`",
+        "type `int` does not implement interface `contracts.Named`",
         packages = { "contracts": contracts },
     )
 }

@@ -97,6 +97,46 @@ impl<'db> Facts<'db> {
         self.db
     }
 
+    /// The bound that `interface` declares for its associated type `assoc`
+    /// (`type assoc extends J`), realized at the interface's arguments and with
+    /// `self_ty` for `Self`.
+    pub(crate) fn associated_type_bound_for(
+        &self,
+        self_ty: &Ty,
+        interface: &Interface,
+        assoc: &Name,
+    ) -> Vec<Interface> {
+        crate::impls::realized_assoc_bound_plain(self.db, interface, self_ty, assoc)
+            .and_then(|bound| bound.as_interface())
+            .map(|bound| {
+                // The bound was lowered without the pins of the interface it is
+                // realized at, so a projection of a pinned member can be left in
+                // it (`Producer<(Self as Parser).Item>`). Those become their
+                // pins first, and the rest is normalized.
+                let collapse = |ty: &baml_type::Ty| {
+                    let collapsed = crate::interfaces::collapse_self_assoc_projections(
+                        ty,
+                        &[self_ty],
+                        Some(&interface.name),
+                        &interface.generics,
+                        &interface.associated_types,
+                    );
+                    baml_type::normalize::normalize(&collapsed, self)
+                };
+                Interface {
+                    name: bound.name,
+                    generics: bound.generics.iter().map(collapse).collect(),
+                    associated_types: bound
+                        .associated_types
+                        .iter()
+                        .map(|(name, ty)| (name.clone(), collapse(ty)))
+                        .collect(),
+                }
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// Where the language packages are installed.
     pub fn lang(&self) -> baml_base::LangRoots {
         lang_roots(self.db)
@@ -253,45 +293,10 @@ impl TypeContext for Facts<'_> {
     }
 
     fn associated_type_bound(&self, interface: &Interface, assoc: Name) -> Vec<Interface> {
-        // The declared `type assoc extends J`, realized at the qualifier's
-        // args with `Self` left symbolic (the trait's contract: the oracle
-        // is a function of the reference, not an implementor) - rustc's
-        // `explicit_item_bounds` instantiated.
+        // `Self` stays symbolic (the trait's contract: the oracle is a function
+        // of the reference, not an implementor).
         let symbolic_self = Ty::TypeVar(ParamTy::new(0, Name::new("Self")));
-        crate::impls::realized_assoc_bound_plain(self.db, interface, &symbolic_self, &assoc)
-            .and_then(|bound| bound.as_interface())
-            .map(|bound| {
-                // Reduce sibling-pin projections the substitution left behind
-                // (`Producer<(Self as Parser).Item>` with `Item` pinned on the
-                // qualifier -> the pin): TIR re-lowered the bound with the
-                // realized pins in scope, so its callers always saw the
-                // collapsed form; hir_ty realizes a once-lowered form by
-                // substitution, so collapse here at the oracle boundary — the
-                // qualifier's own pins first (the declared bound's projection
-                // rides the pinless declaration ref, which `project` cannot
-                // answer from a bare symbolic `Self`), then normalize.
-                let collapse = |ty: &baml_type::Ty| {
-                    let collapsed = crate::interfaces::collapse_self_assoc_projections(
-                        ty,
-                        &[&symbolic_self],
-                        Some(&interface.name),
-                        &interface.generics,
-                        &interface.associated_types,
-                    );
-                    baml_type::normalize::normalize(&collapsed, self)
-                };
-                Interface {
-                    name: bound.name,
-                    generics: bound.generics.iter().map(collapse).collect(),
-                    associated_types: bound
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| (name.clone(), collapse(ty)))
-                        .collect(),
-                }
-            })
-            .into_iter()
-            .collect()
+        self.associated_type_bound_for(&symbolic_self, interface, &assoc)
     }
 
     /// Single-step projection reduction, in rustc's `project.rs` candidate
@@ -329,10 +334,23 @@ impl TypeContext for Facts<'_> {
         } else {
             base
         };
-        if let Ty::TypeVar(param) = base {
+        // What is known of a type that stands for others is its bounds: a
+        // parameter's, or those its interface declares for an associated type
+        // (`type X extends Iterable<Item = int>`). A projection that gets
+        // here is one that did not reduce.
+        let rigid_bounds = match base {
+            Ty::TypeVar(param) => Some(self.type_var_bound(param)),
+            Ty::AssociatedTypeProjection {
+                base: of,
+                interface: declaring,
+                member: associated,
+            } => Some(self.associated_type_bound_for(of, declaring, associated)),
+            _ => None,
+        };
+        if let Some(bounds) = rigid_bounds {
             let base_interned = crate::impls::interned_ty(base);
             let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
-            for bound in self.type_var_bound(param) {
+            for bound in bounds {
                 let have = InferInterface::from_constraint(&bound);
                 for head in crate::impls::requires_heads(self.db, &have, &base_interned, 8) {
                     if !crate::impls::head_matches(&head, &target, &eq) {
@@ -360,7 +378,7 @@ impl TypeContext for Facts<'_> {
                     }
                 }
             }
-            // A rigid var reaches no impl, so the param env decides alone.
+            // Such a type reaches no impl, so its bounds decide alone.
             return match candidates.as_slice() {
                 [only] => match baml_type::interned::ClosedTy::try_from(only) {
                     Ok(only) => ProjectionStep::Reduced(only.to_plain()),
