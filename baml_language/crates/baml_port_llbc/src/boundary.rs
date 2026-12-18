@@ -1975,7 +1975,10 @@ impl AccessCx<'_, '_> {
         fields: &[Operand],
     ) -> Option<(TypeInst, Access)> {
         let made = (self.handle_inst(r)?, Access::Make(v));
-        let crosses = fields.iter().all(|f| self.moves_out(f.ty()));
+        // The fields as declared, whose lifetimes a use erases.
+        let declared = made_fields(self.cx, &made.0, v)?;
+        let crosses = fields.iter().all(|f| self.moves_out(f.ty()))
+            && !declared.iter().any(|(_, t)| lasting_borrow(self.cx, t));
         crosses.then_some(made)
     }
 
@@ -2707,11 +2710,26 @@ pub(crate) fn field_types(cx: &Cx, id: TypeDeclId) -> Vec<Ty> {
     out
 }
 
+/// Whether a `t` has a borrow for the whole program that the shim has
+/// nothing to lend for: no copy it makes lasts as long, but a string, which
+/// it keeps one of for good.
+fn lasting_borrow(cx: &Cx, t: &Ty) -> bool {
+    let mut found = false;
+    t.visit_once(|t: &Ty| {
+        if let TyKind::Ref(Region::Static, inner, _) = t.kind() {
+            let text = matches!(inner.kind(), TyKind::Adt(r) if cx.adt(r) == Adt::Str);
+            found |= !text && cx.static_ref(t).is_none();
+        }
+    });
+    found
+}
+
 /// Whether a field of type `t` crosses by value when the types in `set` do.
 fn plain_field(cx: &Cx, t: &Ty, set: &BTreeSet<TypeDeclId>) -> bool {
     match t.kind() {
         TyKind::Scalar(_) => true,
         TyKind::Ref(Region::Static, ..) if cx.static_ref(t).is_some() => true,
+        TyKind::Ref(Region::Static, ..) => !lasting_borrow(cx, t),
         // The shim keeps the copy Rust borrows until the call ends.
         TyKind::Ref(_, inner, RefKind::Shared) => match inner.kind() {
             TyKind::Slice(e, _) => !borrows(e) && plain_field(cx, e, set),
