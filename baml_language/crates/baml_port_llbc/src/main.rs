@@ -74,6 +74,7 @@ mod std_sync;
 mod std_table;
 mod support;
 mod threads;
+mod times;
 mod tokio_table;
 mod traits;
 mod units;
@@ -227,6 +228,7 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut stages = Stages::new(cli.timings);
+    let times = times::Times::of(&cli.out)?;
     let (mut data, mut sources) = match &cli.command {
         Cmd::Llbc { file } => (
             CrateData::deserialize_from_file(file, SerializationFormat::Json)
@@ -352,9 +354,9 @@ fn main() -> Result<()> {
     port(
         &mut data,
         &sources,
-        &cli.out,
         cli.checker.as_deref(),
         ov,
+        &times,
         &mut stages,
     )
 }
@@ -365,9 +367,9 @@ fn main() -> Result<()> {
 fn port(
     data: &mut CrateData,
     sources: &patch::Sources,
-    out: &Path,
     baml_cli: Option<&Path>,
     ov: boundary::Overrides,
+    times: &times::Times,
     stages: &mut Stages,
 ) -> Result<()> {
     let scalars = newtypes::scalars(&cx::Cx::new(&data.translated), &ov);
@@ -390,7 +392,7 @@ fn port(
         sources,
         &mut choices,
         stages,
-        |cx, boundary, port, stages| check(cx, boundary, sources, &port, out, baml_cli, stages),
+        |cx, boundary, port, stages| check(cx, boundary, sources, &port, baml_cli, times, stages),
     )
 }
 
@@ -400,10 +402,11 @@ fn check(
     boundary: &boundary::Boundary,
     sources: &patch::Sources,
     port: &Port,
-    out: &Path,
     baml_cli: Option<&Path>,
+    times: &times::Times,
     stages: &mut Stages,
 ) -> Result<()> {
+    let out = times.out();
     let layout = write(cx, boundary, sources, port, out)?;
     stages.done("write");
     let Some(baml_cli) = baml_cli else {
@@ -427,6 +430,7 @@ fn check(
         ),
     };
     stages.done("fill");
+    times.keep()?;
     let errors = checks::rust_check(&out.join("baml_native"))?;
     stages.done("rust check");
     if !errors.is_empty() {
