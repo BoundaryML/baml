@@ -321,21 +321,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             }
         };
         let span = d.item_meta.span.data();
-        let file = self
-            .cx
-            .k
-            .files
-            .get(span.file_id)
-            .ok_or("its file is unknown")?;
-        let FileName::Local(path) = &file.name else {
-            return Err("its file is not local".into());
-        };
-        let copy = self
-            .sources
-            .copy_of(&file.crate_name, path)
-            .ok_or("its file has no patched copy")?;
-        let parsed = self.memo.files.parsed(self.cx, span.file_id);
-        let parsed = parsed.ok_or("its file does not parse")?;
+        let (file, copy, parsed) = self.file_of(d)?;
         let (at, block) = parsed
             .fn_block(last.as_str(), span.beg.line, imp.is_some())
             .ok_or("not declared in a module of its file")?;
@@ -411,6 +397,40 @@ impl<'c, 'a> Outliner<'c, 'a> {
             o.modules = parsed.module_names(at);
         }
         Ok(found)
+    }
+
+    /// The file `d` is written in, the patched copy of it, and what it parses
+    /// to.
+    fn file_of(
+        &self,
+        d: &FunDecl,
+    ) -> Result<(&'a charon_lib::ast::File, PathBuf, Rc<Parsed>), String> {
+        let at = d.item_meta.span.data().file_id;
+        let file = self.cx.k.files.get(at).ok_or("its file is unknown")?;
+        let FileName::Local(path) = &file.name else {
+            return Err("its file is not local".into());
+        };
+        let copy = self
+            .sources
+            .copy_of(&file.crate_name, path)
+            .ok_or("its file has no patched copy")?;
+        let parsed = self.memo.files.parsed(self.cx, at);
+        Ok((file, copy, parsed.ok_or("its file does not parse")?))
+    }
+
+    /// Where the function `d`, which is no method, is written: the patched
+    /// copy of its file, and the modules written there that it is in,
+    /// outermost first.
+    pub(crate) fn written_in(&self, d: &FunDecl) -> Result<(PathBuf, Vec<String>), String> {
+        let (_, copy, parsed) = self.file_of(d)?;
+        let Some(PathElem::Ident(name, _)) = d.item_meta.name.elems().last() else {
+            return Err("no name".into());
+        };
+        let line = d.item_meta.span.data().beg.line;
+        let (at, _) = parsed
+            .fn_block(name.as_str(), line, false)
+            .ok_or("not declared in a module of its file")?;
+        Ok((copy, parsed.module_names(at)))
     }
 
     /// Outlines of statements in `stmts`, or in blocks nested in them, that

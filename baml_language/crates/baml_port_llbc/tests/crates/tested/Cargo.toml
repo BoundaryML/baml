@@ -6,5 +6,6 @@ publish = false
 
 [dev-dependencies]
 checks = { path = "checks" }
+marks = { path = "marks" }
 
 [workspace]

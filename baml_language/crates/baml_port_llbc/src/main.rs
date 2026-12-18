@@ -454,6 +454,7 @@ fn build(
     cx: &cx::Cx,
     boundary: &boundary::Boundary,
     sources: &patch::Sources,
+    outlines: &outline::Memo,
     stages: &mut Stages,
 ) -> Port {
     cx.bind_rust(boundary);
@@ -493,7 +494,7 @@ fn build(
         emit::localize(&mut item, &ns);
         files.entry(ns).or_default().push(item);
     }
-    let (spec, keys) = shim::spec(cx, boundary, sources, &written);
+    let (spec, keys) = shim::spec(cx, boundary, sources, outlines, &written);
     stages.done("shim");
     Port { files, spec, keys }
 }

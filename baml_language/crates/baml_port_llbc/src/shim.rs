@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::PathBuf;
 
 /// What `fill` needs to turn the scaffold into a working crate.
 /// A generated function that holds the statements of an outline.
@@ -35,6 +36,20 @@ pub(crate) struct Outlined {
     /// See `Outline::modules`.
     pub modules: Vec<String>,
     pub item: String,
+    /// A function of the module that `item` calls and that may not be
+    /// there, as it is written where it is not (see [`Gen::made_test`]).
+    pub absent: Option<String>,
+}
+
+impl Outlined {
+    /// The functions it is written as.
+    pub(crate) fn items(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.item).chain(&self.absent)
+    }
+
+    pub(crate) fn items_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.item).chain(&mut self.absent)
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -88,6 +103,7 @@ pub(crate) fn spec(
     cx: &Cx,
     boundary: &Boundary,
     sources: &Sources,
+    outlines: &outline::Memo,
     written: &BTreeSet<String>,
 ) -> (Spec, Keys) {
     let mut keys = Keys::default();
@@ -99,6 +115,7 @@ pub(crate) fn spec(
     let g = Gen {
         cx,
         sources,
+        outliner: outline::Outliner::new(cx, sources, outlines),
         by_value: &boundary.by_value,
         fresh: Cell::new(0),
         conversions: RefCell::default(),
@@ -144,7 +161,16 @@ pub(crate) fn spec(
             continue;
         }
         let d = &cx.k.fun_decls[f.id];
-        let body = match g.body(d, f) {
+        let made = g.made_test(f.id).then(|| g.test_caller(d, &fn_key));
+        let called = match made {
+            Some(Ok((file, caller))) => {
+                spec.outlines.entry(file).or_default().push(caller);
+                g.body(d, f)
+            }
+            Some(Err(why)) => Err(why),
+            None => g.body(d, f),
+        };
+        let body = match called {
             Ok(b) => b,
             Err(why) => {
                 let why = format!("the shim can't call it: {why}");
@@ -190,6 +216,7 @@ pub(crate) fn spec(
                     key: fn_key.clone(),
                     modules: o.modules.clone(),
                     item,
+                    absent: None,
                 });
                 body
             }
@@ -242,6 +269,7 @@ fn boxed(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
 struct Gen<'c, 'a> {
     cx: &'c Cx<'a>,
     sources: &'c Sources,
+    outliner: outline::Outliner<'c, 'a>,
     by_value: &'c BTreeSet<TypeDeclId>,
     /// The next number for a local a conversion binds.
     fresh: Cell<usize>,
@@ -295,6 +323,65 @@ impl Gen<'_, '_> {
         let path = self.source_path(id);
         let krate = path.split("::").next().unwrap_or_default();
         self.sources.has_crate(krate) && !self.test_only(id)
+    }
+
+    /// Whether `f` is a test that a macro writes, in a crate whose copy is
+    /// compiled as for its tests. The copy has the function as it is
+    /// written, so what the macro makes of it is there, as the test the
+    /// harness calls if the macro leaves a function where no harness is,
+    /// and not at all if it leaves a `#[test]`, which rustc then removes.
+    /// Only the build tells which. So the binding calls the function through
+    /// one generated next to it (see [`Self::test_caller`]), which calls a
+    /// function that panics where the test is not there.
+    fn made_test(&self, f: FunDeclId) -> bool {
+        let d = &self.cx.k.fun_decls[f];
+        let path = self.source_path(f);
+        let krate = path.split("::").next().unwrap_or_default();
+        matches!(d.src, FunSource::Normal)
+            && crate::emit::is_test(d)
+            && self.sources.is_tested(krate)
+            && !self.sources.has_test(&path)
+    }
+
+    /// What [`Self::made_test_path`] names.
+    fn made_test_name(&self, f: FunDeclId) -> String {
+        format!("{}__test", self.cx.short(f))
+    }
+
+    /// The path of the generated function that calls the test `f`.
+    fn made_test_path(&self, f: FunDeclId) -> Result<String, String> {
+        let name = ident(&self.made_test_name(f));
+        Ok(format!(
+            "{}::{}::{name}",
+            self.module_path(f)?,
+            outline::MODULE
+        ))
+    }
+
+    /// The function that calls the test `d` a macro writes, for the binding
+    /// `key`, with the patched file it goes in: the test as its module has
+    /// it, which is the one written beside it where the macro left none.
+    fn test_caller(&self, d: &FunDecl, key: &str) -> Result<(PathBuf, Outlined), String> {
+        if !d.signature.inputs.is_empty() || crate::boundary::is_generic(self.cx, d.def_id) {
+            return Err("a test with parameters".into());
+        }
+        let (file, modules) = self.outliner.written_in(d)?;
+        let test = ident(&self.cx.short(d.def_id));
+        let caller = ident(&self.made_test_name(d.def_id));
+        let result = self.ty(&d.signature.output)?;
+        let why = format!(
+            "{}: a macro makes it a test, which only the test harness has",
+            self.cx.item_key(d.def_id)
+        );
+        let outlined = Outlined {
+            key: key.to_owned(),
+            modules,
+            item: format!("pub fn {caller}() -> {result} {{ super::{test}() }}"),
+            absent: Some(format!(
+                "pub fn {test}() -> {result} {{ ::core::panic!(\"{{}}\", {why:?}) }}"
+            )),
+        };
+        Ok((file, outlined))
     }
 
     /// The path of a local item, from its crate: `::krate::a::Name`.
@@ -371,7 +458,8 @@ impl Gen<'_, '_> {
     /// arguments' and the result's types.
     fn body(&self, d: &FunDecl, f: &FnInst) -> Result<String, String> {
         let sig = boundary::signature(self.cx, d, f);
-        if !self.available(d.def_id) {
+        let made = self.made_test(d.def_id);
+        if !made && !self.available(d.def_id) {
             return Err("its crate's sources are missing or it is only compiled for tests".into());
         }
         if let FunSource::TraitImpl { trait_ref, .. } = &d.src
@@ -398,6 +486,7 @@ impl Gen<'_, '_> {
         }
         let args = args.join(", ");
         let call = match &d.src {
+            FunSource::Normal if made => format!("{}({args})", self.made_test_path(d.def_id)?),
             FunSource::Normal => format!("{}({args})", self.fn_path(d.def_id)?),
             FunSource::AdtConstructor => format!("{}({args})", self.item_path(d.def_id)?),
             FunSource::InherentImpl { self_ty } => {

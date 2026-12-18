@@ -234,7 +234,14 @@ fn tested() {
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates/tested");
     let tests = std::fs::read_to_string(out.join("baml_src/tested/tests/tested.tests.baml"));
     let tests = tests.unwrap();
-    for kept in ["stays_in_rust", "panics_in_rust", "gives_a_result_in_rust"] {
+    let kept = [
+        "stays_in_rust",
+        "panics_in_rust",
+        "gives_a_result_in_rust",
+        "made_by_a_macro",
+        "made_for_a_harness_in_rust",
+    ];
+    for kept in kept {
         let binding = format!("rust function {kept}()");
         assert!(tests.contains(&binding), "{kept} is not in Rust:\n{tests}");
     }
@@ -252,7 +259,7 @@ fn tested() {
         .current_dir(&out));
     let ran =
         String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
-    assert!(ran.contains("7 passed, 0 failed"), "{ran}");
+    assert!(ran.contains("10 passed, 0 failed"), "{ran}");
 }
 
 #[test]

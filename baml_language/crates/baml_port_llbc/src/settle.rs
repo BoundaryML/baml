@@ -126,7 +126,7 @@ pub(crate) fn settle<R>(
             stages.done("settle: copies");
             continue;
         }
-        let port = crate::build(&cx, &boundary, sources, stages);
+        let port = crate::build(&cx, &boundary, sources, &choices.outlines, stages);
         // Without a check there is no native build to keep holes out of.
         if choices.binds && verdicts.revise(&cx, &boundary, &port.keys, &mut choices.ov) {
             continue;

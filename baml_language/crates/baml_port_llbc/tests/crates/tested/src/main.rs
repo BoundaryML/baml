@@ -77,6 +77,34 @@ mod tests {
         assert_eq!(doubled(odd as i64), 2);
     }
 
+    /// A macro writes this test, and leaves a function of it where no
+    /// harness is: the port calls that one, as all of it stays in Rust.
+    #[marks::with(4)]
+    fn made_by_a_macro(n: i64) {
+        let pointer: *const i64 = &n;
+        // SAFETY: the pointer is of a reference.
+        assert_eq!(doubled(unsafe { *pointer }), 8);
+    }
+
+    /// A macro writes this test for a harness alone. All of it runs as BAML.
+    #[marks::harness(2)]
+    fn made_for_a_harness(n: i64) {
+        assert_eq!(doubled(n), 4);
+    }
+
+    /// A macro writes this test for a harness alone, and all of it stays in
+    /// Rust, where the port has no function to call: what it calls in its
+    /// place panics, as this test does itself.
+    #[marks::harness(0)]
+    #[should_panic]
+    fn made_for_a_harness_in_rust(n: i64) {
+        let pointer: *const i64 = &n;
+        // SAFETY: the pointer is of a reference.
+        if unsafe { *pointer } == 0 {
+            checks::fail("as asked");
+        }
+    }
+
     #[test]
     fn stays_in_rust() {
         let size = sizes::size(1);

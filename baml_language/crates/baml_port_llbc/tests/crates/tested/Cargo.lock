@@ -7,8 +7,13 @@ name = "checks"
 version = "0.0.0"
 
 [[package]]
+name = "marks"
+version = "0.0.0"
+
+[[package]]
 name = "tested"
 version = "0.0.0"
 dependencies = [
  "checks",
+ "marks",
 ]

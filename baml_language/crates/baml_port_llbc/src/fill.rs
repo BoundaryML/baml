@@ -170,6 +170,11 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
 const OUTLINES: &str = "\n// Statements the port keeps in Rust.\n";
 const OUTLINES_END: &str = "// End of the statements the port keeps in Rust.\n";
 
+/// The module, among the outlines of a module, of the functions that stand
+/// for those it may not have (see `Outlined::absent`): the module imports
+/// all of them, and an item of its own comes before an import of all.
+const ABSENT: &str = "absent";
+
 /// The files that hold outlines, from one fill to the next.
 const OUTLINED: &str = "outlined.json";
 
@@ -255,16 +260,34 @@ fn place_outlines(
                 "#[doc(hidden)]\n#[allow(dead_code, missing_docs, unreachable_code, unused_imports, unused_mut)]\npub mod {} {{\nuse super::*;",
                 crate::outline::MODULE
             )?;
-            for f in fns {
-                let item = prettyplease::unparse(
-                    &syn::parse_str(&f.item)
-                        .with_context(|| format!("parsing {}:\n{}", f.key, f.item))?,
-                );
+            let written = |item: &str, key: &str| {
+                let item = syn::parse_str(item).with_context(|| format!("parsing {key}:\n{item}"));
+                item.map(|item| prettyplease::unparse(&item))
+            };
+            for f in &fns {
                 let lo = text.lines().count() + 1;
-                text.push_str(&item);
+                text.push_str(&written(&f.item, &f.key)?);
                 spans.push((lo, text.lines().count(), f.key.clone()));
             }
+            // What the module takes each name for that it has no item of.
+            let absent: Vec<_> = fns.iter().filter(|f| f.absent.is_some()).collect();
+            if !absent.is_empty() {
+                writeln!(text, "#[doc(hidden)]\npub mod {ABSENT} {{")?;
+                for f in &absent {
+                    let lo = text.lines().count() + 1;
+                    text.push_str(&written(f.absent.as_deref().unwrap_or_default(), &f.key)?);
+                    spans.push((lo, text.lines().count(), f.key.clone()));
+                }
+                text.push_str("}\n");
+            }
             text.push_str("}\n");
+            if !absent.is_empty() {
+                writeln!(
+                    text,
+                    "#[allow(unused_imports)]\nuse self::{}::{ABSENT}::*;",
+                    crate::outline::MODULE
+                )?;
+            }
             text.push_str(OUTLINES_END);
         }
         text.push_str(&source[done..]);
@@ -505,9 +528,8 @@ fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Kra
         return Ok(());
     };
     let mut named = Named(BTreeSet::new());
-    for f in fns.iter() {
-        let item: syn::Item =
-            syn::parse_str(&f.item).with_context(|| format!("parsing {}", f.key))?;
+    for text in fns.iter().flat_map(Outlined::items) {
+        let item: syn::Item = syn::parse_str(text)?;
         named.visit_item(&item);
     }
     let mut missing: Vec<&Krate> = crates
@@ -519,10 +541,10 @@ fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Kra
         .filter_map(|k| Some((k.name.clone(), own.externs.get(&k.name)?.clone())))
         .collect();
     if aliases.iter().any(|(name, to)| name != to) {
-        for f in fns.iter_mut() {
-            let mut parsed: syn::Item = syn::parse_str(&f.item)?;
+        for text in fns.iter_mut().flat_map(Outlined::items_mut) {
+            let mut parsed: syn::Item = syn::parse_str(text)?;
             syn::visit_mut::VisitMut::visit_item_mut(&mut Rename(&aliases), &mut parsed);
-            f.item = parsed.to_token_stream().to_string();
+            *text = parsed.to_token_stream().to_string();
         }
     }
     missing.retain(|k| !aliases.contains_key(&k.name));
@@ -584,6 +606,7 @@ mod tests {
             key: key.into(),
             modules: modules.iter().map(|m| (*m).to_owned()).collect(),
             item: format!("pub fn {key}() {{}}"),
+            absent: None,
         };
         let fns = vec![outlined("of_g", &["inner"]), outlined("of_f", &[])];
         let outlines = BTreeMap::from([(file.clone(), fns)]);
