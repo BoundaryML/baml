@@ -964,6 +964,7 @@ impl RunArgs {
                 roots,
                 pack_mode,
                 &self.native_flags,
+                crate::project_session::CLI_OPT_LEVEL,
                 reporter,
             )?;
             let st = std::process::Command::new(&exe.path)

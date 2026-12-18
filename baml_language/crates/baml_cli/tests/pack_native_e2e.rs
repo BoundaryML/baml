@@ -1602,3 +1602,280 @@ test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closur
         "expected switch + capped virtual dispatch + nested closures GC stress test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_test_opt_levels_and_bep91_pure_cache() {
+    let built = ensure_native_built();
+    let cache_dir = tempfile::tempdir().unwrap();
+
+    // 1. Pure project: populates cache at default O0, hits cache on repeat,
+    //    separates keys by `--opt`, and invalidates immediately on source edit.
+    let pure_project = tempfile::tempdir().unwrap();
+    common::write_project(
+        pure_project.path(),
+        r#"
+function square(x: int) -> int { x * x }
+
+test "pure math" {
+    assert.equal(square(7), 49);
+}
+"#,
+    );
+
+    let count_cache_entries = || -> usize {
+        std::fs::read_dir(cache_dir.path())
+            .map(|rd| {
+                rd.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // Cold run at default --native (O0).
+    let out1 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run cold native test");
+    assert!(
+        out1.status.success(),
+        "cold pure native test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert_eq!(
+        count_cache_entries(),
+        1,
+        "expected 1 cache entry after cold O0 run"
+    );
+
+    // Warm repeat run hits the existing entry.
+    let out2 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run warm native test");
+    assert!(out2.status.success(), "warm cached pure test failed");
+    assert_eq!(
+        count_cache_entries(),
+        1,
+        "warm hit should reuse existing cache entry"
+    );
+
+    // Explicit --opt 2 uses a distinct cache key and passes.
+    let out_o2 = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--opt",
+            "2",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run --opt 2 native test");
+    assert!(out_o2.status.success(), "--opt 2 pure test failed");
+    assert_eq!(
+        count_cache_entries(),
+        2,
+        "expected distinct cache entry for --opt 2"
+    );
+
+    // --no-cache and BAML_NO_CACHE=1 bypass the cache cleanly.
+    let out_no_cache = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--no-cache",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run --no-cache native test");
+    assert!(out_no_cache.status.success(), "--no-cache run failed");
+
+    let out_env_no_cache = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .env("BAML_NO_CACHE", "1")
+    .output()
+    .expect("run BAML_NO_CACHE=1 native test");
+    assert!(
+        out_env_no_cache.status.success(),
+        "BAML_NO_CACHE=1 run failed"
+    );
+
+    // Changing or deleting a static archive in a fallback stdlib search dir
+    // (when no `--std-lib-dir` / `BAML_NATIVE_STD_LIB_DIR` override is set)
+    // must invalidate the warm cache key.
+    let fallback_cache = tempfile::tempdir().unwrap();
+    let fallback_toolchain = tempfile::tempdir().unwrap();
+    let host_triple = baml_cli::native_link::host_target_triple();
+    let fallback_lib_dir = fallback_toolchain.path().join("lib").join(&host_triple);
+    std::fs::create_dir_all(&fallback_lib_dir).unwrap();
+    let dummy_archive = fallback_lib_dir.join("libbaml_std_dummy_cache_probe.a");
+    std::fs::write(&dummy_archive, b"v1").unwrap();
+    let count_fallback_entries = || {
+        std::fs::read_dir(fallback_cache.path())
+            .map(Iterator::count)
+            .unwrap_or(0)
+    };
+    let run_with_fallback = || {
+        baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "test",
+                "--native",
+                "--all",
+                "--project-dir",
+                pure_project.path().to_str().unwrap(),
+            ],
+        )
+        .env("BAML_TEST_CACHE_DIR", fallback_cache.path())
+        .env("BAML_TOOLCHAIN_DIR", fallback_toolchain.path())
+        .env_remove("BAML_NATIVE_STD_LIB_DIR")
+        .output()
+        .expect("run pure test with fallback toolchain dir")
+    };
+    assert!(run_with_fallback().status.success());
+    assert_eq!(count_fallback_entries(), 1);
+    // Warm hit with unchanged fallback dir does not write a new entry.
+    assert!(run_with_fallback().status.success());
+    assert_eq!(count_fallback_entries(), 1);
+    // Deleting the archive in the fallback dir invalidates the cache key.
+    std::fs::remove_file(&dummy_archive).unwrap();
+    assert!(run_with_fallback().status.success());
+    assert_eq!(
+        count_fallback_entries(),
+        2,
+        "deleting an archive in a fallback stdlib dir must invalidate the warm cache"
+    );
+
+    // Editing source to break the test invalidates the cache immediately.
+    common::write_project(
+        pure_project.path(),
+        r#"
+function square(x: int) -> int { x * x }
+
+test "pure math" {
+    assert.equal(square(7), 50);
+}
+"#,
+    );
+    let out_broken = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            pure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", cache_dir.path())
+    .output()
+    .expect("run broken pure test");
+    assert!(
+        !out_broken.status.success(),
+        "edited failing pure test must invalidate cache and fail"
+    );
+    assert_eq!(
+        count_cache_entries(),
+        2,
+        "failing test run must not write a new cache entry"
+    );
+
+    // 2. Impure project (reads env var): NEVER cached; observes env changes across runs.
+    let impure_cache = tempfile::tempdir().unwrap();
+    let impure_project = tempfile::tempdir().unwrap();
+    common::write_project(
+        impure_project.path(),
+        r#"
+test "reads env" {
+    let val = baml.env.get("BAML_CACHE_E2E_VAL");
+    assert.equal(val, "ok");
+}
+"#,
+    );
+
+    let impure_ok = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            impure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", impure_cache.path())
+    .env("BAML_CACHE_E2E_VAL", "ok")
+    .output()
+    .expect("run impure test with ok env");
+    assert!(
+        impure_ok.status.success(),
+        "impure test with env=ok failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&impure_ok.stdout),
+        String::from_utf8_lossy(&impure_ok.stderr)
+    );
+    let impure_entries = std::fs::read_dir(impure_cache.path())
+        .map(Iterator::count)
+        .unwrap_or(0);
+    assert_eq!(
+        impure_entries, 0,
+        "impure test must never populate pure-test cache"
+    );
+
+    let impure_bad = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            impure_project.path().to_str().unwrap(),
+        ],
+    )
+    .env("BAML_TEST_CACHE_DIR", impure_cache.path())
+    .env("BAML_CACHE_E2E_VAL", "bad")
+    .output()
+    .expect("run impure test with bad env");
+    assert!(
+        !impure_bad.status.success(),
+        "impure test must re-execute and fail when env changes to bad"
+    );
+}

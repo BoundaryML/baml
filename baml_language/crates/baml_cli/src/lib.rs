@@ -50,6 +50,7 @@ pub(crate) mod skill_check;
 pub(crate) mod skill_command;
 pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
+pub(crate) mod test_cache;
 pub(crate) mod test_command;
 pub(crate) mod util;
 pub(crate) mod wasm_build;
