@@ -242,6 +242,14 @@ impl Scope {
         Err(not_in_a_project(from)?)
     }
 
+    /// Like [`Self::open`], except a dependency that can't be used is no error.
+    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
+        if let Some(scope) = Self::look(from, true)? {
+            return Ok(scope);
+        }
+        Err(not_in_a_project(from)?)
+    }
+
     /// The package called `name`.
     fn take(&mut self, name: &str) -> Result<Selected> {
         match self
@@ -634,7 +642,7 @@ pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
     Ok(resolved)
 }
 
-fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
+pub(crate) fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
     let mut walk = Walk {
         packages: &selected.packages,
         lenient,

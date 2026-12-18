@@ -589,6 +589,137 @@ fn describe_finds_the_standard_library_from_the_top() {
     assert_eq!(run(dir, "", &["describe", "find", "-p", "search"]).0, 0);
 }
 
+/// `--workspace` resolves, searches, and lists across every workspace member
+/// from the workspace root, and `--no-refs` / `--body` compose cleanly with it.
+#[test]
+fn describe_workspace_flag_resolves_searches_and_lists_across_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+
+    // 1. Bare symbol lookup across workspace members.
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["describe", "--workspace", "find", "--no-refs", "--body"],
+    );
+    assert_eq!(code, 0, "describe --workspace find failed: {stderr}");
+    assert!(stdout.contains("function find"), "{stdout}");
+    assert!(
+        !stdout.contains("references ("),
+        "--no-refs should omit references section:\n{stdout}"
+    );
+
+    // 2. Qualified `<member>.<symbol>` lookup across workspace.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "search.find"]);
+    assert_eq!(code, 0, "describe --workspace search.find failed: {stderr}");
+    assert!(stdout.contains("function find"), "{stdout}");
+
+    // 3. Listing all workspace symbols.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace"]);
+    assert_eq!(code, 0, "describe --workspace list failed: {stderr}");
+    assert!(stdout.contains("find"), "{stdout}");
+
+    // 4. `--workspace --search` finds symbols across workspace members.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "--search", "find"]);
+    assert_eq!(code, 0, "describe --workspace --search failed: {stderr}");
+    assert!(stdout.contains("find"), "{stdout}");
+}
+
+/// Regression tests for `--workspace` edge cases: member-scoped fallback,
+/// non-primary nested `--body`, shared namespace aggregation, `--json`
+/// package export, built-in shadowing, and broken dependencies.
+#[test]
+fn describe_workspace_edge_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+
+    // Add a shared `util` namespace in both `auth` and `search`, plus a
+    // workspace member named `string` to ensure built-in topics still win.
+    write(
+        dir,
+        "packages/auth/baml_src/util/a.baml",
+        "function auth_helper() -> int {\n    1\n}\n",
+    );
+    write(
+        dir,
+        "packages/search/baml_src/util/b.baml",
+        "function search_helper() -> int {\n    2\n}\n",
+    );
+    write(
+        dir,
+        "packages/string/baml.toml",
+        "[package]\nname = \"string\"\n",
+    );
+    write(
+        dir,
+        "packages/string/baml_src/s.baml",
+        "function custom_str() -> string {\n    \"ok\"\n}\n",
+    );
+
+    // 1. Member-qualified `search.main` must NOT leak `desk`'s `main`.
+    let (code, stdout, _) = run(dir, "", &["describe", "--workspace", "search.main"]);
+    assert_ne!(
+        code, 0,
+        "search.main should not resolve desk's main:\n{stdout}"
+    );
+
+    // 2. Exact-name fallback for a nested symbol in a non-primary member keeps `--body`.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "greet", "--body"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace greet --body failed: {stderr}"
+    );
+    assert!(
+        stdout.contains("\"hi \" + name"),
+        "expected function body for non-primary member symbol:\n{stdout}"
+    );
+
+    // 3. Shared namespace `util` aggregates items from both `auth` and `search`.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "util"]);
+    assert_eq!(code, 0, "describe --workspace util failed: {stderr}");
+    assert!(stdout.contains("auth_helper"), "{stdout}");
+    assert!(stdout.contains("search_helper"), "{stdout}");
+
+    // 4. Built-in type methods beat a workspace member named `string`.
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "string.length"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace string.length failed: {stderr}"
+    );
+    assert!(stdout.contains("method length"), "{stdout}");
+
+    // 5. `--output-format json --workspace baml` uses the package export schema (not a flat listing).
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &["describe", "--output-format", "json", "--workspace", "baml"],
+    );
+    assert_eq!(
+        code, 0,
+        "describe --output-format json --workspace baml failed: {stderr}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
+    assert!(
+        json.is_object(),
+        "expected export_package JSON object (not a flat listing array), got:\n{stdout}"
+    );
+
+    // 6. A broken dependency in one workspace member does not stop `describe --workspace`.
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { path = \"../nope\" }\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["describe", "--workspace", "find"]);
+    assert_eq!(
+        code, 0,
+        "describe --workspace should be lenient on broken deps: {stderr}"
+    );
+    assert!(stdout.contains("function find"), "{stdout}");
+}
+
 #[test]
 fn codequality_and_generate_add_take_a_package() {
     let tmp = tempfile::tempdir().unwrap();
