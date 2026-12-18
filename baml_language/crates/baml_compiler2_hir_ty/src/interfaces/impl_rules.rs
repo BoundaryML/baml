@@ -1018,6 +1018,9 @@ pub fn validate_impl_signatures<'db>(
     let pkg_info = baml_compiler2_hir::file_package::file_package(db, file);
     let current_package = pkg_info.root;
     let pkg_id = pkg_info.root;
+    if let Some(facts) = crate::impls::impl_facts(db, impl_loc).resolved() {
+        diags.extend(header_argument_violations(db, impl_loc, block, facts));
+    }
     let data = match impl_data(db, impl_loc).as_ref() {
         Ok(data) => data,
         // A cyclic header can't carry its own diagnostic — re-detect and
@@ -1170,6 +1173,7 @@ pub fn validate_impl_signatures<'db>(
                 .collect();
             diags.extend(associated_binding_violations(
                 &ctx,
+                &for_ty,
                 &block.associated_type_bindings,
                 &interface.name,
                 &interface.generics,
@@ -1597,6 +1601,7 @@ pub fn validate_impl_signatures<'db>(
 
     diags.extend(associated_binding_violations(
         &ctx,
+        &data.for_ty_pattern,
         &block.associated_type_bindings,
         &iface_qtn,
         &data.interface_args,
@@ -1605,10 +1610,79 @@ pub fn validate_impl_signatures<'db>(
     diags
 }
 
+/// Type arguments in a block's header that the class or interface they are given
+/// to does not allow (`implement Conv<string> for int`, where
+/// `Conv<T extends Made>` and `string` is not a `Made`). The interface's methods
+/// rely on its bounds.
+///
+/// This is the one place an interface's bounds are checked for a type that
+/// implements it. `T extends Conv<U>` and `requires Conv<U>` check nothing:
+/// whatever implements `Conv<U>` met its bounds here.
+fn header_argument_violations<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
+    block: &baml_compiler2_hir::item_data::ImplBlockData<'_>,
+    facts: &crate::impls::ImplFacts<'_>,
+) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
+    // A bound that did not lower has its own report. Without it the parameter
+    // looks unbounded, and would fail the bounds it is used under.
+    debug_assert_eq!(block.generics.len(), facts.generic_params.len());
+    let bound_is_missing = block
+        .generics
+        .iter()
+        .zip(&facts.generic_params)
+        .any(|(written, (_, lowered))| lowered.len() < written.bounds.len());
+    if bound_is_missing {
+        return Vec::new();
+    }
+    let bounds: TypeVarBoundsMap = facts
+        .generic_params
+        .iter()
+        .map(|(param, bounds)| {
+            let bounds = bounds
+                .iter()
+                .map(baml_type::interned::ClosedInterface::to_plain);
+            (param.clone(), bounds.collect())
+        })
+        .collect();
+    let for_ty = facts.for_ty_pattern.to_plain();
+    let subject = super::type_generic_bound_errors(db, &bounds, for_ty.as_lowering_ty());
+    let interface = facts.interface.to_plain();
+    // A bound of the interface may read an associated type of `Self`
+    // (`interface Pairs<U extends Takes<Self.Out>>`). Where the block is for
+    // one of its own parameters, no search finds the block by its target, so
+    // what it binds is asked of it directly.
+    let self_block = match &for_ty {
+        Ty::TypeVar(self_param) => Some(crate::facts::SelfBlock {
+            self_param: self_param.clone(),
+            interface: baml_type::Interface {
+                associated_types: Box::default(),
+                ..interface.clone()
+            },
+            block: impl_loc,
+        }),
+        _ => None,
+    };
+    let target = super::implemented_interface_bound_errors(
+        db,
+        &crate::facts::Facts::judging(db, bounds).with_self_block(self_block),
+        &interface,
+        &for_ty,
+    );
+    let target = target
+        .into_iter()
+        .map(|error| (error, ImplDiagnosticLocation::InterfaceTarget));
+    let subject = subject
+        .into_iter()
+        .map(|error| (error, ImplDiagnosticLocation::ForTarget));
+    target.chain(subject).collect()
+}
+
 /// Associated-type binding bound satisfaction: an explicit `type Name = V`
 /// binding must *implement* the interface's declared bound for `Name`.
 fn associated_binding_violations(
     ctx: &crate::facts::Facts<'_>,
+    for_ty: &Ty,
     bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
     interface: &DeclName,
     generics: &[Ty],
@@ -1625,7 +1699,7 @@ fn associated_binding_violations(
             continue;
         };
         let normalized = baml_type::normalize::normalize(binding_ty, ctx);
-        for bound in ctx.associated_type_bound(&target_iface, binding.name.clone()) {
+        for bound in ctx.associated_type_bound_for(for_ty, &target_iface, &binding.name) {
             if !normalized_arg_implements_bound(ctx, &normalized, &bound) {
                 diags.push((
                     TirTypeError::AssociatedTypeBindingViolatesBound {

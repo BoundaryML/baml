@@ -2091,17 +2091,10 @@ pub(crate) fn derived_tuple_compare(
         compare: &InferInterface,
         depth: u32,
     ) -> bool {
-        use baml_type::normalize::TypeContext as _;
         if ty.has_infer() || ty.has_error() {
             return false;
         }
-        let eq = AliasOnlyFacts::new(db);
-        let ty = expand_alias_head(ty, &eq);
-        let proves = |bound: &baml_type::Interface| {
-            let bound = InferInterface::from_constraint(bound);
-            head_matches(&bound, compare, &eq)
-                || interface_requires(db, &bound, compare, &ty, REQUIRES_CLOSURE_FUEL)
-        };
+        let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
         match ty.kind() {
             InferTy::Tuple(slots) => {
                 depth > 0
@@ -2109,16 +2102,13 @@ pub(crate) fn derived_tuple_compare(
                         .iter()
                         .all(|inner| slot(db, facts, inner, compare, depth - 1))
             }
-            InferTy::TypeVar(param) => facts.type_var_bound(param).iter().any(proves),
-            InferTy::AssociatedTypeProjection {
-                interface, member, ..
-            } => baml_type::Interface::try_from(interface).is_ok_and(|interface| {
-                facts
-                    .associated_type_bound(&interface, member.clone())
-                    .iter()
-                    .any(proves)
-            }),
-            _ => resolve_impl(db, &ty, compare).is_some(),
+            // Two values of type `Compare` can hold an `int` and a `string`,
+            // which do not compare with each other.
+            InferTy::Interface(..) => false,
+            _ => {
+                let ty = ty.widen_literal();
+                implements_interface(db, facts, &ty, compare)
+            }
         }
     }
     if ty.has_infer() || ty.has_error() {
@@ -2160,6 +2150,9 @@ pub fn implements_interface<'db>(
     if has_unconditional_default(db, interface) {
         return true;
     }
+    // A projection the bounds in scope decide is judged as the type it stands
+    // for: `T.Item` under `T extends Source<Item = int>` is `int`.
+    let ty = &reduce_closed_projections(env, ty, crate::infer::PROJECTION_FINALIZE_FUEL);
     if let InferTy::Interface(name, args, pins) = ty.kind() {
         let have = InferInterface::new(name.clone(), args.clone(), pins.clone());
         return provides(db, &have, interface, ty);
@@ -2196,18 +2189,33 @@ fn rigid_implements(
     let bounds = match ty.kind() {
         InferTy::TypeVar(param) => env.type_var_bound(param),
         InferTy::AssociatedTypeProjection {
-            interface, member, ..
+            base,
+            interface,
+            member,
         } => {
             let declaring = baml_type::Interface::try_from(interface).ok()?;
-            env.associated_type_bound(&declaring, member.clone())
+            let base = ClosedTy::try_from(base).ok()?.to_plain();
+            env.associated_type_bound_for(&base, &declaring, member)
         }
         _ => return None,
     };
-    Some(
-        bounds
+    // What a bound requires may read an associated type that another bound in
+    // scope fixes (`S extends Child<U>`, `Child<A> requires Has<A.Item>`,
+    // `U extends Source<Item = int>`), so both sides are compared as `env`
+    // reads them.
+    let reduce = |head: &InferInterface| {
+        head.map_types(|ty| {
+            reduce_closed_projections(env, ty, crate::infer::PROJECTION_FINALIZE_FUEL)
+        })
+    };
+    let want = reduce(interface);
+    let eq = AliasOnlyFacts::new(db);
+    Some(bounds.iter().any(|have| {
+        let have = InferInterface::from_constraint(have);
+        requires_heads(db, &have, &ty, REQUIRES_CLOSURE_FUEL)
             .iter()
-            .any(|have| provides(db, &InferInterface::from_constraint(have), interface, &ty)),
-    )
+            .any(|head| head_satisfies(db, &reduce(head), &want, &eq))
+    }))
 }
 
 /// An implementation witness: an explicit `implements` block, an interface's
@@ -3012,6 +3020,12 @@ fn bounds_hold<'db>(
             if !realized && matches!(rigid, RigidBounds::Assume) {
                 continue;
             }
+            // A bound may read an associated type of what it is given
+            // (`T extends Source & Has<T.Item>`), and the bounds in scope may
+            // say what that is (`S extends Source<Item = int>`).
+            let bound = bound.map_types(|ty| {
+                reduce_closed_projections(env, ty, crate::infer::PROJECTION_FINALIZE_FUEL)
+            });
             if has_unconditional_default(db, &bound) {
                 continue;
             }
