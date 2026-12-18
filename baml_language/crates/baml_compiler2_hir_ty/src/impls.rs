@@ -1296,12 +1296,13 @@ fn impls_for_type_cached<'db>(
     }
     let eq = AliasOnlyFacts::memoized(db);
     let concrete = expand_alias_head(&concrete, &eq);
+    let concrete_head = ImplForHead::of(&concrete);
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, type_key.viewer(db)) {
-        // Do not short-circuit this iterator: `impl_facts` dependencies are
-        // registered lazily as source rows are visited. This memoized query
-        // must exhaust every visible package so later fact changes invalidate it.
-        for facts in package_impl_candidates(db, package) {
+        // `package_impl_index` visits every source & mounted impl in `package`,
+        // preserving full Salsa invalidation dependencies while narrowing the
+        // candidate scan to matching concrete heads + wildcard/blanket impls.
+        for facts in package_impl_candidates_for_head(db, package, concrete_head.as_ref()) {
             let pattern = expand_alias_head(&facts.for_ty_pattern, &eq);
             let pattern_has_typevar = pattern.has_typevar();
             if !pattern_has_typevar && !eq_admitted(&pattern, &concrete, &eq) {
@@ -1373,31 +1374,395 @@ fn impls_for_type_cached<'db>(
     out
 }
 
-fn package_impl_candidates(
-    db: &dyn baml_compiler2_hir::Db,
+/// Coarse concrete head of an impl `for`-target or receiver type, used to index
+/// impl blocks per package without losing any candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ImplForHead {
+    Int,
+    Bigint,
+    Float,
+    String,
+    Bool,
+    Null,
+    Uint8Array,
+    Type,
+    Resource,
+    PromptAst,
+    Class(DeclName),
+    Enum(DeclName),
+    List,
+    Map,
+    Tuple,
+    Function,
+    Future,
+}
+
+impl ImplForHead {
+    /// Returns `Some(head)` only when `ty` has a fixed concrete top-level
+    /// constructor that can never unify with a different concrete head.
+    /// Aliases, type variables, unions, interfaces, literals, enum variants,
+    /// and projections return `None` so they stay in the conservative wildcard
+    /// bucket / fallback path.
+    fn of(ty: &Ty) -> Option<Self> {
+        Some(match ty.kind() {
+            InferTy::Int => Self::Int,
+            InferTy::Bigint => Self::Bigint,
+            InferTy::Float => Self::Float,
+            InferTy::String => Self::String,
+            InferTy::Bool => Self::Bool,
+            InferTy::Null => Self::Null,
+            InferTy::Uint8Array => Self::Uint8Array,
+            InferTy::Type => Self::Type,
+            InferTy::Resource => Self::Resource,
+            InferTy::PromptAst => Self::PromptAst,
+            InferTy::Class(name, _) => Self::Class(name.clone()),
+            InferTy::Enum(name) => Self::Enum(name.clone()),
+            InferTy::List(_) => Self::List,
+            InferTy::Map { .. } => Self::Map,
+            InferTy::Tuple(_) => Self::Tuple,
+            InferTy::Function { .. } => Self::Function,
+            InferTy::Future(..) => Self::Future,
+            _ => return None,
+        })
+    }
+}
+
+/// Per-package Salsa-tracked impl index partitioned by implemented interface
+/// and concrete `for`-target head, preserving exact declaration order via
+/// sorted index lists into `all`.
+///
+/// Built strictly from HIR data (`impl_block_data` + `lower_ctx_for_file`) for
+/// source blocks — NEVER calling `impl_facts` — so indexing cannot form a
+/// Salsa cycle when lowering one impl block's associated-type projections
+/// triggers impl lookup in the same package. Any source block whose interface
+/// or `for`-target cannot be resolved purely from HIR (type aliases, blanket
+/// type parameters, builtin carrier classes, projections, unresolved paths) is
+/// placed in the conservative fallback buckets (`unindexed_interfaces` /
+/// `wildcards` / `by_interface_wildcards`), preserving exact completeness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PackageImplIndex<'db> {
+    all: Vec<crate::extern_loc::ImplRef<'db>>,
+    by_interface: FxHashMap<DeclName, Vec<usize>>,
+    unindexed_interfaces: Vec<usize>,
+    by_head: FxHashMap<ImplForHead, Vec<usize>>,
+    wildcards: Vec<usize>,
+    by_interface_and_head: FxHashMap<(DeclName, ImplForHead), Vec<usize>>,
+    by_interface_wildcards: FxHashMap<DeclName, Vec<usize>>,
+}
+
+// SAFETY: `PackageImplIndex` owns its collections; `'db` appears only inside
+// Salsa IDs (`ImplRef<'db>`), never borrowed query references.
+#[allow(unsafe_code)]
+unsafe impl salsa::SalsaValue for PackageImplIndex<'_> {}
+
+/// Pure-HIR index classification for a source impl block. Never queries
+/// `impl_facts`, `impl_generic_bounds`, `type_alias_value`, or any lowering
+/// query that could re-enter impl lookup.
+fn source_impl_index_key<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ImplLoc<'db>,
+) -> (Option<DeclName>, Option<ImplForHead>) {
+    use baml_compiler2_hir::{contributions::Definition, package::PathHead, type_ref::TypeRefKind};
+
+    use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
+
+    let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
+    let file = block.file(db);
+    let ctx = crate::lower::lower_ctx_for_file(db, file);
+    let has_generic = |seg: &Name| data.generics.iter().any(|param| &param.name == seg);
+    let lang = lang_roots(db);
+
+    let iface = match &data.type_refs.get(data.interface_target).kind {
+        TypeRefKind::Path { path, .. } => {
+            let segments = path.segments();
+            if segments.is_empty() {
+                None
+            } else {
+                let head = ctx.type_path_head(path.origin(), segments);
+                if !matches!(head, PathHead::Lang(_)) && has_generic(&segments[0]) {
+                    None
+                } else {
+                    match ctx.resolve_type(head, segments) {
+                        Some(ResolvedTypeDefinition::Source(Definition::Interface(loc))) => {
+                            Some(crate::lower::interface_qualified_name(db, loc))
+                        }
+                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
+                            ExportedType::Interface { qtn, .. } => Some(qtn),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                }
+            }
+        }
+        _ => None,
+    };
+
+    let for_head = match &data.type_refs.get(data.for_target).kind {
+        TypeRefKind::Int => Some(ImplForHead::Int),
+        TypeRefKind::Bigint => Some(ImplForHead::Bigint),
+        TypeRefKind::Float => Some(ImplForHead::Float),
+        TypeRefKind::String => Some(ImplForHead::String),
+        TypeRefKind::Bool => Some(ImplForHead::Bool),
+        TypeRefKind::Null => Some(ImplForHead::Null),
+        TypeRefKind::Uint8Array => Some(ImplForHead::Uint8Array),
+        TypeRefKind::Type => Some(ImplForHead::Type),
+        TypeRefKind::List { .. } => Some(ImplForHead::List),
+        TypeRefKind::Map { .. } => Some(ImplForHead::Map),
+        TypeRefKind::Tuple { .. } => Some(ImplForHead::Tuple),
+        TypeRefKind::Function { .. } => Some(ImplForHead::Function),
+        TypeRefKind::Path { path, .. } => {
+            let segments = path.segments();
+            if let Some(short) = segments.last() {
+                let head = ctx.type_path_head(path.origin(), segments);
+                if !matches!(head, PathHead::Lang(_))
+                    && (has_generic(&segments[0]) || segments[0].as_str() == "Self")
+                {
+                    None
+                } else {
+                    match ctx.resolve_type(head, segments) {
+                        Some(ResolvedTypeDefinition::Source(def @ Definition::Class(_))) => {
+                            let qtn = crate::lower::qualify_def(db, def, short);
+                            if baml_type::compiler_aliases::by_definition(lang, &qtn).is_some() {
+                                None
+                            } else {
+                                Some(ImplForHead::Class(qtn))
+                            }
+                        }
+                        Some(ResolvedTypeDefinition::Source(def @ Definition::Enum(_))) => {
+                            Some(ImplForHead::Enum(crate::lower::qualify_def(db, def, short)))
+                        }
+                        Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
+                            ExportedType::Class { qtn, .. } => {
+                                if baml_type::compiler_aliases::by_definition(lang, &qtn).is_some()
+                                {
+                                    None
+                                } else {
+                                    Some(ImplForHead::Class(qtn))
+                                }
+                            }
+                            ExportedType::Enum { qtn, .. } => Some(ImplForHead::Enum(qtn)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    (iface, for_head)
+}
+
+#[salsa::tracked(returns(ref))]
+fn package_impl_index<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
     package: baml_base::SourceRoot,
-) -> impl Iterator<Item = ResolvedImplFacts<'_>> + '_ {
-    let source = package_impl_locs(db, package)
-        .iter()
-        .filter_map(move |&block| {
-            let facts = impl_facts(db, block).resolved()?;
-            Some(ResolvedImplFacts::Source { block, facts })
-        });
+) -> PackageImplIndex<'db> {
+    let mut all = Vec::new();
+    let mut by_interface: FxHashMap<DeclName, Vec<usize>> = FxHashMap::default();
+    let mut unindexed_interfaces = Vec::new();
+    let mut by_head: FxHashMap<ImplForHead, Vec<usize>> = FxHashMap::default();
+    let mut wildcards = Vec::new();
+    let mut by_interface_and_head: FxHashMap<(DeclName, ImplForHead), Vec<usize>> =
+        FxHashMap::default();
+    let mut by_interface_wildcards: FxHashMap<DeclName, Vec<usize>> = FxHashMap::default();
+
+    let mut insert = |block: crate::extern_loc::ImplRef<'db>,
+                      iface: Option<DeclName>,
+                      head: Option<ImplForHead>| {
+        let idx = all.len();
+        all.push(block);
+        match (&iface, &head) {
+            (Some(iface), Some(head)) => {
+                by_interface.entry(iface.clone()).or_default().push(idx);
+                by_head.entry(head.clone()).or_default().push(idx);
+                by_interface_and_head
+                    .entry((iface.clone(), head.clone()))
+                    .or_default()
+                    .push(idx);
+            }
+            (Some(iface), None) => {
+                by_interface.entry(iface.clone()).or_default().push(idx);
+                wildcards.push(idx);
+                by_interface_wildcards
+                    .entry(iface.clone())
+                    .or_default()
+                    .push(idx);
+            }
+            (None, Some(head)) => {
+                unindexed_interfaces.push(idx);
+                by_head.entry(head.clone()).or_default().push(idx);
+            }
+            (None, None) => {
+                unindexed_interfaces.push(idx);
+                wildcards.push(idx);
+            }
+        }
+    };
+
+    for &block in package_impl_locs(db, package) {
+        let (iface, head) = source_impl_index_key(db, block);
+        insert(baml_compiler2_hir::loc::DeclRef::Source(block), iface, head);
+    }
+
     // ONE external lane: a runtime mount and the precompiled stdlib differ
     // in trust DATA on their rows, never in how their impls are reached.
-    let external = crate::package_interface::mounted_interface(db, package)
-        .into_iter()
-        .flat_map(move |interface| {
-            interface.impls.iter().map(move |row| {
-                let block = extern_impl_block(db, package, exported_impl_identity(row))
-                    .unwrap_or_else(|| unreachable!("an exported impl row mints its block"));
-                ResolvedImplFacts::External {
-                    block,
-                    facts: extern_impl_facts(db, block),
+    if let Some(interface) = crate::package_interface::mounted_interface(db, package) {
+        for row in &interface.impls {
+            let block = extern_impl_block(db, package, exported_impl_identity(row))
+                .unwrap_or_else(|| unreachable!("an exported impl row mints its block"));
+            let facts = extern_impl_facts(db, block);
+            let iface = Some(facts.interface.name.clone());
+            let head = ImplForHead::of(&facts.for_ty_pattern);
+            insert(
+                baml_compiler2_hir::loc::DeclRef::External(block),
+                iface,
+                head,
+            );
+        }
+    }
+
+    PackageImplIndex {
+        all,
+        by_interface,
+        unindexed_interfaces,
+        by_head,
+        wildcards,
+        by_interface_and_head,
+        by_interface_wildcards,
+    }
+}
+
+/// Re-hydrates an indexed [`ImplRef`] into [`ResolvedImplFacts`] lazily,
+/// skipping source impls whose headers failed validation (unresolved, poisoned,
+/// or non-implementor) and recording live Salsa dependencies on matched impls.
+fn rehydrate_indexed_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: crate::extern_loc::ImplRef<'db>,
+) -> Option<ResolvedImplFacts<'db>> {
+    match block {
+        baml_compiler2_hir::loc::DeclRef::Source(block) => {
+            let facts = impl_facts(db, block).resolved()?;
+            Some(ResolvedImplFacts::Source { block, facts })
+        }
+        baml_compiler2_hir::loc::DeclRef::External(block) => Some(ResolvedImplFacts::External {
+            block,
+            facts: extern_impl_facts(db, block),
+        }),
+    }
+}
+
+/// Merges three strictly-sorted mutually-disjoint `usize` slices in ascending
+/// order, preserving exact package declaration order when combining indexed
+/// buckets with wildcard / fallback buckets.
+fn merge_sorted_three<'a>(
+    a: &'a [usize],
+    b: &'a [usize],
+    c: &'a [usize],
+) -> impl Iterator<Item = usize> + 'a {
+    let mut ia = 0;
+    let mut ib = 0;
+    let mut ic = 0;
+    std::iter::from_fn(move || {
+        let va = a.get(ia).copied();
+        let vb = b.get(ib).copied();
+        let vc = c.get(ic).copied();
+        let min = [va, vb, vc].into_iter().flatten().min()?;
+        if va == Some(min) {
+            ia += 1;
+        } else if vb == Some(min) {
+            ib += 1;
+        } else {
+            ic += 1;
+        }
+        Some(min)
+    })
+}
+
+fn package_impl_candidates_for_head<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+    head: Option<&ImplForHead>,
+) -> impl Iterator<Item = ResolvedImplFacts<'db>> + 'db {
+    let index = package_impl_index(db, package);
+    let (exact, wild, all_len) = match head {
+        Some(head) => (
+            index.by_head.get(head).map_or(&[][..], Vec::as_slice),
+            index.wildcards.as_slice(),
+            None,
+        ),
+        None => (&[][..], &[][..], Some(index.all.len())),
+    };
+    let mut i_all = 0;
+    let mut ia = 0;
+    let mut ib = 0;
+    std::iter::from_fn(move || {
+        if let Some(len) = all_len {
+            if i_all < len {
+                let i = i_all;
+                i_all += 1;
+                Some(i)
+            } else {
+                None
+            }
+        } else {
+            match (exact.get(ia), wild.get(ib)) {
+                (Some(&x), Some(&y)) if x <= y => {
+                    ia += 1;
+                    Some(x)
                 }
-            })
-        });
-    source.chain(external)
+                (Some(_), Some(&y)) => {
+                    ib += 1;
+                    Some(y)
+                }
+                (Some(&x), None) => {
+                    ia += 1;
+                    Some(x)
+                }
+                (None, Some(&y)) => {
+                    ib += 1;
+                    Some(y)
+                }
+                (None, None) => None,
+            }
+        }
+    })
+    .filter_map(move |i| rehydrate_indexed_impl(db, index.all[i]))
+}
+
+fn package_impl_candidates_for_interface_and_head<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    package: baml_base::SourceRoot,
+    interface: &DeclName,
+    head: Option<&ImplForHead>,
+) -> impl Iterator<Item = ResolvedImplFacts<'db>> + 'db {
+    let index = package_impl_index(db, package);
+    let (a, b, c) = match head {
+        Some(head) => (
+            index
+                .by_interface_and_head
+                .get(&(interface.clone(), head.clone()))
+                .map_or(&[][..], Vec::as_slice),
+            index
+                .by_interface_wildcards
+                .get(interface)
+                .map_or(&[][..], Vec::as_slice),
+            index.unindexed_interfaces.as_slice(),
+        ),
+        None => (
+            index
+                .by_interface
+                .get(interface)
+                .map_or(&[][..], Vec::as_slice),
+            index.unindexed_interfaces.as_slice(),
+            &[][..],
+        ),
+    };
+    merge_sorted_three(a, b, c).filter_map(move |i| rehydrate_indexed_impl(db, index.all[i]))
 }
 
 pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) -> ImplHeader {
@@ -1915,8 +2280,14 @@ fn resolve_within_depth<'db>(
     in_progress.push((concrete.clone(), interface.clone()));
     let mut resolved = None;
     let mut saw_exhausted = false;
+    let concrete_head = ImplForHead::of(&concrete);
     'search: for package in search_roots(db, &concrete, interface) {
-        for facts in package_impl_candidates(db, package) {
+        for facts in package_impl_candidates_for_interface_and_head(
+            db,
+            package,
+            &interface.name,
+            concrete_head.as_ref(),
+        ) {
             let bindings = match match_impl_head(db, &facts, &concrete, interface, &eq) {
                 HeadMatch::Matched(bindings) => bindings,
                 HeadMatch::Mismatch => continue,

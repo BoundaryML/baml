@@ -1186,3 +1186,195 @@ fn interface_default_method_throws_deep_alias_chain_beyond_64_is_rejected() {
         "expected panic-in-throws rejection across 65-deep plain and generic alias chains, got:\n{output}"
     );
 }
+
+#[test]
+fn interface_default_method_throws_many_sibling_aliases_detects_panic() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from(
+        "class MyPanic {\n  msg: string\n  implements baml.panics.Panic {}\n}\n\
+         type Id<T> = T\n",
+    );
+    let mut dup_union = String::new();
+    for _ in 0..600 {
+        dup_union.push_str("Id<int> | ");
+    }
+    dup_union.push_str("Id<MyPanic>");
+
+    let mut distinct_union = String::new();
+    for i in 0..550 {
+        let _ = write!(distinct_union, "Id<{i}> | ");
+    }
+    distinct_union.push_str("Id<MyPanic>");
+
+    let _ = writeln!(
+        src,
+        "interface I {{\n  function bad_dups(self) -> void throws {dup_union} {{}}\n  function bad_distinct(self) -> void throws {distinct_union} {{}}\n}}"
+    );
+
+    let mut db = make_db();
+    let file = db.file("test.baml", &src);
+    let output = render_tir(&db, file);
+    let panic_count = output
+        .matches("extraneous throws declaration: MyPanic")
+        .count();
+    assert_eq!(
+        panic_count, 2,
+        "expected panic-in-throws rejection after 550+ sibling duplicate/distinct generic aliases, got:\n{output}"
+    );
+}
+
+#[test]
+fn interface_default_method_throws_exponential_acyclic_alias_dag_is_fast_and_exact() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from(
+        "class MyPanic {\n  msg: string\n  implements baml.panics.Panic {}\n}\n\
+         class GenericPanic<T> {\n  val: T\n  implements baml.panics.Panic {}\n}\n\
+         class L<T> {}\n\
+         class R<T> {}\n\
+         type A0<T> = int\n\
+         type P0<T> = MyPanic\n\
+         type Gp<T> = GenericPanic<T>\n",
+    );
+    for i in 1..=24 {
+        let _ = writeln!(src, "type A{i}<T> = A{}<L<T>> | A{}<R<T>>", i - 1, i - 1);
+        let _ = writeln!(src, "type P{i}<T> = P{}<L<T>> | P{}<R<T>>", i - 1, i - 1);
+    }
+    src.push_str(
+        "interface I {\n\
+           function ok_dag(self) -> void throws A24<int> {}\n\
+           function bad_dag(self) -> void throws P24<int> {}\n\
+           function bad_generic_panic(self) -> void throws Gp<int> {}\n\
+         }\n",
+    );
+
+    let mut db = make_db();
+    let file = db.file("test.baml", &src);
+    let output = render_tir(&db, file);
+    assert_eq!(
+        output
+            .matches("extraneous throws declaration: MyPanic")
+            .count(),
+        1,
+        "expected MyPanic diagnostic for P24<int> and none for A24<int>, got:\n{output}"
+    );
+    assert_eq!(
+        output
+            .matches("extraneous throws declaration: GenericPanic<int>")
+            .count(),
+        1,
+        "expected GenericPanic<int> diagnostic for Gp<int>, got:\n{output}"
+    );
+}
+
+#[test]
+fn interface_default_method_throws_capped_alias_reports_truncation_and_nested_siblings_work() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from(
+        "class MyPanic {\n  msg: string\n  implements baml.panics.Panic {}\n}\n\
+         type Id<T> = T\n",
+    );
+    for i in 0..35 {
+        let _ = writeln!(
+            src,
+            "class P{i} {{\n  msg: string\n  implements baml.panics.Panic {{}}\n}}"
+        );
+    }
+    src.push_str("type HugePanics = ");
+    for i in 0..35 {
+        if i > 0 {
+            src.push_str(" | ");
+        }
+        let _ = write!(src, "P{i}");
+    }
+    src.push('\n');
+
+    let mut nested_siblings = String::new();
+    for i in 0..520 {
+        let _ = write!(nested_siblings, "Id<Id<{i}>> | ");
+    }
+    nested_siblings.push_str("Id<Id<MyPanic>>");
+
+    let _ = writeln!(
+        src,
+        "interface I {{\n  function bad_capped(self) -> void throws HugePanics {{}}\n  function bad_nested_siblings(self) -> void throws {nested_siblings} {{}}\n}}"
+    );
+
+    let mut db = make_db();
+    let file = db.file("test.baml", &src);
+    let output = render_tir(&db, file);
+    let mut capped_diag = None;
+    let mut nested_diag = None;
+    let mut current_fn = "";
+    for line in output.lines() {
+        if line.starts_with("function user.I.bad_capped(") {
+            current_fn = "bad_capped";
+        } else if line.starts_with("function user.I.bad_nested_siblings(") {
+            current_fn = "bad_nested_siblings";
+        } else if line.contains("extraneous throws declaration:") {
+            match current_fn {
+                "bad_capped" => capped_diag = Some(line),
+                "bad_nested_siblings" => nested_diag = Some(line),
+                _ => {}
+            }
+        }
+    }
+    let capped_diag = capped_diag
+        .unwrap_or_else(|| panic!("expected extraneous throws diag on bad_capped:\n{output}"));
+    assert!(
+        capped_diag.contains("... (additional panic types may be omitted)"),
+        "expected truncation marker on bad_capped, got: {capped_diag}"
+    );
+    let nested_diag = nested_diag.unwrap_or_else(|| {
+        panic!("expected extraneous throws diag on bad_nested_siblings:\n{output}")
+    });
+    assert!(
+        nested_diag.ends_with("extraneous throws declaration: MyPanic"),
+        "expected exact MyPanic without truncation marker on bad_nested_siblings, got: {nested_diag}"
+    );
+}
+
+#[test]
+fn interface_default_method_throws_oversized_witness_omits_unbound_template_param() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from(
+        "class GenericPanic<T> {\n  val: T\n  implements baml.panics.Panic {}\n}\n\
+         class Pair<A, B> {\n  a: A\n  b: B\n}\n\
+         type A0<T> = GenericPanic<T>\n",
+    );
+    for i in 1..=14 {
+        let _ = writeln!(src, "type A{i}<T> = A{}<Pair<T, T>>", i - 1);
+    }
+    src.push_str(
+        "interface I {\n\
+           function bad_overflow_site(self) -> void throws A13<int[]> {}\n\
+           function bad_overflow_composed(self) -> void throws A14<int[]> {}\n\
+         }\n",
+    );
+
+    let mut db = make_db();
+    let file = db.file("test.baml", &src);
+    let output = render_tir(&db, file);
+    let diag_lines: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("extraneous throws declaration:"))
+        .collect();
+    assert_eq!(
+        diag_lines.len(),
+        2,
+        "expected E0097 for both A13<int[]> and A14<int[]>, got:\n{output}"
+    );
+    for line in &diag_lines {
+        assert!(
+            line.contains("... (additional panic types may be omitted)"),
+            "expected truncation marker in diagnostic line, got: {line}"
+        );
+        assert!(
+            !line.contains("Pair<T, T>") && !line.contains("GenericPanic<"),
+            "must not leak unbound template parameter `T` from failed substitution, got: {line}"
+        );
+    }
+}

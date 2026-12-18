@@ -533,6 +533,37 @@ pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
     interface_ref_of(db, head).is_some_and(|iface| interface_is_panic(db, iface))
 }
 
+/// Maximum distinct concrete panic types retained per alias summary.
+/// Any single panic type in a `throws` clause already triggers E0097, so
+/// capping per-alias panic instantiations keeps fixed-point summarization
+/// strictly polynomial even for cyclic or exponential generic-panic aliases
+/// (`type A_i<T> = A_{i-1}<L<T>> | A_{i-1}<R<T>>` with `A_0<T> = Panic<T>`).
+const MAX_SUMMARY_PANICS: usize = 32;
+
+/// Result of [`collect_panic_members`]: the leaf panic types discovered in a
+/// `throws` type, plus whether any per-alias summary hit `MAX_SUMMARY_PANICS`
+/// (or a substitution node cap) so additional panic types may have been omitted.
+pub struct PanicMembers {
+    pub members: Vec<Ty>,
+    pub truncated: bool,
+}
+
+/// Summary of how a type alias (plain or generic) contributes to top-level
+/// panic membership.
+///
+/// Computing one summary per reachable alias `DeclName` via monotone
+/// fixed-point avoids exponential re-expansion of acyclic alias DAGs such as
+/// `type A_i<T> = A_{i-1}<L<T>> | A_{i-1}<R<T>>` (where `L<T>`/`R<T>` cannot
+/// affect panic membership) while also never cutting off arbitrary numbers of
+/// sibling aliases or deep finite alias chains.
+struct AliasPanicSummary {
+    params: Vec<ParamTy>,
+    body: Ty,
+    own_panics: Vec<Ty>,
+    forwarded: Vec<bool>,
+    truncated: bool,
+}
+
 /// Collect the leaf panic types appearing in `ty` (expanding type aliases and
 /// descending into unions). Used to diagnose panic types declared in bodyless
 /// `throws` clauses.
@@ -540,31 +571,279 @@ pub fn collect_panic_members(
     db: &dyn baml_compiler2_hir::Db,
     bounds: &rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
     ty: &Ty,
-) -> Vec<Ty> {
+) -> PanicMembers {
+    let mut alias_order: Vec<DeclName> = Vec::new();
+    let mut summaries: rustc_hash::FxHashMap<DeclName, AliasPanicSummary> =
+        rustc_hash::FxHashMap::default();
+    let mut discovering: rustc_hash::FxHashSet<DeclName> = rustc_hash::FxHashSet::default();
+
+    // Phase 1: discover every alias declaration reachable from `ty` at union,
+    // alias, or generic-alias argument positions in post-order (dependencies
+    // before dependents).
+    discover_reachable_aliases(db, ty, &mut discovering, &mut summaries, &mut alias_order);
+
+    // Phase 2: monotone fixed-point over the finite set of reachable alias
+    // summaries. For acyclic alias graphs (even exponential DAGs like A24),
+    // post-order converges in a single pass.
+    if !alias_order.is_empty() {
+        loop {
+            let mut changed = false;
+            for qtn in &alias_order {
+                let (params, body) = {
+                    let entry = &summaries[qtn];
+                    (entry.params.clone(), entry.body.clone())
+                };
+                let mut new_panics: Vec<Ty> = Vec::new();
+                let mut new_forwarded = vec![false; params.len()];
+                let mut new_truncated = false;
+                eval_alias_body_panics(
+                    db,
+                    &body,
+                    &params,
+                    &summaries,
+                    &mut new_panics,
+                    &mut new_forwarded,
+                    &mut new_truncated,
+                );
+                let entry = summaries
+                    .get_mut(qtn)
+                    .expect("discovered alias present in summary map");
+                for p in new_panics {
+                    if entry.own_panics.contains(&p) {
+                        continue;
+                    }
+                    if entry.own_panics.len() >= MAX_SUMMARY_PANICS {
+                        new_truncated = true;
+                        break;
+                    }
+                    entry.own_panics.push(p);
+                    changed = true;
+                }
+                if new_truncated && !entry.truncated {
+                    entry.truncated = true;
+                    changed = true;
+                }
+                for (dst, src) in entry.forwarded.iter_mut().zip(new_forwarded.iter()) {
+                    if *src && !*dst {
+                        *dst = true;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    // Phase 3: evaluate `ty` structurally against the converged summary table
+    // (strictly linear in the size of `ty`, with zero recursive alias unfolding).
     let mut out = Vec::new();
-    let facts = crate::facts::Facts::judging(db, bounds.clone());
-    let mut seen_aliases = Vec::new();
-    let mut generic_alias_steps = crate::interfaces::MAX_ALIAS_STEPS;
-    collect_panic_members_inner(
+    let mut truncated = false;
+    let mut seen_alias_apps: rustc_hash::FxHashSet<Ty> = rustc_hash::FxHashSet::default();
+    collect_panic_members_from_summaries(
         db,
         bounds,
-        &facts,
         ty,
-        &mut seen_aliases,
-        &mut generic_alias_steps,
+        &summaries,
+        &mut seen_alias_apps,
         &mut out,
+        &mut truncated,
     );
-    out
+    PanicMembers {
+        members: out,
+        truncated,
+    }
 }
 
-fn collect_panic_members_inner(
+fn discover_reachable_aliases(
+    db: &dyn baml_compiler2_hir::Db,
+    root_ty: &Ty,
+    discovering: &mut rustc_hash::FxHashSet<DeclName>,
+    summaries: &mut rustc_hash::FxHashMap<DeclName, AliasPanicSummary>,
+    order: &mut Vec<DeclName>,
+) {
+    enum Step {
+        Visit(Ty),
+        Finalize {
+            qtn: DeclName,
+            params: Vec<ParamTy>,
+            body: Ty,
+        },
+    }
+
+    // Explicit iterative worklist preserves post-order (dependencies before
+    // dependents) without growing the Rust call stack on deep alias chains.
+    let mut stack = vec![Step::Visit(root_ty.clone())];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Finalize { qtn, params, body } => {
+                let forwarded = vec![false; params.len()];
+                summaries.insert(
+                    qtn.clone(),
+                    AliasPanicSummary {
+                        params,
+                        body,
+                        own_panics: Vec::new(),
+                        forwarded,
+                        truncated: false,
+                    },
+                );
+                order.push(qtn);
+            }
+            Step::Visit(ty) => match ty {
+                Ty::TypeAlias(qtn) => {
+                    if summaries.contains_key(&qtn) || !discovering.insert(qtn.clone()) {
+                        continue;
+                    }
+                    if let Some(alias) = alias_ref_of(db, &qtn) {
+                        let body = match alias {
+                            DeclRef::Source(loc) => crate::lower::type_alias_value(db, loc),
+                            DeclRef::External(loc) => extern_alias_row(db, loc).clone(),
+                        };
+                        let body_to_visit = body.clone();
+                        stack.push(Step::Finalize {
+                            qtn,
+                            params: Vec::new(),
+                            body,
+                        });
+                        stack.push(Step::Visit(body_to_visit));
+                    }
+                }
+                Ty::GenericTypeAlias(qtn, args) => {
+                    if !summaries.contains_key(&qtn)
+                        && discovering.insert(qtn.clone())
+                        && let Some((params, body)) =
+                            crate::facts::uncached_generic_alias_template(db, &qtn)
+                    {
+                        let body_to_visit = body.clone();
+                        stack.push(Step::Finalize { qtn, params, body });
+                        stack.push(Step::Visit(body_to_visit));
+                    }
+                    for arg in args.into_iter().rev() {
+                        stack.push(Step::Visit(arg));
+                    }
+                }
+                Ty::Union(members) => {
+                    for member in members.into_iter().rev() {
+                        stack.push(Step::Visit(member));
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
+fn push_summary_panic(own_panics: &mut Vec<Ty>, truncated: &mut bool, ty: Ty) {
+    if *truncated && own_panics.len() >= MAX_SUMMARY_PANICS {
+        return;
+    }
+    if own_panics.contains(&ty) {
+        return;
+    }
+    if own_panics.len() >= MAX_SUMMARY_PANICS {
+        *truncated = true;
+        return;
+    }
+    own_panics.push(ty);
+}
+
+fn eval_alias_body_panics(
+    db: &dyn baml_compiler2_hir::Db,
+    ty: &Ty,
+    params: &[ParamTy],
+    summaries: &rustc_hash::FxHashMap<DeclName, AliasPanicSummary>,
+    own_panics: &mut Vec<Ty>,
+    forwarded: &mut [bool],
+    truncated: &mut bool,
+) {
+    match ty {
+        Ty::Class(qtn, _) if class_head_is_panic(db, qtn) => {
+            push_summary_panic(own_panics, truncated, ty.clone());
+        }
+        Ty::Interface(qtn, _, _) if interface_head_is_panic(db, qtn) => {
+            push_summary_panic(own_panics, truncated, ty.clone());
+        }
+        Ty::TypeVar(param) => {
+            if let Some(idx) = params.iter().position(|p| p == param) {
+                forwarded[idx] = true;
+            }
+        }
+        Ty::TypeAlias(qtn) => {
+            if let Some(summary) = summaries.get(qtn) {
+                if summary.truncated {
+                    *truncated = true;
+                }
+                if !(*truncated && own_panics.len() >= MAX_SUMMARY_PANICS) {
+                    for p in &summary.own_panics {
+                        push_summary_panic(own_panics, truncated, p.clone());
+                        if *truncated && own_panics.len() >= MAX_SUMMARY_PANICS {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Ty::GenericTypeAlias(qtn, args) => {
+            if let Some(summary) = summaries.get(qtn) {
+                if summary.truncated {
+                    *truncated = true;
+                }
+                // Once `own_panics` is full AND truncation is already known,
+                // skip concrete witness substitution (still evaluating
+                // forwarded arguments below).
+                if !(*truncated && own_panics.len() >= MAX_SUMMARY_PANICS) {
+                    for p in &summary.own_panics {
+                        if *truncated && own_panics.len() >= MAX_SUMMARY_PANICS {
+                            break;
+                        }
+                        if summary.params.is_empty() {
+                            push_summary_panic(own_panics, truncated, p.clone());
+                        } else if let Some(sub) = crate::facts::bounded_substitute_ty(
+                            &summary.params,
+                            p,
+                            args,
+                            crate::facts::MAX_PLAIN_TY_NODES,
+                        ) {
+                            push_summary_panic(own_panics, truncated, sub);
+                        } else {
+                            // Do not store an uninstantiated template containing
+                            // the callee alias's `ParamTy`s; record truncation so
+                            // callers still reject the clause cleanly.
+                            *truncated = true;
+                        }
+                    }
+                }
+                for (j, arg) in args.iter().enumerate() {
+                    if summary.forwarded.get(j).copied().unwrap_or(false) {
+                        eval_alias_body_panics(
+                            db, arg, params, summaries, own_panics, forwarded, truncated,
+                        );
+                    }
+                }
+            }
+        }
+        Ty::Union(members) => {
+            for member in members {
+                eval_alias_body_panics(
+                    db, member, params, summaries, own_panics, forwarded, truncated,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_panic_members_from_summaries(
     db: &dyn baml_compiler2_hir::Db,
     bounds: &rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
-    facts: &crate::facts::Facts<'_>,
     ty: &Ty,
-    seen_aliases: &mut Vec<Ty>,
-    generic_alias_steps: &mut usize,
+    summaries: &rustc_hash::FxHashMap<DeclName, AliasPanicSummary>,
+    seen_alias_apps: &mut rustc_hash::FxHashSet<Ty>,
     out: &mut Vec<Ty>,
+    truncated: &mut bool,
 ) {
     match ty {
         Ty::Class(qtn, _) if class_head_is_panic(db, qtn) => out.push(ty.clone()),
@@ -577,63 +856,66 @@ fn collect_panic_members_inner(
             out.push(ty.clone());
         }
         Ty::TypeAlias(qtn) => {
-            // Non-generic aliases are finite in number per program, so tracking
-            // active aliases along the current expansion path guarantees
-            // termination without cutting off long finite chains.
-            if seen_aliases.contains(ty) {
+            if !seen_alias_apps.insert(ty.clone()) {
                 return;
             }
-            seen_aliases.push(ty.clone());
-            if let Some(alias) = alias_ref_of(db, qtn) {
-                let resolved = match alias {
-                    DeclRef::Source(loc) => crate::lower::type_alias_value(db, loc),
-                    DeclRef::External(loc) => extern_alias_row(db, loc).clone(),
-                };
-                collect_panic_members_inner(
-                    db,
-                    bounds,
-                    facts,
-                    &resolved,
-                    seen_aliases,
-                    generic_alias_steps,
-                    out,
-                );
+            if let Some(summary) = summaries.get(qtn) {
+                if summary.truncated {
+                    *truncated = true;
+                }
+                out.extend(summary.own_panics.iter().cloned());
             }
-            seen_aliases.pop();
         }
-        Ty::GenericTypeAlias(_, _) => {
-            // Unfold one generic-alias step at a time: exact cycles stop via
-            // `seen_aliases` and growing cycles (already rejected by E0068) are
-            // bounded by `MAX_ALIAS_STEPS`.
-            if *generic_alias_steps == 0 || seen_aliases.contains(ty) {
+        Ty::GenericTypeAlias(qtn, args) => {
+            if !seen_alias_apps.insert(ty.clone()) {
                 return;
             }
-            *generic_alias_steps -= 1;
-            seen_aliases.push(ty.clone());
-            let unfolded = facts.unfold_alias(ty.clone(), 1);
-            if &unfolded != ty {
-                collect_panic_members_inner(
-                    db,
-                    bounds,
-                    facts,
-                    &unfolded,
-                    seen_aliases,
-                    generic_alias_steps,
-                    out,
-                );
+            if let Some(summary) = summaries.get(qtn) {
+                if summary.truncated {
+                    *truncated = true;
+                }
+                for p in &summary.own_panics {
+                    if summary.params.is_empty() {
+                        out.push(p.clone());
+                    } else if let Some(sub) = crate::facts::bounded_substitute_ty(
+                        &summary.params,
+                        p,
+                        args,
+                        crate::facts::MAX_PLAIN_TY_NODES,
+                    ) {
+                        out.push(sub);
+                    } else {
+                        // Do not emit an uninstantiated template containing
+                        // unbound `ParamTy`s; `truncated = true` guarantees
+                        // the caller still diagnoses the clause.
+                        *truncated = true;
+                    }
+                }
+                for (j, arg) in args.iter().enumerate() {
+                    if summary.forwarded.get(j).copied().unwrap_or(false) {
+                        collect_panic_members_from_summaries(
+                            db,
+                            bounds,
+                            arg,
+                            summaries,
+                            seen_alias_apps,
+                            out,
+                            truncated,
+                        );
+                    }
+                }
             }
-            seen_aliases.pop();
         }
         Ty::Union(members) => {
             for member in members {
-                collect_panic_members_inner(
+                collect_panic_members_from_summaries(
                     db,
                     bounds,
-                    facts,
                     member,
-                    seen_aliases,
-                    generic_alias_steps,
+                    summaries,
+                    seen_alias_apps,
                     out,
+                    truncated,
                 );
             }
         }
@@ -1007,5 +1289,56 @@ pub fn alias_generic_params<'db>(
         DeclRef::External(alias) => {
             crate::extern_loc::extern_alias_generic_params(db, alias).to_vec()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_panic_members_terminates_on_branching_growing_cycle() {
+        let src = "\
+type Tree<T> = Tree<T[]> | Tree<T?>
+type Root = Tree<int>
+";
+        let (db, root) = crate::test_heads::make_test_db(src);
+        let items = baml_compiler2_hir::package::package_items(&db, root);
+        let ns = items.namespaces.get(&vec![]).unwrap();
+        let def = ns.types.get(&baml_base::Name::new("Root")).unwrap();
+        let baml_compiler2_hir::contributions::Definition::TypeAlias(loc) = def else {
+            panic!("expected Root alias");
+        };
+        let ty = crate::lower::type_alias_value(&db, *loc);
+        let panics = collect_panic_members(&db, &rustc_hash::FxHashMap::default(), &ty);
+        assert!(panics.members.is_empty());
+        assert!(!panics.truncated);
+    }
+
+    #[test]
+    fn collect_panic_members_is_polynomial_on_exponential_acyclic_generic_dag() {
+        use std::fmt::Write as _;
+
+        let mut src = String::from(
+            "class L<T> {}\n\
+             class R<T> {}\n\
+             type A0<T> = int\n",
+        );
+        for i in 1..=24 {
+            let _ = writeln!(src, "type A{i}<T> = A{}<L<T>> | A{}<R<T>>", i - 1, i - 1);
+        }
+        src.push_str("type Root = A24<int>\n");
+
+        let (db, root) = crate::test_heads::make_test_db(&src);
+        let items = baml_compiler2_hir::package::package_items(&db, root);
+        let ns = items.namespaces.get(&vec![]).unwrap();
+        let def = ns.types.get(&baml_base::Name::new("Root")).unwrap();
+        let baml_compiler2_hir::contributions::Definition::TypeAlias(loc) = def else {
+            panic!("expected Root alias");
+        };
+        let ty = crate::lower::type_alias_value(&db, *loc);
+        let panics = collect_panic_members(&db, &rustc_hash::FxHashMap::default(), &ty);
+        assert!(panics.members.is_empty());
+        assert!(!panics.truncated);
     }
 }
