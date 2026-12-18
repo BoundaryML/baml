@@ -313,7 +313,11 @@ fn todo_port(what: &str) -> b::Expr {
     todo_value(what, B::Never)
 }
 
-pub(crate) fn todo_value(what: &str, ty: B) -> b::Expr {
+pub(crate) fn todo_value(what: &str, mut ty: B) -> b::Expr {
+    // BAML does not read a function type among the type arguments of a call.
+    if ty.any(&mut |t| matches!(t, B::Function(..))) {
+        ty = B::Never;
+    }
     b::Expr::TypeArgs(Box::new(b::Expr::var("todo_port")), vec![ty])
         .call(vec![b::Expr::String(what.to_string())])
 }

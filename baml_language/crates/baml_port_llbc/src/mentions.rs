@@ -10,7 +10,7 @@ use crate::specialize::Key;
 use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
-    BodyVisitable, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, GlobalDeclId, Operand,
+    Body, BodyVisitable, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, GlobalDeclId, Operand,
     TraitDeclId, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate,
     Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource, UnsizingMetadata,
 };
@@ -451,6 +451,9 @@ impl Found {
         d.body.visit_once(|f: &FunDeclId| {
             refs.insert(*f);
         });
+        if let Body::Structured(body) = &d.body {
+            refs.extend(crate::debug::fmts(cx, body));
+        }
         d.visit_once(|t: &TypeDeclId| {
             if let Some(TypeSource::Closure { info }) = k.type_decls.get(*t).map(|t| &t.src) {
                 refs.insert(info.closure_body.id);

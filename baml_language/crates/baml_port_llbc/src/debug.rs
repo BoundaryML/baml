@@ -50,6 +50,24 @@ pub(crate) fn shown(cx: &Cx, body: &ExprBody) -> Vec<Ty> {
     out
 }
 
+/// The ported `fmt`s that the text of what `body` shows may call: those of
+/// the types it shows, and of what the generic ones among them hold.
+pub(crate) fn fmts(cx: &Cx, body: &ExprBody) -> BTreeSet<FunDeclId> {
+    let mut out = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut next = shown(cx, body);
+    while let Some(t) = next.pop() {
+        t.visit_once(|r: &TypeDeclRef| {
+            if let Some(f) = fmt(cx, r).and_then(|f| cx.local_callee(&f)) {
+                out.insert(f);
+            } else if !r.generics.types.is_empty() && seen.insert(r.id) {
+                next.extend(cx.field_tys(r.id).cloned());
+            }
+        });
+    }
+    out
+}
+
 /// Whether `t` is an `io::ErrorKind`, which is held as its variant's name.
 pub(crate) fn is_io_kind(cx: &Cx, t: &Ty) -> bool {
     matches!(t.kind(), TyKind::Adt(r)
