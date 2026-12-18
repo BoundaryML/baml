@@ -142,17 +142,29 @@ pub fn definition_of<'db>(
         .lookup_type(name.namespace(), name.name())
 }
 
-/// Resolves an alias without retaining the result in a memo. One-shot
-/// fact-poor contexts use this directly; repeated scans use a cached context.
+/// What the alias `name` stands for as a type of values ([`alias_as_value`]),
+/// without retaining the result in a memo. One-shot fact-poor contexts use
+/// this directly; repeated scans use a cached context.
 pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
-    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
-        return Some(crate::lower::type_alias_value(db, alias));
-    }
-    match crate::package_interface::mounted_type_row(db, name) {
-        Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. }) => {
-            Some(resolved.clone())
+    let alias = crate::layout::alias_ref_of(db, name)?;
+    Some(alias_as_value(db, alias))
+}
+
+/// What `alias` stands for where a type of values does. An interface it names
+/// has the associated types it leaves out filled in from their defaults, as it
+/// would have if it were written out.
+///
+/// Only a recursive alias (`type D = I<D>`) still has any left out here:
+/// lowering replaces a use of any other by what it stands for.
+pub(crate) fn alias_as_value<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: crate::extern_loc::AliasRef<'db>,
+) -> Ty {
+    match crate::layout::alias_value(db, alias) {
+        Ty::Interface(interface, args, pins) => {
+            crate::lower::with_default_pins(db, interface, args, pins)
         }
-        _ => None,
+        other => other,
     }
 }
 

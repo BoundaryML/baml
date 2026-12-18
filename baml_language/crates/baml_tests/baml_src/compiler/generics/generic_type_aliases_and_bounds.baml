@@ -389,6 +389,333 @@ test "a wildcard outside the arguments of a generic alias is still inferred" {
     assert.equal(diags.length(), 0);
 }
 
+test "an alias may be in the header of a block that its own projection does not go through" {
+    // `Foo.Item` is found through `Iter`. Looking for it must not read the
+    // header of the `Conv` block, which needs the alias.
+    for (
+        let declarations in [
+            "type A = Foo.Item | string; implement Conv<A> for Foo {}",
+            "implement Conv<A> for Foo {} type A = Foo.Item | string;",
+            "type A = Foo.Item | string; implement Conv<int> for Box<A> {}",
+            "implement Conv<Foo.Item> for Foo {}",
+            "implement<T extends Conv<Foo.Item>> Conv<string> for Box<T> {}",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface Iter { type Item; }
+            interface Conv<T> {}
+            class Foo {}
+            class Box<T> { v: T }
+            implement Iter for Foo { type Item = int; }
+            ${declarations}
+        ` });
+        assert.equal(diags.length(), 0);
+    }
+}
+
+interface Lexes {
+    type Token;
+    function token(self) -> string throws never;
+}
+
+class Lexer {}
+
+implement Lexes for Lexer {
+    type Token = string;
+    function token(self) -> string throws never { "lexer" }
+}
+
+type LexerToken = Lexer.Token
+
+class Buffered<T> {
+    last: T
+}
+
+implement Lexes for Buffered<LexerToken> {
+    type Token = int;
+    function token(self) -> string throws never { self.last }
+}
+
+implement Lexes for LexerToken[] {
+    type Token = LexerToken;
+    function token(self) -> string throws never { self[0] }
+}
+
+interface Streams<T> {
+    type Item;
+    function first(self) -> T | Self.Item throws never;
+}
+
+type Streamed = Lexer.Item | string
+
+implement Streams<Streamed> for Lexer {
+    type Item = int;
+    function first(self) -> Streamed throws never { 5 }
+}
+
+test "an alias of a class's associated type may be in the headers of other blocks" {
+    assert.equal(Buffered<LexerToken> { last: "buffered" }.token(), "buffered");
+    assert.equal(["list"].token(), "list");
+    // Even in the one that binds it, where it can stay a name.
+    assert.equal(Lexer {}.first(), 5);
+}
+
+test "an associated type may be in a header or a default of the interface that declares it" {
+    for (
+        let declarations in [
+            "implement I for Box<Foo.Item> { type Item = string; }",
+            "interface J { type K = Foo.Item; } implement I for Box<J> { type Item = string; }",
+            "type A<T extends I> = (T as I).Item | null; implement I for Box<A<Foo>> { type Item = string; }",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface I { type Item; }
+            class Foo {}
+            class Box<T> { v: T }
+            implement I for Foo { type Item = int; }
+            ${declarations}
+            function f(x: Foo.Item) -> int throws never { x }
+        ` });
+        assert.equal(diags.length(), 0);
+    }
+}
+
+test "an alias whose value needs the alias itself is rejected" {
+    for (
+        let aliases in [
+            "type A = A.Item;",
+            "type A = B.Item; type B = A;",
+            "type A = B.Item; type B = A.Item;",
+        ]
+    ) {
+        root.compiler.AssertHasMessage(
+            { "main.baml": `interface I { type Item; } ${aliases}` },
+            "recursive type alias cycle: A",
+        );
+    }
+}
+
+test "an alias is rejected when a bound says which block it needs" {
+    // `T.Item` is an `int`, so `A<Foo>` is found in the block for `int`.
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            interface I { type Item; }
+            interface K<T> { type Key; }
+            class Foo {}
+            type A<T extends I<Item = int>> = T.Item.Key;
+            implement I for Foo { type Item = int; }
+            implement K<A<Foo>> for int { type Key = string; }
+        ` },
+        "type alias `A` depends on itself",
+    );
+}
+
+test "an alias is rejected when choosing its block needs the alias" {
+    // Whether the block is for `Box<int>` depends on what `A` is.
+    for (
+        let declarations in [
+            "type A = (Box<int> as I<int>).Item; implement I<int> for Box<A> { type Item = int; }",
+            "type A = (Box<int> as I<int>).Item; implement I<A> for Box<int> { type Item = int; }",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface I<T> { type Item; }
+            class Box<T> { v: T }
+            ${declarations}
+        ` });
+        assert.equal(diags.length(), 1);
+        assert.is_true(diags.some((diag) -> bool {
+            diag.message.includes("type alias `A` depends on itself")
+        }));
+    }
+}
+
+test "each alias that choosing a block needs is reported" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface I { type Item; }
+        class Box<T> { v: T }
+        type A = (Box<int> as I).Item;
+        type B = A;
+        implement I for Box<B> { type Item = int; }
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0068", "E0068"]);
+}
+
+test "an associated type is rejected when choosing its block needs it" {
+    for (
+        let declarations in [
+            "interface J { type K = (Box<int> as I).Item; }",
+            "interface J { type K extends Conv<(Box<int> as I).Item> = int; }",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface I { type Item; }
+            interface Conv<T> {}
+            class Foo {}
+            class Box<T> { v: T }
+            ${declarations}
+            implement J for Foo {}
+            implement<T extends Conv<(Foo as J).K>> I for Box<T> { type Item = int; }
+            function f(x: (Foo as J).K) -> (Foo as J).K throws never { x }
+        ` });
+        assert.is_true(diags.length() > 0);
+    }
+}
+
+type ItemOf<C extends baml.iter.Iterable> = C.Item
+
+type FirstItem = ItemOf<int[]>
+
+function first_item(x: FirstItem) -> ItemOf<string[]> throws never {
+    `${x + 1}`
+}
+
+test "a generic alias of an associated type is that type" {
+    assert.equal(first_item(1), "2");
+}
+
+test "a block whose bound goes through the block is rejected" {
+    // Whether `int` meets the bound depends on this block's `Item`.
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            interface I { type Item; }
+            interface Conv<T> {}
+            class Box<T> { v: T }
+            type G<T extends I> = T.Item;
+            type A = G<Box<int>>;
+            implement<T extends Conv<A>> I for Box<T> { type Item = int; }
+            implement Conv<int> for int {}
+        ` },
+        "type alias `A` depends on itself",
+    );
+}
+
+test "an alias may be used in the header of a block it does not go through" {
+    for (
+        let declarations in [
+            "type A = Foo.Item; implement I for Box<A> { type Item = string; }",
+            "type A = Foo.Item; implement I for A[] { type Item = string; }",
+            // The bound of one block is not met through the other.
+            `
+            type A = (Box<Foo> as I).Item;
+            implement<T extends Mark> I for Box<T> { type Item = int; }
+            implement Mark for Foo {}
+            implement Mark for A[] {}
+            `,
+            // Two members in a row.
+            "type A = Bar.Item.Item; implement I for Box<A> { type Item = string; }",
+            "type A = (Bar.Item as I).Item; implement I for Box<A> { type Item = string; }",
+            // The arguments tell the blocks apart.
+            `
+            type A = (Foo as J<int>).Key;
+            implement J<int> for Foo { type Key = string; }
+            implement J<A[]> for Foo { type Key = int; }
+            `,
+            // The block is the one written the same.
+            "type A = (Foo as J<A>).Key; implement J<A> for Foo { type Key = int; }",
+            "type A = (Foo as J<A>).Key; implement<T> J<T> for Foo { type Key = int; }",
+            "type BF = Box<Foo>; type A = BF.Item; implement I for Box<Foo> { type Item = int; } implement I for Box<A[]> { type Item = string; }",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface I { type Item; }
+            interface J<T> { type Key; }
+            interface Mark {}
+            class Foo {}
+            class Bar {}
+            class Box<T> { v: T }
+            implement I for Foo { type Item = int; }
+            implement I for Bar { type Item = Foo; }
+            ${declarations}
+            function f(x: A) -> A throws never { x }
+        ` });
+        assert.equal(diags.map((diag) -> string { diag.message }), []);
+    }
+}
+
+test "a member is found through an interface required by an alias" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface I { type Item; }
+        interface J { type K extends I; }
+        type JA = J;
+        interface Q requires JA {}
+        type G<T extends Q> = T.K.Item;
+        class Foo {}
+        class Bar {}
+        implement I for Bar { type Item = int; }
+        implement J for Foo { type K = Bar; }
+        implement Q for Foo {}
+        function f(x: G<Foo>) -> int throws never { x }
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.message }), []);
+}
+
+test "a projection looks only through the bounds of what it is from" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface Collection { type Item; }
+        interface Describe<T> {}
+        type Summary<C extends Collection> = (C.Item[], Report);
+        interface Report requires Describe<Summary<Shelf>> {}
+        class Shelf { implements Collection { type Item = string; } }
+        function f(s: Summary<Shelf>) -> int throws never { 1 }
+    ` });
+    assert.equal(diags.length(), 0);
+}
+
+interface SelfTyped<T> {
+    type Kind = T;
+    function code(self) -> int throws never;
+}
+
+type SelfTypedAlias = SelfTyped<SelfTypedAlias>
+
+class SelfTypedLeaf {
+    implements SelfTypedAlias {
+        type Kind = SelfTypedAlias;
+        function code(self) -> int throws never { 4 }
+    }
+}
+
+interface SelfTypedMore requires SelfTypedAlias {}
+
+implement SelfTypedMore for SelfTypedLeaf {}
+
+function code_of<T extends SelfTypedAlias>(x: T) -> int throws never {
+    x.code()
+}
+
+test "a recursive alias of an interface is that interface in every position" {
+    let value: SelfTypedAlias = SelfTypedLeaf {};
+    assert.equal(value.code() + code_of(SelfTypedLeaf {}), 8);
+    // As a type of values it has its defaulted members, so a class that binds
+    // `Kind` to something else is not one.
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface I<T> { type X = T; }
+        type D = I<D>;
+        class Foo {}
+        implement I<D> for Foo { type X = int; }
+        function f() -> D throws never { Foo {} }
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0001"]);
+}
+
+test "a recursive alias must say every associated type where it is a type of values" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface I<T> { type X; }
+        type Open = I<Open>;
+        type Closed = I<Closed, X = int>;
+        class Foo {}
+        implement I<Closed> for Foo { type X = int; }
+        function closed() -> Closed throws never { Foo {} }
+        function open(x: Open) -> int throws never { 1 }
+    ` });
+    // Once, at the alias.
+    assert.equal(diags.length(), 1);
+    assert.is_true(diags.some((diag) -> bool {
+        diag.message.includes("must specify its associated type(s) `X`")
+    }));
+}
+
 test "overlapping blocks are found when a union hides the overlap" {
     // With `W` as `unknown`, `(U | W)[]` is `unknown[]`, so both blocks are
     // for `Triple<unknown, unknown[], unknown[]>`.

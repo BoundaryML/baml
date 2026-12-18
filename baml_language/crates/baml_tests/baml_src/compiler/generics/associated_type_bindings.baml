@@ -229,6 +229,20 @@ test "a block header that needs the block itself is an error" {
     assert.equal(diags.length(), 1);
 }
 
+test "a requires binding that reaches itself through an alias is an error" {
+    // The alias stands for a member of `Self`, which this binding is what
+    // gives. Nothing in how the binding is written says so.
+    for (let alias in ["T.X[]", "(T as H).X[]"]) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface H { type X; }
+            type G<T extends H> = ${alias};
+            interface K requires H<X = G<Self>> {}
+        ` });
+        assert.equal(diags.length(), 1);
+        assert.equal(diags[0].code, "E0118");
+    }
+}
+
 test "bindings that read each other without a cycle are accepted" {
     for (
         let declarations in [
