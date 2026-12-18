@@ -8,7 +8,9 @@ use std::{
 
 use baml_bcu::{
     FuncId, GlobalId, LocalTypeDecl, TypeDefId,
-    mir::{Constant, FuncUse, GlobalUse, MirVisitor, Operand, Terminator},
+    mir::{
+        Constant, FuncUse, GlobalUse, MirFunctionKind, MirVisitor, Operand, Terminator, TyTemplate,
+    },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 pub(crate) use baml_native_plan::runtime_imports::RtRet;
@@ -405,6 +407,131 @@ pub(crate) struct ScionSlots {
 /// `CompilerHooks` during `baml_program_init` when `reaches_runtime_compile` is true.
 pub(crate) const NATIVE_COMPILER_INIT_SYMBOL: &str = "baml_native_compiler_init";
 
+/// Maximum number of nominal implementors to expand as an inline dispatch chain
+/// at a `VirtualCall` site. Mega-interfaces (e.g., `baml.ToString` with 200+
+/// implementors) fall back to `baml_rt_virtual_resolve` instead of emitting
+/// multi-kilobyte linear compare chains at every call site, while always
+/// keeping builtin/async-I/O implementors inline for zero-Rust-frame dispatch.
+pub(crate) const MAX_INLINE_NOMINAL_CASES: usize = 8;
+
+/// Cache key for precomputed inline nominal dispatch cases on a `VirtualCall`.
+pub(crate) type NominalCasesKey = (TypeDefId, Box<[TyTemplate]>, String);
+
+/// Precomputes capped inline nominal dispatch cases once per reachable
+/// `(interface, interface_args, method)` tuple so `Terminator::VirtualCall`
+/// lowering does an O(1) lock-free lookup instead of O(R^2) scanning per site.
+fn precompute_nominal_cases(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    static_meta_plan: &StaticMetadataPlan,
+) -> FxHashMap<NominalCasesKey, Vec<(TypeDefId, FuncId)>> {
+    let mut cache: FxHashMap<NominalCasesKey, Vec<(TypeDefId, FuncId)>> = FxHashMap::default();
+    for (&iface_id, rule_indices) in &reach.interface_rules {
+        let LocalTypeDecl::Interface(idecl) = &program.type_def(iface_id).1.decl else {
+            continue;
+        };
+        // Collect distinct `interface_args` among zero-arity rules for this interface.
+        let mut arg_sets: Vec<&[TyTemplate]> = Vec::new();
+        for &ri in rule_indices {
+            let rule = &program.impl_rules[ri].1;
+            if rule.generic_arity == 0 && !arg_sets.contains(&rule.interface_args.as_slice()) {
+                arg_sets.push(&rule.interface_args);
+            }
+        }
+        for iface_generics in arg_sets {
+            // Pass 1 (O(R)): count matching rules per nominal class head.
+            let mut match_counts: FxHashMap<TypeDefId, usize> = FxHashMap::default();
+            for &ri in rule_indices {
+                let r = &program.impl_rules[ri].1;
+                if let TyTemplate::Class(cid, _) = &r.for_ty_pattern
+                    && (r.generic_arity != 0 || r.interface_args.as_slice() == iface_generics)
+                {
+                    *match_counts.entry(*cid).or_insert(0) += 1;
+                }
+            }
+            for m in &idecl.methods {
+                let default_fid = idecl.method_default(m);
+                let mut all_cases: Vec<(TypeDefId, FuncId)> = Vec::new();
+                let mut builtin_cases: Vec<(TypeDefId, FuncId)> = Vec::new();
+                let mut seen: FxHashSet<TypeDefId> = FxHashSet::default();
+
+                for &rule_idx in rule_indices {
+                    let rule = &program.impl_rules[rule_idx].1;
+                    if rule.generic_arity != 0 || rule.interface_args.as_slice() != iface_generics {
+                        continue;
+                    }
+                    let TyTemplate::Class(cid, _) = &rule.for_ty_pattern else {
+                        continue;
+                    };
+                    if seen.contains(cid)
+                        || !static_meta_plan.class_idx.contains_key(cid)
+                        || match_counts.get(cid).copied().unwrap_or(0) != 1
+                    {
+                        continue;
+                    }
+                    let is_nongeneric_class = matches!(
+                        &program.type_def(*cid).1.decl,
+                        LocalTypeDecl::Class(cls) if cls.generic_param_count == 0
+                    );
+                    if !is_nongeneric_class {
+                        continue;
+                    }
+                    let target_fid = rule
+                        .methods
+                        .iter()
+                        .find(|(n, _)| n.as_str() == m.name.as_str())
+                        .map(|&(_, fid)| fid)
+                        .or(default_fid);
+                    let Some(tfid) = target_fid else {
+                        continue;
+                    };
+                    let (_, lf) = program.func(tfid);
+                    match &lf.body.kind {
+                        MirFunctionKind::Bytecode(_) => {
+                            if reach
+                                .compiled_func_id(tfid)
+                                .is_some_and(|cfid| reach.funcs[cfid.as_usize()].type_arity == 0)
+                            {
+                                seen.insert(*cid);
+                                all_cases.push((*cid, tfid));
+                            }
+                        }
+                        MirFunctionKind::Builtin { .. } => {
+                            if lf
+                                .body
+                                .signature
+                                .as_ref()
+                                .is_none_or(|s| s.type_param_names.is_empty())
+                            {
+                                seen.insert(*cid);
+                                all_cases.push((*cid, tfid));
+                                builtin_cases.push((*cid, tfid));
+                            }
+                        }
+                    }
+                }
+
+                let selected = if all_cases.len() <= MAX_INLINE_NOMINAL_CASES {
+                    all_cases
+                } else {
+                    builtin_cases
+                };
+                if !selected.is_empty() {
+                    cache.insert(
+                        (
+                            iface_id,
+                            iface_generics.to_vec().into_boxed_slice(),
+                            m.name.as_str().to_owned(),
+                        ),
+                        selected,
+                    );
+                }
+            }
+        }
+    }
+    cache
+}
+
 /// Complete table of pre-declared Cranelift symbols for one compilation unit.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
@@ -472,6 +599,10 @@ pub(crate) struct CompiledSymbols {
 
     /// Present iff compiling a dynamic [`bex2_abi::Scion`] via [`ScionModule`].
     pub scion: Option<ScionSlots>,
+
+    /// Precomputed capped inline nominal dispatch cases per
+    /// `(iface, iface_generics, method)` for `Terminator::VirtualCall` (static AOT only).
+    pub nominal_cases_cache: FxHashMap<NominalCasesKey, Vec<(TypeDefId, FuncId)>>,
 
     /// Read-only declaration snapshot for parallel workers.
     pub decls: SymbolDecls,
@@ -830,6 +961,8 @@ impl CompiledSymbols {
         let global_count_data =
             module.declare_data(GLOBAL_COUNT_SYMBOL, Linkage::Export, false, false)?;
 
+        let nominal_cases_cache = precompute_nominal_cases(program, reach, &static_meta_plan);
+
         // Snapshot all declarations into a read-only table for parallel workers.
         let mut funcs_snap = FxHashMap::default();
         for (fid, decl) in module.declarations().get_functions() {
@@ -869,6 +1002,7 @@ impl CompiledSymbols {
             unwind_table_data: Some(unwind_table_data),
             global_count_data: Some(global_count_data),
             scion: None,
+            nominal_cases_cache,
             decls: SymbolDecls {
                 funcs: funcs_snap,
                 data_colocated: data_snap,
@@ -1261,6 +1395,7 @@ impl CompiledSymbols {
                     .map(|(ptr, assoc, reqs)| (ptr.allocation().into(), assoc, reqs))
                     .collect(),
             }),
+            nominal_cases_cache: FxHashMap::default(),
             decls: SymbolDecls {
                 funcs: funcs_snap,
                 data_colocated: data_snap,
