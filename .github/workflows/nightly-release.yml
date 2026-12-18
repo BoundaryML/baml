@@ -1,9 +1,9 @@
 name: Nightly BAML Language Release
 
-# Cuts one nightly per night, at midnight America/Los_Angeles, when canary moved
+# Cuts one nightly per night, at midnight America/Los_Angeles, when main moved
 # since the last one.
 #
-# `CI - BAML Language` used to dispatch a release for every green push to canary,
+# `CI - BAML Language` used to dispatch a release for every green push to main,
 # so "nightly" meant "per merge" -- seven cuts landed on 2026-07-29 alone. CI now
 # dispatches only canary cuts (a baml_language/release.toml version bump), and
 # this workflow is the sole site that cuts the nightly channel. That is what lets
@@ -34,7 +34,7 @@ on:
         # Deliberately does not override the behind/diverged refusal below --
         # that is the one guard whose whole point is to stop a human overriding
         # it in a hurry.
-        description: "Cut a nightly even if canary has not moved or a run already exists"
+        description: "Cut a nightly even if main has not moved or a run already exists"
         type: boolean
         default: false
 
@@ -96,14 +96,14 @@ jobs:
         if: ${{ steps.clock.outputs.proceed == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch || 'canary' }}
+          ref: main
           path: nightly-dispatch-tools
           fetch-depth: 10
           sparse-checkout: tools/baml_nightly_select.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Select the newest green canary commit
+      - name: Select the newest green main commit
         id: select
         if: ${{ steps.clock.outputs.proceed == 'true' }}
         run: |
@@ -111,12 +111,12 @@ jobs:
           observed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           python3 nightly-dispatch-tools/tools/baml_nightly_select.py \
             --repo "$GH_REPO" \
-            --branch "${{ github.event.repository.default_branch || 'canary' }}" \
+            --branch main \
             --checkout nightly-dispatch-tools \
             --observed-at "$observed_at" \
             --output "$GITHUB_OUTPUT"
 
-      - name: Decide whether canary moved since the last nightly
+      - name: Decide whether main moved since the last nightly
         id: decide
         if: ${{ steps.select.outputs.sha != '' }}
         env:
@@ -182,14 +182,14 @@ jobs:
           ahead_by="$(jq -r '.ahead_by' <<<"$comparison")"
           case "$status" in
             ahead)
-              decide true "$ahead_by new commit(s) on canary since $prev_tag; cutting a nightly from $CANDIDATE_SHA."
+              decide true "$ahead_by new commit(s) on main since $prev_tag; cutting a nightly from $CANDIDATE_SHA."
               ;;
             identical)
               # The one expected quiet outcome: a day with no merges.
               if [[ "$FORCE" == "true" ]]; then
-                decide true "Forced: cutting a nightly from $CANDIDATE_SHA though canary has not moved."
+                decide true "Forced: cutting a nightly from $CANDIDATE_SHA though main has not moved."
               else
-                decide false "canary has not moved since $prev_tag; nothing to release."
+                decide false "main has not moved since $prev_tag; nothing to release."
               fi
               ;;
             behind | diverged)
@@ -201,9 +201,9 @@ jobs:
               # branch: re-running with it is the obvious reaction to the red
               # run, and it must not be the one that ships the rollback.
               #
-              # Canary is squash-merge-only with force-pushes disabled, so the
+              # main is squash-merge-only with force-pushes disabled, so the
               # reachable cause is a nightly tag published before `--target` was
-              # passed to `gh release create`: those name canary's head at
+              # passed to `gh release create`: those name main's head at
               # publish time, which can be ahead of the newest green commit. It
               # clears once one correctly-targeted nightly publishes.
               echo "::error::$CANDIDATE_SHA is $status relative to $prev_tag ($prev_sha); refusing to cut a nightly"
@@ -232,7 +232,7 @@ jobs:
           SOURCE_CI_RUN_ID: ${{ steps.select.outputs.run_id }}
         run: |
           set -euo pipefail
-          # CI tags every green canary push with this ref, and the release
+          # CI tags every green main push with this ref, and the release
           # refuses to publish unless it was dispatched at exactly it. Verify
           # rather than create: a missing or mismatched tag means CI did not tag
           # the commit whose CI run it attested, which is worth surfacing loudly.

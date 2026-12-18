@@ -7,7 +7,7 @@ and the conformance suite asserts the divergence still holds, so a compiler
 that catches up fails the suite until the item is promoted and the entry is
 closed.
 
-Entry format: id, the spec text, what the compiler does (with the canary
+Entry format: id, the spec text, what the compiler does (with the main
 commit it was observed on), the kind of contradiction the item declares
 (`Accepts`: the compiler accepts what the spec rejects; `Rejects`: it rejects
 what the spec accepts; `Misreports`: it rejects as the spec does but with

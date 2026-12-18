@@ -9,7 +9,7 @@ updates:
     commit-message:
       prefix: "chore" # Set the commit prefix to "chore"
     rebase-strategy: auto # Automatically rebases PRs if needed
-    target-branch: "canary" # Target the 'canary' branch for PRs
+    target-branch: "main" # Target the 'main' branch for PRs
     groups:
       all-dependencies:
         patterns:
@@ -24,7 +24,7 @@ updates:
     commit-message:
       prefix: "chore"
     rebase-strategy: auto
-    target-branch: "canary"
+    target-branch: "main"
     groups:
       all-dependencies:
         patterns:
@@ -39,7 +39,7 @@ updates:
     commit-message:
       prefix: "chore"
     rebase-strategy: auto
-    target-branch: "canary"
+    target-branch: "main"
     groups:
       all-dependencies:
         patterns:
@@ -53,7 +53,7 @@ updates:
     commit-message:
       prefix: "chore"
     rebase-strategy: auto
-    target-branch: "canary"
+    target-branch: "main"
     groups:
       all-dependencies:
         patterns:

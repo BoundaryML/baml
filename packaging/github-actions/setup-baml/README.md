@@ -80,7 +80,7 @@ The current wrapper has no machine-readable command that both resolves the activ
 
 ## Contributing
 
-This repository is a read-only mirror. Open changes against [`packaging/github-actions/setup-baml`](https://github.com/BoundaryML/baml/tree/canary/packaging/github-actions/setup-baml) in `BoundaryML/baml`.
+This repository is a read-only mirror. Open changes against [`packaging/github-actions/setup-baml`](https://github.com/BoundaryML/baml/tree/main/packaging/github-actions/setup-baml) in `BoundaryML/baml`.
 
 ## License
 

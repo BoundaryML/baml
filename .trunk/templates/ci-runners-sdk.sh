@@ -44,8 +44,8 @@ rm -rf "${SRC}/.pnpm-store" "${SRC}/baml_language/target/pnpm-store"
 
 # Delete the final outputs at the top of each Cargo profile folder (target/debug,
 # target/<triple>/release, ...): binaries, libraries and their .d files. A job that does
-# not build an output must not find canary's copy. The SDK tests run target/debug/baml-cli
-# when it is there, so they tested canary's CLI, not the PR's. deps/, build/ and
+# not build an output must not find main's copy. The SDK tests run target/debug/baml-cli
+# when it is there, so they tested main's CLI, not the PR's. deps/, build/ and
 # .fingerprint/ stay, so a job that builds the output gets it back from deps/ at once.
 fingerprints=$(find "${SRC}/baml_language/target" -maxdepth 3 -type d -name .fingerprint)
 while IFS= read -r fingerprint; do

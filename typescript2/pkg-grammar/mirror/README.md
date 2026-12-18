@@ -2,7 +2,7 @@
 
 The TextMate grammar for [BAML](https://github.com/BoundaryML/baml) (`scopeName: source.baml`), published as [`@boundaryml/baml-grammar`](https://www.npmjs.com/package/@boundaryml/baml-grammar).
 
-This repository is a read-only mirror, generated from [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/canary/typescript2/pkg-grammar) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the grammar changes upstream. It is also the source [GitHub Linguist](https://github.com/github-linguist/linguist) vendors for `.baml` highlighting on github.com.
+This repository is a read-only mirror, generated from [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/main/typescript2/pkg-grammar) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the grammar changes upstream. It is also the source [GitHub Linguist](https://github.com/github-linguist/linguist) vendors for `.baml` highlighting on github.com.
 
 ## Install
 
@@ -62,4 +62,4 @@ Apache-2.0
 
 ---
 
-This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/canary/typescript2/pkg-grammar) in the BAML monorepo by its `sync-grammar-mirror` workflow. Do not edit files or open pull requests here — changes land automatically when the grammar changes upstream. Report issues in [BoundaryML/baml](https://github.com/BoundaryML/baml/issues).
+This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar`](https://github.com/BoundaryML/baml/tree/main/typescript2/pkg-grammar) in the BAML monorepo by its `sync-grammar-mirror` workflow. Do not edit files or open pull requests here — changes land automatically when the grammar changes upstream. Report issues in [BoundaryML/baml](https://github.com/BoundaryML/baml/issues).

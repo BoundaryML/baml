@@ -52,8 +52,8 @@ def fetch_recent_runs(repo: str) -> list[dict]:
     return value
 
 
-def canary_commits(checkout: Path) -> list[dict]:
-    """Read the 10 newest commits from the checked-out canary git log."""
+def main_commits(checkout: Path) -> list[dict]:
+    """Read the 10 newest commits from the checked-out main git log."""
     result = subprocess.run(
         [
             "git",
@@ -73,7 +73,7 @@ def canary_commits(checkout: Path) -> list[dict]:
         sha, committed_at = line.split("\t", 1)
         commits.append({"sha": sha, "committedAt": committed_at})
     if not commits:
-        raise ValueError("git log returned no canary commits")
+        raise ValueError("git log returned no main commits")
     return commits
 
 
@@ -111,8 +111,8 @@ def fetch_runs_for_commit(repo: str, sha: str) -> list[dict]:
 
 
 def fetch_commit_runs(repo: str, checkout: Path) -> dict:
-    """Fetch CI runs for the newest canary commits concurrently."""
-    commits = canary_commits(checkout)
+    """Fetch CI runs for the newest main commits concurrently."""
+    commits = main_commits(checkout)
     runs = []
     errors = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(commits)) as executor:
@@ -150,7 +150,7 @@ def select_candidate(
     runs: list[dict],
     observed_at: dt.datetime,
     source: str,
-    branch: str = "canary",
+    branch: str = "main",
 ) -> tuple[str, int]:
     """Select the newest green commit without stepping past an old run gap."""
     if not commits:
@@ -187,7 +187,7 @@ def select_with_fallback(
     recent_runs: list[dict] | None,
     commit_snapshot: dict,
     observed_at: dt.datetime,
-    branch: str = "canary",
+    branch: str = "main",
 ) -> tuple[str, int, str]:
     """Prefer the recent-run result, then try the per-commit result."""
     if not isinstance(commit_snapshot.get("commits"), list):
@@ -240,7 +240,7 @@ def select_with_fallback(
 
 
 def collect_and_select(
-    repo: str, checkout: Path, observed_at: dt.datetime, branch: str = "canary"
+    repo: str, checkout: Path, observed_at: dt.datetime, branch: str = "main"
 ) -> tuple[str, int, str]:
     """Always collect both run sources, then select with the primary first."""
     recent_runs = None
@@ -268,7 +268,7 @@ def main() -> None:
     """Collect both CI data sources and select the nightly source commit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--branch", default="canary")
+    parser.add_argument("--branch", default="main")
     parser.add_argument("--checkout", required=True, type=Path)
     parser.add_argument("--observed-at", required=True, type=timestamp)
     parser.add_argument("--output", required=True, type=Path)

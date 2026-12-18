@@ -106,18 +106,18 @@ def compose_handoff(
         else:
             upcoming_text = ""
 
-        footer = "To swap shifts or update the roster, see <https://github.com/BoundaryML/baml/tree/canary/tools/bctl_src/oncall/README.md|the oncall README>."
+        footer = "To swap shifts or update the roster, see <https://github.com/BoundaryML/baml/tree/main/tools/bctl_src/oncall/README.md|the oncall README>."
 
         sections = [
             f"*{rot}* - {mention} is oncall starting {_fmt_date(current.date)}{prev_clause}",
             "Your job is to oversee the next release &amp; respond on Discord over the next week.",
             "*1. Prep the next release*\n"
             "> Prepare a PR to trigger the next BAML language canary release. See "
-            "<https://github.com/BoundaryML/baml/blob/canary/"
+            "<https://github.com/BoundaryML/baml/blob/main/"
             "baml_language/RELEASING.md|baml_language/RELEASING.md> for instructions.",
             "*2. Prep the changelog, then review and clean it up before merging it*\n"
             "> Prepare the changelog for the next BAML language canary release: see "
-            "<https://github.com/BoundaryML/baml/blob/canary/"
+            "<https://github.com/BoundaryML/baml/blob/main/"
             "docs/prepare-changelog.md|docs/prepare-changelog.md>",
             "*3. Tell your agent to thank external contributors.* "
             "`&lt;date&gt;-&lt;version&gt;.todo.md` will have instructions for your agent to handle this for you.\n"

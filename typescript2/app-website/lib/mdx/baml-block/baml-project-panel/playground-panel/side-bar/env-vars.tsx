@@ -131,7 +131,7 @@ export default function EnvVars() {
           <p>Set your own API Keys here.</p>
           <a
             className="text-blue-500 hover:underline"
-            href="https://github.com/BoundaryML/baml/blob/canary/README.v0.md#switch-from-100s-of-models-in-a-couple-lines"
+            href="https://github.com/BoundaryML/baml0/blob/main/README.md#switch-from-100s-of-models-in-a-couple-lines"
             rel="noopener noreferrer"
             target="_blank"
           >

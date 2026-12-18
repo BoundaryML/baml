@@ -275,7 +275,7 @@ def save_baseline(rdir, run_path, data, tag=None):
 
 
 def resolve_ref(rdir, ref):
-    """Resolve a reference like 'canary', 'canary/latest', 'canary/v1', or a run ID.
+    """Resolve a reference like 'main', 'main/latest', 'main/v1', or a run ID.
 
     Resolution order:
       1. baselines/<ref>/latest  (branch name -> latest on that branch)

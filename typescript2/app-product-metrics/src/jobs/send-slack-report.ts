@@ -52,7 +52,7 @@ const dashboardSettleTimeMs = 20_000;
 const dashboardStatePollIntervalMs = 2_000;
 const retryDelayMs = 5_000;
 const productMetricsReadmeUrl =
-  'https://github.com/BoundaryML/baml/blob/canary/typescript2/app-product-metrics/README.md';
+  'https://github.com/BoundaryML/baml/blob/main/typescript2/app-product-metrics/README.md';
 
 const delay = async (delayMs: number): Promise<void> => {
   await new Promise((resolve) => setTimeout(resolve, delayMs));

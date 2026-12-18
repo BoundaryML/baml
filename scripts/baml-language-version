@@ -324,9 +324,8 @@ def previous_release_toml() -> str | None:
         cached = origin_head.removeprefix("refs/remotes/")
         if cached not in candidates:
             candidates.append(cached)
-    for fallback in ("origin/canary", "origin/main"):
-        if fallback not in candidates:
-            candidates.append(fallback)
+    if "origin/main" not in candidates:
+        candidates.append("origin/main")
 
     return read_release_toml_at_merge_base(candidates)
 

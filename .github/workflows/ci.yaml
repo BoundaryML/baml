@@ -5,7 +5,7 @@ permissions:
   pull-requests: write
 on:
   push:
-    branches: [main, canary]
+    branches: [main]
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -61,13 +61,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -78,14 +78,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -98,7 +96,7 @@ jobs:
       - name: Determine merge base
         id: merge_base
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'canary' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
@@ -446,18 +444,18 @@ jobs:
     name: "Pre-commit Checks"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=large..memory=low
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
     timeout-minutes: 20
     steps:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -468,14 +466,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -531,19 +527,19 @@ jobs:
     name: "Release Metadata"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=low
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
     timeout-minutes: 5
     steps:
       - name: "Checkout"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -554,14 +550,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -656,7 +650,7 @@ jobs:
   bridge-cffi-release:
     name: "Release bridge_cffi artifacts"
     needs: determine_changes
-    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
+    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     permissions:
       contents: read
     uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
@@ -666,7 +660,7 @@ jobs:
   cargo-tests:
     name: "Cargo Tests"
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cargo-tests.reusable.yaml
     # Map repository Actions secrets into the reusable-workflow contract.
     secrets:
@@ -676,12 +670,12 @@ jobs:
   documentation-snippets:
     name: "Documentation examples"
     needs: determine_changes
-    # Cargo CI already runs this reusable job when code changes or on main/canary.
+    # Cargo CI already runs this reusable job when code changes or on main.
     # The two paths are mutually exclusive: never build a second CLI for docs.
     if: >-
       needs.determine_changes.outputs.documentation_snippets == 'true' &&
       needs.determine_changes.outputs.code != 'true' &&
-      github.ref != 'refs/heads/main' && github.ref != 'refs/heads/canary'
+      github.ref != 'refs/heads/main'
     uses: ./.github/workflows/compiler-tests.reusable.yaml
     with:
       run-compiler-tests: false
@@ -695,7 +689,7 @@ jobs:
     # Disabled: two fat-LTO release builds per push for an advisory comment.
     # To re-enable, restore the condition below and the schedule in
     # size-gate-baseline-refresh.yml.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/size-gate.reusable.yaml
     # Structural mapping only; see cargo-tests above.
     secrets:
@@ -708,14 +702,14 @@ jobs:
   wasm-pack-tests:
     name: "WASM Pack Tests"
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/wasm-pack-tests.reusable.yaml
     secrets: inherit
 
   webview-tests:
     name: "Webview Tests"
     needs: determine_changes
-    if: needs.determine_changes.outputs.webview == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.webview == 'true' || github.ref == 'refs/heads/main'
     uses: ./.github/workflows/webview-tests.reusable.yaml
     secrets: inherit
 
@@ -723,17 +717,17 @@ jobs:
     name: "Grammar Tests"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
     needs: determine_changes
-    if: needs.determine_changes.outputs.grammar == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.grammar == 'true' || github.ref == 'refs/heads/main'
     steps:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -744,14 +738,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -793,7 +785,7 @@ jobs:
     name: "Linguist grammar-compiler gate"
     runs-on: ubuntu-latest
     needs: determine_changes
-    if: needs.determine_changes.outputs.grammar == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    if: needs.determine_changes.outputs.grammar == 'true' || github.ref == 'refs/heads/main'
     steps:
       - name: "Checkout Branch"
         uses: useblacksmith/checkout@v1
@@ -889,12 +881,12 @@ jobs:
       - name: "Checkout"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -905,14 +897,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1036,13 +1026,13 @@ jobs:
       - name: "Checkout Branch"
         uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           fetch-depth: 0
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -1053,14 +1043,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1155,9 +1143,9 @@ jobs:
           echo "::error::One or more CI jobs failed!"
           exit 1
 
-  # Release entry point for pushes to canary. Two things happen here:
+  # Release entry point for pushes to main. Two things happen here:
   #
-  #   1. Every green canary commit gets its immutable `baml-language-source-<sha>`
+  #   1. Every green main commit gets its immutable `baml-language-source-<sha>`
   #      tag. That tag is the ref every production release run is dispatched at,
   #      and the release re-checks it before publishing, so it must exist for any
   #      commit a release could later be cut from -- including commits the
@@ -1193,9 +1181,9 @@ jobs:
     # `!failure() && !cancelled()` rather than `success()`, because that is what
     # the old `workflow_run.conclusion == 'success'` gate meant: a skipped gate
     # is not a failure. proto-sync is change-detected with
-    # no `|| ref == canary` escape hatch, so it is skipped on most canary
+    # no `|| ref == main` escape hatch, so it is skipped on most main
     # pushes and `success()` would keep the release from ever firing.
-    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main') }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_name == 'main' }}
     permissions:
       actions: write
       contents: write
@@ -1237,7 +1225,7 @@ jobs:
 
       - uses: useblacksmith/checkout@v1
         with:
-          # HEAD^ is all the canary-cut check below needs. canary is
+          # HEAD^ is all the canary-cut check below needs. main is
           # squash-merge-only with linear history required, so every push is a
           # single commit and HEAD^ is the whole push.
           fetch-depth: 2
@@ -1318,7 +1306,7 @@ jobs:
           release_version="$(jq -r .canonical_version "$release_plan")"
           echo "Requested canary release version: $release_version"
           # Load the workflow definition from the same immutable commit that the
-          # release checks out, even if canary advances while this CI run finishes.
+          # release checks out, even if main advances while this CI run finishes.
           gh workflow run release-baml-language.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$RELEASE_WORKFLOW_REF" \
