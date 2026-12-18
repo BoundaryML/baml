@@ -47,8 +47,8 @@ pub(crate) fn build(
     let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
-    // Builds for several platforms use the same program crate and lockfiles.
-    // Cargo locks only what it compiles.
+    // Two builds of one program write the same crate and lockfiles. Cargo locks
+    // only what it compiles.
     let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
     // The Cargo workspace that has the libraries of every package.
@@ -68,6 +68,7 @@ pub(crate) fn build(
         &manifest,
         profiles,
         &members,
+        triple,
         config.rust.strict,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
@@ -226,6 +227,7 @@ impl Program {
         manifest: &HomeManifest,
         profiles: toml::Table,
         members: &Members,
+        triple: &str,
         strict: bool,
     ) -> Result<Self> {
         check_names(packages)?;
@@ -238,6 +240,8 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
+        // Two platforms can be built at the same time, each with its own lockfile.
+        id.update(triple);
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
             profiles,
