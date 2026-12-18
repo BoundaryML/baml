@@ -22,7 +22,7 @@ use baml_rust_workspace::package::{
 };
 
 use super::{
-    CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs,
+    CARGO_TOML, DO_NOT_EDIT, LIB_RS, Locked, RustDirs,
     files::{self, HomeManifest, PackageManifest},
     lock_file,
     outside::{Home, OutsidePackage, write_versions},
@@ -269,7 +269,7 @@ fn sync_outside(
 /// Keeps other baml processes from changing the files of this home until the
 /// result is dropped. They would undo each other's changes to the root
 /// `Cargo.toml`.
-fn lock(home: &Path) -> Result<fs::File> {
+fn lock(home: &Path) -> Result<Locked> {
     // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;

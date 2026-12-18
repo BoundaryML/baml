@@ -202,9 +202,17 @@ fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
     Ok(home.join(inside))
 }
 
-/// Keeps other baml processes from changing what `path` guards until the
-/// result is dropped. `path` is a file in the project at `home`.
-fn lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
+/// Keeps other baml processes from changing what a file guards until it is
+/// dropped.
+struct Locked {
+    _file: std::fs::File,
+    /// False on a drive that has no locks, such as some network drives. Then
+    /// other baml processes can change the files at the same time.
+    held: bool,
+}
+
+/// Locks the file `path` in the project at `home`.
+fn lock_file(home: &Path, path: &Path) -> Result<Locked> {
     let path = resolve_inside(home, path)?;
     let folder = path.parent().expect("a file is in a folder");
     std::fs::create_dir_all(folder)
@@ -215,13 +223,14 @@ fn lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
         .truncate(false)
         .open(&path)
         .with_context(|| format!("cannot open {}", path.display()))?;
-    match file.lock() {
-        // Some network drives have no locks.
-        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
-            Err(error).with_context(|| format!("cannot lock {}", path.display()))
+    let held = match file.lock() {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => false,
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot lock {}", path.display()));
         }
-        _ => Ok(file),
-    }
+    };
+    Ok(Locked { _file: file, held })
 }
 
 /// `path` without links. Windows adds `\\?\` to such a path, which Cargo does

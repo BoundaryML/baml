@@ -174,9 +174,14 @@ pub(super) struct Compiled {
 }
 
 impl Compiled {
-    /// Reads the output of `cargo rustc -- --print=native-static-libs` for the
-    /// static library `program`.
-    pub(super) fn read(output: &Output, program: &str) -> Result<Self> {
+    /// Reads the output of a build of the static library `program`, compiled
+    /// with `--print=native-static-libs`. With `used`, only the build scripts
+    /// of those crates add folders to search for libraries.
+    pub(super) fn read(
+        output: &Output,
+        program: &str,
+        used: Option<&HashSet<String>>,
+    ) -> Result<Self> {
         let mut link = ExtraLinkInputs::default();
         let mut new_crates = 0;
         let mut seen = HashSet::new();
@@ -193,7 +198,13 @@ impl Compiled {
                     link.archives.extend(filenames.into_iter().find(is_library));
                 }
                 Message::Artifact { fresh, .. } => new_crates += usize::from(!fresh),
-                Message::BuildScript { linked_paths } => {
+                Message::BuildScript {
+                    package_id,
+                    linked_paths,
+                } => {
+                    if used.is_some_and(|used| !used.contains(&package_id)) {
+                        continue;
+                    }
                     for path in linked_paths {
                         let (kind, folder) = path.split_once('=').unwrap_or(("all", &path));
                         if !seen.insert(path.clone()) {
@@ -236,7 +247,10 @@ enum Message {
         filenames: Vec<PathBuf>,
     },
     #[serde(rename = "build-script-executed")]
-    BuildScript { linked_paths: Vec<String> },
+    BuildScript {
+        package_id: String,
+        linked_paths: Vec<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -260,7 +274,8 @@ mod tests {
     #[test]
     fn the_output_of_cargo_says_what_to_link() {
         let stdout = r#"
-{"reason":"build-script-executed","linked_paths":["native=/opt/lib","framework=/Frameworks","dependency=/deps","native=/opt/lib"]}
+{"reason":"build-script-executed","package_id":"used","linked_paths":["native=/opt/lib","framework=/Frameworks","dependency=/deps","native=/opt/lib"]}
+{"reason":"build-script-executed","package_id":"other","linked_paths":["native=/other/lib"]}
 {"reason":"compiler-artifact","fresh":false,"target":{"name":"regex"},"filenames":["/t/libregex.rlib"]}
 {"reason":"compiler-artifact","fresh":true,"target":{"name":"serde"},"filenames":["/t/libserde.rlib"]}
 {"reason":"compiler-artifact","fresh":false,"target":{"name":"program_1"},"filenames":["/t/libprogram_1.a"]}
@@ -272,7 +287,8 @@ mod tests {
             stdout: stdout.into(),
             stderr: stderr.into(),
         };
-        let compiled = Compiled::read(&output, "program_1").unwrap();
+        let used = HashSet::from(["used".to_owned()]);
+        let compiled = Compiled::read(&output, "program_1", Some(&used)).unwrap();
         assert_eq!(compiled.new_crates, 1);
         assert_eq!(compiled.link.archives, [PathBuf::from("/t/libprogram_1.a")]);
         assert_eq!(compiled.link.lib_dirs, [PathBuf::from("/opt/lib")]);
@@ -286,6 +302,11 @@ mod tests {
                 r"C:\Program Files\foo.lib"
             ]
         );
-        assert!(Compiled::read(&output, "program_2").is_err());
+        let every = Compiled::read(&output, "program_1", None).unwrap();
+        assert_eq!(
+            every.link.lib_dirs,
+            [PathBuf::from("/opt/lib"), PathBuf::from("/other/lib")]
+        );
+        assert!(Compiled::read(&output, "program_2", None).is_err());
     }
 }

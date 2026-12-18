@@ -896,8 +896,15 @@ fn programs_share_what_cargo_compiled() {
         text.lines().map(str::to_owned).collect()
     };
 
+    // A folder that baml did not write stays, and is not a crate of Cargo.
+    project.write(".baml/rust/program/program_notes/notes.txt", "mine\n");
     project.works("", &["test", "--native", "--workspace"]);
     assert_eq!(runs(), ["auth search"]);
+    assert!(
+        project
+            .path(".baml/rust/program/program_notes/notes.txt")
+            .is_file()
+    );
     // The connectors of a package and the program are compiled again, because
     // the tests of the package under test are a part of its interface. The
     // libraries are not.
@@ -911,7 +918,8 @@ fn programs_share_what_cargo_compiled() {
     let programs: Vec<_> = fs::read_dir(programs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("program_") && name != "program_all")
+        .filter(|name| name.starts_with("program_"))
+        .filter(|name| !["program_all", "program_notes"].contains(&&**name))
         .collect();
     assert_eq!(programs.len(), 3, "{programs:?}");
 
