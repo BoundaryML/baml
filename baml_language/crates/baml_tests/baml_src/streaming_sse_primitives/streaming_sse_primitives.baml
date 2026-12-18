@@ -74,6 +74,18 @@ function sse_routed_handler(req: baml.http.ServerRequest) -> baml.http.Response 
     }
 }
 
+function collect_sse_batches(sse: baml.http.SseStream) -> string {
+    let out = "";
+    while (true) {
+        let batch = sse.next();
+        match (batch) {
+            let chunk: string => { out = out + chunk; },
+            null => { break; },
+        }
+    }
+    out
+}
+
 function sse_fixture_runner(fx: SseFixture) -> testing.TestSetRunner {
     (children) -> testing.TestSetReport {
         let env_base = baml.env.get("BAML_TEST_HTTP_BASE_URL") catch (_) { _ => null };
@@ -108,9 +120,9 @@ testset "streaming_sse_primitives" {
                 headers: { },
                 body: "",
             });
-            let events = sse.next();
+            let events = collect_sse_batches(sse);
             sse.close();
-            if (events == null) { baml.sys.panic("expected SSE events"); }
+            if (events == "") { baml.sys.panic("expected SSE events"); }
             assert.contains(events, "\"data\":\"hello\"");
             assert.contains(events, "\"data\":\"world\"")
         }
