@@ -19,7 +19,10 @@ use baml_compiler2_hir::{
     scope::{FileScopeId, ScopeKind},
     semantic_index::{BindingId, BindingKind, FileSemanticIndex},
 };
-use baml_compiler2_hir_ty::extern_loc::{DefinitionRef, ExternDefinition, extern_definition_named};
+use baml_compiler2_hir_ty::{
+    extern_loc::{DefinitionRef, ExternDefinition, extern_definition_named},
+    infer::{InferenceResult, PathBase, WrittenSegment},
+};
 use baml_syntax::token::{KindSet, TokenIdx, TokenKind};
 use text_size::{TextRange, TextSize};
 
@@ -357,38 +360,29 @@ fn member_position_at(
         | Expr::QualifiedPath { .. }
         | Expr::Path(_) => {
             let inference = inference?;
-            // The segment that names a global — the last of its (possibly
-            // namespace-qualified) root — is the global itself, as the checker
-            // resolved it; a qualifier before it is a namespace.
+            // A qualifier of a global — a segment before the one that names
+            // it — is a namespace.
             if let Some(idx) = segment_idx
                 && let Some(path) = inference.path_resolutions.get(&expr_id)
-                && let baml_compiler2_hir_ty::infer::PathRoot::Global { binding, segments } =
-                    path.root
-                && idx < segments
+                && let PathBase::Global { segments, .. } = path.base
+                && idx + 1 < segments
             {
-                return Some(MemberPosition {
-                    target: match binding {
-                        DeclRef::Source(binding) if idx + 1 == segments => Some(
-                            SymbolTarget::Item(DeclRef::Source(Definition::Let(binding))),
-                        ),
-                        _ => None,
-                    },
-                });
+                return Some(MemberPosition { target: None });
             }
-            let resolution = match segment_idx {
-                Some(idx) => inference
-                    .path_member_resolution_at_written(expr_id, idx)
-                    .or_else(|| inference.member_resolutions.get(&expr_id)),
-                None => inference.member_resolutions.get(&expr_id),
+            let recorded = match (segment_idx, &expr_body.exprs[expr_id]) {
+                (Some(idx), Expr::Path(segments)) => {
+                    path_segment_target(db, inference, expr_id, idx, segments.len())
+                }
+                _ => SegmentTarget::of(db, inference.member_resolutions.get(&expr_id)),
             };
-            match resolution {
-                Some(resolution) => member_resolution_target(db, resolution),
+            match recorded {
+                SegmentTarget::Recorded(target) => target,
                 // No inference record: a package/namespace-qualified NAME
                 // (`baml.http.fetch`) rather than a value's member.
                 // `resolve_path_at` is inert for value-rooted paths (a local
                 // receiver never resolves as a package), so this cannot
                 // reintroduce shadowing.
-                None => {
+                SegmentTarget::Unrecorded => {
                     let (Expr::Path(segments), Some(idx)) =
                         (&expr_body.exprs[expr_id], segment_idx)
                     else {
@@ -1602,17 +1596,100 @@ fn member_access_at<'db>(
 
     let (expr_id, _, path_seg_idx) = best?;
 
-    // A multi-segment `Path` records one resolution per member segment;
-    // `MemberAccess` uses the expression-level resolution.
-    let resolution = if let Some(seg_idx) = path_seg_idx {
-        inference
-            .path_member_resolution_at_written(expr_id, seg_idx)
-            .or_else(|| inference.member_resolutions.get(&expr_id))
-    } else {
-        inference.member_resolutions.get(&expr_id)
+    // Each segment of a multi-segment `Path` has its own resolution;
+    // `MemberAccess` uses the expression-level one.
+    let recorded = match (path_seg_idx, &expr_body.exprs[expr_id]) {
+        (Some(idx), Expr::Path(segments)) => {
+            path_segment_target(db, inference, expr_id, idx, segments.len())
+        }
+        _ => SegmentTarget::of(db, inference.member_resolutions.get(&expr_id)),
     };
+    match recorded {
+        SegmentTarget::Recorded(target) => target,
+        SegmentTarget::Unrecorded => None,
+    }
+}
 
-    member_resolution_target(db, resolution?)
+/// What the checker recorded for one segment of a path or one member access.
+pub(crate) enum SegmentTarget<'db> {
+    /// Nothing: the segment names a package, a namespace or a type, or did
+    /// not resolve.
+    Unrecorded,
+    /// A resolution, with the symbol it names when that symbol can be
+    /// addressed.
+    Recorded(Option<SymbolTarget<'db>>),
+}
+
+impl<'db> SegmentTarget<'db> {
+    fn of(
+        db: &'db dyn baml_compiler2_hir::Db,
+        resolution: Option<&baml_compiler2_hir_ty::infer::MemberResolution<'db>>,
+    ) -> Self {
+        match resolution {
+            Some(resolution) => SegmentTarget::Recorded(member_resolution_target(db, resolution)),
+            None => SegmentTarget::Unrecorded,
+        }
+    }
+}
+
+/// What WRITTEN segment `idx` of the path `expr`, which has `len` segments,
+/// names, as the checker resolved it.
+pub(crate) fn path_segment_target<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    inference: &InferenceResult<'db>,
+    expr: baml_compiler2_ast::ExprId,
+    idx: usize,
+    len: usize,
+) -> SegmentTarget<'db> {
+    let Some(path) = inference.path_resolutions.get(&expr) else {
+        // A path that does not start with a value resolves as a whole, to
+        // what its last segment names.
+        return if idx + 1 == len {
+            SegmentTarget::of(db, inference.member_resolutions.get(&expr))
+        } else {
+            SegmentTarget::Unrecorded
+        };
+    };
+    match path.segment_at_written(idx) {
+        Some(WrittenSegment::Qualifier) | None => SegmentTarget::Unrecorded,
+        Some(WrittenSegment::Base) => match &path.base {
+            PathBase::Local => SegmentTarget::Unrecorded,
+            PathBase::Global { binding, .. } => SegmentTarget::Recorded(match binding {
+                DeclRef::Source(binding) => Some(SymbolTarget::Item(DeclRef::Source(
+                    Definition::Let(*binding),
+                ))),
+                DeclRef::External(_) => None,
+            }),
+            PathBase::Variant {
+                enum_loc, variant, ..
+            } => SegmentTarget::Recorded(variant_target(db, *enum_loc, variant)),
+        },
+        Some(WrittenSegment::Member(member)) => SegmentTarget::of(db, member.resolution.as_ref()),
+    }
+}
+
+/// The variant `variant` of `enum_loc` as a [`SymbolTarget`].
+pub(crate) fn variant_target<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    enum_loc: baml_compiler2_hir_ty::extern_loc::EnumRef<'db>,
+    variant: &Name,
+) -> Option<SymbolTarget<'db>> {
+    let variant_index = match enum_loc {
+        DeclRef::Source(enum_loc) => item_data::enum_data(db, enum_loc)
+            .variants
+            .iter()
+            .position(|v| v.name == *variant)?,
+        DeclRef::External(enum_loc) => {
+            baml_compiler2_hir_ty::extern_loc::extern_enum_row(db, enum_loc)
+                .variants
+                .iter()
+                .position(|name| name == variant)?
+        }
+    };
+    Some(SymbolTarget::Variant {
+        enum_loc,
+        variant_index,
+    })
 }
 
 /// Map an inference [`MemberResolution`] to a [`SymbolTarget`], whichever
@@ -1624,7 +1701,7 @@ pub(crate) fn member_resolution_target<'db>(
     resolution: &baml_compiler2_hir_ty::infer::MemberResolution<'db>,
 ) -> Option<SymbolTarget<'db>> {
     use baml_compiler2_hir_ty::{
-        extern_loc::{extern_class_row, extern_enum_row, extern_interface_method},
+        extern_loc::{extern_class_row, extern_interface_method},
         infer::{MemberResolution, MethodCallee},
     };
 
@@ -1651,22 +1728,7 @@ pub(crate) fn member_resolution_target<'db>(
                 field_index,
             })
         }
-        MemberResolution::Variant { enum_loc, variant } => {
-            let variant_index = match enum_loc {
-                DeclRef::Source(enum_loc) => item_data::enum_data(db, *enum_loc)
-                    .variants
-                    .iter()
-                    .position(|v| v.name == *variant)?,
-                DeclRef::External(enum_loc) => extern_enum_row(db, *enum_loc)
-                    .variants
-                    .iter()
-                    .position(|name| name == variant)?,
-            };
-            Some(SymbolTarget::Variant {
-                enum_loc: *enum_loc,
-                variant_index,
-            })
-        }
+        MemberResolution::Variant { enum_loc, variant } => variant_target(db, *enum_loc, variant),
         MemberResolution::Free {
             func: DeclRef::Source(func),
         } => Some(SymbolTarget::Item(DeclRef::Source(Definition::Function(

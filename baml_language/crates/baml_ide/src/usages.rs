@@ -445,10 +445,21 @@ fn find_member_usages(
                 }
             }
 
-            // Non-root segments of multi-segment `Path`s.
+            // The segments of multi-segment `Path`s. The base has a resolution
+            // only when it is an enum variant.
             for (expr_id, resolved_path) in &inference.path_resolutions {
-                // The members follow the written segments that name the root.
-                let first_member = resolved_path.root.written_segments();
+                // The members follow the written segments that name the base.
+                let first_member = resolved_path.base.written_segments();
+                if let baml_compiler2_hir_ty::infer::PathBase::Variant {
+                    enum_loc, variant, ..
+                } = &resolved_path.base
+                    && crate::resolve::variant_target(db, *enum_loc, variant) == Some(target)
+                {
+                    let range = source_map.path_segment_span(*expr_id, first_member - 1);
+                    if !range.is_empty() {
+                        results.push(Location { file: sf, range });
+                    }
+                }
                 for (member_idx, step) in resolved_path.members.iter().enumerate() {
                     let Some(resolution) = step.resolution.as_ref() else {
                         continue;

@@ -22,7 +22,7 @@ use baml_type::{
 use crate::{
     BcuLookup, CellId, FuncId, InlineCallee, ModuleInterner,
     builder::MirBuilder,
-    inference_provider::{MethodCallee, Receiver},
+    inference_provider::{MethodCallee, PathBase, Receiver},
     ir::{
         AggregateKind, BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Landing,
         Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
@@ -2885,7 +2885,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // --- Inference: the body's and parameter defaults' results ---
         // Lookups dispatch through the `tir_*` accessors.
         let inference = tables.body();
-        let expr_body = with_bare_global_paths(expr_body, inference);
+        let expr_body = with_bare_value_bases(expr_body, inference);
 
         // --- The package's alias environment and interface pre-filter ---
         let pkg_info = file_package(db, file);
@@ -2990,7 +2990,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // --- Inference: the initializer's results ---
         // Lookups dispatch through the `tir_*` accessors.
         let inference = tables.body();
-        let expr_body = with_bare_global_paths(expr_body, inference);
+        let expr_body = with_bare_value_bases(expr_body, inference);
 
         // --- The package's alias environment and interface pre-filter ---
         let pkg_id = file_package(db, file).root;
@@ -3257,11 +3257,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn binding_id_for_path(&self, expr_id: AstExprId, name: &Name) -> Option<BindingId> {
-        // A path the checker resolved to a global names no local: TIR records
-        // a global root only where nothing shadows it. Its bare form can still
-        // spell one — `root.ns.name` lowers as `name` (`with_bare_global_paths`)
-        // — so the name lookups below must not see it.
-        if self.top_level_let_at(expr_id).is_some() {
+        // A path the checker resolved to a global or a variant names no local:
+        // TIR records a base only where nothing shadows it. Its bare form can
+        // still spell one — `root.ns.name` lowers as `name`
+        // (`with_bare_value_bases`) — so the name lookups below must not see it.
+        if self.tir_declared_base(expr_id).is_some() {
             return None;
         }
         let hir_binding = self.hir_binding_id_for_path(expr_id);
@@ -3303,7 +3303,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let (Place::Local(local) | Place::Deref(CellId::Local(local))) = root else {
             return root;
         };
-        let Some(read_ty) = self.path_root_ty(expr_id) else {
+        let Some(read_ty) = self.path_base_ty(expr_id) else {
             return root;
         };
         if matches!(read_ty, RuntimeTy::Unknown) || read_ty == self.local_decl_ty(local) {
@@ -3629,13 +3629,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference.path_resolutions.get(&expr)
     }
 
-    fn tir_path_root_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
-        Some(self.tir_path(expr)?.root_ty.as_ty())
+    fn tir_path_base_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
+        Some(self.tir_path(expr)?.base_ty.as_ty())
+    }
+
+    /// The value declared outside any body that the checker resolved this
+    /// path expression's leading segments to: a global or an enum variant.
+    fn tir_declared_base(&self, expr: AstExprId) -> Option<&'db PathBase<'db>> {
+        match &self.tir_path(expr)?.base {
+            PathBase::Local => None,
+            base @ (PathBase::Global { .. } | PathBase::Variant { .. }) => Some(base),
+        }
     }
 
     /// The type of the value segment `seg_idx` of a path ends at, counting
-    /// the root as segment 0: lowering reads a qualified global as the bare
-    /// name (`with_bare_global_paths`).
+    /// the base as segment 0: lowering reads a qualified global as the bare
+    /// name (`with_bare_value_bases`).
     fn tir_path_segment_type(&self, expr: AstExprId, seg_idx: usize) -> Option<&'db Tir2Ty> {
         self.tir_path(expr)?
             .tys()
@@ -4899,52 +4908,53 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
     /// Get the TIR-inferred root segment type for a multi-segment Path expression.
     /// Returns `None` if no root type was recorded (e.g. single-segment paths).
-    fn path_root_ty(&self, expr_id: AstExprId) -> Option<RuntimeTy> {
-        self.tir_path_root_type(expr_id)
+    fn path_base_ty(&self, expr_id: AstExprId) -> Option<RuntimeTy> {
+        self.tir_path_base_type(expr_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// The global variable this path expression's root names, if any. The
-    /// checker records every such root (`InferenceResult::path_resolutions`),
-    /// qualified (`root.ns.x`, lowered here as the bare `x` it names — see
-    /// `with_bare_global_paths`) or bare.
-    fn top_level_let_at(
-        &self,
-        expr_id: AstExprId,
-    ) -> Option<baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>> {
-        self.inference.global_root(expr_id)
-    }
-
-    /// Whether a path expression's root names a top-level `let` — i.e. whether
-    /// it denotes a runtime **value** even though it is not a lexical binding.
-    fn path_root_is_top_level_let(&self, expr_id: AstExprId) -> bool {
-        self.top_level_let_at(expr_id).is_some()
-    }
-
-    /// Materialize a **top-level `let`**'s current value into a temp, when
-    /// `name` resolves to one at this expression's position.
-    ///
-    /// A top-level binding is an initialized global, not a lexical local, so
-    /// such a name has no binding id and no `Place` of its own —
-    /// `place_for_path` correctly reports nothing. Every road that wants to
-    /// *use* the value (project a field off it, dispatch a method on it) has
-    /// to load it first; reporting "no place" as a null operand made a method
-    /// call on such a binding a VM type error naming `any`: `Type::of` reads a
-    /// null value as the top of the object lattice.
-    ///
-    /// The temp takes the root type the checker recorded with the global.
-    fn load_top_level_let_root(&mut self, expr_id: AstExprId) -> Lowered<Option<Local>> {
-        let Some(global) = self.top_level_let_at(expr_id) else {
+    /// The constant that reads the value this path expression's base names,
+    /// when it is declared outside any body. The checker records every such
+    /// root (`InferenceResult::path_resolutions`), qualified (`root.ns.x`,
+    /// lowered here as the bare `x` it names — see `with_bare_value_bases`)
+    /// or bare.
+    fn value_base_constant(&mut self, expr_id: AstExprId) -> Lowered<Option<Constant>> {
+        let Some(path) = self.tir_path(expr_id) else {
             return Ok(None);
         };
-        let root_ty = self.path_root_ty(expr_id).ok_or_else(|| {
-            self.internal_error("the checker recorded no type for a global's path", expr_id)
+        Ok(match &path.base {
+            PathBase::Local => None,
+            PathBase::Global { binding, .. } => {
+                Some(Constant::GlobalItem(self.interner.intern_global(*binding)))
+            }
+            PathBase::Variant {
+                enum_loc, variant, ..
+            } => Some(self.variant_constant(*enum_loc, variant)?),
+        })
+    }
+
+    /// Materialize the value a path's base names into a temp, when it is one
+    /// declared outside any body: a global or an enum variant.
+    ///
+    /// Such a value is not a lexical local, so it has no binding id and no
+    /// `Place` of its own — `place_for_path` correctly reports nothing. Every
+    /// road that wants to *use* the value (project a field off it, dispatch a
+    /// method on it) has to load it first; reporting "no place" as a null
+    /// operand made a method call on such a value a VM type error naming `any`:
+    /// `Type::of` reads a null value as the top of the object lattice.
+    ///
+    /// The temp takes the type the checker recorded with the base.
+    fn load_value_base(&mut self, expr_id: AstExprId) -> Lowered<Option<Local>> {
+        let Some(base) = self.value_base_constant(expr_id)? else {
+            return Ok(None);
+        };
+        let base_ty = self.path_base_ty(expr_id).ok_or_else(|| {
+            self.internal_error("the checker recorded no type for a path's base", expr_id)
         })?;
-        let root_local = self.checked_temp(root_ty.clone());
-        let global_id = self.interner.intern_global(global);
-        self.assign_constant(Place::local(root_local), Constant::GlobalItem(global_id));
-        // Hand out a *materialized* copy rather than the global-read local.
-        // The first temp is defined as `Use(Constant::GlobalItem)`,
+        let base_local = self.checked_temp(base_ty.clone());
+        self.assign_constant(Place::local(base_local), base);
+        // Hand out a *materialized* copy rather than the first temp.
+        // The first temp is defined as the `Use` of a constant,
         // which emit's analysis classifies as a pure constant and virtualizes —
         // it is re-emitted at each use instead of being stored. Every consumer
         // that takes an `Operand` is fine with that, which is why `v.join(…)`,
@@ -4953,10 +4963,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // virtualized place does not survive that road — `v.length()` read a
         // slot nothing had written and the VM reported the null as `any`. The
         // copy is an ordinary defined local, so the place is real.
-        let materialized = self.checked_temp(root_ty);
+        let materialized = self.checked_temp(base_ty);
         self.assign_operand(
             Place::local(materialized),
-            Operand::Copy(Place::local(root_local)),
+            Operand::Copy(Place::local(base_local)),
         );
         Ok(Some(materialized))
     }
@@ -5416,7 +5426,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })?;
         let saved_body = std::mem::replace(
             &mut self.body,
-            with_bare_global_paths(defaults.exprs.clone(), inference),
+            with_bare_value_bases(defaults.exprs.clone(), inference),
         );
         let saved_source_map = self.source_map.replace(defaults.source_map.clone());
         let saved_metadata_scope = self.current_metadata_scope;
@@ -7303,11 +7313,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if self.binding_id_for_path(expr_id, name).is_some() {
             return Err(self.internal_error(&format!("unresolved local: {name}"), expr_id));
         }
-        // A global the checker resolved — bare, or qualified and rewritten
-        // to its bare name, in this package or a served one — reads its slot.
-        if let Some(global) = self.top_level_let_at(expr_id) {
-            let global_id = self.interner.intern_global(global);
-            self.assign_constant(dest, Constant::GlobalItem(global_id));
+        // A global or an enum variant the checker resolved, in this package or
+        // a served one.
+        if let Some(base) = self.value_base_constant(expr_id)? {
+            self.assign_constant(dest, base);
             return Ok(());
         }
 
@@ -7374,7 +7383,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     self.local_decl_ty(root_local)
                 }
                 Place::Deref(CellId::Capture(_)) => {
-                    self.path_root_ty(expr_id).ok_or_else(|| {
+                    self.path_base_ty(expr_id).ok_or_else(|| {
                         self.internal_error(
                             "the checker recorded no type for a captured path root",
                             expr_id,
@@ -7386,7 +7395,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 }
             };
             Ok(Some((place, ty)))
-        } else if let Some(root_local) = self.load_top_level_let_root(expr_id)? {
+        } else if let Some(root_local) = self.load_value_base(expr_id)? {
             // `g.f = v` on a global: the binding is immutable (the checker
             // refuses `g = v`), but what it holds is an ordinary heap object,
             // so a store through the loaded value lands in the shared object
@@ -7404,7 +7413,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             // not a local -> null -> `string + null` VM crash.
             let place = self.value_place(self_local);
             let ty = self
-                .path_root_ty(expr_id)
+                .path_base_ty(expr_id)
                 .unwrap_or_else(|| self.local_decl_ty(self_local));
             Ok(Some((place, ty)))
         } else {
@@ -7537,7 +7546,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // The chain's last segment read at the checker's type for it (the
         // segments may be a method call's receiver, a prefix of the path).
         let read_ty = match segments.len() {
-            1 => self.path_root_ty(expr_id),
+            1 => self.path_base_ty(expr_id),
             len => self.path_segment_ty(expr_id, len - 1),
         };
         match read_ty {
@@ -7553,11 +7562,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(None);
         };
         let enum_ref = self.enum_ref_of(qtn)?;
+        self.variant_constant(enum_ref, variant).map(Some)
+    }
+
+    fn variant_constant(
+        &mut self,
+        enum_ref: baml_compiler2_hir_ty::extern_loc::EnumRef<'db>,
+        variant: &Name,
+    ) -> Lowered<Constant> {
         let index = self.enum_variant_index(enum_ref, variant)?;
-        Ok(Some(Constant::EnumVariant {
+        Ok(Constant::EnumVariant {
             enum_ref: self.interner.intern_enum(enum_ref),
             index,
-        }))
+        })
     }
 
     fn lower_item_ref(
@@ -9328,26 +9345,23 @@ impl<'db> LoweringContext<'_, 'db> {
                 let normalized = |this: &mut Self| {
                     this.lower_normalized_callee_operand(expr_id, callee, callee_expr)
                 };
-                if self.tir_resolution(callee).is_some_and(|r| {
-                    matches!(
-                        r,
-                        MemberResolution::Method { .. } | MemberResolution::Free { .. }
+                // Whether the base is a value the call passes as `self`, or the
+                // name of a type or package (`Label<int>.method`), which has no
+                // run-time value. `None` when the callee is no function.
+                let base_is_receiver = match self.tir_resolution(callee) {
+                    Some(MemberResolution::Method { receiver, .. }) => Some(match receiver {
+                        Receiver::Bound => true,
+                        Receiver::Unbound => false,
+                    }),
+                    Some(MemberResolution::Free { .. }) => Some(false),
+                    Some(
+                        MemberResolution::Field { .. }
+                        | MemberResolution::Variant { .. }
+                        | MemberResolution::InterfaceVirtualField { .. },
                     )
-                }) {
-                    // Check if base is a value receiver or a bare type/package path.
-                    // Type-name bases like `Label<int>.method` can have concrete
-                    // TIR types (`Interface`, `Class`) but are not runtime values.
-                    let base_is_value = match &self.body.exprs[*base] {
-                        // A top-level `let` is a value like any other,
-                        // it just lives in a global rather than a local — without
-                        // this it read as a bare type/package path and the receiver
-                        // was dropped from the call entirely.
-                        AstExpr::Path(segments) if !segments.is_empty() => {
-                            self.binding_id_for_path(*base, &segments[0]).is_some()
-                                || self.path_root_is_top_level_let(*base)
-                        }
-                        _ => true,
-                    };
+                    | None => None,
+                };
+                if let Some(base_is_receiver) = base_is_receiver {
                     // Check if the resolved method expects a `self` receiver.
                     // Static methods (e.g. _ParseCache._new) have no `self` param
                     // and must not get the class reference prepended as an argument.
@@ -9368,7 +9382,7 @@ impl<'db> LoweringContext<'_, 'db> {
                     // expression is skipped; the call plan still carries the
                     // class arguments its static type pins, and the shared
                     // prepend below emits them.
-                    let receiver_op = if base_is_value && method_takes_self {
+                    let receiver_op = if base_is_receiver && method_takes_self {
                         let receiver_op = self.lower_to_operand(*base)?;
                         Some(self.null_free_receiver(callee, *base, receiver_op)?)
                     } else {
@@ -11479,7 +11493,7 @@ impl<'db> LoweringContext<'_, 'db> {
         }
         if prefix_idx == 0 {
             return self
-                .tir_path_root_type(expr_id)
+                .tir_path_base_type(expr_id)
                 .and_then(|ty| self.interface_dispatch_target_for_member(ty, member));
         }
         None
@@ -11504,7 +11518,7 @@ impl<'db> LoweringContext<'_, 'db> {
         current_ty: &RuntimeTy,
     ) -> Option<(DeclName, Vec<RuntimeTy>)> {
         let tir_prefix_ty = if prefix_idx == 0 {
-            self.tir_path_root_type(expr_id)
+            self.tir_path_base_type(expr_id)
         } else {
             self.tir_path_segment_type(expr_id, prefix_idx)
         };
@@ -12714,7 +12728,7 @@ impl<'db> LoweringContext<'_, 'db> {
     fn path_receiver_root(&mut self, expr_id: AstExprId, name: &Name) -> Lowered<Option<Place>> {
         Ok(match self.place_for_path(expr_id, name) {
             Some(place) => Some(self.root_at_read_type(expr_id, place)),
-            None => self.load_top_level_let_root(expr_id)?.map(Place::local),
+            None => self.load_value_base(expr_id)?.map(Place::local),
         })
     }
 
@@ -16845,15 +16859,6 @@ pub(crate) fn lower_package_init_direct<'db>(
     Ok(function)
 }
 
-/// `body` with every qualified global path (`root.ns.x.rest`) rewritten to
-/// the bare form `[x, rest…]`.
-///
-/// The checker resolved those paths (`InferenceResult::path_resolutions`) and
-/// recorded their members after the root, exactly as for a bare global; with the
-/// qualifiers dropped, every lowering road — field chains, method receivers,
-/// bound methods, calls, stores — handles the path as the bare global it
-/// names, reading the checker's tables by the same keys. Expression ids,
-/// spans, and every other node are unchanged.
 /// What an index on a map (or a union with one) does: read `m[k]` into a
 /// place, or store a value into `m[k]`.
 #[derive(Clone)]
@@ -16867,17 +16872,28 @@ fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
     tys.iter().map(|ty| ty.as_ty().clone()).collect()
 }
 
-fn with_bare_global_paths(
+/// `body` with the qualifiers dropped from every path that starts with a value
+/// declared outside any body: `root.ns.x.rest` becomes `x.rest`, and
+/// `Side.Left.rest` becomes `Left.rest`.
+///
+/// The checker resolved those paths (`InferenceResult::path_resolutions`) and
+/// recorded their members after the base, exactly as for a path that starts
+/// with a variable; with the qualifiers dropped, every lowering road — field
+/// chains, method receivers, bound methods, calls, stores — reads the
+/// checker's tables by the same keys. The name that is left is never looked
+/// up: what it stands for is read from the recorded base. Expression ids,
+/// spans, and every other node are unchanged.
+fn with_bare_value_bases(
     mut body: AstExprBody,
     tables: &crate::inference_provider::InferenceResult<'_>,
 ) -> AstExprBody {
     for (&expr, resolved) in &tables.path_resolutions {
-        let root_segments = resolved.root.written_segments();
-        if root_segments > 1
+        let base_segments = resolved.base.written_segments();
+        if base_segments > 1
             && let AstExpr::Path(path) = &mut body.exprs[expr]
-            && path.len() >= root_segments
+            && path.len() >= base_segments
         {
-            let bare = path[root_segments - 1..].to_vec();
+            let bare = path[base_segments - 1..].to_vec();
             *path = match path.origin() {
                 baml_base::PathOrigin::Written => baml_base::Path::new(bare),
                 baml_base::PathOrigin::Compiler => baml_base::Path::compiler_item(bare),

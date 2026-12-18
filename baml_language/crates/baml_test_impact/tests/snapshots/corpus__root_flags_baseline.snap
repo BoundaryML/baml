@@ -917,6 +917,15 @@ rwe g0 compiler/generics/bounds_in_scope.baml::test:"a class with a bounded para
 --- g0 compiler/generics/bounds_in_scope.baml::test:"a requires binding may use a class whose bound is another requires target"
 --- g0 compiler/generics/bounds_in_scope.baml::test:"a requires target that asks for itself is an error"
 --- g0 compiler/generics/bounds_in_scope.baml::test:"an associated type's declared bound proves a block's bound"
+--- g0 compiler/generics/enum_variant_paths.baml::global:Left
+--- g0 compiler/generics/enum_variant_paths.baml::global:TURNED
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a method can be called on a variant, with or without parentheses"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a method cannot be assigned to"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a method of a variant is a function value"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a path through the enum itself names the type"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a variant comes before a method of the same name"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a variant is not confused with a variable of its name or its enum's"
+--- g0 compiler/generics/enum_variant_paths.baml::test:"a variant's members are its value's, not its type's"
 --- g0 compiler/generics/function_values/callback_effects_and_methods.baml::test:"explicit throws never callback rejects a throwing generic function"
 --- g0 compiler/generics/function_values/callback_effects_and_methods.baml::test:"generic method value can specialize from callback context"
 --- g0 compiler/generics/function_values/callback_effects_and_methods.baml::test:"generic method values follow the same realization rule"

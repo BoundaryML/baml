@@ -69,7 +69,6 @@ use crate::{
     extern_loc::{
         ClassRef, EnumRef, FunctionRef, ImplRef, InterfaceRef, extern_class_method,
         extern_class_row, extern_function_row, extern_interface_method, mounted_class_loc,
-        mounted_enum_loc,
     },
     facts::Facts,
     infer::unify::InferenceTable,
@@ -534,20 +533,20 @@ impl<'db, T> MemberResolution<'db, T> {
 /// name resolution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedPath<'db, T = baml_type::Ty> {
-    /// The value the path starts at.
-    pub root: PathRoot<'db>,
-    /// The root value's type.
-    pub root_ty: T,
-    /// One entry per written segment after the root.
+    /// The value the members are read from.
+    pub base: PathBase<'db>,
+    /// The base value's type.
+    pub base_ty: T,
+    /// One entry per written segment after the base.
     pub members: Vec<ResolvedPathSegment<'db, T>>,
 }
 
 /// The value a path's leading written segments name. Recorded by the checker
-/// so MIR reads the root without re-resolving the spelling, and so the
+/// so MIR reads the base without re-resolving the spelling, and so the
 /// initialization-order analysis reads its edges from resolved references
 /// rather than names.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PathRoot<'db> {
+pub enum PathBase<'db> {
     /// A local binding, a parameter, or a tagged-template body parameter.
     Local,
     /// A top-level `let` (a global variable or a client): bare `x` in the
@@ -559,22 +558,31 @@ pub enum PathRoot<'db> {
         /// How many written segments name the binding (`1` for a bare name).
         segments: usize,
     },
+    /// An enum variant (`Side.Left`), when the path goes on after it. A path
+    /// that ends at the variant resolves as a whole
+    /// ([`MemberResolution::Variant`]).
+    Variant {
+        enum_loc: crate::extern_loc::EnumRef<'db>,
+        variant: Name,
+        /// How many written segments name the variant (`2` for `Side.Left`).
+        segments: usize,
+    },
 }
 
-impl<'db> PathRoot<'db> {
-    /// How many written segments name the root.
+impl<'db> PathBase<'db> {
+    /// How many written segments name the base.
     pub fn written_segments(&self) -> usize {
         match self {
-            PathRoot::Local => 1,
-            PathRoot::Global { segments, .. } => *segments,
+            PathBase::Local => 1,
+            PathBase::Global { segments, .. } | PathBase::Variant { segments, .. } => *segments,
         }
     }
 
-    /// The top-level `let` the root is, if it is one.
+    /// The top-level `let` the base is, if it is one.
     pub fn global(&self) -> Option<crate::extern_loc::GlobalRef<'db>> {
         match self {
-            PathRoot::Local => None,
-            PathRoot::Global { binding, .. } => Some(*binding),
+            PathBase::Local | PathBase::Variant { .. } => None,
+            PathBase::Global { binding, .. } => Some(*binding),
         }
     }
 }
@@ -588,6 +596,18 @@ pub struct ResolvedPathSegment<'db, T = baml_type::Ty> {
     pub resolution: Option<MemberResolution<'db, T>>,
 }
 
+/// What one written segment of a [`ResolvedPath`] is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WrittenSegment<'a, 'db, T> {
+    /// A package, namespace or enum name before the segment that names the
+    /// base.
+    Qualifier,
+    /// The segment that names the base ([`ResolvedPath::base`]).
+    Base,
+    /// A member access.
+    Member(&'a ResolvedPathSegment<'db, T>),
+}
+
 impl<'db, T> ResolvedPath<'db, T> {
     /// The members, when every one of them resolved: a partially resolved
     /// path still types each segment, but its members cannot be consumed
@@ -599,9 +619,9 @@ impl<'db, T> ResolvedPath<'db, T> {
             .then_some(&self.members[..])
     }
 
-    /// The type of the value after each step: the root, then every member.
+    /// The type of the value after each step: the base, then every member.
     pub fn tys(&self) -> impl DoubleEndedIterator<Item = &T> {
-        std::iter::once(&self.root_ty).chain(self.members.iter().map(|member| &member.ty))
+        std::iter::once(&self.base_ty).chain(self.members.iter().map(|member| &member.ty))
     }
 
     /// What every member that resolved names.
@@ -611,22 +631,32 @@ impl<'db, T> ResolvedPath<'db, T> {
             .filter_map(|member| member.resolution.as_ref())
     }
 
-    /// The member WRITTEN segment `written` is: `None` for a segment that
-    /// names the root.
-    pub fn member_at_written(&self, written: usize) -> Option<&ResolvedPathSegment<'db, T>> {
-        self.members
-            .get(written.checked_sub(self.root.written_segments())?)
+    /// What WRITTEN segment `written` is, or `None` past the end of what was
+    /// recorded.
+    pub fn segment_at_written(&self, written: usize) -> Option<WrittenSegment<'_, 'db, T>> {
+        let base_segments = self.base.written_segments();
+        match (written + 1).cmp(&base_segments) {
+            std::cmp::Ordering::Less => Some(WrittenSegment::Qualifier),
+            std::cmp::Ordering::Equal => Some(WrittenSegment::Base),
+            std::cmp::Ordering::Greater => self
+                .members
+                .get(written - base_segments)
+                .map(WrittenSegment::Member),
+        }
     }
 
     /// The type of the value WRITTEN segment `written` ends at: `None` for
-    /// the qualifiers of a qualified global, which name no value.
+    /// a qualifier, which names no value.
     pub fn ty_at_written(&self, written: usize) -> Option<&T> {
-        self.tys()
-            .nth((written + 1).checked_sub(self.root.written_segments())?)
+        match self.segment_at_written(written)? {
+            WrittenSegment::Qualifier => None,
+            WrittenSegment::Base => Some(&self.base_ty),
+            WrittenSegment::Member(member) => Some(&member.ty),
+        }
     }
 
     /// The resolution of member `member_index` (0 = the first segment after
-    /// the root), or `None` when any member is unresolved.
+    /// the base), or `None` when any member is unresolved.
     pub fn member_resolution(&self, member_index: usize) -> Option<&MemberResolution<'db, T>> {
         self.resolved_members()?
             .get(member_index)?
@@ -1639,7 +1669,7 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// resolution.
     pub member_resolutions: FxHashMap<ExprId, MemberResolution<'db, T>>,
     /// Paths that start at a value, keyed by the path expression. MIR loads
-    /// a global root and makes its field-chain-vs-method decisions from
+    /// a global base and makes its field-chain-vs-method decisions from
     /// here instead of re-resolving; the init-order analysis reads its
     /// dependency edges from here.
     pub path_resolutions: FxHashMap<ExprId, ResolvedPath<'db, T>>,
@@ -1840,7 +1870,7 @@ impl<'db, T> InferenceResult<'db, T> {
             path_resolutions: path_resolutions
                 .into_iter()
                 .map(|(expr, path)| {
-                    let root_ty = convert(path.root_ty)?;
+                    let base_ty = convert(path.base_ty)?;
                     let members = path
                         .members
                         .into_iter()
@@ -1857,8 +1887,8 @@ impl<'db, T> InferenceResult<'db, T> {
                     Ok((
                         expr,
                         ResolvedPath {
-                            root: path.root,
-                            root_ty,
+                            base: path.base,
+                            base_ty,
                             members,
                         },
                     ))
@@ -1899,25 +1929,6 @@ impl<'db, T> InferenceResult<'db, T> {
                 .and_then(|path| path.members.last())
                 .and_then(|segment| segment.resolution.as_ref())
         })
-    }
-
-    /// The top-level `let` path `expr` starts at, if it starts at one.
-    pub fn global_root(&self, expr: ExprId) -> Option<crate::extern_loc::GlobalRef<'db>> {
-        self.path_resolutions.get(&expr)?.root.global()
-    }
-
-    /// What WRITTEN segment `written` of path `expr` names, when it is a
-    /// member access that resolved.
-    pub fn path_member_resolution_at_written(
-        &self,
-        expr: ExprId,
-        written: usize,
-    ) -> Option<&MemberResolution<'db, T>> {
-        self.path_resolutions
-            .get(&expr)?
-            .member_at_written(written)?
-            .resolution
-            .as_ref()
     }
 
     /// Whether `expr` holds a condition the checker marked for truthiness
@@ -1986,7 +1997,7 @@ impl<'db, T> InferenceResult<'db, T> {
             );
         }
         for (expr, path) in sorted(&self.path_resolutions) {
-            recorded.push((RecordedSite::PathSegment(expr), &path.root_ty));
+            recorded.push((RecordedSite::PathSegment(expr), &path.base_ty));
             for segment in &path.members {
                 recorded.push((RecordedSite::PathSegment(expr), &segment.ty));
                 if let Some(resolution) = &segment.resolution {
@@ -5234,11 +5245,11 @@ impl<'db> InferenceContext<'db> {
         if binding.is_none()
             && let Expr::Path(segments) = &body.exprs[target]
             && let Some(path) = self.result.path_resolutions.get(&target)
-            && let PathRoot::Global {
+            && let PathBase::Global {
                 binding: global,
-                segments: root_segments,
-            } = path.root
-            && root_segments == segments.len()
+                segments: base_segments,
+            } = path.base
+            && base_segments == segments.len()
         {
             let name = match global {
                 DeclRef::Source(binding) => {
@@ -5253,7 +5264,7 @@ impl<'db> InferenceContext<'db> {
         if let Some(declared) = &declared {
             self.result.type_of_expr.insert(target, declared.clone());
         }
-        self.check_path_assignment_target(body, target);
+        self.check_assignment_target(body, target);
         if let Some(binding) = binding {
             // The overlay narrows to the assigned value's OWN type
             // (B-618's rule; TS narrows assignments to the literal the
@@ -5276,12 +5287,44 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    fn check_path_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
+    /// Reports a target that names something other than a place: a method, or a
+    /// path to a declaration.
+    fn check_assignment_target(&mut self, body: &ExprBody, target: ExprId) {
+        let names_a_method = match self.result.member_resolutions.get(&target) {
+            Some(MemberResolution::Method { .. }) => true,
+            Some(
+                MemberResolution::Field { .. }
+                | MemberResolution::InterfaceVirtualField { .. }
+                | MemberResolution::Variant { .. }
+                | MemberResolution::Free { .. },
+            )
+            | None => false,
+        };
+        if names_a_method {
+            let path = match &body.exprs[target] {
+                Expr::Path(segments) => segments
+                    .last()
+                    .unwrap_or_else(|| unreachable!("a path has a segment"))
+                    .clone(),
+                Expr::MemberAccess { member, .. }
+                | Expr::OptionalMemberAccess { member, .. }
+                | Expr::QualifiedPath { member, .. } => member.clone(),
+                other => unreachable!("only a member access resolves to a method, not {other:?}"),
+            };
+            self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
+            return;
+        }
         let Expr::Path(segments) = &body.exprs[target] else {
             return;
         };
-        if self.result.global_root(target).is_some() {
-            return;
+        match self
+            .result
+            .path_resolutions
+            .get(&target)
+            .map(|path| &path.base)
+        {
+            Some(PathBase::Global { .. } | PathBase::Variant { .. }) => return,
+            Some(PathBase::Local) | None => {}
         }
         let resolves_to_local = self
             .metadata_key(target)
@@ -5301,13 +5344,7 @@ impl<'db> InferenceContext<'db> {
         {
             return;
         }
-        let path = baml_type::Name::new(
-            segments
-                .iter()
-                .map(baml_type::Name::as_str)
-                .collect::<Vec<_>>()
-                .join("."),
-        );
+        let path = dotted(segments);
         self.report(PendingDiag::InvalidAssignmentTarget { expr: target, path });
     }
 
@@ -7663,7 +7700,7 @@ impl<'db> InferenceContext<'db> {
                             .template_param_heads(self.item_head(callee, segments), segments)) =>
             {
                 let segments = segments.clone();
-                let root = if self.path_resolves_locally(callee) {
+                let base_ty = if self.path_resolves_locally(callee) {
                     self.infer_path(callee)
                 } else {
                     // Guard admitted a tagged-template body param root.
@@ -7675,8 +7712,11 @@ impl<'db> InferenceContext<'db> {
                 // Intermediate segments walk the ladder; the FINAL member
                 // resolves as the callee, and its step completes the
                 // recorded path.
-                let (receiver, mut members) =
-                    self.walk_path_members(callee, root.clone(), &segments[1..segments.len() - 1]);
+                let (receiver, mut members) = self.walk_path_members(
+                    callee,
+                    base_ty.clone(),
+                    &segments[1..segments.len() - 1],
+                );
                 let member = segments.last().expect("checked len");
                 let (ty, bound, resolution) = self.member_callee(call, callee, &receiver, member);
                 self.result.type_of_expr.insert(callee, ty.clone());
@@ -7684,7 +7724,7 @@ impl<'db> InferenceContext<'db> {
                     ty: ty.clone(),
                     resolution,
                 });
-                self.write_resolved_path(callee, PathRoot::Local, root, members);
+                self.write_resolved_path(callee, PathBase::Local, base_ty, members);
                 return (ty, bound);
             }
             // A method called on a global (`G.m(..)`, `root.ns.G.field.m(..)`):
@@ -7696,15 +7736,15 @@ impl<'db> InferenceContext<'db> {
                 let segments = segments.clone();
                 let (receiver_segments, member) = segments.split_at(segments.len() - 1);
                 let head = self.item_head(callee, &segments);
-                if let Some((binding, root_len)) = self.global_root(head, receiver_segments) {
+                if let Some((base, base_ty)) = self.value_base(head, receiver_segments) {
                     // A global whose type depends on itself is still recorded:
                     // the reference is an edge the initialization-order
                     // analysis must see.
-                    let root = self.global_value_ty(binding).unwrap_or_else(Ty::error);
+                    let base_ty = base_ty.unwrap_or_else(Ty::error);
                     let (receiver, mut members) = self.walk_path_members(
                         callee,
-                        root.clone(),
-                        &receiver_segments[root_len..],
+                        base_ty.clone(),
+                        &receiver_segments[base.written_segments()..],
                     );
                     let (ty, bound, resolution) =
                         self.member_callee(call, callee, &receiver, &member[0]);
@@ -7713,15 +7753,7 @@ impl<'db> InferenceContext<'db> {
                         ty: ty.clone(),
                         resolution,
                     });
-                    self.write_resolved_path(
-                        callee,
-                        PathRoot::Global {
-                            binding,
-                            segments: root_len,
-                        },
-                        root,
-                        members,
-                    );
+                    self.write_resolved_path(callee, base, base_ty, members);
                     return (ty, bound);
                 }
             }
@@ -8298,9 +8330,9 @@ impl<'db> InferenceContext<'db> {
             // The root resolves through the semantic index; the remaining
             // segments are member accesses (the AST cannot split `b.v` into
             // base+member before name resolution).
-            let root_ty = self.infer_path(expr);
-            let (ty, members) = self.walk_path_members(expr, root_ty.clone(), &segments[1..]);
-            self.write_resolved_path(expr, PathRoot::Local, root_ty, members);
+            let base_ty = self.infer_path(expr);
+            let (ty, members) = self.walk_path_members(expr, base_ty.clone(), &segments[1..]);
+            self.write_resolved_path(expr, PathBase::Local, base_ty, members);
             return ty;
         }
         // Tagged-template body params (`prompt`'s `role`/`ctx`): the
@@ -8308,12 +8340,12 @@ impl<'db> InferenceContext<'db> {
         // item), so they resolve here, shadowing package items exactly as
         // locals do, with the same root + member-access fold.
         if self.template_param_heads(head, segments)
-            && let Some(root_ty) = segments
+            && let Some(base_ty) = segments
                 .first()
                 .and_then(|root| self.template_param_ty(root))
         {
-            let (ty, members) = self.walk_path_members(expr, root_ty.clone(), &segments[1..]);
-            self.write_resolved_path(expr, PathRoot::Local, root_ty, members);
+            let (ty, members) = self.walk_path_members(expr, base_ty.clone(), &segments[1..]);
+            self.write_resolved_path(expr, PathBase::Local, base_ty, members);
             return ty;
         }
         if let Some(ResolvedValue::Source(
@@ -8491,6 +8523,13 @@ impl<'db> InferenceContext<'db> {
             self.write_member_resolution(expr, MemberResolution::Free { func: callable });
             return instantiate_callable_signature(self.db, callable, &instantiation);
         }
+        // An enum variant as a value (`Shape.Rectangle`) has the variant's
+        // literal type, which the same path names as a type. A variant comes
+        // before a method of the same name, as it does in a pattern and in a
+        // path that goes on (`Shape.Rectangle.area()`).
+        if let Some(ty) = self.enum_variant_value(head, segments, Some(expr)) {
+            return ty;
+        }
         // A type-qualified static as a VALUE (`let f = float.nan;`,
         // `Array.filled`): the same tier the call spellings use, with
         // the own suffix fresh (only a call site can spell turbofish).
@@ -8520,13 +8559,6 @@ impl<'db> InferenceContext<'db> {
         {
             return self.interface_member_value(interface_member, expr);
         }
-        // Enum VARIANT values (`Shape.Rectangle`): the variant's singleton
-        // literal type - the same product the type-position path gives
-        // (`lower_path` fallback 2; r-a resolves the value namespace to
-        // the variant the same way).
-        if let Some(ty) = self.enum_variant_value(head, segments, Some(expr)) {
-            return ty;
-        }
         // Every reading of a type variable's members has declined above
         // (a static through its bound, `T.from_json`): the path names a
         // member the variable does not have — never the package item its
@@ -8545,31 +8577,25 @@ impl<'db> InferenceContext<'db> {
             });
             return Ty::error();
         }
-        // A global variable named by the
-        // path's leading segments: bare
-        // (`x`) in its own namespace, qualified from a package head
-        // (`root.ns.x`, `dep.x`) anywhere else; the remaining segments are
-        // member accesses on its value. Every other value tier runs first
-        // (functions, exported values, statics, `default.m`, enum variants),
-        // so a global named like a type never captures its statics:
-        // `float.nan` stays the static. A global named like a package is an
-        // item of its namespace, and `head` already reads `reflect.x` as that
-        // item there, as for any item (#4543).
-        if let Some((binding, root_len)) = self.global_root(head, segments) {
-            let root = PathRoot::Global {
-                binding,
-                segments: root_len,
-            };
-            let Some(root_ty) = self.global_value_ty(binding) else {
+        // Members of a value that the leading segments name: an enum variant
+        // (`Side.Left`), or a global variable, bare (`x`) in its own namespace
+        // or qualified from a package head (`root.ns.x`, `dep.x`) anywhere
+        // else. Every reading of the whole path runs first (functions, exported
+        // values, variants, statics, `default.m`), so a global named like a
+        // type never captures its statics: `float.nan` stays the static. A
+        // global named like a package is an item of its namespace, and `head`
+        // already reads `reflect.x` as that item there, as for any item (#4543).
+        if let Some((base, base_ty)) = self.value_base(head, segments) {
+            let Some(base_ty) = base_ty else {
                 // Recorded without its members: a reference whose type is
                 // cyclic is still an edge the initialization-order analysis
                 // must see.
-                self.write_resolved_path(expr, root, Ty::error(), Vec::new());
+                self.write_resolved_path(expr, base, Ty::error(), Vec::new());
                 return Ty::error();
             };
             let (ty, members) =
-                self.walk_path_members(expr, root_ty.clone(), &segments[root_len..]);
-            self.write_resolved_path(expr, root, root_ty, members);
+                self.walk_path_members(expr, base_ty.clone(), &segments[base.written_segments()..]);
+            self.write_resolved_path(expr, base, base_ty, members);
             return ty;
         }
         // A name that RESOLVES to a definition kind this road doesn't
@@ -8604,15 +8630,7 @@ impl<'db> InferenceContext<'db> {
                 Some(_) => Box::default(),
                 None => self.lower.value_suggestions(segments),
             };
-            let name = failed.unwrap_or_else(|| {
-                baml_type::Name::new(
-                    segments
-                        .iter()
-                        .map(smol_str::SmolStr::as_str)
-                        .collect::<Vec<_>>()
-                        .join("."),
-                )
-            });
+            let name = failed.unwrap_or_else(|| dotted(segments));
             if let Some(package) = self.lower.package_shadowed_by_item(head, segments) {
                 self.report(PendingDiag::ItemShadowsPackage {
                     expr,
@@ -9320,6 +9338,11 @@ impl<'db> InferenceContext<'db> {
         if qself.has_infer() || qself.has_error() {
             return None;
         }
+        // In an expression `Side.Left` is a value, so a member after it is the
+        // value's. A variant's type has no statics of its own.
+        if matches!(qself.kind(), InferTy::EnumVariant(..)) {
+            return None;
+        }
         let (determination, _) = crate::interfaces::determine_member_interface_with_facts(
             self.db,
             self.viewer(),
@@ -9474,37 +9497,40 @@ impl<'db> InferenceContext<'db> {
         segments: &[baml_type::Name],
         record_at: Option<ExprId>,
     ) -> Option<Ty> {
-        if segments.len() < 2 {
-            return None;
-        }
-        let lowered = self.lower_scoped_type_path(head, segments);
-        let baml_type::LoweringTy::EnumVariant(qtn, variant) = &lowered else {
-            return None;
-        };
-        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered));
-        if let Some(record_at) = record_at
-            && let Some(baml_compiler2_hir::contributions::Definition::Enum(enum_loc)) =
-                self.facts.definition_of(qtn)
-        {
+        let (enum_loc, variant) = self.enum_variant_at(head, segments)?;
+        let ty = self.variant_ty(enum_loc, &variant);
+        if let Some(record_at) = record_at {
             self.write_member_resolution(
                 record_at,
-                MemberResolution::Variant {
-                    enum_loc: DeclRef::Source(enum_loc),
-                    variant: variant.clone(),
-                },
-            );
-        } else if let Some(record_at) = record_at
-            && let Some(enum_loc) = mounted_enum_loc(self.db, qtn)
-        {
-            self.write_member_resolution(
-                record_at,
-                MemberResolution::Variant {
-                    enum_loc: DeclRef::External(enum_loc),
-                    variant: variant.clone(),
-                },
+                MemberResolution::Variant { enum_loc, variant },
             );
         }
         Some(ty)
+    }
+
+    /// The enum variant the whole of `segments` names.
+    fn enum_variant_at(
+        &mut self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<(crate::extern_loc::EnumRef<'db>, Name)> {
+        if segments.len() < 2 {
+            return None;
+        }
+        let baml_type::LoweringTy::EnumVariant(name, variant) =
+            self.lower_scoped_type_path(head, segments)
+        else {
+            return None;
+        };
+        Some((crate::layout::enum_ref_of(self.db, &name)?, variant))
+    }
+
+    /// The type of one variant's value.
+    fn variant_ty(&self, enum_loc: crate::extern_loc::EnumRef<'db>, variant: &Name) -> Ty {
+        Ty::intern(InferTy::EnumVariant(
+            crate::layout::enum_head(self.db, enum_loc),
+            variant.clone(),
+        ))
     }
 
     /// The `MemberAccess` spelling of a type-qualified callee uses the
@@ -10558,15 +10584,7 @@ impl<'db> InferenceContext<'db> {
                     .iter()
                     .map(|segment| baml_type::Name::new(segment.as_str()))
                     .collect();
-                let name = || {
-                    baml_type::Name::new(
-                        segments
-                            .iter()
-                            .map(smol_str::SmolStr::as_str)
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    )
-                };
+                let name = || dotted(&segments);
                 match miss {
                     ConstructorMiss::Unresolved if !segments.is_empty() => {
                         self.report(PendingDiag::UnresolvedCtor {
@@ -12179,7 +12197,7 @@ impl<'db> InferenceContext<'db> {
     /// with how many segments name it: a plain path's first segment, an item
     /// of the current namespace (`x`), or the SHORTEST `<namespace*>.<item>`
     /// after a package head (`root.ns.x`, `dep.ns.x`).
-    fn global_root(
+    fn global_base(
         &self,
         head: PathHead,
         segments: &[baml_type::Name],
@@ -12200,6 +12218,32 @@ impl<'db> InferenceContext<'db> {
                 ResolvedValue::ExternalLet(binding) => Some((DeclRef::External(binding), len)),
                 ResolvedValue::Source(_) | ResolvedValue::External(_) => None,
             }
+        })
+    }
+
+    /// The value declared outside any body that a path starts with: the enum
+    /// variant that its shortest prefix names, or else a global. With the
+    /// value's type, which is `None` (after diagnosing) for a global whose
+    /// type depends on itself.
+    fn value_base(
+        &mut self,
+        head: PathHead,
+        segments: &[baml_type::Name],
+    ) -> Option<(PathBase<'db>, Option<Ty>)> {
+        let variant = (2..=segments.len()).find_map(|len| {
+            let (enum_loc, variant) = self.enum_variant_at(head, &segments[..len])?;
+            let ty = self.variant_ty(enum_loc, &variant);
+            let base = PathBase::Variant {
+                enum_loc,
+                variant,
+                segments: len,
+            };
+            Some((base, Some(ty)))
+        });
+        variant.or_else(|| {
+            let (binding, segments) = self.global_base(head, segments)?;
+            let ty = self.global_value_ty(binding);
+            Some((PathBase::Global { binding, segments }, ty))
         })
     }
 
@@ -13816,18 +13860,18 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Walks the MEMBER segments of a value-rooted path (everything after
-    /// the root), returning the final type and one entry per member.
+    /// the base), returning the final type and one entry per member.
     /// Shared by the value road and the callee road; callers append their
     /// final segment when they resolve it differently (a callee's last
     /// member goes through `member_callee`) and then write the tables.
     fn walk_path_members(
         &mut self,
         expr: ExprId,
-        root_ty: Ty,
+        base_ty: Ty,
         members: &[baml_type::Name],
     ) -> (Ty, Vec<ResolvedPathSegment<'db, Ty>>) {
         let mut steps = Vec::with_capacity(members.len());
-        let mut ty = root_ty;
+        let mut ty = base_ty;
         for member in members {
             let (next, resolution) = self.field_access_resolved(expr, &ty, member);
             steps.push(ResolvedPathSegment {
@@ -13839,18 +13883,18 @@ impl<'db> InferenceContext<'db> {
         (ty, steps)
     }
 
-    /// Records the path `expr` as `members` accessed on `root`. A bare local
+    /// Records the path `expr` as `members` accessed on `base`. A bare local
     /// records nothing: name resolution already says all there is.
     fn write_resolved_path(
         &mut self,
         expr: ExprId,
-        root: PathRoot<'db>,
-        root_ty: Ty,
+        base: PathBase<'db>,
+        base_ty: Ty,
         members: Vec<ResolvedPathSegment<'db, Ty>>,
     ) {
-        match root {
-            PathRoot::Local if members.is_empty() => return,
-            PathRoot::Local | PathRoot::Global { .. } => {}
+        match base {
+            PathBase::Local if members.is_empty() => return,
+            PathBase::Local | PathBase::Global { .. } | PathBase::Variant { .. } => {}
         }
         if let Some(last) = members.last().and_then(|step| step.resolution.clone()) {
             self.write_member_resolution(expr, last);
@@ -13858,8 +13902,8 @@ impl<'db> InferenceContext<'db> {
         self.result.path_resolutions.insert(
             expr,
             ResolvedPath {
-                root,
-                root_ty,
+                base,
+                base_ty,
                 members,
             },
         );
@@ -15955,7 +15999,7 @@ impl<'db> InferenceContext<'db> {
             finalize_member_resolution(&mut self, resolution);
         }
         for path in result.path_resolutions.values_mut() {
-            path.root_ty = self.finalize_ty(&path.root_ty).into_ty();
+            path.base_ty = self.finalize_ty(&path.base_ty).into_ty();
             for segment in &mut path.members {
                 segment.ty = self.finalize_ty(&segment.ty).into_ty();
                 if let Some(resolution) = &mut segment.resolution {
@@ -17812,6 +17856,12 @@ fn call_bound_purpose(param: &baml_type::ParamTy, own_start: usize) -> obligatio
     } else {
         obligations::GoalPurpose::Coercion
     }
+}
+
+/// A path as it is written.
+fn dotted(segments: &[Name]) -> Name {
+    let segments: Vec<&str> = segments.iter().map(Name::as_str).collect();
+    Name::new(segments.join("."))
 }
 
 /// The base primitive a literal type belongs to.

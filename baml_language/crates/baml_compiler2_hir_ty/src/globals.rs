@@ -109,7 +109,7 @@ fn body_init_refs<'db>(
     for (&expr, path) in &inference.path_resolutions {
         // A served package's global belongs to another package, initialized
         // by that package's `$init` first.
-        if let Some(baml_compiler2_hir::loc::DeclRef::Source(binding)) = path.root.global()
+        if let Some(baml_compiler2_hir::loc::DeclRef::Source(binding)) = path.base.global()
             && same_package(binding.file(db))
         {
             out.globals.push((expr, binding));
