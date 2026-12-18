@@ -1791,6 +1791,28 @@ pub(crate) fn call(
             l.cx.need(Support::Os);
             rstd(l, "file_open", vec![], args)
         }
+        "std::fs::write" => {
+            let bytes = match l.ty(peeled(&tys[1])) {
+                B::String => utf8_bytes(take(&mut args, 1)),
+                B::Array(of) if *of == B::Int => take(&mut args, 1),
+                _ => return Mapped::Expr(l.cx.hole(format!("std call {key} of no bytes"))),
+            };
+            l.cx.need(Support::Os);
+            rstd(l, "fs_write", vec![], vec![take(&mut args, 0), bytes])
+        }
+        "std::fs::read"
+        | "std::fs::read_to_string"
+        | "std::fs::remove_file"
+        | "std::fs::remove_dir"
+        | "std::fs::remove_dir_all" => {
+            l.cx.need(Support::Os);
+            rstd(l, &format!("fs_{method}"), vec![], args)
+        }
+        "std::fs::create_dir" | "std::fs::create_dir_all" => {
+            l.cx.need(Support::Os);
+            args.push(Expr::Lit(Lit::Bool(method == "create_dir_all")));
+            rstd(l, "fs_create_dir", vec![], args)
+        }
         "OpenOptions::new" | "File::options" => {
             l.cx.need(Support::Os);
             rstd(l, "open_options", vec![], vec![])

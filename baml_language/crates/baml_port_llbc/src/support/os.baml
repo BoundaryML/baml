@@ -40,6 +40,12 @@ rust function os_read_dir(path: string) -> ReadDir throws IoError
 rust function os_next_entry(dir: ReadDir) -> DirEntry? throws IoError
 /// `fs::canonicalize` when it is to `resolve` links, else `path::absolute`.
 rust function os_absolute(path: string, resolve: bool) -> string throws IoError
+rust function os_write_file(path: string, bytes: uint8array) -> null throws IoError
+rust function os_read_file(path: string) -> uint8array throws IoError
+/// `fs::create_dir_all` when it is to make `all` the directories of `path`.
+rust function os_create_dir(path: string, all: bool) -> null throws IoError
+/// Removes the `file`, the empty `dir` or the `dir_all` at `path`.
+rust function os_remove(path: string, what: string) -> null throws IoError
 rust function os_args() -> string[]
 /// The `io::Error` of an error code of the system.
 rust function os_error(code: int) -> IoError
@@ -74,6 +80,47 @@ function open_option(options: OpenOptions, name: string, value: bool) -> OpenOpt
 
 function open_with(options: OpenOptions, path: string) -> root.Ok<File> | root.Err<IoError> {
   os_result<File>(() -> { os_open_with(path, options.set.join(" ")) })
+}
+
+function fs_write(path: string, bytes: int[]) -> root.Ok<null> | root.Err<IoError> {
+  let bytes = baml.Uint8Array.from_array(bytes) catch (e) {
+    baml.errors.InvalidArgument => baml.sys.panic("bytes"),
+  };
+  os_result<null>(() -> { os_write_file(path, bytes) })
+}
+
+function fs_read(path: string) -> root.Ok<int[]> | root.Err<IoError> {
+  match (os_result<uint8array>(() -> { os_read_file(path) })) {
+    let e: root.Err<IoError> => e,
+    let bytes: root.Ok<uint8array> => root.Ok { value: bytes.value.to_array() },
+  }
+}
+
+function fs_read_to_string(path: string) -> root.Ok<string> | root.Err<IoError> {
+  match (os_result<uint8array>(() -> { os_read_file(path) })) {
+    let e: root.Err<IoError> => e,
+    let bytes: root.Ok<uint8array> => root.Ok { value: baml.String.from_utf8(bytes.value) } catch (e) {
+      baml.errors.InvalidArgument => root.Err {
+        error: IoError { kind: "InvalidData", message: "stream did not contain valid UTF-8" },
+      },
+    },
+  }
+}
+
+function fs_create_dir(path: string, all: bool) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_create_dir(path, all) })
+}
+
+function fs_remove_file(path: string) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_remove(path, "file") })
+}
+
+function fs_remove_dir(path: string) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_remove(path, "dir") })
+}
+
+function fs_remove_dir_all(path: string) -> root.Ok<null> | root.Err<IoError> {
+  os_result<null>(() -> { os_remove(path, "dir_all") })
 }
 
 function file_metadata(file: File) -> root.Ok<Metadata> | root.Err<IoError> {

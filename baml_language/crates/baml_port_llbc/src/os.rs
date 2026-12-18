@@ -64,6 +64,16 @@ pub(crate) fn fill(spec: &mut Spec) {
             "if __p1 { ::std::fs::canonicalize(&__p0) } else { ::std::path::absolute(&__p0) }.map(|p| crate::port_shim::os_text(&p))",
         ),
         ("os_next_entry", "crate::port_os::next_entry(&__p0.0)"),
+        ("os_write_file", "::std::fs::write(&__p0, __p1.to_vec())"),
+        ("os_read_file", "::std::fs::read(&__p0)"),
+        (
+            "os_create_dir",
+            "if __p1 { ::std::fs::create_dir_all(&__p0) } else { ::std::fs::create_dir(&__p0) }",
+        ),
+        (
+            "os_remove",
+            "match &*__p1 { \"file\" => ::std::fs::remove_file(&__p0), \"dir\" => ::std::fs::remove_dir(&__p0), _ => ::std::fs::remove_dir_all(&__p0) }",
+        ),
         (
             "os_stdin_read",
             "crate::port_os::read(&mut ::std::io::stdin().lock(), __p0)",
