@@ -13,6 +13,7 @@ use charon_lib::ast::{
     TranslatedCrate, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeDeclRef, VarsVisitor,
 };
 use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 
 /// An item and the type arguments of one use of it, lifetimes erased. A
 /// non-generic item has empty `args`; so does a type bound as a whole,
@@ -46,6 +47,13 @@ impl<Id: Ord> PartialOrd for Inst<Id> {
 impl<Id: Ord> Ord for Inst<Id> {
     fn cmp(&self, other: &Self) -> Ordering {
         (&self.id, &self.key).cmp(&(&other.id, &other.key))
+    }
+}
+
+impl<Id: Hash> Hash for Inst<Id> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.key.hash(state);
     }
 }
 

@@ -168,8 +168,6 @@ pub(crate) struct Cx<'a> {
     pub conventions: Conventions,
     /// The types that could be held as [`crate::conventions::Convention::StaticRef`].
     pub only_static: RefCell<Option<BTreeSet<TypeDeclId>>>,
-    /// The types functions have raw pointers to, once asked for.
-    pub pointed_to: RefCell<Option<BTreeSet<TypeDeclId>>>,
     /// The structs that are their one field in BAML (see
     /// [`crate::newtypes::scalars`]).
     pub scalars: BTreeSet<TypeDeclId>,
@@ -557,7 +555,6 @@ impl<'a> Cx<'a> {
             in_out: RefCell::default(),
             conventions: Conventions::default(),
             only_static: RefCell::new(None),
-            pointed_to: RefCell::new(None),
             scalars: BTreeSet::new(),
             copies: BTreeMap::new(),
             drop_fns: RefCell::default(),

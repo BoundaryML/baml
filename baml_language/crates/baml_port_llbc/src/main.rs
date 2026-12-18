@@ -39,8 +39,10 @@ mod item_writes;
 mod iter;
 mod location;
 mod lower;
+mod mentions;
 mod names;
 mod newtypes;
+mod noted;
 mod os;
 mod outline;
 mod overflow;
@@ -338,17 +340,31 @@ fn port(
         conventions: conventions::Conventions::default(),
         specializer: specialize::Specializer::default(),
         scans: scans::Scans::default(),
+        mentions: mentions::Mentions::default(),
+        found: boundary::Memo::default(),
         outlines: outline::Memo::default(),
-        // Without a check there is no native build to keep holes out of.
         binds: baml_cli.is_some(),
     };
-    settle::settle(data, sources, &mut choices, stages);
-    stages.done("settle");
-    let cx = choices.cx(&data.translated);
-    let boundary = choices.boundary(&cx, sources);
-    stages.done("boundary");
-    let port = build(&cx, &boundary, sources, stages);
-    let layout = write(&cx, &boundary, sources, &port, out)?;
+    settle::settle(
+        data,
+        sources,
+        &mut choices,
+        stages,
+        |cx, boundary, port, stages| check(cx, boundary, sources, &port, out, baml_cli, stages),
+    )
+}
+
+/// Writes `port` and checks it.
+fn check(
+    cx: &cx::Cx,
+    boundary: &boundary::Boundary,
+    sources: &patch::Sources,
+    port: &Port,
+    out: &Path,
+    baml_cli: Option<&Path>,
+    stages: &mut Stages,
+) -> Result<()> {
+    let layout = write(cx, boundary, sources, port, out)?;
     stages.done("write");
     let Some(baml_cli) = baml_cli else {
         return Ok(());
@@ -433,6 +449,7 @@ fn build(
         files.entry(ns).or_default().push(item);
     }
     let (spec, keys) = shim::spec(cx, boundary, sources, &written);
+    stages.done("shim");
     Port { files, spec, keys }
 }
 

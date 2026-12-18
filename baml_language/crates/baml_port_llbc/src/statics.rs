@@ -101,16 +101,20 @@ fn initializer(g: &GlobalDecl) -> Option<FunDeclId> {
 }
 
 /// The local functions that name each changing static, its initializer
-/// included: when that runs in Rust, so does everything else.
-pub(crate) fn readers(cx: &Cx, fns: &[&FunDecl]) -> BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>> {
+/// included: when that runs in Rust, so does everything else. `globals` has
+/// the globals each function names.
+pub(crate) fn readers(
+    cx: &Cx,
+    fns: &[&FunDecl],
+    globals: &BTreeMap<FunDeclId, BTreeSet<GlobalDeclId>>,
+) -> BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>> {
     let changing = cx.changing_statics();
     let mut named: BTreeMap<FunDeclId, BTreeSet<GlobalDeclId>> = BTreeMap::new();
-    for d in &cx.k.fun_decls {
-        d.body.visit_once(|g: &GlobalDeclId| {
-            if changing.contains(g) {
-                named.entry(d.def_id).or_default().insert(*g);
-            }
-        });
+    for (f, globals) in globals {
+        let globals: BTreeSet<GlobalDeclId> = globals.intersection(changing).copied().collect();
+        if !globals.is_empty() {
+            named.insert(*f, globals);
+        }
     }
     let shared: Vec<GlobalDeclId> = changing
         .iter()

@@ -2,6 +2,7 @@
 //! written.
 
 use crate::boundary::{self, Boundary, Overrides};
+use crate::mentions::Mentions;
 use crate::scans::Scans;
 use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
 use charon_lib::ast::{FunDeclId, TranslatedCrate};
@@ -15,6 +16,8 @@ pub(crate) struct Choices {
     pub conventions: conventions::Conventions,
     pub specializer: specialize::Specializer,
     pub scans: Scans<boundary::Scan>,
+    pub mentions: Mentions,
+    pub found: boundary::Memo,
     pub outlines: outline::Memo,
     /// Whether what can't be ported stays in Rust.
     pub binds: bool,
@@ -42,6 +45,8 @@ impl Choices {
                 self.outlines.forget(f);
             }
             self.scans.forget(plan.callers());
+            self.mentions.forget(plan.callers());
+            self.found.forget(&plan.callers().collect());
             let new = self.specializer.apply(k, plan);
             // The types of a copy can tell which function converts.
             conversions::resolve(k, &new);
@@ -54,19 +59,23 @@ impl Choices {
         let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
-        boundary::compute(cx, &self.ov, &open, outline, &self.scans)
+        let mentioned = self.mentions.of(cx, &self.ov);
+        let memos = (&self.scans, &self.found);
+        boundary::compute(cx, &self.ov, &open, outline, memos, &mentioned)
     }
 }
 
-/// Makes every choice. One can call for another: a function that stays in
-/// Rust can make a type a handle, which a copy of a generic function then
-/// takes. So this goes on until none does.
-pub(crate) fn settle(
+/// Makes every choice, and gives `then` the port they make. One choice can
+/// call for another: a function that stays in Rust can make a type a handle,
+/// which a copy of a generic function then takes. So this goes on until none
+/// does.
+pub(crate) fn settle<R>(
     data: &mut CrateData,
     sources: &patch::Sources,
     choices: &mut Choices,
     stages: &mut crate::Stages,
-) {
+    then: impl FnOnce(&cx::Cx, &Boundary, crate::Port, &mut crate::Stages) -> R,
+) -> R {
     let mut verdicts = Verdicts::default();
     loop {
         let cx = choices.cx(&data.translated);
@@ -80,6 +89,9 @@ pub(crate) fn settle(
             for f in choices.scans.forget_types(&data.translated, &of) {
                 choices.outlines.forget(f);
             }
+            // What is local changed, and what crosses.
+            choices.mentions = Mentions::default();
+            choices.found = boundary::Memo::default();
             assert!(added > 0, "asked twice for {asked:?}");
             continue;
         }
@@ -97,25 +109,12 @@ pub(crate) fn settle(
             stages.done("settle: copies");
             continue;
         }
-        if !choices.binds {
-            return;
+        let port = crate::build(&cx, &boundary, sources, stages);
+        // Without a check there is no native build to keep holes out of.
+        if choices.binds && verdicts.revise(&cx, &boundary, &port.keys, &mut choices.ov) {
+            continue;
         }
-        let keys = crate::build(&cx, &boundary, sources, stages).keys;
-        let holes = reached_holes(&cx, &boundary);
-        let mut uncallable = keys.uncallable;
-        uncallable.retain(|f, _| !choices.ov.opaque.contains_key(f));
-        let unoutlinable = keys.unoutlinable;
-        if !holes.is_empty() {
-            for (f, holes) in holes {
-                choices.ov.add_holes(f, holes);
-            }
-            verdicts.record(&boundary, &choices.ov);
-        } else if !uncallable.is_empty() || !unoutlinable.is_empty() {
-            choices.ov.opaque.extend(uncallable);
-            choices.ov.outlines.extend(unoutlinable);
-        } else if verdicts.retry(&boundary, &mut choices.ov) == 0 {
-            return;
-        }
+        return then(&cx, &boundary, port, stages);
     }
 }
 
@@ -141,7 +140,7 @@ const RETRIES: usize = 3;
 /// wanting while its callees were still in BAML may port once they are not:
 /// a type it could not express is a handle by then.
 #[derive(Default)]
-pub(crate) struct Verdicts {
+struct Verdicts {
     tried: BTreeMap<FunDeclId, BTreeSet<BTreeSet<FunDeclId>>>,
     /// How many times each got another try. Functions that call each other
     /// would otherwise take turns for ever.
@@ -149,9 +148,29 @@ pub(crate) struct Verdicts {
 }
 
 impl Verdicts {
+    /// Keeps in Rust what the port of `b` shows can't run as BAML or be
+    /// called from it, and says whether `ov` changed.
+    fn revise(&mut self, cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> bool {
+        let holes = reached_holes(cx, b);
+        let mut uncallable = keys.uncallable.clone();
+        uncallable.retain(|f, _| !ov.opaque.contains_key(f));
+        if !holes.is_empty() {
+            for (f, holes) in holes {
+                ov.add_holes(f, holes);
+            }
+            self.record(b, ov);
+        } else if !uncallable.is_empty() || !keys.unoutlinable.is_empty() {
+            ov.opaque.extend(uncallable);
+            ov.outlines.extend(keys.unoutlinable.clone());
+        } else if self.retry(b, ov) == 0 {
+            return false;
+        }
+        true
+    }
+
     /// Records that the functions `ov` adds to those `b` keeps in Rust did
     /// not port in `b`.
-    pub(crate) fn record(&mut self, b: &Boundary, ov: &Overrides) {
+    fn record(&mut self, b: &Boundary, ov: &Overrides) {
         for f in ov.unported.keys().chain(ov.holes.keys()) {
             if !b.overrides.unported.contains_key(f) && !b.overrides.holes.contains_key(f) {
                 let tried = self.tried.entry(*f).or_default();
@@ -162,7 +181,7 @@ impl Verdicts {
 
     /// Takes out of `ov` the functions that may port now, and returns how
     /// many.
-    pub(crate) fn retry(&mut self, b: &Boundary, ov: &mut Overrides) -> usize {
+    fn retry(&mut self, b: &Boundary, ov: &mut Overrides) -> usize {
         let mut stale: BTreeSet<FunDeclId> = ov.unported.keys().copied().collect();
         stale.extend(ov.holes.keys());
         stale.retain(|f| {

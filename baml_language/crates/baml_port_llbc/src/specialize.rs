@@ -415,12 +415,21 @@ pub(crate) fn called_for(cx: &Cx, f: &FnPtr) -> Vec<FnPtr> {
 impl Cx<'_> {
     /// The call `f`, of the copy made for it if there is one.
     pub(crate) fn to_copy(&self, f: FnPtr) -> FnPtr {
+        self.to_copy_or(f, &mut BTreeSet::new())
+    }
+
+    /// [`Cx::to_copy`]; `without` gets the function `f` calls when its use
+    /// of it has no copy.
+    pub(crate) fn to_copy_or(&self, f: FnPtr, without: &mut BTreeSet<FunDeclId>) -> FnPtr {
         let Some((id, args)) = inst::callee(self, &f) else {
             return f;
         };
         match self.copy_ids.get(&key_of(self, id, &args).0) {
             Some(copy) => FnPtr::new(FnPtrKind::Fun(*copy), GenericArgs::empty()),
-            None => f,
+            None => {
+                without.insert(id);
+                f
+            }
         }
     }
 }
