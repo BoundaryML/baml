@@ -78,6 +78,9 @@ pub(crate) struct Sources {
     forwarded: BTreeSet<String>,
     /// The functions of modules that have a public twin, each by its path.
     twinned: BTreeSet<String>,
+    /// The functions and methods that give an `impl Trait`, each by its
+    /// source path: a type no code but its own can name.
+    opaque_results: BTreeSet<String>,
     /// The structs whose fields the patch left hidden because their type
     /// dereferences to another (see [`Sources::open`]), each with the file
     /// of its copy and the path of that file's module.
@@ -106,6 +109,7 @@ struct Walked {
     open_types: BTreeSet<String>,
     forwarded: BTreeSet<String>,
     twinned: BTreeSet<String>,
+    opaque_results: BTreeSet<String>,
     closed: BTreeMap<String, (PathBuf, String)>,
     derefs: BTreeSet<String>,
     originals: BTreeMap<String, PathBuf>,
@@ -123,6 +127,7 @@ impl From<Sources> for Walked {
             open_types: sources.open_types,
             forwarded: sources.forwarded,
             twinned: sources.twinned,
+            opaque_results: sources.opaque_results,
             closed: sources.closed,
             derefs: sources.derefs,
             originals: sources.originals,
@@ -141,6 +146,7 @@ impl Sources {
         self.open_types.append(&mut walked.open_types);
         self.forwarded.append(&mut walked.forwarded);
         self.twinned.append(&mut walked.twinned);
+        self.opaque_results.append(&mut walked.opaque_results);
         self.closed.append(&mut walked.closed);
         self.derefs.append(&mut walked.derefs);
         self.originals.append(&mut walked.originals);
@@ -181,6 +187,11 @@ impl Sources {
             }
             _ => path.to_owned(),
         }
+    }
+
+    /// Whether the function at the source path `path` gives an `impl Trait`.
+    pub(crate) fn gives_opaque(&self, path: &str) -> bool {
+        self.opaque_results.contains(path)
     }
 
     /// Whether the patch opened the struct or enum at `path` (`a::b::T`).
@@ -284,6 +295,19 @@ impl Sources {
                     .is_some_and(|r| r.starts_with("::"))
         })
     }
+}
+
+/// Whether a function with the signature `sig` gives an `impl Trait`.
+fn returns_opaque(sig: &syn::Signature) -> bool {
+    struct Opaque(bool);
+    impl syn::visit::Visit<'_> for Opaque {
+        fn visit_type_impl_trait(&mut self, _: &syn::TypeImplTrait) {
+            self.0 = true;
+        }
+    }
+    let mut found = Opaque(false);
+    syn::visit::visit_return_type(&mut found, &sig.output);
+    found.0
 }
 
 /// The prefix of the public alias of a private root module named like its
@@ -1117,6 +1141,10 @@ impl Patcher<'_> {
                         self.sources.test_only.insert(here);
                         continue;
                     }
+                    if returns_opaque(&f.sig) {
+                        let here = format!("{path}::{}", f.sig.ident.unraw());
+                        self.sources.opaque_results.insert(here);
+                    }
                     // A function that was hidden stays so: public, an import
                     // of all the module has would bring its name to where
                     // another of that name is in scope.
@@ -1167,6 +1195,11 @@ impl Patcher<'_> {
                                         // no name where its impl is.
                                         self.sources
                                             .test_only
+                                            .insert(format!("{path}::::{}", name.unraw()));
+                                    }
+                                    if returns_opaque(&f.sig) {
+                                        self.sources
+                                            .opaque_results
                                             .insert(format!("{path}::::{}", name.unraw()));
                                     }
                                     let callee = quote::quote!(Self::#name);

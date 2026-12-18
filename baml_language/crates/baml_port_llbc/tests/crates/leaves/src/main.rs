@@ -166,6 +166,9 @@ fn needles(of: &[&'static str]) -> usize {
 }
 
 fn main() {
+    println!("{}", engine::help_len(Some("help")) + engine::help_len(None));
+    println!("{} {}", engine::units::<u8>(8), engine::units::<u16>(8));
+    println!("{}", engine::shown(3));
     println!("{}", needles(&["ab", "c"]));
     println!("{}", widest(&[3, 5]));
     println!("{:?} {}", check("(a)").ok(), check("a(b").unwrap_err().0);

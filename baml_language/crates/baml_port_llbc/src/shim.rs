@@ -501,6 +501,9 @@ impl Gen<'_, '_> {
         if !made && !self.available(d.def_id) {
             return Err("its crate's sources are missing or it is only compiled for tests".into());
         }
+        if self.sources.gives_opaque(&self.source_path(d.def_id)) {
+            return Err("it gives an `impl Trait`, a type the bindings can't name".into());
+        }
         if let FunSource::TraitImpl { trait_ref, .. } = &d.src
             && self.cx.item_key(trait_ref.id) == "core::ops::drop::Drop"
         {

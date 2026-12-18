@@ -235,3 +235,41 @@ pub fn width(label: &str) -> Result<usize, BadWidth> {
         }),
     }
 }
+
+/// Like clap's `IntoResettable`: what has it inside an `Option` is a
+/// borrow for the whole program, which the impl alone says.
+pub trait IntoHelp {
+    fn into_help(self) -> Option<&'static str>;
+}
+
+impl IntoHelp for Option<&'static str> {
+    fn into_help(self) -> Option<&'static str> {
+        self
+    }
+}
+
+pub fn help_len(help: impl IntoHelp) -> usize {
+    help.into_help().map_or(0, str::len)
+}
+
+pub trait Unit {
+    const BYTES: usize;
+}
+
+impl Unit for u8 {
+    const BYTES: usize = 1;
+}
+
+impl Unit for u16 {
+    const BYTES: usize = 2;
+}
+
+/// Nothing a call gives or gets says what `T` is.
+pub fn units<T: Unit>(bytes: usize) -> usize {
+    std::hint::black_box(bytes) / T::BYTES
+}
+
+/// Gives a type that no other code can name.
+pub fn shown(width: usize) -> impl std::fmt::Display {
+    format!("width {width}")
+}
