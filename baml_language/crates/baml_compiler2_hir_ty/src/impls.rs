@@ -1657,17 +1657,10 @@ pub(crate) fn derived_tuple_compare(
         compare: &InferInterface,
         depth: u32,
     ) -> bool {
-        use baml_type::normalize::TypeContext as _;
         if ty.has_infer() || ty.has_error() {
             return false;
         }
-        let eq = AliasOnlyFacts::new(db);
-        let ty = expand_alias_head(ty, &eq);
-        let proves = |bound: &baml_type::Interface| {
-            let bound = InferInterface::from_constraint(bound);
-            head_matches(&bound, compare, &eq)
-                || interface_requires(db, &bound, compare, &ty, REQUIRES_CLOSURE_FUEL)
-        };
+        let ty = expand_alias_head(ty, &AliasOnlyFacts::new(db));
         match ty.kind() {
             InferTy::Tuple(slots) => {
                 depth > 0
@@ -1675,16 +1668,13 @@ pub(crate) fn derived_tuple_compare(
                         .iter()
                         .all(|inner| slot(db, facts, inner, compare, depth - 1))
             }
-            InferTy::TypeVar(param) => facts.type_var_bound(param).iter().any(proves),
-            InferTy::AssociatedTypeProjection {
-                interface, member, ..
-            } => baml_type::Interface::try_from(interface).is_ok_and(|interface| {
-                facts
-                    .associated_type_bound(&interface, member.clone())
-                    .iter()
-                    .any(proves)
-            }),
-            _ => resolve_impl(db, &ty, compare).is_some(),
+            // Two values of type `Compare` can hold an `int` and a `string`,
+            // which do not compare with each other.
+            InferTy::Interface(..) => false,
+            _ => {
+                let ty = literal_type_base(&ty).unwrap_or(ty);
+                implements_interface(db, facts, &ty, compare)
+            }
         }
     }
     if ty.has_infer() || ty.has_error() {
@@ -1762,10 +1752,13 @@ fn rigid_implements(
     let bounds = match ty.kind() {
         InferTy::TypeVar(param) => env.type_var_bound(param),
         InferTy::AssociatedTypeProjection {
-            interface, member, ..
+            base,
+            interface,
+            member,
         } => {
             let declaring = baml_type::Interface::try_from(interface).ok()?;
-            env.associated_type_bound(&declaring, member.clone())
+            let base = ClosedTy::try_from(base).ok()?.to_plain();
+            env.associated_type_bound_for(&base, &declaring, member)
         }
         _ => return None,
     };

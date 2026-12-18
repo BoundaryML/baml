@@ -6797,7 +6797,7 @@ impl<'db> InferenceContext<'db> {
                 .find(|(name, _)| name.as_str() == "Output")?;
             return Some(pinned.clone());
         }
-        crate::ops::operator_output(self.db, interface, lhs, rhs)
+        crate::ops::operator_output(&self.facts, interface, lhs, rhs)
     }
 
     /// The non-null part of a type: `Null` drops from unions (an all-null
@@ -18167,13 +18167,13 @@ function bad_free() -> int { take_type<ComparableList<NotComparable>>() }
 function bad_static() -> int { TypeHolder.of<ComparableList<NotComparable>>() }
 function ok_free() -> int { take_type<ComparableList<Good>>() }
 ";
-        let has_comparable_mismatch = |errors: &[crate::diagnostics::TirTypeError]| {
+        let has_comparable_violation = |errors: &[crate::diagnostics::TirTypeError]| {
             errors.iter().any(|e| {
                 matches!(
                     e,
-                    crate::diagnostics::TirTypeError::TypeMismatch {
-                        expected: baml_type::Ty::Interface(iface, ..),
-                        got: baml_type::Ty::Class(cls, ..),
+                    crate::diagnostics::TirTypeError::TypeDoesNotImplementInterface {
+                        interface: baml_type::Ty::Interface(iface, ..),
+                        value_type: baml_type::Ty::Class(cls, ..),
                     } if iface.name().as_str() == "Comparable"
                         && cls.name().as_str() == "NotComparable"
                 )
@@ -18182,12 +18182,12 @@ function ok_free() -> int { take_type<ComparableList<Good>>() }
 
         let free_errors = infer_function_errors(source, "bad_free");
         assert!(
-            has_comparable_mismatch(&free_errors),
+            has_comparable_violation(&free_errors),
             "bad_free: expected Comparable bound violation, got {free_errors:?}"
         );
         let static_errors = infer_function_errors(source, "bad_static");
         assert!(
-            has_comparable_mismatch(&static_errors),
+            has_comparable_violation(&static_errors),
             "bad_static: expected Comparable bound violation, got {static_errors:?}"
         );
         let ok_errors = infer_function_errors(source, "ok_free");

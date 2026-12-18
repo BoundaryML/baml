@@ -372,8 +372,10 @@ pub fn normalized_arg_implements_bound(
         }
         Ty::TypeVar(name) => ctx.type_var_bound(name),
         Ty::AssociatedTypeProjection {
-            interface, member, ..
-        } => ctx.associated_type_bound(interface, member.clone()),
+            base,
+            interface,
+            member,
+        } => ctx.associated_type_bound_for(base, interface, member),
         // A concrete argument implements the bound directly through its impls.
         _ => return ctx.implements_interface(arg, bound),
     };
@@ -1368,6 +1370,78 @@ pub fn type_generic_bound_errors(
     errors
 }
 
+/// [`type_generic_bound_errors`] of the interface a block implements for
+/// `subject`, under the block's bounds in `facts`. The interface's bounds may
+/// say what they need of its implementor (`interface I<T extends Takes<Self>>`),
+/// which here is known.
+pub(crate) fn implemented_interface_bound_errors(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'_>,
+    interface: &baml_type::Interface,
+    subject: &Ty,
+) -> Vec<TirTypeError> {
+    let mut errors = Vec::new();
+    for ty in interface.tys() {
+        collect_type_generic_bound_errors(
+            db,
+            facts,
+            ty.as_lowering_ty(),
+            &mut FxHashSet::default(),
+            &mut errors,
+        );
+    }
+    let args: Vec<baml_type::LoweringTy> =
+        interface.generics.iter().cloned().map(Into::into).collect();
+    check_interface_args(
+        db,
+        facts,
+        &interface.name,
+        &args,
+        Some(subject),
+        &mut errors,
+    );
+    errors
+}
+
+/// An interface's arguments against its declared bounds.
+///
+/// `subject` is the type that a block implements the interface for, which is
+/// what `Self` is in a bound. An interface written as a type of values
+/// (`x: Conv<string>`) has none, so a bound that mentions `Self` has to hold
+/// whatever it is.
+fn check_interface_args(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'_>,
+    interface: &DeclName,
+    args: &[baml_type::LoweringTy],
+    subject: Option<&Ty>,
+    errors: &mut Vec<TirTypeError>,
+) {
+    let (self_param, mut params, declared) =
+        if let Some(Definition::Interface(iface)) = facts.definition_of(interface) {
+            (
+                interface_self_param(db, iface),
+                crate::lower::interface_declared_params(db, iface),
+                interface_declared_param_bounds(db, iface),
+            )
+        } else if let Some(iface) = crate::extern_loc::mounted_interface_loc(db, interface) {
+            let row = crate::extern_loc::extern_interface_row(db, iface);
+            (
+                row.self_param.clone(),
+                row.generic_params.to_vec(),
+                row_param_bounds(row.generic_params, row.param_bounds),
+            )
+        } else {
+            return;
+        };
+    let mut args = args.to_vec();
+    if let Some(subject) = subject {
+        params.push(self_param);
+        args.push(subject.clone().into());
+    }
+    check_head_args(db, facts, &params, &declared, &args, errors);
+}
+
 fn collect_type_generic_bound_errors<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     facts: &crate::facts::Facts<'db>,
@@ -1400,15 +1474,7 @@ fn collect_type_generic_bound_errors<'db>(
             for (_, pin) in pins {
                 collect_type_generic_bound_errors(db, facts, pin, seen_aliases, errors);
             }
-            if let Some(Definition::Interface(iface)) = facts.definition_of(qtn) {
-                let params = crate::lower::interface_declared_params(db, iface);
-                let declared = interface_declared_param_bounds(db, iface);
-                check_head_args(db, facts, &params, &declared, args, errors);
-            } else if let Some(iface) = crate::extern_loc::mounted_interface_loc(db, qtn) {
-                let row = crate::extern_loc::extern_interface_row(db, iface);
-                let declared = row_param_bounds(row.generic_params, row.param_bounds);
-                check_head_args(db, facts, row.generic_params, &declared, args, errors);
-            }
+            check_interface_args(db, facts, qtn, args, None, errors);
         }
         baml_type::LoweringTy::List(inner) => {
             collect_type_generic_bound_errors(db, facts, inner, seen_aliases, errors);
@@ -1558,9 +1624,9 @@ fn check_head_args(
                     bound: Box::new([bound]),
                 });
             } else if !normalized_arg_implements_bound(facts, &arg, &bound) {
-                errors.push(TirTypeError::TypeMismatch {
-                    expected: bound.to_ty(),
-                    got: actual.clone(),
+                errors.push(TirTypeError::TypeDoesNotImplementInterface {
+                    value_type: actual.clone(),
+                    interface: bound.to_ty(),
                 });
             }
         }

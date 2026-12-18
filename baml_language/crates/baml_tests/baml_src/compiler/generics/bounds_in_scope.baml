@@ -194,3 +194,181 @@ test "a class with a bounded parameter is media when it implements Media" {
     });
     assert.is_true((request.body ?? "").includes("data:image/png;base64,aGk="));
 }
+
+function error_codes(declarations: string) -> string[] {
+    root.compiler
+        .CompileDiagnostics({ "main.baml": declarations })
+        .map((diag) -> string { diag.code })
+}
+
+test "an operator on a type needs the bounds of its block to hold" {
+    let errors = (signature: string, body: string) -> string[] {
+        error_codes(`
+            class Box<T> { v: T }
+            implement<T extends baml.ops.Negate<Output = T>> baml.ops.Negate for Box<T> {
+                type Output = Box<T>;
+                function neg(self) -> Box<T> throws never { Box { v: -self.v } }
+            }
+            implement<T extends baml.ops.Compare> baml.ops.Compare for Box<T> {
+                function cmp(self, other: Box<T>) -> baml.ops.Ordering throws never {
+                    self.v.cmp(other.v)
+                }
+            }
+            function ordered<C extends baml.ops.Compare>(a: C) -> int throws never { 1 }
+            function f<${signature}>(x: Box<T>) -> unknown throws never { ${body} }
+        `)
+    };
+    assert.equal(errors("T extends baml.ops.Negate<Output = T>", "-x"), []);
+    assert.equal(errors("T", "-x"), ["E0004"]);
+    assert.equal(errors("T extends baml.ops.Compare", "ordered((x, 1))"), []);
+    assert.equal(errors("T", "ordered((x, 1))"), ["E0001"]);
+}
+
+interface HasSigned {
+    type Inner extends baml.ops.Negate<Output = Self.Inner>;
+    function inner(self) -> Self.Inner throws never;
+}
+
+implement HasSigned for int {
+    type Inner = int;
+    function inner(self) -> int throws never { self }
+}
+
+class Signed<T> {
+    v: T
+}
+
+implement<T extends baml.ops.Negate<Output = T>> baml.ops.Negate for Signed<T> {
+    type Output = Signed<T>;
+    function neg(self) -> Signed<T> throws never { Signed { v: -self.v } }
+}
+
+function negate_inner<W extends HasSigned>(w: W) -> W.Inner throws never {
+    let signed = Signed<W.Inner> { v: w.inner() };
+    (-signed).v
+}
+
+test "a block's bound may be met by an associated type's bound that mentions Self" {
+    assert.equal(negate_inner(4), -4);
+}
+
+test "a tuple compares only if its members do" {
+    // `a < b` is refused for each of these types of `a` and `b` as well. Two
+    // values of type `Compare` can hold an `int` and a `string`.
+    for (let member in ["baml.ops.Compare", "1 | 2", "int | string"]) {
+        let signature = `function f(a: ${member}, b: ${member}) -> bool throws never`;
+        assert.equal(error_codes(`${signature} { (a, 1) < (b, 1) }`), ["E0004"]);
+        assert.equal(error_codes(`${signature} { a < b }`), ["E0004"]);
+    }
+    let a: (1, string) = (1, "x");
+    let b: (1, string) = (1, "y");
+    assert.is_true(a < b);
+}
+
+test "the types in a block's header meet the bounds of what they are given to" {
+    let errors = (declaration: string) -> string[] {
+        error_codes(`
+            interface Made { function make() -> Self throws never }
+            implement Made for int { function make() -> int throws never { 7 } }
+            interface Conv<T extends Made> {
+                function conv(self) -> T throws never { T.make() }
+            }
+            class Holder<T extends Made> { v: T }
+            interface Marked {}
+            ${declaration}
+        `)
+    };
+    for (
+        let declaration in [
+            "implement Conv<int> for int {}",
+            "implement<U extends Made> Conv<U> for U[] {}",
+            "interface More<T extends Made> requires Conv<T> {}",
+            "implement<U extends Made> Marked for Holder<U> {}",
+        ]
+    ) {
+        assert.equal(errors(declaration), []);
+    }
+    for (
+        let declaration in [
+            "implement Conv<string> for int {}",
+            "implement Conv<3> for int {}",
+            "class W { implements Conv<string> {} }",
+            "implement<U> Conv<U> for U[] {}",
+            "implement<U> Marked for Holder<U> {}",
+        ]
+    ) {
+        assert.equal(errors(declaration), ["E0001"]);
+    }
+    // The bound that cannot be read is the only mistake.
+    assert.equal(errors("implement<U extends Missing> Marked for Holder<U> {}"), ["E0002"]);
+}
+
+test "an associated type's bound may mention the type that binds it" {
+    let errors = (block: string) -> string[] {
+        error_codes(`
+            interface Takes<T> {}
+            class TakesInt {}
+            implement Takes<int> for TakesInt {}
+            interface Holds { type Held extends Takes<Self>; }
+            ${block}
+        `)
+    };
+    assert.equal(errors("implement Holds for int { type Held = TakesInt; }"), []);
+    assert.equal(errors("implement Holds for string { type Held = TakesInt; }"), ["E0001"]);
+}
+
+test "an interface's bound on Self has to hold when the interface is a type" {
+    // A value of this type can come from a class built at run time, which no
+    // block was checked for.
+    assert.equal(
+        error_codes(`
+            interface Takes<T> { function take(self) -> int throws never; }
+            class Bogus {}
+            interface Uses<B extends Takes<Self>> {
+                function use_it(self, b: B) -> int throws never { b.take() }
+            }
+            function f(x: Uses<Bogus>) -> int throws never { 1 }
+        `),
+        ["E0001"],
+    );
+}
+
+interface Takes<T> {}
+
+interface Pairs<T extends Takes<Self.Out>> {
+    type Out;
+    function out(self) -> Self.Out throws never;
+}
+
+class TakesInt {}
+
+implement Takes<int> for TakesInt {}
+
+implement Pairs<TakesInt> for string {
+    type Out = int;
+    function out(self) -> int throws never { self.length() }
+}
+
+function out_of<P extends Pairs<TakesInt>>(p: P) -> P.Out throws never {
+    p.out()
+}
+
+function add_made<O, T extends baml.ops.Add<O>>(a: T, b: O) -> T.Output throws never {
+    a + b
+}
+
+test "a bound takes the bounds of its interface as met" {
+    // Whatever implements `Pairs<TakesInt>` or `Add<O>` met them in its block.
+    assert.equal(out_of("abc"), 3);
+    assert.equal(add_made(1, 2), 3);
+    assert.equal(
+        error_codes(`
+            interface Takes<T> {}
+            class TakesInt {}
+            implement Takes<int> for TakesInt {}
+            interface Pairs<T extends Takes<Self.Out>> { type Out; }
+            implement Pairs<TakesInt> for int { type Out = string; }
+        `),
+        ["E0001"],
+    );
+}
