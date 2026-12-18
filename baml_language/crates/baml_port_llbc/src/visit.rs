@@ -1,12 +1,12 @@
 //! Visits the parts of an AST node.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
 use charon_lib::ast::llbc_ast::ExprBody;
 use charon_lib::ast::{
-    AstVisitable, Body, FunDecl, HashConsed, TranslatedCrate, VisitAst, WithCachedTypeInfo,
+    AstVisitable, Body, FunDecl, HashConsed, Span, TranslatedCrate, VisitAst, WithCachedTypeInfo,
 };
 use charon_lib::utils::hash_cons::HashConsable;
 use derive_generic_visitor::Visitor;
@@ -63,6 +63,11 @@ impl<T: AstVisitable, F: FnMut(&T)> VisitAst for Once<T, F> {
     fn visit<X: AstVisitable>(&mut self, x: &X) -> ControlFlow<Infallible> {
         if let Some(x) = (x as &dyn Any).downcast_ref::<T>() {
             (self.f)(x);
+        }
+        // Nothing asked for is inside a span, and Charon keeps the wide
+        // ones behind a lock that every thread would wait for.
+        if TypeId::of::<X>() == TypeId::of::<Span>() {
+            return ControlFlow::Continue(());
         }
         x.drive(self)
     }
