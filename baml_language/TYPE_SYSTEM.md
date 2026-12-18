@@ -120,6 +120,9 @@ Literals are subtypes which together comprise their concrete types:
 - `("" | "\x00" | "\x01" | ... | "all strings" | ...) == string` (infinite size set)
 - `(... | -2n | -1n | 0n | 1n | 2n | ...) == bigint` (infinite size set)
 - `(Enum.VariantA | Enum.VariantB | ...) == Enum` (for each enum type)
+  - So the variant of an enum that has only one is the enum: `Enum.Only == Enum`.
+
+A literal that an expression writes (`1`, `"a"`, `Color.Red`), or that a test leaves of a wider type, widens to its concrete type where it is bound without an annotation or becomes an element of a container: after `let c = Color.Red`, `c` is a `Color` and can be assigned `Color.Blue`. A literal type that an annotation names does not widen.
 
 Other subtypes:
 
@@ -208,7 +211,7 @@ A test can prove that a binding holds a value of a narrower type than the bindin
 These expressions are tests of a binding `x`:
 
 - `x is P`, for any pattern `P`. When it is true, `x` has the type `P` matches. When it is false and `P` consumes its type (see [Pattern Matching](#pattern-matching)), `x` has its type minus that type.
-- `x == null` and `x != null`.
+- `x == S` and `x != S`, where `S` is a single value: `null`, `true`, `"a"`, `1`, `Color.Red`. Where only `S` itself can equal `S`, this is the test `x is S`. Two kinds of literal are excluded, and prove nothing: a variant of an enum that implements `baml.ops.Equals` itself (its `eq` may equate two variants), and a `float`.
 - `x` itself where a condition is expected (truthiness): when it is true, `x` loses the members that are always falsy (`null`, `false`, the zero and empty literals), and when it is false, the members that are always truthy.
 - `!` swaps the facts of its operand, and `&&` / `||` combine the facts of their operands (De Morgan).
 - `if let P = x`, `while let P = x` and `let P = x else { ... }` test `x is P`.
@@ -226,7 +229,7 @@ function f(x: A | B | null, s: string?) -> bool {
 }
 ```
 
-An assignment to the binding ends every fact about it. The assigned value is checked against the binding's declared type, never against the narrowed one, and the binding then has the type of the assigned value. A loop drops the facts about every binding that its body or header assigns before it types its condition and body. A right operand of `&&` / `||` / `??` / `?.` that assigns the binding leaves no fact about it for the code that follows: `x is A && { x = b; true }` proves nothing about `x`.
+An assignment to the binding ends every fact about it. The assigned value is checked against the binding's declared type, never against the narrowed one, and the binding then has the type of the assigned value. A `defer` body runs when its block ends, so no fact from outside holds in it, and what it assigns ends the facts of the code after the block. A loop drops the facts about every binding that its body or header assigns before it types its condition and body. A right operand of `&&` / `||` / `??` / `?.` that assigns the binding leaves no fact about it for the code that follows: `x is A && { x = b; true }` proves nothing about `x`.
 
 An `is` test that can never hold, given the facts in force where it is evaluated, is dead code. In the condition of an `if`, a `while` or a `match` guard it is rejected, as an unreachable `match` arm is: in `if (x is A && x is B)` with unrelated classes `A` and `B`, the second test can never be true. Written as a value (`let b = x is B;`), the same test is permitted and is `false`.
 

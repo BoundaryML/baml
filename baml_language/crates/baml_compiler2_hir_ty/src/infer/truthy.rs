@@ -65,6 +65,7 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::Function { .. }
         | InferTy::Future(..)
         | InferTy::Type

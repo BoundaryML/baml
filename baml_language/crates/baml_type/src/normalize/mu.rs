@@ -1027,10 +1027,7 @@ fn collapse_complete_enums<H: Head, C: TypeContext<H>>(
                 _ => None,
             })
             .collect();
-        // ≥2 variants only — mirrors the bottom-up pass: collapsing a
-        // single-variant enum would split one value set into two canonical
-        // spellings (the union spelling collapses, a bare variant cannot).
-        if all.len() >= 2 && all.iter().all(|v| present.contains(v)) {
+        if all.iter().all(|v| present.contains(v)) {
             members.retain(|&m| !matches!(auto.node(m), Node::EnumVariant(en, _) if *en == e));
             let enum_state = (0..auto.states.len())
                 .find(|&s| {

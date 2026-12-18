@@ -504,3 +504,226 @@ test "catch_arms_take_values" {
     assert.equal(na_catch_variant_rest(NaColor.Red), 0);
     assert.equal(na_catch_variant_rest(NaColor.Blue), 2)
 }
+
+// -- equality with a single value ----------------------------------------------
+
+enum NaOnly {
+    Only,
+}
+
+// Its `Equals` says any two variants are equal.
+enum NaLoose {
+    A,
+    B,
+}
+
+implement baml.ops.Equals for NaLoose {
+    function eq(self, other: Self) -> bool throws never {
+        true
+    }
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        0.hash(state)
+    }
+}
+
+// `x == S` is the test `x is S`.
+function na_eq_bool(b: bool) -> false {
+    if (b == true) {
+        let t: true = b;
+        return false;
+    }
+    b
+}
+
+function na_eq_optional_bool(b: bool?) -> false | null {
+    if (true == b) {
+        return null;
+    }
+    b
+}
+
+function na_eq_enum(c: NaColor) -> NaColor.Blue {
+    if (c == NaColor.Red || c == NaColor.Green) {
+        return NaColor.Blue;
+    }
+    c
+}
+
+function na_ne_enum(c: NaColor?) -> NaColor.Red {
+    if (c != NaColor.Red) {
+        return NaColor.Red;
+    }
+    c
+}
+
+function na_eq_enum_in_union(x: int | NaColor) -> int {
+    if (x == NaColor.Red) {
+        return 0;
+    }
+    match (x) {
+        let i: int => i,
+        NaColor.Green => 1,
+        NaColor.Blue => 2,
+    }
+}
+
+function na_eq_string(s: string) -> "a" | "b" {
+    if (s == "a") {
+        return s;
+    }
+    "b"
+}
+
+function na_eq_int(n: 1 | 2 | 3) -> 2 | 3 {
+    if (n == 1) {
+        return 2;
+    }
+    n
+}
+
+// No `int` equals a `float`.
+function na_eq_mixed_numbers(x: int | float) -> int {
+    if (x == 1) {
+        return x;
+    }
+    0
+}
+
+// The tested operand is read before the other one writes it.
+function na_eq_reads_first(n: int?, c: NaColor) -> bool[] {
+    let write = () -> NaColor.Red {
+        c = NaColor.Blue;
+        NaColor.Red
+    };
+    [
+        n == {
+            n = 5;
+            null
+        },
+        c == write(),
+    ]
+}
+
+function na_eq_generic<T>(x: T | bool) -> bool {
+    if (x == true) {
+        let t: true = x;
+        return t;
+    }
+    false
+}
+
+function na_eq_loose(x: NaLoose) -> bool {
+    x == NaLoose.A
+}
+
+test "equality_with_a_single_value_is_a_test" {
+    assert.equal(na_eq_bool(true), false);
+    assert.equal(na_eq_bool(false), false);
+    assert.equal(na_eq_optional_bool(false), false);
+    assert.equal(na_eq_optional_bool(true), null);
+    assert.equal(na_eq_enum(NaColor.Green), NaColor.Blue);
+    assert.equal(na_eq_enum(NaColor.Blue), NaColor.Blue);
+    assert.equal(na_ne_enum(null), NaColor.Red);
+    assert.equal(na_ne_enum(NaColor.Red), NaColor.Red);
+    assert.equal(na_eq_enum_in_union(7), 7);
+    assert.equal(na_eq_enum_in_union(NaColor.Red), 0);
+    assert.equal(na_eq_enum_in_union(NaColor.Blue), 2);
+    assert.equal(na_eq_string("a"), "a");
+    assert.equal(na_eq_string("z"), "b");
+    assert.equal(na_eq_int(3), 3);
+    assert.equal(na_eq_mixed_numbers(1), 1);
+    assert.equal(na_eq_mixed_numbers(1.0), 0);
+    assert.equal(na_eq_reads_first(null, NaColor.Red), [true, true]);
+    assert.equal(na_eq_reads_first(5, NaColor.Blue), [false, false]);
+    assert.equal(na_eq_generic<string>(true), true);
+    assert.equal(na_eq_generic<string>("q"), false);
+    assert.equal(na_eq_loose(NaLoose.B), true)
+}
+
+// -- bindings of a variant -------------------------------------------------------
+
+// A written variant widens to its enum where a written `1` widens to `int`.
+function na_variant_binding() -> NaColor {
+    let v = NaColor.Red;
+    v = NaColor.Blue;
+    v
+}
+
+function na_variant_join_binding(b: bool) -> NaColor {
+    let v = if (b) { NaColor.Red } else { NaColor.Green };
+    v = NaColor.Blue;
+    v
+}
+
+function na_variant_list() -> NaColor[] {
+    let xs = [NaColor.Red];
+    xs.push(NaColor.Blue);
+    xs
+}
+
+function na_narrowed_variant_binding(c: NaColor) -> NaColor {
+    if (c is NaColor.Red) {
+        let v = c;
+        v = NaColor.Blue;
+        return v;
+    }
+    c
+}
+
+function na_narrowed_int_binding(n: int) -> int {
+    if (n is 1) {
+        let v = n;
+        v = 5;
+        return v;
+    }
+    n
+}
+
+// A variant a type names does not widen.
+function na_annotated_variants(c: NaColor.Red | NaColor.Green) -> NaColor.Red | NaColor.Green {
+    let v = c;
+    let read = () -> NaColor.Red | NaColor.Green { v };
+    read()
+}
+
+test "a_written_variant_widens_in_a_binding" {
+    assert.equal(na_variant_binding(), NaColor.Blue);
+    assert.equal(na_variant_join_binding(true), NaColor.Blue);
+    assert.equal(na_variant_list().length(), 2);
+    assert.equal(na_narrowed_variant_binding(NaColor.Red), NaColor.Blue);
+    assert.equal(na_narrowed_int_binding(1), 5);
+    assert.equal(na_annotated_variants(NaColor.Green), NaColor.Green)
+}
+
+// -- an enum of one variant ------------------------------------------------------
+
+// Such an enum and its variant are one type.
+function na_only(o: NaOnly) -> NaOnly.Only {
+    o
+}
+
+function na_only_list(o: NaOnly[]) -> NaOnly.Only[] {
+    o
+}
+
+function na_only_rest(o: NaOnly?) -> null {
+    if (o is NaOnly.Only) {
+        return null;
+    }
+    o
+}
+
+// A variant can be tested for an interface of its enum.
+function na_variant_is_interface(c: NaColor.Red) -> int {
+    if (c is NaNamed) {
+        return c.name().length();
+    }
+    0
+}
+
+test "an_enum_of_one_variant_is_that_variant" {
+    assert.equal(na_only(NaOnly.Only), NaOnly.Only);
+    assert.equal(na_only_list([NaOnly.Only]).length(), 1);
+    assert.equal(na_only_rest(NaOnly.Only), null);
+    assert.equal(na_variant_is_interface(NaColor.Red), 5)
+}

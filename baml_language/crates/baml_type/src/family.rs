@@ -371,6 +371,12 @@ ty_family! {
         /// compiler-side types; expands before `lower_to_runtime`.
         #[axis(generic_alias)]
         GenericTypeAlias(N, Box<[Ty<N>]>) = 39,
+        /// A fresh [`Self::EnumVariant`]: the type of a written `Color.Red`,
+        /// which widens to `Color` where a fresh literal widens to its
+        /// primitive. Only inference widens, so only its types say so; every
+        /// conversion out of them gives the `EnumVariant`.
+        #[axis(infer)]
+        FreshEnumVariant(N, Name) = 40,
     }
 }
 

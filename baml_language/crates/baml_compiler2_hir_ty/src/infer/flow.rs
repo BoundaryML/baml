@@ -167,7 +167,8 @@ impl From<ShortCircuit> for baml_compiler2_ast::BinaryOp {
 impl InferenceContext<'_> {
     /// Infers an expression that is tested for truthiness and returns, with
     /// its type, what each outcome proves about bare locals. Leaves:
-    /// `x == null` / `x != null`, `x is <pattern>` and a bare `x`;
+    /// `x == S` / `x != S` for a single value `S`, `x is <pattern>` and a
+    /// bare `x`;
     /// combinators: `&&`/`||`/`!` with De Morgan.
     ///
     /// The facts come from the same walk that types the expression, so each
@@ -203,7 +204,7 @@ impl InferenceContext<'_> {
                 rhs,
             } => {
                 let ty = self.infer_expr(body, expr, &Expectation::None);
-                let facts = self.null_test_facts(body, *lhs, *rhs).unwrap_or_default();
+                let facts = self.equality_facts(body, expr, *lhs, *rhs);
                 let facts = if matches!(op, BinaryOp::Eq) {
                     facts
                 } else {
@@ -301,18 +302,56 @@ impl InferenceContext<'_> {
         }
     }
 
-    /// `x == null` / `null == x` for a narrowable `x`: true implies the
-    /// null part, false implies the non-null part.
-    fn null_test_facts(&mut self, body: &ExprBody, lhs: ExprId, rhs: ExprId) -> Option<CondFacts> {
-        let tested = match (&body.exprs[lhs], &body.exprs[rhs]) {
-            (Expr::Null, _) => rhs,
-            (_, Expr::Null) => lhs,
-            _ => return None,
+    /// The facts of an `==` that tests a narrowable `x` for a single value
+    /// `S`: those of `x is S`. None about an `x` the other operand assigns.
+    fn equality_facts(
+        &mut self,
+        body: &ExprBody,
+        expr: ExprId,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) -> CondFacts {
+        let Some(&tested) = self.result.equality_tests.get(&expr) else {
+            return CondFacts::default();
         };
-        let binding = self.narrowable_binding(body, tested)?;
-        let ty = self.binding_flow_ty(binding);
-        let ty = self.table.resolve_completely(&ty);
-        Some(self.type_test_facts(binding, &ty, &Ty::null(), true))
+        let value = if tested == lhs { rhs } else { lhs };
+        match self.narrowable_binding(body, tested) {
+            Some(binding) if !self.assigned_bindings(body, value).contains(&binding) => {
+                let scrut = self.binding_flow_ty(binding);
+                let scrut = self.table.resolve_completely(&scrut);
+                let value = self.result.type_of_expr[&value].clone();
+                self.type_test_facts(binding, &scrut, &value, true)
+            }
+            _ => CondFacts::default(),
+        }
+    }
+
+    /// Whether `value` is the type of a single value that only itself equals,
+    /// so that `x == value` is the test `x is value`. An enum's own `Equals`
+    /// may equate its variants.
+    pub(super) fn equals_only_itself(&self, value: &Ty) -> bool {
+        use baml_type::Literal;
+        match value.kind() {
+            InferTy::Null => true,
+            InferTy::Literal(literal, _) => !matches!(literal, Literal::Float(_)),
+            InferTy::EnumVariant(..) | InferTy::FreshEnumVariant(..) => {
+                !crate::ops::has_own_equality(self.db, &value.widen_literal())
+            }
+            _ => false,
+        }
+    }
+
+    /// What `x is value` answers for every `x` of type `scrut`, if it is the
+    /// same for each.
+    pub(super) fn decided_test(&mut self, scrut: &Ty, value: &Ty) -> Option<bool> {
+        let none = |ty: &Ty| matches!(ty.kind(), InferTy::Never);
+        if none(scrut) {
+            None
+        } else if none(&self.narrow_meet(scrut, value)) {
+            Some(false)
+        } else {
+            none(&self.narrow_minus(scrut, value)).then_some(true)
+        }
     }
 
     /// What a test proves that passes for exactly the values of `matched`
@@ -401,8 +440,7 @@ impl InferenceContext<'_> {
     }
 
     /// The values of one union member that a narrowing decides separately.
-    /// The values of `bool` are fresh, so a binding of one still widens to
-    /// `bool` as a binding of the whole would.
+    /// They are fresh, so a binding of one still widens to the whole.
     fn member_values(&self, member: &Ty) -> Vec<Ty> {
         match member.kind() {
             InferTy::Bool => [true, false]
@@ -418,7 +456,7 @@ impl InferenceContext<'_> {
                 .enum_variants(qtn)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|variant| Ty::intern(InferTy::EnumVariant(qtn.clone(), variant)))
+                .map(|variant| Ty::intern(InferTy::FreshEnumVariant(qtn.clone(), variant)))
                 .collect(),
             _ => vec![member.clone()],
         }
@@ -461,7 +499,8 @@ impl InferenceContext<'_> {
     }
 
     /// The values `a` and `b` share: each value of `a` inside `b` stays, one
-    /// that holds values of `b` gives way to them, and one provably disjoint
+    /// that holds values of `b` gives way to them (fresh, as the values it
+    /// splits into are), and one provably disjoint
     /// from `b` goes. Where neither is provable (a type parameter against a
     /// concrete type, two interfaces) the meet falls back to whichever side
     /// is provably the smaller, else to `b`: a test of `b` proves at least
@@ -480,7 +519,7 @@ impl InferenceContext<'_> {
             let mut inside = Vec::new();
             for b_value in &b_values {
                 if this.provable_subtype(b_value, value) {
-                    inside.push(b_value.clone());
+                    inside.push(b_value.with_freshness(baml_type::Freshness::Fresh));
                 } else if !this.provably_disjoint(value, b_value) {
                     undecided = true;
                 }

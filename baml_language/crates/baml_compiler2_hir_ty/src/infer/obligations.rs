@@ -150,7 +150,8 @@ fn is_abstract_head(head: &InferTy) -> bool {
         | InferTy::Unknown
         | InferTy::Never
         | InferTy::Literal(..)
-        | InferTy::EnumVariant(..) => true,
+        | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..) => true,
         InferTy::Int
         | InferTy::Bigint
         | InferTy::Float
@@ -411,7 +412,7 @@ impl<'db> InferenceContext<'db> {
                 // literal, which `is_abstract_head` refuses. The implements
                 // verdict below judges every literal by its base.
                 let mut bound_subject = super::widen_fresh_literal(&written);
-                let mut ty = widen_literal(&written);
+                let mut ty = written.widen_literal();
                 // One spelling, one verdict (B-1576): resolution can ground a
                 // syntactic union after this obligation registered, and the
                 // canonical form may be a single member. An OPEN union may
@@ -677,7 +678,7 @@ impl<'db> InferenceContext<'db> {
         if subject.has_infer() || subject.has_error() {
             return None;
         }
-        let subject = widen_literal(&self.expand_alias_ty(&subject));
+        let subject = self.expand_alias_ty(&subject).widen_literal();
         let probe = self.probe();
         let goal = InferInterface::new(
             name.clone(),
@@ -1319,16 +1320,6 @@ impl<'db> InferenceContext<'db> {
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {
         interface.map_types(|ty| self.table.resolve_completely(ty))
-    }
-}
-
-/// A literal type is judged as its base primitive: `1` implements what `int`
-/// does. Only the JUDGMENT widens - a report names the subject as the user
-/// wrote it (`1`), which is why [`InferenceContext::attempt`] keeps both.
-fn widen_literal(ty: &Ty) -> Ty {
-    match ty.kind() {
-        InferTy::Literal(literal, _) => Ty::intern(super::literal_base(literal)),
-        _ => ty.clone(),
     }
 }
 

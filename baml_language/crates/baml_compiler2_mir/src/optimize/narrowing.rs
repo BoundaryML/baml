@@ -297,13 +297,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
             return [false, true]
                 .map(|passed| self.of_kind(possible, SwitchKey::Class(*class), passed));
         }
-        let tested = self.tested(frame, test);
+        self.sides_of(possible, &self.tested(frame, test))
+    }
+
+    /// What a value that can be `possible` can be where it is not a
+    /// `tested`, and where it is one.
+    fn sides_of(&self, possible: &Possible, tested: &DeclRuntimeTy) -> [Possible; 2] {
         let failed = possible
             .iter()
             .copied()
-            .filter(|member| !self.is_subtype(*member, &tested))
+            .filter(|member| !self.is_subtype(*member, tested))
             .collect();
-        [failed, self.all_both(possible, &self.members(&tested))]
+        [failed, self.all_both(possible, &self.members(tested))]
     }
 
     /// The type `test` decides membership in, where `frame` holds what is
@@ -1069,6 +1074,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
     }
 
     /// The `int` that `operand` is, where that is known.
+    /// The one literal `operand` is, by its type. Not of a `float`, whose
+    /// literals are spellings: two can name one value.
+    fn literal_of(&self, known: &Known, operand: &Operand) -> Option<DeclRuntimeTy> {
+        let (_, possible) = self.operand_value(known, operand);
+        let only = possible.first().filter(|_| possible.len() == 1)?;
+        match self.types.get(*only) {
+            Member::Is(DeclRuntimeTy::Literal(Literal::Float(_), _)) => None,
+            Member::Is(ty @ DeclRuntimeTy::Literal(..)) => Some(ty),
+            _ => None,
+        }
+    }
+
     fn int_value(&self, known: &Known, operand: &Operand) -> Option<i64> {
         let place = match operand {
             Operand::Constant(Constant::Int(value)) => return Some(*value),
@@ -1139,14 +1156,28 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Rvalue::TypeTag(place) => Some(Says::KindOf(self.value_of(known, place).0)),
             Rvalue::Len(place) => Some(Says::LengthOf(self.value_of(known, place).0)),
             Rvalue::BinaryOp {
-                op: BinOp::Eq,
+                op: op @ (BinOp::Eq | BinOp::Ne),
                 left,
                 right,
                 ..
             } => {
-                let Says::LengthOf(holders) = known.says.get(&read_local(left)?)? else {
-                    return None;
+                let length_of = read_local(left).and_then(|left| known.says.get(&left));
+                let Some(Says::LengthOf(holders)) = length_of else {
+                    // Equal to a value of one literal's type is of that type.
+                    let (tested, literal) = [(left, right), (right, left)].into_iter().find_map(
+                        |(tested, value)| Some((tested, self.literal_of(known, value)?)),
+                    )?;
+                    let (holders, possible) = self.operand_value(known, tested);
+                    let [other, same] = self.types.sides_of(&possible, &literal);
+                    return Some(if matches!(op, BinOp::Eq) {
+                        Self::sides(&holders, &other, &same)
+                    } else {
+                        Self::sides(&holders, &same, &other)
+                    });
                 };
+                if !matches!(op, BinOp::Eq) {
+                    return None;
+                }
                 let holder = self.numbered.places[*holders.first()?];
                 let (_, possible) = self.value_of(known, holder);
                 let arity = usize::try_from(self.int_value(known, right)?).ok()?;
@@ -1588,6 +1619,12 @@ pub(super) fn unproven<'db>(
                 Rvalue::IsType { operand, .. }
                 | Rvalue::IsTypeTag { operand, .. }
                 | Rvalue::UnaryOp { operand, .. } => bound.extend(read(operand).cloned()),
+                Rvalue::BinaryOp {
+                    op: BinOp::Eq | BinOp::Ne,
+                    left,
+                    right,
+                    ..
+                } => bound.extend([left, right].into_iter().filter_map(read).cloned()),
                 Rvalue::TypeTag(place) | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
                     bound.push(place.clone());
                 }

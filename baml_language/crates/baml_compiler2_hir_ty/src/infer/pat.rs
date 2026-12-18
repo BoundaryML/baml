@@ -2229,6 +2229,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::Class(..)
         | InferTy::Enum(_)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
         | InferTy::Function { .. }

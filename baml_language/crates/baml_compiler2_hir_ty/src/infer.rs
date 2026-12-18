@@ -1612,6 +1612,11 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// value moves into after the test with it. A variable `x` in `x += v`
     /// has the type it is read at here, which a test may have narrowed.
     pub present_types: FxHashMap<ExprId, T>,
+    /// Each `==` or `!=` that is a type test of one operand, with that
+    /// operand: the other one is a single value that nothing else equals
+    /// (`x == null`, `c == Color.Red`). MIR lowers it as that test, so what
+    /// the checker narrows by it holds whatever `Equals` is loaded later.
+    pub equality_tests: FxHashMap<ExprId, ExprId>,
     /// The owner's own parameter that every `unknown` in its INFERRED
     /// effect traces to: each contribution carrying `unknown` is a call
     /// of that one parameter, whose written clause is `throws unknown`.
@@ -1645,6 +1650,7 @@ impl<T> InferenceResult<'_, T> {
             type_bindings: FxHashMap::default(),
             expr_adjustments: FxHashMap::default(),
             present_types: FxHashMap::default(),
+            equality_tests: FxHashMap::default(),
             unknown_throws_param: None,
         }
     }
@@ -1772,6 +1778,7 @@ impl<'db, T> InferenceResult<'db, T> {
             type_bindings,
             expr_adjustments,
             present_types,
+            equality_tests,
             unknown_throws_param,
         } = self;
         Ok(InferenceResult {
@@ -1831,6 +1838,7 @@ impl<'db, T> InferenceResult<'db, T> {
                 })
                 .collect::<Result<_, E>>()?,
             present_types: table(present_types, &mut convert)?,
+            equality_tests,
             unknown_throws_param,
         })
     }
@@ -5987,14 +5995,13 @@ impl<'db> InferenceContext<'db> {
         // literals), and the same non-widening-witness preference
         // `try_solve_bounded_var` applies - one merge policy, two
         // sites.
-        let mut fresh: Vec<Literal> = Vec::new();
-        let mut regular: Vec<Literal> = Vec::new();
+        let mut fresh: Vec<Ty> = Vec::new();
+        let mut regular: Vec<Ty> = Vec::new();
         let mut collect = |ty: &Ty| {
-            if let InferTy::Literal(lit, freshness) = ty.kind() {
-                match freshness {
-                    Freshness::Fresh => fresh.push(lit.clone()),
-                    Freshness::Regular => regular.push(lit.clone()),
-                }
+            if ty.is_fresh_literal() {
+                fresh.push(ty.with_freshness(Freshness::Regular));
+            } else {
+                regular.push(ty.clone());
             }
         };
         for member in members {
@@ -6008,13 +6015,10 @@ impl<'db> InferenceContext<'db> {
             return joined;
         }
         let remark = |ty: &Ty| -> Ty {
-            match ty.kind() {
-                InferTy::Literal(lit, Freshness::Regular)
-                    if fresh.contains(lit) && !regular.contains(lit) =>
-                {
-                    Ty::intern(InferTy::Literal(lit.clone(), Freshness::Fresh))
-                }
-                _ => ty.clone(),
+            if fresh.contains(ty) && !regular.contains(ty) {
+                ty.with_freshness(Freshness::Fresh)
+            } else {
+                ty.clone()
             }
         };
         match joined.kind() {
@@ -6042,21 +6046,16 @@ impl<'db> InferenceContext<'db> {
         self.join(&members)
     }
 
-    /// Fresh literals widen to their base primitive at binding sites and
-    /// joins; a union of fresh literals widens member-wise and
+    /// Fresh literals widen to their base (a primitive, or the enum of a
+    /// variant) at binding sites and joins; a union of fresh literals widens member-wise and
     /// re-canonicalizes (`1 | 2` at a binding is `int`).
     fn widen_fresh(&mut self, ty: &Ty) -> Ty {
         match ty.kind() {
-            InferTy::Literal(_, Freshness::Fresh) => widen_fresh_literal(ty),
-            InferTy::Union(members)
-                if members.iter().any(|member| {
-                    matches!(member.kind(), InferTy::Literal(_, Freshness::Fresh))
-                }) =>
-            {
+            InferTy::Union(members) if members.iter().any(Ty::is_fresh_literal) => {
                 let widened: Vec<Ty> = members.iter().map(widen_fresh_literal).collect();
                 self.union_of(&widened)
             }
-            _ => ty.clone(),
+            _ => widen_fresh_literal(ty),
         }
     }
 
@@ -6095,11 +6094,19 @@ impl<'db> InferenceContext<'db> {
                 // (ruling 2026-08-07), in TIR's layering: the literal
                 // VALUE table first (same-base pairs, floats included),
                 // then the shared algebra's `constant_equality` - false
-                // for provably-DISJOINT operands (under the language's
-                // equality semantics: int/float overlap numerically,
-                // bigint does not; a non-nullable type never equals
-                // `null`), true for equal unoverridable singletons.
+                // for provably-DISJOINT operands (`int`, `float` and
+                // `bigint` share no value; a non-nullable type never
+                // equals `null`), true for equal unoverridable singletons.
+                // A test of one operand for a single value
+                // ([`Self::equals_only_itself`]) is also decided when that
+                // operand's type holds nothing but the value, or lacks it.
                 // Everything else is `bool`.
+                let test = [(lhs, &lhs_ty, &rhs_ty), (rhs, &rhs_ty, &lhs_ty)]
+                    .into_iter()
+                    .find(|(_, _, value)| self.equals_only_itself(value));
+                if let Some((tested, ..)) = test {
+                    self.result.equality_tests.insert(expr, tested);
+                }
                 if let Some(folded) = const_fold_binary(op, &lhs_ty, &rhs_ty) {
                     return folded;
                 }
@@ -6112,6 +6119,7 @@ impl<'db> InferenceContext<'db> {
                         &lhs_closed.to_plain(),
                         &rhs_closed.to_plain(),
                     )
+                    .or_else(|| test.and_then(|(_, scrut, value)| self.decided_test(scrut, value)))
                 {
                     if !equal {
                         // Disjoint operands: the comparison is pointless.
@@ -9390,7 +9398,8 @@ impl<'db> InferenceContext<'db> {
         let baml_type::LoweringTy::EnumVariant(qtn, variant) = &lowered else {
             return None;
         };
-        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered));
+        let ty = crate::impls::interned_ty(&crate::lower::reject_holes(&lowered))
+            .with_freshness(Freshness::Fresh);
         if let Some(record_at) = record_at
             && let Some(baml_compiler2_hir::contributions::Definition::Enum(enum_loc)) =
                 self.facts.definition_of(qtn)
@@ -16857,7 +16866,7 @@ impl<'db> InferenceContext<'db> {
                         &resolved,
                         |arm| self.cached_equivalent(arm, ty).then(|| arm.clone()),
                         |a, b| match (a.kind(), b.kind()) {
-                            (InferTy::Literal(..), InferTy::Literal(..)) => a == b,
+                            _ if a.literal_base().is_some() && b.literal_base().is_some() => a == b,
                             (
                                 InferTy::Function { params: a, .. },
                                 InferTy::Function { params: b, .. },
@@ -17742,6 +17751,7 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Interface(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
+        | InferTy::FreshEnumVariant(..)
         | InferTy::List(..)
         | InferTy::Tuple(..)
         | InferTy::Map { .. }
@@ -17935,13 +17945,14 @@ fn infer_to_diagnostic_unknown(ty: &Ty) -> Ty {
     Ty::intern(ty.kind().map_children(infer_to_diagnostic_unknown))
 }
 
-/// A fresh literal widens to its base primitive at binding sites (the spec's
+/// A fresh literal widens to its base at binding sites (the spec's
 /// TypeScript-style widening); everything else passes through. Top-level
 /// only - container-element widening arrives with the join machinery.
 fn widen_fresh_literal(ty: &Ty) -> Ty {
-    match ty.kind() {
-        InferTy::Literal(literal, Freshness::Fresh) => Ty::intern(literal_base(literal)),
-        _ => ty.clone(),
+    if ty.is_fresh_literal() {
+        ty.widen_literal()
+    } else {
+        ty.clone()
     }
 }
 
@@ -17959,24 +17970,13 @@ fn call_bound_purpose(param: &baml_type::ParamTy, own_start: usize) -> obligatio
     }
 }
 
-/// The base primitive a literal type belongs to.
-pub(crate) fn literal_base(literal: &Literal) -> InferTy {
-    match literal {
-        Literal::Int(_) => InferTy::Int,
-        Literal::Bigint(_) => InferTy::Bigint,
-        Literal::Float(_) => InferTy::Float,
-        Literal::String(_) => InferTy::String,
-        Literal::Bool(_) => InferTy::Bool,
-    }
-}
-
 /// An operand's union alternatives for operator dispatch, literals widened
 /// to their bases regardless of freshness (dispatch is by base type; every
 /// alternative must support the operator).
 pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
         match ty.kind() {
-            InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),
+            InferTy::Literal(..) => ty.widen_literal(),
             // A builtin primitive-companion class receiver (`self` inside
             // `class Float`) IS its primitive for dispatch - the single
             // collapse rule (`baml_type::DeclName::builtin_primitive`).

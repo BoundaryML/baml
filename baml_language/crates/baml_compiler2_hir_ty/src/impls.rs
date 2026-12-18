@@ -1745,12 +1745,7 @@ pub(crate) fn resolve_impl_checked<'db>(
     // (the receiver-class rule applied to impl goals): `1` proves
     // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
     // variant implements what its enum does.
-    let widened = match concrete.kind() {
-        InferTy::Literal(literal, _) => Some(Ty::intern(crate::infer::literal_base(literal))),
-        InferTy::EnumVariant(name, _) => Some(Ty::intern(InferTy::Enum(name.clone()))),
-        _ => None,
-    };
-    if let Some(widened) = widened {
+    if let Some(widened) = concrete.literal_base() {
         return resolve_impl_checked(db, &widened, interface);
     }
     resolve_within_depth(
@@ -1972,6 +1967,7 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
         | InferTy::Interface(qtn, ..)
         | InferTy::Enum(qtn)
         | InferTy::EnumVariant(qtn, ..)
+        | InferTy::FreshEnumVariant(qtn, ..)
         | InferTy::TypeAlias(qtn)
         | InferTy::GenericTypeAlias(qtn, ..) => out.push(qtn.root()),
         _ => {}
@@ -2487,14 +2483,7 @@ fn match_pattern_at(
         }
         // Widenings: a literal target matches its base primitive; an
         // enum-variant target matches its enum.
-        (InferTy::Int, InferTy::Literal(baml_type::Literal::Int(_), ..))
-        | (InferTy::Bigint, InferTy::Literal(baml_type::Literal::Bigint(_), ..))
-        | (InferTy::Float, InferTy::Literal(baml_type::Literal::Float(_), ..))
-        | (InferTy::String, InferTy::Literal(baml_type::Literal::String(_), ..))
-        | (InferTy::Bool, InferTy::Literal(baml_type::Literal::Bool(_), ..)) => {
-            PatternMatch::Matched
-        }
-        (InferTy::Enum(p), InferTy::EnumVariant(t, ..)) if p == t => PatternMatch::Matched,
+        _ if target.literal_base().is_some_and(|base| base == *pattern) => PatternMatch::Matched,
         _ => PatternMatch::Mismatch,
     }
 }
