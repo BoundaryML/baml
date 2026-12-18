@@ -237,11 +237,13 @@ fn meta() -> &'static TestMeta {
                     kind: StaticPackageKind::Ordinary,
                     name: "test".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
                 StaticPackageDesc {
                     kind: StaticPackageKind::Language(StaticLangPackage::Baml),
                     name: "baml".to_owned(),
                     version: "0.0.0".to_owned(),
+                    ..Default::default()
                 },
             ],
             classes: vec![
@@ -4034,6 +4036,7 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             kind: StaticPackageKind::Ordinary,
             name: "map_hook_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Int],
@@ -4366,6 +4369,7 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
             kind: StaticPackageKind::Ordinary,
             name: "nb52_test".to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],
@@ -4831,6 +4835,7 @@ fn make_hooked_class(
             kind: StaticPackageKind::Ordinary,
             name: pkg.to_owned(),
             version: "0.0.0".to_owned(),
+            ..Default::default()
         }],
         root_package_idx: 0,
         types: vec![StaticTypeDesc::Class(0, vec![])],

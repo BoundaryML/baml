@@ -1628,10 +1628,35 @@ fn mark_precompiled_callables_linkable(interface: &mut PackageInterface) {
 /// from an incoherent package is refused where it is mounted
 /// ([`ImportError::DuplicateImpl`]) rather than quietly thinned to a
 /// coherent subset here.
+/// Every resolved impl block in `pkg_id`, sorted in the exact canonical order
+/// used by [`PackageInterface::impls`] (`BcuMeta::rows.impls`).
+///
+/// MIR lowering uses this order so `BcuModule::impl_rules` indices match
+/// `BcuMeta::rows.impls` 1-for-1 across static and dynamically grafted packages.
+pub fn sorted_package_impl_locs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<baml_compiler2_hir::loc::ImplLoc<'_>> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
 fn exported_impls(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
 ) -> Vec<ExportedImpl> {
+    exported_impl_pairs(db, pkg_id)
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect()
+}
+
+fn exported_impl_pairs(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> Vec<(baml_compiler2_hir::loc::ImplLoc<'_>, ExportedImpl)> {
     let mut rows = Vec::new();
     for &block in crate::impls::package_impl_locs(db, pkg_id) {
         let Some(facts) = crate::impls::impl_facts(db, block).resolved() else {
@@ -1675,29 +1700,32 @@ fn exported_impls(
             (baml_compiler2_ast::ImplOrigin::InBody, None)
             | (baml_compiler2_ast::ImplOrigin::OutOfBody, _) => ExportedImplOrigin::OutOfBody,
         };
-        rows.push(ExportedImpl {
-            interface: facts.interface.to_plain(),
-            for_ty_pattern: facts.for_ty_pattern.to_plain(),
-            generic_params,
-            param_bounds,
-            associated_types: facts
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.to_plain()))
-                .collect(),
-            field_links: data
-                .field_links
-                .iter()
-                .map(|link| (link.interface_field.clone(), link.class_field.clone()))
-                .collect(),
-            origin,
-            methods,
-        });
+        rows.push((
+            block,
+            ExportedImpl {
+                interface: facts.interface.to_plain(),
+                for_ty_pattern: facts.for_ty_pattern.to_plain(),
+                generic_params,
+                param_bounds,
+                associated_types: facts
+                    .associated_types
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.to_plain()))
+                    .collect(),
+                field_links: data
+                    .field_links
+                    .iter()
+                    .map(|link| (link.interface_field.clone(), link.class_field.clone()))
+                    .collect(),
+                origin,
+                methods,
+            },
+        ));
     }
     // Order by the located form: a root-headed row has no bytes of its own,
     // and a head located by edge path from this package is fixed by the
     // packages' manifests alone — never by what a program calls them.
-    rows.sort_by_cached_key(|row| {
+    rows.sort_by_cached_key(|(_, row)| {
         let located = row
             .try_map_heads::<_, std::convert::Infallible>(&mut |decl| {
                 Ok(baml_compiler2_hir::package::located_head(db, pkg_id, decl))

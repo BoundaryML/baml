@@ -1264,9 +1264,8 @@ dependencies = [
  "baml_mir_linker",
  "baml_native_plan",
  "baml_wasm",
- "base64 0.22.1",
- "serde",
- "serde_json",
+ "bex2_abi",
+ "borsh",
 ]
 
 [[package]]
@@ -1476,6 +1475,7 @@ dependencies = [
  "bex2_runtime",
  "bex2_scheduler",
  "bex2_tokio_compat",
+ "borsh",
 ]
 
 [[package]]

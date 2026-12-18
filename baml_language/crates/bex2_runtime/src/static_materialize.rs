@@ -24,17 +24,18 @@ use bex2_heap_types::{
     CalleeLayout, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge,
     EdgeKind, EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
     FunctionIdentity, FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod,
-    InterfaceObject, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena,
-    PackageObject, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind,
-    SharedStr, SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject,
-    TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
+    InterfaceObject, LangPackage, LocalName, MapEntry, MethodImpl, Object, ObjectLayout,
+    PackageArena, PackageKind, PackageObject, PackageSurface, RawFunctionObject,
+    RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
+    StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag,
+    usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
 /// base-10 limb loop rather than `str::parse`, avoiding pulling Karatsuba /
 /// Toom-Cook multiplication (`num_bigint::biguint::multiplication::mac3`,
 /// ~11 KiB) into every wasm32 binary.
-fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt> {
+pub(crate) fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt> {
     let (neg, digits) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, raw.strip_prefix('+').unwrap_or(raw)),
@@ -282,6 +283,14 @@ impl MaterializedProgram {
     /// Returns the `reflect` language [`PackageObject`], if materialized.
     pub const fn reflect_package(&self) -> Option<ThinPtr<PackageObject>> {
         self.reflect_package
+    }
+
+    /// Returns the built-in language [`PackageObject`] for `lang`, if materialized.
+    pub fn lang_package(&self, lang: LangPackage) -> Option<ThinPtr<PackageObject>> {
+        self.packages
+            .iter()
+            .copied()
+            .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(lang))
     }
 
     /// Looks up a class declared in the `reflect` language package by `(namespace, name)`.
@@ -938,11 +947,14 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
         }
     }
 
-    for pkg_idx in 0..pkg_count {
+    for (pkg_idx, pkg) in meta.packages.iter().enumerate() {
         if binding.packages[pkg_idx].is_some() {
             continue;
         }
-        sizer.alloc_slice::<Edge>(pkg_count.saturating_sub(1));
+        sizer.alloc_slice::<Edge>(pkg.edges.len());
+        if let Some(surface_bytes) = &pkg.surface {
+            sizer.alloc_slice::<u8>(surface_bytes.len());
+        }
         sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<ClassObject>>>(pkg_class_counts[pkg_idx]);
         sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<EnumObject>>>(pkg_enum_counts[pkg_idx]);
         sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<RawFunctionObject>>>(
@@ -1225,6 +1237,12 @@ pub(crate) unsafe fn materialize_bound(
                 .iter()
                 .map(|(mname, fi)| (SharedStr::from(mname.as_str()), func_ptrs[*fi as usize])),
         );
+        let cleanup_slot = cls.cleanup.and_then(|_| {
+            unsafe { methods_map.as_slice_unchecked() }
+                .iter()
+                .position(|entry| &*entry.key == bex2_abi::CLASS_HOOK_CLEANUP)
+                .map(|idx| u32::try_from(idx).expect("class method index fits in u32"))
+        });
         #[allow(clippy::ptr_as_ptr)]
         let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
             as *mut ClassObject;
@@ -1240,7 +1258,7 @@ pub(crate) unsafe fn materialize_bound(
                 .write(cls.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
-            (&raw mut (*prefix).cleanup).write(cls.cleanup.into());
+            (&raw mut (*prefix).cleanup).write(cleanup_slot.into());
             (&raw mut (*prefix).attrs).write(ClassAttributes {
                 description: cls.description.as_deref().map(SharedStr::from),
                 alias: cls.alias.as_deref().map(SharedStr::from),
@@ -1675,17 +1693,32 @@ pub(crate) unsafe fn materialize_bound(
         let Some(slot) = pkg_slots[pi] else {
             continue;
         };
-        let dep_edges: Vec<Edge> = pkg_ptrs
+        let dep_edges: Vec<Edge> = pkg
+            .edges
             .iter()
-            .enumerate()
-            .filter(|&(oi, _)| oi != pi)
-            .map(|(oi, &p)| Edge {
-                name: SharedStr::from(meta.packages[oi].name.as_str()),
-                target: unsafe { p.cast::<Object>() },
-                kind: EdgeKind::Dependency,
+            .filter_map(|(edge_name, target_idx)| {
+                let target_pkg = *pkg_ptrs.get(*target_idx as usize)?;
+                Some(Edge {
+                    name: SharedStr::from(edge_name.as_str()),
+                    target: unsafe { target_pkg.cast::<Object>() },
+                    kind: EdgeKind::Dependency,
+                })
             })
             .collect();
         let deps = builder.write_slice(dep_edges.into_iter());
+        let surface = match &pkg.surface {
+            Some(bytes) => {
+                let surface_slice = builder.write_slice(bytes.iter().copied());
+                let ptr = NonNull::new(
+                    unsafe { surface_slice.as_slice_unchecked() }
+                        .as_ptr()
+                        .cast_mut(),
+                )
+                .unwrap_or_else(NonNull::dangling);
+                ArenaOption::Some(unsafe { PackageSurface::from_raw_parts(ptr, bytes.len()) })
+            }
+            None => ArenaOption::None,
+        };
         let classes_map = builder.write_map(pkg_classes[pi].drain(..));
         let enums_map = builder.write_map(pkg_enums[pi].drain(..));
         let funcs_map = builder.write_map(pkg_funcs[pi].drain(..));
@@ -1707,7 +1740,7 @@ pub(crate) unsafe fn materialize_bound(
                 aliases_map,
                 ArenaMap::empty(),
                 globals_map,
-                ArenaOption::None,
+                surface,
                 ArenaOption::None,
             ));
             if const { needs_drop::<PackageObject>() } {

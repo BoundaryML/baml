@@ -18,7 +18,9 @@
 mod definition;
 mod layout;
 
-use bex2_heap_types::{FixupValue, ImageExtents, ImageSection, ImageTextId, LangPackage, TypeDesc};
+use bex2_heap_types::{
+    FixupValue, ImageExtents, ImageSection, ImageTextId, ImageTypeId, LangPackage, TypeDesc,
+};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use definition::*;
 pub use layout::*;
@@ -125,6 +127,25 @@ pub enum DependencyItemKind {
     ClassMethod,
     /// `EntryPoint` of method `member` on class `(namespace, name)`.
     ClassMethodEntry,
+    /// `ThinPtr<RawFunctionObject>` of default method `member` on interface `(namespace, name)`.
+    InterfaceDefault,
+    /// `EntryPoint` of default method `member` on interface `(namespace, name)`.
+    InterfaceDefaultEntry,
+    /// `ThinPtr<RawFunctionObject>` of method `member` on the impl rule owned
+    /// by `dep` targeting the interface `(namespace, name)` declared in
+    /// `iface_dep` whose `(for_ty_pattern, interface_args...)` matches the
+    /// `TypeDesc::Tuple` at `rule_key`.
+    ImplMethod {
+        iface_dep: ImageDependencyId,
+        rule_key: ImageTypeId,
+    },
+    /// `EntryPoint` of method `member` on the impl rule owned by `dep`
+    /// targeting the interface `(namespace, name)` in `iface_dep` whose
+    /// `(for_ty_pattern, interface_args...)` matches `rule_key`.
+    ImplMethodEntry {
+        iface_dep: ImageDependencyId,
+        rule_key: ImageTypeId,
+    },
     /// `u32` global variable slot index in `dep.global_slots[LocalName(namespace, name)]`.
     GlobalSlot,
 }
@@ -150,6 +171,9 @@ pub enum HostSymbol {
         name: ImageTextId,
         member: Option<ImageTextId>,
     },
+    /// A function entry slot (`wasm_table_base + local_slot`) in this WASM
+    /// scion's reserved indirect call table slice.
+    WasmTableEntry(u32),
 }
 
 /// How a live dependency package (or anonymous `with_types` declaration) is

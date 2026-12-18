@@ -23,6 +23,15 @@ use crate::ir::{LocalId, Operand, ValueLocal};
 
 impl FnCx<'_, '_> {
     fn optional_interface_ptr(&mut self, tid: Option<TypeDefId>) -> LocalId {
+        if let Some(t) = tid
+            && self.m.is_scion()
+        {
+            if let Ok(Operand::Local(l)) = self.interface_ptr_operand(t) {
+                return l;
+            }
+            self.i32c(0);
+            return self.pop_i32();
+        }
         match tid.and_then(|t| self.m.statics.interface_idx.get(&t).copied()) {
             Some(idx) if self.m.statics.interfaces.is_some() => {
                 let seg = self.m.statics.interfaces.expect("checked");

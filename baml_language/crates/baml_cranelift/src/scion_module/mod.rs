@@ -367,6 +367,7 @@ impl ScionModule {
             runtime_abi: RuntimeAbi::CURRENT,
             own_globals,
             init_fn,
+            interface_meta: Vec::new(),
             code: ScionCode::Native {
                 arch: self.arch,
                 stack_maps,

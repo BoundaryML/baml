@@ -28,6 +28,7 @@ pub mod dynamic;
 pub mod embed;
 #[cfg(stackless)]
 pub mod embed_json;
+pub mod graft;
 pub mod json;
 pub(crate) mod json_stream;
 pub mod native_abi;

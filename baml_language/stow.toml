@@ -213,9 +213,9 @@ reason = "Only baml_native_rt (BEP-092 spawn_blocking / CancelFlag) may depend o
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_abi"
-allowed_crates = ["baml_cranelift", "baml_native_plan", "baml_wasm"]
+allowed_crates = ["baml_cranelift", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
 regular_deps_only = true
-reason = "Only baml_cranelift, baml_native_plan, and baml_wasm may depend on bex2_abi."
+reason = "Only baml_cranelift, baml_native_plan, baml_wasm, and baml_wasm_compiler may depend on bex2_abi."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_heap_types"

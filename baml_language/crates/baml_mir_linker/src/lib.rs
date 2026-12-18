@@ -19,6 +19,7 @@
 //!    CFG cleanup.
 
 mod bind;
+pub mod dynamic;
 mod optimize;
 mod order;
 mod relocate;
@@ -33,6 +34,7 @@ mod o2_tests;
 #[cfg(test)]
 mod tests;
 
+pub use dynamic::{LinkedDynamicProgram, MountedPackageInput, link_dynamic, stub_bcu_from_meta};
 pub use optimize::{
     inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
     optimize, optimize_with_options,

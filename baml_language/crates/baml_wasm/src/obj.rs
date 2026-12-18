@@ -582,6 +582,12 @@ fn encode_relocatable_inst(
                 addend: Some(offset.cast_signed()),
             });
         }
+        Inst::SiteId(id) => {
+            wasm_encoder::Encode::encode(&Instruction::I32Const(id.cast_signed()), body);
+        }
+        Inst::ArenaRoAddr { .. } | Inst::ArenaDataAddr { .. } => {
+            unreachable!("ArenaRoAddr/ArenaDataAddr are scion-mode only")
+        }
         Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
     }
 }

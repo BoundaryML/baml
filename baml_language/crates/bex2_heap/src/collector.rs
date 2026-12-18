@@ -68,8 +68,14 @@ pub enum GcMode {
 pub use bex2_heap_types::RootVisitor;
 
 /// Optional callback invoked during Stop-The-World GC to trace additional roots
-/// outside registered [`crate::Mutator`]s (e.g., suspended scheduler tasks).
+/// outside registered [`crate::Mutator`]s (e.g., runtime globals).
 pub type ExtraRootVisitorFn = unsafe fn(context: *const c_void, visitor: &mut dyn RootVisitor);
+
+/// Like [`ExtraRootVisitorFn`], additionally receiving the coordinator's live
+/// [`StackMaps`] table (including dynamically grafted native scion stack maps)
+/// so suspended task stacks can be traced with the exact same table as running workers.
+pub type ExtraStackMapRootVisitorFn =
+    unsafe fn(context: *const c_void, stack_maps: &StackMaps, visitor: &mut dyn RootVisitor);
 
 /// Per-[`crate::Mutator`] root slice collected while all mutators are stopped.
 pub struct MutatorRootSet {
@@ -88,6 +94,7 @@ pub struct StopTheWorldRoots<'a> {
     pub stack_maps: &'a StackMaps,
     pub mutators: &'a [MutatorRootSet],
     pub extra_visitors: &'a [(ExtraRootVisitorFn, *const c_void)],
+    pub extra_stack_map_visitors: &'a [(ExtraStackMapRootVisitorFn, *const c_void)],
 }
 
 /// Compile-time verification that every non-droppable GC-managed layout has
@@ -628,6 +635,9 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
+    }
+    for &(visitor_fn, ctx) in roots.extra_stack_map_visitors {
+        unsafe { visitor_fn(ctx, roots.stack_maps, visitor) };
     }
 
     // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
