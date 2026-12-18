@@ -328,6 +328,13 @@ fn sheets() {
     port_and_run("sheets", &["sheets::main", "sheets::blank"], &[], &[]);
 }
 
+/// Locals declared with no value, and given one in a branch of a statement
+/// that stays in Rust, are declared by the outline of the statement.
+#[test]
+fn deferred() {
+    port_and_run("deferred", &["deferred::main", "deferred::shown"], &[], &[]);
+}
+
 #[test]
 fn fallible() {
     port_and_run("fallible", &["fallible::main", "fallible::parse"], &[], &[]);

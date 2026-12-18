@@ -353,6 +353,8 @@ impl<'c, 'a> Outliner<'c, 'a> {
             _ => None,
         });
         let uses = own_uses.0.into_iter().chain(test_uses).collect();
+        let mut unset = Unset::default();
+        unset.visit_block(block);
         let inner = block.stmts.iter().filter_map(|s| match s {
             syn::Stmt::Item(item) => Some(item),
             _ => None,
@@ -385,6 +387,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             },
             self_ty: self_ty.clone(),
             uses,
+            unset: unset.0,
         };
         let mut covered = 0;
         let mut found = self.cover(&own, &block.stmts, true, &sites, &mut covered)?;
@@ -849,10 +852,21 @@ impl<'c, 'a> Outliner<'c, 'a> {
             result: throws.is_some(),
         };
         let mut names_self = false;
-        let tokens: TokenStream = stmts
-            .iter()
-            .enumerate()
-            .map(|(i, s)| {
+        // A `let` with no value, before the statements that give its local
+        // one: nothing outside them reads it, and it is theirs to declare.
+        let declared = mentioned.difference(&outside).filter_map(|&l| {
+            let local = &body.locals.locals[LocalId::new(l)];
+            let at = local.span.data();
+            let unset = own.unset.iter().find(|(name, u)| {
+                local.name.as_ref() == Some(name)
+                    && at.file_id == span.0
+                    && contains(u.span(), &at)
+                    && !inside(&at, span)
+            });
+            unset.map(|(_, u)| u.to_token_stream())
+        });
+        let tokens: TokenStream = declared
+            .chain(stmts.iter().enumerate().map(|(i, s)| {
                 let mut s = s.clone();
                 if let syn::Stmt::Expr(e, None) = &s
                     && is_tail
@@ -869,7 +883,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
                     }
                 }
                 without_self(s.to_token_stream(), &mut names_self)
-            })
+            }))
             .collect();
         // Before anything compares the source with the rejected outlines.
         let with_uses = |tokens: &TokenStream| {
@@ -952,6 +966,29 @@ struct Own<'f> {
     self_ty: Option<Ty>,
     /// The `use`s its statements can need, which go in front of them.
     uses: Vec<Use>,
+    /// Its `let`s of one name with no value, by name.
+    unset: Vec<(String, syn::Local)>,
+}
+
+/// The `let`s of one name with no value in a block, outside closures, `async`
+/// blocks and nested items.
+#[derive(Default)]
+struct Unset(Vec<(String, syn::Local)>);
+
+impl Visit<'_> for Unset {
+    fn visit_local(&mut self, l: &syn::Local) {
+        let pat = match &l.pat {
+            syn::Pat::Type(t) => &*t.pat,
+            pat => pat,
+        };
+        if let (None, syn::Pat::Ident(name)) = (&l.init, pat) {
+            self.0.push((name.ident.to_string(), l.clone()));
+        }
+        syn::visit::visit_local(self, l);
+    }
+    fn visit_expr_closure(&mut self, _: &syn::ExprClosure) {}
+    fn visit_expr_async(&mut self, _: &syn::ExprAsync) {}
+    fn visit_item(&mut self, _: &syn::Item) {}
 }
 
 struct Use {
