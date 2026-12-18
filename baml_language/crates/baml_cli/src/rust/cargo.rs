@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
-use super::{RUST_VERSION, RustOptions};
-use crate::native_link;
+use super::{RUST_VERSION, RustOptions, read_toml};
+use crate::{native_link, skill_command::user_home_dir};
 
 /// Points at a `rustc` to use instead of the one from rustup.
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
@@ -106,6 +106,25 @@ impl Cargo {
             command.env("RUSTC", rustc);
         }
         command
+    }
+
+    /// Gives each library the features that all crates of the workspace ask for,
+    /// not only those that the command builds.
+    ///
+    /// Cargo has this only on the nightly channel until
+    /// <https://github.com/rust-lang/cargo/issues/14774> is done. The variable is
+    /// for Cargo's own tests, and unlike `RUSTC_BOOTSTRAP` it changes nothing for
+    /// the compiler. If a new Cargo ignores it, programs still compile, but they
+    /// share fewer libraries.
+    pub(super) fn share_features(command: &mut Command, dir: &Path) {
+        // Cargo would follow all nightly settings of the user then.
+        if has_nightly_settings(dir) {
+            return;
+        }
+        command
+            .env("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly")
+            .args(["--config", "unstable.feature-unification=true"])
+            .args(["--config", "resolver.feature-unification=\"workspace\""]);
     }
 
     /// Installs the standard library for another platform.
@@ -232,7 +251,26 @@ fn is_rust_setting(name: &OsString) -> bool {
         "RUSTFLAGS" | "RUSTC" | "RUSTUP_TOOLCHAIN" | "CARGO_INCREMENTAL" | "CARGO_TARGET_DIR"
     ) || name.starts_with("CARGO_BUILD_")
         || name.starts_with("CARGO_PROFILE_")
+        || name.starts_with("CARGO_UNSTABLE_")
         || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
+}
+
+/// Whether a Cargo configuration file for the folder `dir` has settings that only
+/// the nightly channel follows, or may have them in another file.
+fn has_nightly_settings(dir: &Path) -> bool {
+    let cargo_home = native_link::non_empty_os_var("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(user_home_dir()?.join(".cargo")));
+    let folders = dir.ancestors().map(|folder| folder.join(".cargo"));
+    folders
+        .chain(cargo_home)
+        .flat_map(|folder| [folder.join("config.toml"), folder.join("config")])
+        .filter(|file| file.is_file())
+        .any(|file| {
+            read_toml(&file).map_or(true, |config| {
+                config.contains_key("unstable") || config.contains_key("include")
+            })
+        })
 }
 
 fn needs_network(stderr: &[u8]) -> bool {

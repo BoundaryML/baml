@@ -948,6 +948,21 @@ fn programs_share_what_cargo_compiled() {
     assert_eq!(runs(), ["auth search"]);
 }
 
+/// Stable Cargo ignores `[unstable]`, so baml must not make Cargo follow it.
+#[test]
+fn nightly_settings_of_the_user() {
+    let project = Project::empty();
+    project.add_package("", "auth");
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.works("", &["run", "main", "--native"]);
+    project.write(
+        ".cargo/config.toml",
+        "[unstable]\nbuild-std = [\"no_such_crate\"]\n",
+    );
+    fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
+    project.works("", &["run", "main", "--native"]);
+}
+
 /// The project is in a folder of another Cargo workspace, and uses one of its
 /// crates.
 #[test]
