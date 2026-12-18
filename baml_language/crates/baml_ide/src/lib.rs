@@ -27,6 +27,8 @@ pub mod completion;
 pub mod cursor_context;
 pub mod definition;
 pub mod describe;
+#[cfg(test)]
+mod enum_variant_tests;
 pub mod env_vars;
 pub mod export;
 #[cfg(test)]

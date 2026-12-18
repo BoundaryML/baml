@@ -90,7 +90,7 @@ pub(crate) use purity::callable_is_pure;
 
 use crate::{
     extern_loc::{FunctionRef, InterfaceRef, extern_function_row},
-    infer::{InferenceResult, MemberResolution, MethodCallee, ParamBinding, Receiver},
+    infer::{InferenceResult, MemberResolution, MethodCallee, ParamBinding, PathBase, Receiver},
 };
 
 /// A place whose code is chosen outside this package's inference.
@@ -2512,7 +2512,7 @@ impl<'db> Walker<'_, 'db> {
         }
         let value = if path_receiver {
             match &self.body.exprs[expr] {
-                Expr::Path(parts) if parts.len() == 2 => self.path_root_value(expr, scope),
+                Expr::Path(parts) if parts.len() == 2 => self.path_base_value(expr, scope),
                 _ => return Vec::new(),
             }
         } else {
@@ -2923,7 +2923,7 @@ impl<'db> Walker<'_, 'db> {
             };
             if let Some(arg) = self.argument_for(call, func, receiver, callee, name) {
                 let value = if self.receiver_expr(callee) == Some(arg) && arg == callee {
-                    self.path_root_value(arg, scope)
+                    self.path_base_value(arg, scope)
                 } else {
                     self.value(arg, scope)
                 };
@@ -3206,7 +3206,7 @@ impl<'db> Walker<'_, 'db> {
         }
         if let Some(receiver) = self.receiver_expr(callee) {
             if receiver == callee {
-                out.join(&self.path_root_value(receiver, scope));
+                out.join(&self.path_base_value(receiver, scope));
             } else {
                 out.join(&self.value(receiver, scope));
             }
@@ -3227,12 +3227,19 @@ impl<'db> Walker<'_, 'db> {
         }
     }
 
-    /// The value effect of the root of the path `expr`: the value every
+    /// The value effect of the base of the path `expr`: the value every
     /// segment after it is a part of.
-    fn path_root_value(&self, expr: ExprId, scope: FileScopeId) -> Effects<'db> {
-        if self.inference.global_root(expr).is_some() {
+    fn path_base_value(&self, expr: ExprId, scope: FileScopeId) -> Effects<'db> {
+        match self
+            .inference
+            .path_resolutions
+            .get(&expr)
+            .map(|path| &path.base)
+        {
             // A global can be changed from anywhere.
-            return Effects::hole(Hole::Indirect);
+            Some(PathBase::Global { .. }) => return Effects::hole(Hole::Indirect),
+            Some(PathBase::Variant { .. }) => return Effects::default(),
+            Some(PathBase::Local) | None => {}
         }
         match self.path_binding(expr, scope) {
             Some(binding) => self.binding_value(binding),
@@ -3279,7 +3286,7 @@ impl<'db> Walker<'_, 'db> {
                     self.lambda(expr, scope, &mut out);
                     out
                 }
-                Expr::Path(parts) if parts.len() == 1 => self.path_root_value(expr, scope),
+                Expr::Path(parts) if parts.len() == 1 => self.path_base_value(expr, scope),
                 Expr::Upcast { base, .. } => self.value(*base, scope),
                 Expr::Block {
                     tail_expr: Some(tail),
@@ -3303,7 +3310,7 @@ impl<'db> Walker<'_, 'db> {
                         ..
                     }) => {
                         out.join(&self.function_value(*func));
-                        out.join(&self.path_root_value(expr, scope));
+                        out.join(&self.path_base_value(expr, scope));
                     }
                     Some(MemberResolution::Method {
                         callee:
@@ -3316,9 +3323,9 @@ impl<'db> Walker<'_, 'db> {
                             interface: *interface,
                             method: method.clone(),
                         });
-                        out.join(&self.path_root_value(expr, scope));
+                        out.join(&self.path_base_value(expr, scope));
                     }
-                    _ => out.join(&self.path_root_value(expr, scope)),
+                    _ => out.join(&self.path_base_value(expr, scope)),
                 }
             }
             Expr::MemberAccess { base, .. }

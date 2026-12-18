@@ -482,7 +482,7 @@ fn collect_tests(
                         place(spans.expr_span(expr), target);
                     }
                 }
-                if let Some(baml_compiler2_hir::loc::DeclRef::Source(global)) = path.root.global()
+                if let Some(baml_compiler2_hir::loc::DeclRef::Source(global)) = path.base.global()
                     && let Some(target) = graph.node_at(
                         global.file(db),
                         baml_compiler2_hir::item_data::let_source_map(db, global).span,

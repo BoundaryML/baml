@@ -77,7 +77,7 @@ use baml_compiler2_hir_ty::{
     callable::{callable_display_name, callable_owner_type},
     effects::{Effects, Hole},
     extern_loc::FunctionRef,
-    infer::{InferenceResult, MemberResolution, MethodCallee},
+    infer::{InferenceResult, MemberResolution, MethodCallee, PathBase},
 };
 use baml_syntax::token::TokenKind;
 use baml_type::{DeclName, Ty};
@@ -1256,17 +1256,27 @@ impl<'db> Builder<'db> {
                         self.record_external_value_resolution(node, resolution);
                     }
                 }
-                match path.root.global() {
-                    Some(DeclRef::Source(binding)) => {
-                        self.add_target(
-                            Target::Let(binding),
-                            &mut edges[node][EdgeKind::Global as usize],
-                        );
-                    }
-                    Some(DeclRef::External(binding)) => {
-                        self.check_external_root(binding.head(db).root());
-                    }
-                    None => {}
+                match &path.base {
+                    PathBase::Local => {}
+                    PathBase::Global { binding, .. } => match binding {
+                        DeclRef::Source(binding) => {
+                            self.add_target(
+                                Target::Let(*binding),
+                                &mut edges[node][EdgeKind::Global as usize],
+                            );
+                        }
+                        DeclRef::External(binding) => {
+                            self.check_external_root(binding.head(db).root());
+                        }
+                    },
+                    PathBase::Variant { enum_loc, .. } => match enum_loc {
+                        DeclRef::Source(item) => {
+                            self.add_target(Target::Enum(*item), &mut edges[node][kind]);
+                        }
+                        DeclRef::External(item) => {
+                            self.check_external_root(item.head(db).root());
+                        }
+                    },
                 }
             }
         }
