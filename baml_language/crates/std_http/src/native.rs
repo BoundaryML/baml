@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     str::FromStr as _,
     sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -36,6 +36,7 @@ use hyper_util::client::legacy::{
     connect::{Connected, Connection},
 };
 use rustls::{ClientConfig, RootCertStore};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     bindings::{
@@ -799,6 +800,11 @@ async fn execute_http_request_with_options(
     };
 
     let deadline = total_timeout.map(|d| Instant::now() + d);
+    let total_timed_out = || HttpRequestError::Timeout {
+        message: format!("HTTP request to '{url_str}' timed out"),
+        duration: total_timeout,
+        timeout_type: "timeout",
+    };
 
     let run_hops = async {
         let mut current_proxy =
@@ -811,6 +817,7 @@ async fn execute_http_request_with_options(
         for hop in 0..=MAX_REDIRECTS {
             // The total limit bounds the whole exchange below; the connect
             // limit is the pooled client's, so it only covers new connections.
+            let hop_started = Instant::now();
             let resp = send_single_hop(
                 &method,
                 &current_url,
@@ -820,7 +827,20 @@ async fn execute_http_request_with_options(
                 connect_timeout,
                 transport,
             )
-            .await?;
+            .await
+            .map_err(|err| match (&err, connect_timeout, deadline) {
+                // Both limits had passed by the time this task ran: report
+                // the one that passed first.
+                (
+                    HttpRequestError::Timeout {
+                        timeout_type: "connect_timeout",
+                        ..
+                    },
+                    Some(connect),
+                    Some(deadline),
+                ) if deadline <= hop_started + connect => total_timed_out(),
+                _ => err,
+            })?;
 
             let status = resp.status();
             let is_redirect = matches!(
@@ -891,11 +911,7 @@ async fn execute_http_request_with_options(
     if let Some(limit) = total_timeout {
         match timeout(limit, run_hops).await {
             Ok(res) => res,
-            Err(_) => Err(HttpRequestError::Timeout {
-                message: format!("HTTP request to '{url_str}' timed out"),
-                duration: Some(limit),
-                timeout_type: "timeout",
-            }),
+            Err(_) => Err(total_timed_out()),
         }
     } else {
         run_hops.await
@@ -1337,16 +1353,13 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 
     async fn close(&self) {
-        let waiter = self
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .close();
-        // Dropping the body is not guaranteed to wake a `next` parked on it;
-        // wake it here, outside the lock, so it sees `Closed` and returns `None`.
-        if let Some(waker) = waiter {
-            waker.wake();
-        }
+        let closed = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            inner.close();
+            inner.closed.clone()
+        };
+        // Dropping the body is not guaranteed to wake a `next` parked on it.
+        closed.cancel();
     }
 }
 
@@ -1373,8 +1386,11 @@ pub(crate) struct SseInner {
     parser: SseParser,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
-    /// The task of the last `next` left waiting on the body, woken by `close`.
-    waiter: Option<Waker>,
+    /// Held by the `next` that reads the body. hyper's body wakes only the
+    /// last task that polled it, so concurrent calls take turns.
+    reader: Arc<tokio::sync::Mutex<()>>,
+    /// Cancelled by `close`, which ends every waiting `next`.
+    closed: CancellationToken,
 }
 
 impl SseInner {
@@ -1387,7 +1403,8 @@ impl SseInner {
             parser: SseParser::default(),
             pending: Vec::new(),
             error: None,
-            waiter: None,
+            reader: Arc::default(),
+            closed: CancellationToken::new(),
         }
     }
 
@@ -1421,16 +1438,14 @@ impl SseInner {
         self.body = None;
     }
 
-    /// Closes the stream. Returns the waiting `next`'s waker, for the caller
-    /// to wake once the lock is released.
-    #[must_use]
-    fn close(&mut self) -> Option<Waker> {
+    /// Closes the stream. The caller cancels `closed` once the lock is
+    /// released, to end the calls already waiting.
+    fn close(&mut self) {
         self.phase = SsePhase::Closed;
         self.parser.reset();
         self.pending.clear();
         self.error = None;
         self.body = None;
-        self.waiter.take()
     }
 
     /// Ends the stream with the total timeout: later calls return `null`.
@@ -1438,7 +1453,6 @@ impl SseInner {
         self.parser.reset();
         self.body = None;
         self.phase = SsePhase::Done;
-        self.waiter = None;
         HttpRequestError::Timeout {
             message: "SSE stream read timed out".to_string(),
             duration: self.total_timeout,
@@ -1483,10 +1497,7 @@ impl SseInner {
                 return Poll::Ready(Err(self.expire()));
             }
             match Pin::new(body).poll_frame(cx) {
-                Poll::Pending => {
-                    self.waiter = Some(cx.waker().clone());
-                    return Poll::Pending;
-                }
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(frame))) => {
                     // Trailers carry no events.
                     if let Ok(data) = frame.into_data() {
@@ -1512,16 +1523,23 @@ impl SseInner {
 /// returns. `Ok(None)` once the stream is done or closed; events received
 /// before an error are returned before it.
 async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, HttpRequestError> {
-    let deadline = inner
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .deadline;
-    let batch = poll_fn(|cx| {
-        inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .poll_batch(cx)
-    });
+    let (deadline, reader, closed) = {
+        let s = inner.lock().unwrap_or_else(PoisonError::into_inner);
+        (s.deadline, Arc::clone(&s.reader), s.closed.clone())
+    };
+    let batch = async {
+        let read = async {
+            let _turn = reader.lock().await;
+            poll_fn(|cx| {
+                inner
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .poll_batch(cx)
+            })
+            .await
+        };
+        closed.run_until_cancelled(read).await.unwrap_or(Ok(None))
+    };
     let Some(deadline) = deadline else {
         return batch.await;
     };
@@ -1668,7 +1686,8 @@ fn alloc_sse_stream<'s>(
             parser: SseParser::default(),
             pending: Vec::new(),
             error: None,
-            waiter: None,
+            reader: Arc::default(),
+            closed: CancellationToken::new(),
         },
     };
     let state = crate::http::_SseState {
@@ -1689,6 +1708,7 @@ mod tests {
         net::Shutdown,
         ptr,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+        task::Waker,
     };
 
     use bex2_abi::{OSWorker, Runtime};
@@ -2564,6 +2584,54 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
+    /// A request that resumes after both limits passed names the one that
+    /// passed first.
+    #[test]
+    fn the_timeout_that_passed_first_is_reported() {
+        let seen = run_on_bex_scheduler(2, async {
+            let mut seen = Vec::new();
+            for (total, connect) in [(100, 150), (150, 100)] {
+                // Accepts the connection but never answers the `CONNECT`.
+                let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let proxy_addr = proxy.local_addr().unwrap();
+                let transport = RequestTransportOptions::new(
+                    ProxyMatcher::builder()
+                        .https(format!("http://{proxy_addr}"))
+                        .build(),
+                    None,
+                );
+                let request = Box::pin(execute_http_request_with_options(
+                    Method::GET,
+                    "https://localhost:443/".into(),
+                    vec![],
+                    None,
+                    Some(Duration::from_millis(total)),
+                    Some(Duration::from_millis(connect)),
+                    &transport,
+                ));
+                let wait = Box::pin(bex2_async_io::sleep(Duration::from_millis(30)));
+                let futures::future::Either::Right(((), request)) =
+                    futures::future::select(request, wait).await
+                else {
+                    panic!("the request ended early");
+                };
+                // Block the task itself, so it resumes after both limits.
+                std::thread::sleep(Duration::from_millis(250));
+                seen.push(match request.await {
+                    Err(HttpRequestError::Timeout {
+                        timeout_type,
+                        duration,
+                        ..
+                    }) => (timeout_type, duration),
+                    _ => panic!("expected a timeout"),
+                });
+            }
+            seen
+        });
+        let limit = Some(Duration::from_millis(100));
+        assert_eq!(seen, [("timeout", limit), ("connect_timeout", limit)]);
+    }
+
     #[test]
     fn reading_a_streaming_body_never_changes_its_state() {
         let response = crate::http::_ResponseBody::streaming();
@@ -2661,10 +2729,43 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         Arc::new(Mutex::new(SseInner::new(body, deadline, total_timeout)))
     }
 
+    /// Starts `count` concurrent `next` calls, each reporting its result.
+    fn spawn_readers(
+        inner: &Arc<Mutex<SseInner>>,
+        count: usize,
+    ) -> (
+        Arc<Mutex<Vec<String>>>,
+        Vec<bex2_async_io::NativeTaskHandle>,
+    ) {
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let tasks = (0..count)
+            .map(|_| {
+                let (inner, results) = (Arc::clone(inner), Arc::clone(&results));
+                spawn_native(async move {
+                    let res = describe_sse(&next_sse_batch(&inner).await);
+                    results.lock().unwrap().push(res);
+                })
+            })
+            .collect();
+        (results, tasks)
+    }
+
+    /// Waits up to 5 seconds for `count` results.
+    async fn wait_for_results(results: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let seen = results.lock().unwrap().clone();
+            if seen.len() >= count || start.elapsed() > Duration::from_secs(5) {
+                return seen;
+            }
+            bex2_async_io::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[test]
-    fn sse_close_wakes_a_waiting_next() {
+    fn sse_close_ends_every_waiting_next() {
         use crate::bindings::http::_SseState::Rust as _;
-        run_on_bex_scheduler(2, async {
+        let results = run_on_bex_scheduler(2, async {
             let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let release = Arc::new(AtomicBool::new(false));
@@ -2672,36 +2773,44 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
 
             // No timeout and a quiet stream: only `close` can end the wait.
             let inner = open_test_sse(addr, None).await;
-            struct Flag(AtomicBool);
-            impl std::task::Wake for Flag {
-                fn wake(self: Arc<Self>) {
-                    self.0.store(true, Ordering::Release);
-                }
-            }
-            let flag = Arc::new(Flag(AtomicBool::new(false)));
-            let waker = Waker::from(Arc::clone(&flag));
-            let poll = || {
-                inner
-                    .lock()
-                    .unwrap()
-                    .poll_batch(&mut Context::from_waker(&waker))
-            };
-            assert!(poll().is_pending());
+            let (results, _tasks) = spawn_readers(&inner, 3);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            assert!(results.lock().unwrap().is_empty());
 
-            // `close` wakes the parked `next` itself, rather than relying on
-            // the transport noticing the dropped body.
-            crate::http::_SseState {
-                inner: Arc::clone(&inner),
-            }
-            .close()
-            .await;
-            assert!(
-                flag.0.load(Ordering::Acquire),
-                "`close` did not wake the waiting `next`"
-            );
-            assert!(matches!(poll(), Poll::Ready(Ok(None))));
+            crate::http::_SseState { inner }.close().await;
+            let seen = wait_for_results(&results, 3).await;
             release.store(true, Ordering::Release);
+            seen
         });
+        assert_eq!(results, ["None"; 3]);
+    }
+
+    #[test]
+    fn sse_concurrent_nexts_each_get_a_batch() {
+        let mut results = run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let release = Arc::new(AtomicBool::new(false));
+            let gap = Duration::from_millis(100);
+            let _server = serve_chunked(
+                listener,
+                SSE_HEAD,
+                vec![
+                    (gap, b"data: one\n\n".to_vec()),
+                    (gap, b"data: two\n\n".to_vec()),
+                ],
+                Arc::clone(&release),
+            );
+            let inner = open_test_sse(addr, None).await;
+            let (results, _tasks) = spawn_readers(&inner, 2);
+            let seen = wait_for_results(&results, 2).await;
+            release.store(true, Ordering::Release);
+            seen
+        });
+        results.sort();
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert!(results[0].contains("\"one\""), "{results:?}");
+        assert!(results[1].contains("\"two\""), "{results:?}");
     }
 
     #[test]
@@ -2743,8 +2852,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
 
             // A closed stream stays `null` past its deadline.
-            let waker = inner.lock().unwrap().close();
-            drop(waker);
+            inner.lock().unwrap().close();
             assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
             release.store(true, Ordering::Release);
         });

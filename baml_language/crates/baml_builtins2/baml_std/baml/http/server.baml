@@ -22,6 +22,8 @@ class Server {
     /// address is available as `addr()`. The socket starts queuing incoming
     /// connections immediately, so a client may connect before `serve` is called.
     ///
+    /// Native builds for Windows cannot serve yet: there, `bind` throws `Io`.
+    ///
     /// # Parameters
     /// - `addr`: The address to bind. E.g. `"127.0.0.1:8080"` or `"127.0.0.1:0"`.
     //baml:effects Net
@@ -58,7 +60,7 @@ class Server {
     ///   (default 1024). At the cap the accept loop applies backpressure (new
     ///   connections wait in the kernel backlog) rather than spawning unbounded tasks.
     ///   An accepted WebSocket holds its slot for as long as the socket lives, not
-    ///   just for the handshake.
+    ///   just for the handshake. Must be at least 1.
     /// - `header_read_timeout`: How long a client has to send the complete request
     ///   headers before the connection is closed (default 30s) — a Slowloris defense.
     ///   A non-positive duration disables it. It applies to HTTP/1 headers, and, when

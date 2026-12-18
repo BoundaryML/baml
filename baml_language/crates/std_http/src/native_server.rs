@@ -278,7 +278,8 @@ pub(crate) async fn serve<'s>(
         ));
     };
     let max_connections = match usize::try_from(max_connections) {
-        // Clamped to the semaphore's ceiling, as in the VM.
+        // Clamped to the semaphore's ceiling. Zero is an error: it can serve
+        // nothing, and raising it to one would hide the mistake.
         Ok(n) if n > 0 => n.min(Semaphore::MAX_PERMITS),
         _ => {
             return Err(io_throw(
@@ -354,7 +355,11 @@ pub(crate) async fn serve<'s>(
                 request,
                 upgrade,
                 reply,
+                permit,
             }) => {
+                if reply.is_canceled() {
+                    continue; // The client hung up before its handler started.
+                }
                 let request = cx.with_gc(|gc| gc.alloc_async(request)).into_any();
                 let call = if upgrade.is_some() {
                     cx.call(&websocket, &[&request])
@@ -367,6 +372,7 @@ pub(crate) async fn serve<'s>(
                         request,
                         upgrade,
                         reply,
+                        permit,
                         result,
                     }
                 }));
@@ -375,6 +381,7 @@ pub(crate) async fn serve<'s>(
                 request,
                 upgrade,
                 reply,
+                permit,
                 result,
             }) => {
                 let handled =
@@ -385,12 +392,7 @@ pub(crate) async fn serve<'s>(
                             key,
                             on_upgrade,
                             closer,
-                            permit,
                         } = upgrade;
-                        // Taken over from the HTTP connection, whose task ends
-                        // at the upgrade: the socket, not the exchange that
-                        // created it, holds the slot, as in the VM.
-                        let permit = permit.lock().unwrap_or_else(PoisonError::into_inner).take();
                         if reply.send(ready(switching_protocols(&key))).is_err() {
                             // The client hung up before the handshake ended.
                             cx.with_gc(|gc| gc.release(accept));
@@ -449,7 +451,8 @@ pub(crate) async fn serve<'s>(
                 permit,
             }) => {
                 // A `WsAccept` owns its socket: once it returns, the socket
-                // is closed and its slot freed.
+                // is closed. Its slot is free once the connection, which
+                // shares it, is gone too.
                 closer.cancel();
                 drop(permit);
                 cx.with_gc(|gc| {
@@ -479,6 +482,7 @@ enum Done<'s> {
         request: AsyncRoot<'s, Any>,
         upgrade: Option<WsUpgrade>,
         reply: oneshot::Sender<Reply>,
+        permit: ConnPermit,
         result: CallResult<'s>,
     },
     /// The connection of an accepted upgrade was handed over, or closed
@@ -487,14 +491,14 @@ enum Done<'s> {
         accept: AsyncRoot<'s, Any>,
         io: hyper::Result<Upgraded>,
         closer: CancellationToken,
-        permit: Option<OwnedSemaphorePermit>,
+        permit: ConnPermit,
     },
     /// A `WsAccept` returned.
     SocketEnded {
         roots: [AsyncRoot<'s, Any>; 2],
         result: CallResult<'s>,
         closer: CancellationToken,
-        permit: Option<OwnedSemaphorePermit>,
+        permit: ConnPermit,
     },
 }
 
@@ -623,9 +627,9 @@ fn is_reserved_response_header(name: &HeaderName) -> bool {
     )
 }
 
-/// Builds the response for a BAML `Response`, as the VM's `wire_response`
-/// does: a status outside 100..=599 is a 500, and a header that is not valid
-/// HTTP or is reserved (see `is_reserved_response_header`) is skipped.
+/// Builds the response for a BAML `Response`: a status outside 100..=599, or
+/// more headers than a `HeaderMap` holds, is a 500, and a header that is not
+/// valid HTTP or is reserved (see `is_reserved_response_header`) is skipped.
 fn build_response(
     status: i64,
     headers: &[(String, String)],
@@ -638,14 +642,15 @@ fn build_response(
     else {
         return ready(internal_error());
     };
-    let mut header_map = ::http::HeaderMap::with_capacity(headers.len());
+    let mut header_map = ::http::HeaderMap::new();
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(value),
         ) && !is_reserved_response_header(&name)
+            && header_map.try_append(name, value).is_err()
         {
-            header_map.append(name, value);
+            return ready(internal_error());
         }
     }
     let body = {
@@ -682,6 +687,9 @@ struct Job {
     /// Set for a WebSocket handshake, which goes to the `websocket` handler.
     upgrade: Option<WsUpgrade>,
     reply: oneshot::Sender<Reply>,
+    /// Held until the handler returns, so a client that hangs up does not free
+    /// its slot while its handler still runs.
+    permit: ConnPermit,
 }
 
 /// What accepting a WebSocket handshake needs.
@@ -692,14 +700,12 @@ struct WsUpgrade {
     on_upgrade: OnUpgrade,
     /// Closes the connection when the socket's `WsAccept` returns.
     closer: CancellationToken,
-    /// The connection's slot, which the socket takes over.
-    permit: ConnPermit,
 }
 
-/// A connection's `max_connections` slot, shared with its requests so a
-/// WebSocket upgrade can take it over from the HTTP connection that carried
-/// the handshake, as in the VM. Empty once taken.
-type ConnPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+/// A connection's `max_connections` slot. The connection itself holds it,
+/// across a WebSocket upgrade too, and so does every handler running for it:
+/// the slot is free once the socket is closed and they have all returned.
+type ConnPermit = Arc<OwnedSemaphorePermit>;
 
 /// A connection of a serve. Once `closed` is cancelled, reads end and writes
 /// fail, so the driver of a WebSocket upgraded from it ends. The VM drops a
@@ -707,32 +713,26 @@ type ConnPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 /// is what ends.
 struct ConnIo<S> {
     io: S,
-    /// Cancelled when the WebSocket this connection was upgraded to is done,
+    /// Resolves when the WebSocket this connection was upgraded to is done,
     /// or, as a child of the serve's token, when the serve ends.
-    closed: CancellationToken,
-    on_closed: Pin<Box<WaitForCancellationFutureOwned>>,
+    closed: Pin<Box<WaitForCancellationFutureOwned>>,
+    _permit: ConnPermit,
 }
 
 impl<S> ConnIo<S> {
-    fn new(io: S, closed: CancellationToken) -> Self {
+    fn new(io: S, closed: CancellationToken, permit: ConnPermit) -> Self {
         Self {
             io,
-            on_closed: Box::pin(closed.clone().cancelled_owned()),
-            closed,
+            closed: Box::pin(closed.cancelled_owned()),
+            _permit: permit,
         }
     }
 
-    /// Turns a `Pending` of the connection into `closed` if it was closed;
-    /// otherwise closing wakes `cx`.
-    fn pending_or_closed<T>(
-        &mut self,
-        cx: &mut Context<'_>,
-        closed: impl FnOnce() -> T,
-    ) -> Poll<T> {
-        match self.on_closed.as_mut().poll(cx) {
-            Poll::Ready(()) => Poll::Ready(closed()),
-            Poll::Pending => Poll::Pending,
-        }
+    /// Whether the connection was closed; if not, closing it wakes `cx`.
+    /// Every operation asks first, even one that would not wait, so a task
+    /// that last touched the connection with a flush is woken as well.
+    fn poll_closed(&mut self, cx: &mut Context<'_>) -> bool {
+        self.closed.as_mut().poll(cx).is_ready()
     }
 }
 
@@ -747,14 +747,11 @@ impl<S: HyperRead + Unpin> HyperRead for ConnIo<S> {
         buf: ReadBufCursor<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.closed.is_cancelled() {
+        if this.poll_closed(cx) {
             // End of stream.
             return Poll::Ready(Ok(()));
         }
-        match Pin::new(&mut this.io).poll_read(cx, buf) {
-            Poll::Pending => this.pending_or_closed(cx, || Ok(())),
-            ready @ Poll::Ready(_) => ready,
-        }
+        Pin::new(&mut this.io).poll_read(cx, buf)
     }
 }
 
@@ -765,24 +762,18 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.closed.is_cancelled() {
+        if this.poll_closed(cx) {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut this.io).poll_write(cx, buf) {
-            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
-            ready @ Poll::Ready(_) => ready,
-        }
+        Pin::new(&mut this.io).poll_write(cx, buf)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        if this.closed.is_cancelled() {
+        if this.poll_closed(cx) {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut this.io).poll_flush(cx) {
-            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
-            ready @ Poll::Ready(_) => ready,
-        }
+        Pin::new(&mut this.io).poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -799,13 +790,10 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if this.closed.is_cancelled() {
+        if this.poll_closed(cx) {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut this.io).poll_write_vectored(cx, bufs) {
-            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
-            ready @ Poll::Ready(_) => ready,
-        }
+        Pin::new(&mut this.io).poll_write_vectored(cx, bufs)
     }
 }
 
@@ -928,12 +916,10 @@ async fn run_connection(
     closer: CancellationToken,
     _entry: ConnEntry,
 ) {
-    // Held for the connection's lifetime, unless a WebSocket upgrade takes
-    // it over.
-    let permit: ConnPermit = Arc::new(Mutex::new(Some(permit)));
+    let permit: ConnPermit = Arc::new(permit);
     let Some(tls) = &config.tls else {
         serve_connection(
-            ConnIo::new(tcp, closer.clone()),
+            ConnIo::new(tcp, closer.clone(), Arc::clone(&permit)),
             &config,
             jobs,
             closer,
@@ -956,7 +942,7 @@ async fn run_connection(
         },
     };
     serve_connection(
-        ConnIo::new(stream, closer.clone()),
+        ConnIo::new(stream, closer.clone(), Arc::clone(&permit)),
         &config,
         jobs,
         closer,
@@ -1006,10 +992,12 @@ async fn serve_connection<S>(
             // hyper-util reads the bytes that tell HTTP/2 from HTTP/1 with
             // no timer, and HTTP/1's header timeout starts only after them.
             // So a connection that has not sent a request by the time
-            // `header_read_timeout` passes is dropped, as in the VM.
+            // `header_read_timeout` passes is dropped. The timer is polled
+            // first, so a request that arrives late is not served even if it
+            // is readable by the time this task runs.
             Some(limit) => {
-                let raced = future::select(Box::pin(conn), Box::pin(sleep(limit))).await;
-                if let Either::Right(((), conn)) = raced
+                let raced = future::select(Box::pin(sleep(limit)), Box::pin(conn)).await;
+                if let Either::Left(((), conn)) = raced
                     && dispatched.load(Ordering::Acquire)
                 {
                     let _ = conn.await;
@@ -1065,7 +1053,6 @@ async fn handle_request(
         key,
         on_upgrade: hyper::upgrade::on(&mut req),
         closer,
-        permit,
     });
     let (parts, body) = req.into_parts();
     // A handshake carries no body (RFC 6455 §4.1), and reading one would
@@ -1093,6 +1080,7 @@ async fn handle_request(
         },
         upgrade,
         reply,
+        permit,
     };
     if jobs.unbounded_send(job).is_err() {
         return plain_response(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
@@ -1118,9 +1106,10 @@ async fn handle_request(
 // ── WebSocket upgrades ──────────────────────────────────────────────────────
 
 /// The `Sec-WebSocket-Key` of an RFC 6455 upgrade handshake, or `None` if
-/// `req` is an ordinary request, which goes to `handler`. The same rules as
-/// the VM's `websocket_key`: HTTP/1.1 `GET`, `Connection: upgrade`,
-/// `Upgrade: websocket`, version 13, and one key of 16 bytes in base64.
+/// `req` is an ordinary request, which goes to `handler`. A handshake is an
+/// HTTP/1.1 `GET` with `Connection: upgrade`, `Upgrade: websocket`, one
+/// version, 13, and one key of 16 bytes in base64. Neither the version nor
+/// the key may be repeated (RFC 6455 §11.3).
 fn websocket_key<B>(req: &HttpRequest<B>) -> Option<HeaderValue> {
     if req.method() != Method::GET || req.version() != Version::HTTP_11 {
         return None;
@@ -1130,13 +1119,10 @@ fn websocket_key<B>(req: &HttpRequest<B>) -> Option<HeaderValue> {
     {
         return None;
     }
-    if req
-        .headers()
-        .get(SEC_WEBSOCKET_VERSION)
-        .map(HeaderValue::as_bytes)
-        != Some(b"13")
-    {
-        return None;
+    let mut versions = req.headers().get_all(SEC_WEBSOCKET_VERSION).iter();
+    match (versions.next(), versions.next()) {
+        (Some(version), None) if version.as_bytes() == b"13" => {}
+        _ => return None,
     }
     let mut keys = req.headers().get_all(SEC_WEBSOCKET_KEY).iter();
     match (keys.next(), keys.next()) {
@@ -1301,13 +1287,59 @@ mod tests {
         }
     }
 
+    fn test_permit() -> ConnPermit {
+        Arc::new(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap())
+    }
+
+    /// A connection whose writes and flushes finish at once.
+    struct Writable;
+
+    impl HyperWrite for Writable {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The driver of a WebSocket whose receive queue is full only flushes.
+    #[test]
+    fn closing_wakes_a_task_whose_last_flush_finished() {
+        let closer = CancellationToken::new();
+        let count = Arc::<CountWakes>::default();
+        let waker = waker(Arc::clone(&count));
+        let mut cx = Context::from_waker(&waker);
+        let mut conn = ConnIo::new(Writable, closer.clone(), test_permit());
+        assert!(matches!(
+            Pin::new(&mut conn).poll_flush(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        closer.cancel();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            Pin::new(&mut conn).poll_flush(&mut cx),
+            Poll::Ready(Err(_))
+        ));
+    }
+
     #[test]
     fn ending_the_serve_closes_every_connection() {
         let shutdown = CancellationToken::new();
         let counts: Vec<Arc<CountWakes>> = (0..3).map(|_| Arc::default()).collect();
-        let mut conns: Vec<ConnIo<Stalled>> = counts
+        let closers: Vec<_> = counts.iter().map(|_| shutdown.child_token()).collect();
+        let mut conns: Vec<ConnIo<Stalled>> = closers
             .iter()
-            .map(|_| ConnIo::new(Stalled, shutdown.child_token()))
+            .map(|closer| ConnIo::new(Stalled, closer.clone(), test_permit()))
             .collect();
         for (conn, count) in conns.iter_mut().zip(&counts) {
             let waker = waker(Arc::clone(count));
@@ -1316,7 +1348,7 @@ mod tests {
         }
 
         // A socket's `WsAccept` returning closes its connection alone.
-        conns[0].closed.cancel();
+        closers[0].cancel();
         assert_eq!(counts[0].0.load(Ordering::SeqCst), 1);
         assert_eq!(counts[1].0.load(Ordering::SeqCst), 0);
 
@@ -1467,6 +1499,48 @@ mod tests {
         assert_eq!(open, IDLE, "(registered tasks, held slots)");
     }
 
+    /// A request that became readable only after the timeout is not served,
+    /// even if the connection's task resumes too late to tell them apart.
+    #[test]
+    fn auto_mode_does_not_serve_a_request_that_arrives_late() {
+        let served = run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = std::net::TcpStream::connect(addr).unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            let config = ConnConfig {
+                tls: None,
+                tls_handshake_timeout: None,
+                allow_http1: true,
+                allow_http2: true,
+                max_body_size: 1024,
+                header_read_timeout: Some(Duration::from_millis(100)),
+            };
+            let (job_tx, mut jobs) = mpsc::unbounded();
+            let closer = CancellationToken::new();
+            let permit = test_permit();
+            let conn = Box::pin(serve_connection(
+                ConnIo::new(tcp, closer.clone(), Arc::clone(&permit)),
+                &config,
+                job_tx,
+                closer,
+                permit,
+            ));
+            let wait = Box::pin(sleep(Duration::from_millis(20)));
+            let Either::Right(((), conn)) = future::select(conn, wait).await else {
+                panic!("the connection ended early");
+            };
+            // Block the task itself past the timeout, then send the request.
+            std::thread::sleep(Duration::from_millis(200));
+            std::io::Write::write_all(&mut client, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let wait = Box::pin(sleep(Duration::from_secs(2)));
+            let ended = matches!(future::select(conn, wait).await, Either::Left(_));
+            !ended || jobs.next().await.is_some()
+        });
+        assert!(!served);
+    }
+
     #[test]
     fn auto_mode_keeps_a_request_that_outlasts_the_timeout() {
         let response = run_on_bex_scheduler(2, async {
@@ -1500,6 +1574,49 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&response)
         );
+    }
+
+    /// A client that hangs up frees its slot only once its handler is done.
+    #[test]
+    fn a_running_handler_keeps_its_slot_after_the_client_hangs_up() {
+        let (while_running, after) = run_on_bex_scheduler(2, async {
+            let mut server = TestServer::start(true, false, None).await;
+            let mut jobs = server.jobs.take().unwrap();
+            let mut client = std::net::TcpStream::connect(server.addr).unwrap();
+            std::io::Write::write_all(&mut client, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let job = jobs.next().await.unwrap();
+            drop(client);
+            let start = Instant::now();
+            while !job.reply.is_canceled() && start.elapsed() < Duration::from_secs(5) {
+                sleep(Duration::from_millis(10)).await;
+            }
+            assert!(job.reply.is_canceled(), "the connection ended");
+            sleep(Duration::from_millis(50)).await;
+            let while_running = server.open_connections();
+            drop(job);
+            (while_running, server.settle(Duration::from_secs(5)).await)
+        });
+        assert_eq!(while_running, (0, 1), "(registered tasks, held slots)");
+        assert_eq!(after, IDLE, "(registered tasks, held slots)");
+    }
+
+    // ── Responses ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn too_many_response_headers_are_a_500() {
+        let body = crate::http::_ResponseBody::from_buffered(Vec::new());
+        let respond = |headers: Vec<(String, String)>| build_response(200, &headers, &body);
+        let many = |name: fn(usize) -> String| -> Vec<(String, String)> {
+            (0..40_000).map(|i| (name(i), "v".to_string())).collect()
+        };
+        assert_eq!(
+            respond(many(|i| format!("x-{i}"))).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        // Invalid names are skipped, however many there are.
+        let skipped = respond(many(|i| format!("bad name {i}")));
+        assert_eq!(skipped.status(), StatusCode::OK);
+        assert!(skipped.headers().is_empty());
     }
 
     // ── WebSocket handshakes ────────────────────────────────────────────────
@@ -1547,5 +1664,13 @@ mod tests {
             HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
         );
         assert!(websocket_key(&two_keys).is_none());
+
+        for second in ["12", "13"] {
+            let mut two_versions = handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ=="));
+            two_versions
+                .headers_mut()
+                .append(SEC_WEBSOCKET_VERSION, HeaderValue::from_static(second));
+            assert!(websocket_key(&two_versions).is_none(), "13 and {second}");
+        }
     }
 }

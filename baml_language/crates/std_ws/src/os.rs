@@ -341,12 +341,32 @@ fn is_would_block(err: &WsError) -> bool {
     matches!(err, WsError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
 }
 
+/// Ends the driver after the peer's `close`. `flushed`: everything sent before
+/// it was written.
+fn finish_close(
+    state: &WebSocketShared,
+    close: CloseEvent::Owned,
+    in_flight_ack: Option<Arc<SendResultSlot>>,
+    flushed: bool,
+) {
+    if let Some(ack) = in_flight_ack {
+        ack.complete(if flushed {
+            Ok(())
+        } else {
+            Err("WebSocket send failed: the connection is closed".to_string())
+        });
+    }
+    state.finish_driver(close, None);
+}
+
 async fn run_ws_driver(
     mut ws: TungsteniteWs<AsyncIoBridge<WsTransport>>,
     state: Arc<WebSocketShared>,
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
+    // The peer's close, while the reply to it is still being written.
+    let mut closing: Option<CloseEvent::Owned> = None;
 
     poll_fn(|cx| {
         if state
@@ -365,6 +385,25 @@ async fn run_ws_driver(
         }
 
         ws.get_mut().set_cx(cx);
+
+        if let Some(close) = closing.take() {
+            let flush_res = ws.flush();
+            ws.get_mut().clear_cx();
+            if flush_res.as_ref().is_err_and(is_would_block) {
+                closing = Some(close);
+                // `WebSocketHandle::drop` sets this before it takes the waker.
+                let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                if g.handle_dropped {
+                    cx.waker().wake_by_ref();
+                } else {
+                    g.driver_waker = Some(cx.waker().clone());
+                }
+                return Poll::Pending;
+            }
+            finish_close(&state, close, in_flight_ack.take(), flush_res.is_ok());
+            return Poll::Ready(());
+        }
+
         let mut made_progress = true;
         let mut read_skipped = false;
         while made_progress {
@@ -459,6 +498,19 @@ async fn run_ws_driver(
             };
             if !can_read {
                 read_skipped = true;
+                // Still touch the connection: it is how a closed one is
+                // noticed, and what registers this task to be woken by it.
+                if !pending_flush {
+                    match ws.flush() {
+                        Ok(()) => {}
+                        Err(e) if is_would_block(&e) => pending_flush = true,
+                        Err(_) => {
+                            ws.get_mut().clear_cx();
+                            state.finish_driver(close_event(1006, String::new()), None);
+                            return Poll::Ready(());
+                        }
+                    }
+                }
             } else {
                 match ws.read() {
                     Ok(WsMessage::Text(text)) => {
@@ -489,18 +541,16 @@ async fn run_ws_driver(
                             || close_event(1005, String::new()),
                             |f| close_event(u16::from(f.code), f.reason.as_str().to_string()),
                         );
-                        // Best-effort flush any queued close-echo frame.
+                        // tungstenite queued the reply; the connection is
+                        // done once it is written.
                         let flush_res = ws.flush();
                         ws.get_mut().clear_cx();
-                        if let Some(ack) = in_flight_ack.take() {
-                            match flush_res {
-                                Ok(()) => ack.complete(Ok(())),
-                                Err(_) => ack.complete(Err(
-                                    "WebSocket send failed: the connection is closed".to_string(),
-                                )),
-                            }
+                        if flush_res.as_ref().is_err_and(is_would_block) {
+                            closing = Some(close);
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
                         }
-                        state.finish_driver(close, None);
+                        finish_close(&state, close, in_flight_ack.take(), flush_res.is_ok());
                         return Poll::Ready(());
                     }
                     Ok(WsMessage::Ping(_)) => {
@@ -1109,6 +1159,160 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A server-side transport: reads give out `input`, then wait; `gate`
+    /// decides what writes and flushes do.
+    struct ScriptedIo {
+        input: std::io::Cursor<Vec<u8>>,
+        gate: Arc<Mutex<Gate>>,
+    }
+
+    #[derive(Default)]
+    struct Gate {
+        blocked: bool,
+        closed: bool,
+        written: Vec<u8>,
+        waker: Option<Waker>,
+        dropped: bool,
+    }
+
+    impl Gate {
+        fn poll(&mut self, cx: &Context<'_>) -> Poll<io::Result<()>> {
+            self.waker = Some(cx.waker().clone());
+            if self.closed {
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            } else if self.blocked {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
+    impl Drop for ScriptedIo {
+        fn drop(&mut self) {
+            self.gate.lock().unwrap().dropped = true;
+        }
+    }
+
+    impl HyperRead for ScriptedIo {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            mut buf: hyper::rt::ReadBufCursor<'_>,
+        ) -> Poll<io::Result<()>> {
+            let mut chunk = vec![0; buf.remaining().min(4096)];
+            let n = io::Read::read(&mut self.input, &mut chunk)?;
+            if n == 0 {
+                return Poll::Pending;
+            }
+            buf.put_slice(&chunk[..n]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl HyperWrite for ScriptedIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let mut gate = self.gate.lock().unwrap();
+            std::task::ready!(gate.poll(cx))?;
+            gate.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.gate.lock().unwrap().poll(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A client frame with an all-zero mask, so its payload is as written.
+    fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(payload.len()).unwrap();
+        assert!(len < 126);
+        let mut frame = vec![0x80 | opcode, 0x80 | len, 0, 0, 0, 0];
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    fn scripted_socket(input: Vec<u8>, blocked: bool) -> (WebSocketHandle, Arc<Mutex<Gate>>) {
+        let gate = Arc::new(Mutex::new(Gate {
+            blocked,
+            ..Gate::default()
+        }));
+        let io = ScriptedIo {
+            input: std::io::Cursor::new(input),
+            gate: Arc::clone(&gate),
+        };
+        let ws = TungsteniteWs::from_raw_socket(
+            AsyncIoBridge::new(Box::new(io) as WsTransport),
+            Role::Server,
+            None,
+        );
+        (WebSocketHandle::new_with_ws(ws), gate)
+    }
+
+    /// Changes the gate, and wakes whoever waits on it.
+    fn set_gate(gate: &Mutex<Gate>, change: impl FnOnce(&mut Gate)) {
+        let waker = {
+            let mut gate = gate.lock().unwrap();
+            change(&mut gate);
+            gate.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// Waits up to 5 seconds for the driver to let go of its connection.
+    async fn connection_dropped(gate: &Mutex<Gate>) -> bool {
+        for _ in 0..500 {
+            if gate.lock().unwrap().dropped {
+                return true;
+            }
+            bex2_async_io::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// `baml.http.Server` closes a socket by closing its connection. The
+    /// driver must notice even while a full receive queue stops its reads.
+    #[test]
+    fn ws_closed_connection_ends_a_driver_with_a_full_queue() {
+        run_on_bex_scheduler(2, async {
+            let frames = client_frame(1, b"hi").repeat(MAX_INCOMING_QUEUE + 8);
+            let (socket, gate) = scripted_socket(frames, false);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            let queued = socket.shared.chan.lock().unwrap().incoming.len();
+            assert_eq!(queued, MAX_INCOMING_QUEUE);
+            assert!(!gate.lock().unwrap().dropped);
+
+            set_gate(&gate, |gate| gate.closed = true);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+        });
+    }
+
+    #[test]
+    fn ws_close_reply_is_sent_once_the_connection_is_writable() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(client_frame(8, &code), true);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            assert!(!gate.lock().unwrap().dropped, "the reply is still unsent");
+
+            set_gate(&gate, |gate| gate.blocked = false);
+            assert!(connection_dropped(&gate).await, "the driver kept running");
+            assert_eq!(gate.lock().unwrap().written, [0x88, 2, code[0], code[1]]);
+            let close = socket.shared.close.get().expect("the close is recorded");
+            assert_eq!(close.code, 1000);
+        });
     }
 
     #[test]
