@@ -17,10 +17,10 @@ use crate::scans::Scans;
 use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
-    AggregateKind, Body, BodyVisitable, BorrowKind, CastKind, FieldId, FunDecl, FunDeclId, FunSig,
-    FunSource, GlobalDeclId, ItemId, Operand, Place, PlaceKind, ProjectionElem, RefKind, Region,
-    Rvalue, ScalarTy, SpanData, SwitchScrutinee, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
-    TypeSource, TypeVarId, UnOp, VariantId,
+    AggregateKind, AstVisitable, Body, BodyVisitable, BorrowKind, CastKind, FieldId, FunDecl,
+    FunDeclId, FunSig, FunSource, GlobalDeclId, ItemId, Operand, Place, PlaceKind, ProjectionElem,
+    RefKind, Region, Rvalue, ScalarTy, SpanData, SwitchScrutinee, Ty, TyKind, TypeDeclId,
+    TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -1972,6 +1972,16 @@ pub(crate) fn crossable(
         return Crossable::No("unsafe fn".into());
     }
     let signature = signature(cx, d, f);
+    let mut unnamed = false;
+    for t in signature.inputs.iter().chain([&signature.output]) {
+        t.dyn_visit(|id: &TypeDeclId| {
+            let closure = matches!(cx.k.type_decls[*id].src, TypeSource::Closure { .. });
+            unnamed |= !closure && !cx.nameable(*id);
+        });
+    }
+    if unnamed {
+        return Crossable::No("a type declared inside a function body".into());
+    }
     let mut sig = Sig {
         cx,
         bound_types,

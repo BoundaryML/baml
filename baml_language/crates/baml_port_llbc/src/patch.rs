@@ -939,11 +939,22 @@ impl Patcher<'_> {
                 syn::Item::Impl(imp) => {
                     strip_lint_levels(&mut imp.attrs);
                     if imp.trait_.is_none() {
+                        let for_tests = |cfg: &Cfg, attrs: &[syn::Attribute]| {
+                            cfg.enabled(attrs, true) && !cfg.enabled(attrs, false)
+                        };
+                        let impl_for_tests = for_tests(&self.cfg, &imp.attrs);
                         let mut twins: Vec<syn::ImplItem> = vec![];
                         for it in &mut imp.items {
                             match it {
                                 syn::ImplItem::Fn(f) => {
                                     let name = &f.sig.ident;
+                                    if !test && (impl_for_tests || for_tests(&self.cfg, &f.attrs)) {
+                                        // The source path of a method has
+                                        // no name where its impl is.
+                                        self.sources
+                                            .test_only
+                                            .insert(format!("{path}::::{}", name.unraw()));
+                                    }
                                     let callee = quote::quote!(Self::#name);
                                     match forwarder(&f.attrs, &f.sig, callee, &self.cfg, test) {
                                         Some(twin) => {
@@ -1481,7 +1492,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.path().join("a.rs"),
-            "pub(crate) struct S;\nstruct Held(u8);\npub struct Holder<T>(T, u8);\nimpl<T> std::ops::Deref\n    for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\nimpl S { fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
+            "pub(crate) struct S;\nstruct Held(u8);\npub struct Holder<T>(T, u8);\nimpl<T> std::ops::Deref\n    for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\nimpl S { #[cfg(test)] fn t(&self) {} fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
@@ -1524,6 +1535,7 @@ mod tests {
         assert_eq!(sources.method_name("k", "m"), "m");
         assert!(sources.is_test_only("k::tests::helper"));
         assert!(sources.is_test_only("k::a::only"));
+        assert!(sources.is_test_only("k::a::::t") && !sources.is_test_only("k::a::::m"));
         assert!(!sources.is_test_only("k::a::S"));
         assert!(!sources.is_test_only("k::testsuite"));
     }

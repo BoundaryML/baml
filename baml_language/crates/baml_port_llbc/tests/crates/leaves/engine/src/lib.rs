@@ -219,6 +219,13 @@ impl std::fmt::Display for BadWidth {
 
 impl std::error::Error for BadWidth {}
 
+/// Reads through a raw pointer, which keeps it in Rust.
+pub fn latest<T>(seen: Vec<T>) -> Option<T> {
+    let last: *const T = seen.last()?;
+    let at = seen.len() - 1;
+    seen.into_iter().nth(at).filter(|v| std::ptr::eq(v, last) || at > 0)
+}
+
 pub fn width(label: &str) -> Result<usize, BadWidth> {
     match Encoding::for_label(label) {
         Some(e) => Ok(e.width),

@@ -153,6 +153,13 @@ fn doubled(label: &str) -> Result<usize, Failure> {
     Ok(engine::width(label)? * 2)
 }
 
+/// `Width` has no path, so nothing outside `widest` can name it.
+fn widest(of: &[u32]) -> u32 {
+    struct Width(u32);
+    let widths: Vec<Width> = of.iter().map(|w| Width(*w)).collect();
+    engine::latest(widths).map_or(0, |w| w.0)
+}
+
 fn needles(of: &[&'static str]) -> usize {
     let needles: Vec<Needle> = of.iter().copied().map(Needle::new).collect();
     needles.iter().map(|n| first(n).1).sum()
@@ -160,6 +167,7 @@ fn needles(of: &[&'static str]) -> usize {
 
 fn main() {
     println!("{}", needles(&["ab", "c"]));
+    println!("{}", widest(&[3, 5]));
     println!("{:?} {}", check("(a)").ok(), check("a(b").unwrap_err().0);
     let mut bytes = b"a-b-c".to_vec();
     let at = hot::replace(&mut bytes[2..], b'-', b'+');
