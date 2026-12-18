@@ -965,8 +965,6 @@ struct Row<'p> {
     /// Source-arm index (for unreachable-arm reporting). Multiple rows can
     /// share an arm idx if the arm contains an or-pattern that was expanded.
     arm: ArmId,
-    /// Has any later ctor-witness exposed this row as useful?
-    useful: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -989,7 +987,6 @@ impl<'p> Matrix<'p> {
             .map(|(i, p)| Row {
                 pats: vec![p],
                 arm: ArmId(i),
-                useful: false,
             })
             .collect();
         Self {
@@ -1035,18 +1032,13 @@ impl<'p> Matrix<'p> {
                         for alt in &head.fields {
                             let mut pats: Vec<&DPat> = vec![alt];
                             pats.extend_from_slice(tail);
-                            new_rows.push(Row {
-                                pats,
-                                arm: row.arm,
-                                useful: row.useful,
-                            });
+                            new_rows.push(Row { pats, arm: row.arm });
                         }
                     }
                     _ => {
                         new_rows.push(Row {
                             pats: row.pats.clone(),
                             arm: row.arm,
-                            useful: row.useful,
                         });
                     }
                 }
@@ -1066,11 +1058,7 @@ impl<'p> Matrix<'p> {
                 Ctor::Wildcard => {
                     let mut pats: Vec<&DPat> = (0..arity).map(|i| &wild_pad[i]).collect();
                     pats.extend_from_slice(tail);
-                    new_rows.push(Row {
-                        pats,
-                        arm: row.arm,
-                        useful: row.useful,
-                    });
+                    new_rows.push(Row { pats, arm: row.arm });
                 }
                 _ => {
                     let interface_projection = match (&head.ctor, ctor) {
@@ -1138,11 +1126,7 @@ impl<'p> Matrix<'p> {
                         },
                     }
                     pats.extend_from_slice(tail);
-                    new_rows.push(Row {
-                        pats,
-                        arm: row.arm,
-                        useful: row.useful,
-                    });
+                    new_rows.push(Row { pats, arm: row.arm });
                 }
             }
         }
@@ -1184,22 +1168,16 @@ pub fn compute_match_usefulness(cx: &dyn PatCtx, arms: &[DPat], scrut_ty: Ty) ->
         };
     }
 
-    let mut matrix = Matrix::new(arms, scrut_ty);
+    let matrix = Matrix::new(arms, scrut_ty);
     let mut witness_matrix = WitnessMatrix::empty();
-    compute_exhaustiveness(cx, &mut matrix, &mut witness_matrix);
+    let mut arm_useful = vec![false; arms.len()];
+    compute_exhaustiveness(cx, &matrix, &mut witness_matrix, &mut arm_useful);
 
-    let used: FxHashSet<ArmId> = matrix
-        .rows
-        .iter()
-        .filter(|r| r.useful)
-        .map(|r| r.arm)
+    let unreachable_arms: Vec<ArmId> = arm_useful
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, useful)| (!useful).then_some(ArmId(idx)))
         .collect();
-    let mut unreachable_arms: Vec<ArmId> = (0..arms.len())
-        .map(ArmId)
-        .filter(|a| !used.contains(a))
-        .collect();
-    unreachable_arms.sort();
-    unreachable_arms.dedup();
 
     // Witnesses come only from alphabet branches (reachability-only branches
     // are excluded in `compute_exhaustiveness`), whose ctors are disjoint and
@@ -1311,20 +1289,25 @@ impl WitnessMatrix {
     }
 }
 
-/// The core recursion. Mutates `matrix` (marking rows useful) and `witnesses`
-/// (collecting missing-case witnesses).
+/// The core recursion. Marks reachable source arms in `arm_useful` in O(1)
+/// and collects missing-case witnesses in `witnesses`.
 ///
 /// The empty-matrix and all-wildcard shortcuts in `split_ctors` ensure
 /// recursion terminates on recursive types without an explicit depth guard.
-fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &mut WitnessMatrix) {
+fn compute_exhaustiveness(
+    cx: &dyn PatCtx,
+    matrix: &Matrix<'_>,
+    witnesses: &mut WitnessMatrix,
+    arm_useful: &mut [bool],
+) {
     if matrix.col_count() == 0 {
         if matrix.rows.is_empty() {
             // Reachable leaf with no covering row: emit a unit witness that
             // will be wrapped by the unspecialize chain on the way out.
             witnesses.extend(WitnessMatrix::unit());
-        } else {
+        } else if let Some(slot) = arm_useful.get_mut(matrix.rows[0].arm.0) {
             // First row covers this leaf; later rows are unreachable.
-            matrix.rows[0].useful = true;
+            *slot = true;
         }
         return;
     }
@@ -1344,20 +1327,9 @@ fn compute_exhaustiveness(cx: &dyn PatCtx, matrix: &mut Matrix<'_>, witnesses: &
         let sub_tys = ctor_sub_tys(cx, ctor, &col_ty);
         let wild_pad: Vec<DPat> = sub_tys.iter().cloned().map(DPat::wildcard).collect();
 
-        let mut sub_matrix = matrix.specialize(cx, ctor, &sub_tys, &wild_pad);
+        let sub_matrix = matrix.specialize(cx, ctor, &sub_tys, &wild_pad);
         let mut sub_witnesses = WitnessMatrix::empty();
-        compute_exhaustiveness(cx, &mut sub_matrix, &mut sub_witnesses);
-
-        // Propagate "useful" flag back from sub-matrix rows to parent rows.
-        for sub_row in &sub_matrix.rows {
-            if sub_row.useful {
-                for parent_row in &mut matrix.rows {
-                    if parent_row.arm == sub_row.arm {
-                        parent_row.useful = true;
-                    }
-                }
-            }
-        }
+        compute_exhaustiveness(cx, &sub_matrix, &mut sub_witnesses, arm_useful);
 
         if !in_alphabet {
             // Reachability-only branch: its rows were marked useful above, but
@@ -1537,12 +1509,25 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
         // `Type(null)` per Optional layer).
         let all = dedup_ctors(all);
         // Membership by `covers`, not equality: a present ctor with
-        // error-recovery args (`Box` with unresolved type args) covers its
-        // column ctor without being identity-equal to it, and must not
-        // resurface the ctor as missing.
+        // error-recovery args (`Box` with unresolved type args) or a broader
+        // `Type` test covers its column ctor without being identity-equal to it,
+        // and must not resurface the ctor as missing. Exact singletons /
+        // union-members are checked in O(1) via `present_set` so wide enums
+        // and wide class unions compute `missing` in O(|all| + |present|).
+        let present_set: FxHashSet<&Ctor> = present_no_wild.iter().collect();
+        let present_non_exact: Vec<&Ctor> = present_no_wild
+            .iter()
+            .filter(|p| match p {
+                Ctor::Type(ty) => !matches!(ty, Ty::EnumVariant(..) | Ty::Literal(..) | Ty::Null),
+                Ctor::UnionMember(_) => false,
+                _ => true,
+            })
+            .collect();
         let missing: Vec<Ctor> = all
             .iter()
-            .filter(|c| !present_no_wild.iter().any(|p| p.covers(c, cx)))
+            .filter(|c| {
+                !present_set.contains(c) && !present_non_exact.iter().any(|p| p.covers(c, cx))
+            })
             .cloned()
             .collect();
         // Possible-but-not-covering rows — a rigid `Type` (`let t: T` in a
