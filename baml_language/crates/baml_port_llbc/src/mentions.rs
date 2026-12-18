@@ -300,7 +300,8 @@ impl State {
         let globals = Rc::make_mut(&mut self.all.globals);
         let drops = Rc::make_mut(&mut self.all.drops);
         let leaves = Rc::make_mut(&mut self.all.leaves);
-        let unread = |d: &&FunDecl| !self.calls.contains_key(&d.def_id) || stale.contains(&d.def_id);
+        let unread =
+            |d: &&FunDecl| !self.calls.contains_key(&d.def_id) || stale.contains(&d.def_id);
         let unread: Vec<&FunDecl> = k.fun_decls.iter().filter(unread).collect();
         let named = par::map(&unread, cx, fresh, &|cx, d| Named::of(cx, ov, d));
         for (d, named) in unread.into_iter().zip(named) {
@@ -376,9 +377,7 @@ impl State {
             .filter(|t| !self.run_by_drop.contains_key(*t))
             .collect();
         let unasked: Vec<&Ty> = unasked.into_iter().collect();
-        let run = par::map(&unasked, cx, fresh, &|cx, t| {
-            cx.run_by_drop(t, &|_| false)
-        });
+        let run = par::map(&unasked, cx, fresh, &|cx, t| cx.run_by_drop(t, &|_| false));
         for (t, run) in unasked.into_iter().zip(run) {
             self.run_by_drop.insert(t.clone(), run);
         }

@@ -32,7 +32,9 @@ pub(crate) fn map<C, T: Sync, R: Send>(
                     };
                     mine.push((i, f(&cx, item)));
                 }
-                let mut found = found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut found = found
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 found.append(&mut mine);
             });
         }
