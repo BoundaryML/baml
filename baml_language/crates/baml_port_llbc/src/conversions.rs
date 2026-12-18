@@ -6,10 +6,10 @@
 use crate::cx::Cx;
 use crate::names::name_key;
 use charon_lib::ast::{
-    AstVisitable, Body, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, Region, TraitDeclId,
+    AstVisitable, FnPtr, FnPtrKind, FunDecl, FunDeclId, GenericArgs, Region, TraitDeclId,
     TraitImplId, TraitMethodId, TraitRefKind, TranslatedCrate,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A trait, and the lifetime parameters of its one method.
 #[derive(Clone, Copy)]
@@ -28,16 +28,18 @@ struct Forwards {
 
 pub(crate) fn resolve(k: &mut TranslatedCrate, within: &[FunDeclId]) {
     let forwards = forwards(&Cx::new(k));
-    for id in within {
-        let d = &mut k.fun_decls[*id];
-        if let Body::Structured(body) = &mut d.body {
+    let within: BTreeSet<FunDeclId> = within.iter().copied().collect();
+    crate::visit::each_body_mut(
+        k,
+        |d| within.contains(&d.def_id),
+        |body| {
             body.body.dyn_visit_mut(|f: &mut FnPtr| {
                 if let Some(to) = forwarded(f, &forwards) {
                     *f = to;
                 }
             });
-        }
-    }
+        },
+    );
 }
 
 fn forwards(cx: &Cx) -> Forwards {

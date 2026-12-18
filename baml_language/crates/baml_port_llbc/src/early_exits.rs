@@ -12,16 +12,12 @@
 
 use crate::lower::llbc_diverges;
 use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
-use charon_lib::ast::{Body, BranchId, FileId, SpanData, TranslatedCrate};
+use charon_lib::ast::{BranchId, FileId, SpanData, TranslatedCrate};
 use charon_lib::ids::IndexVec;
 use std::cmp::Ordering;
 
 pub(crate) fn restore(k: &mut TranslatedCrate) {
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
-            block(&mut body.body, None);
-        }
-    }
+    crate::visit::each_body_mut(k, |_| true, |body| block(&mut body.body, None));
 }
 
 /// `after`: what runs after `b`, when that only leaves the function or the
@@ -29,6 +25,12 @@ pub(crate) fn restore(k: &mut TranslatedCrate) {
 fn block(b: &mut Block, after: Option<&[Statement]>) {
     let mut i = 0;
     while i < b.statements.len() {
+        // Only these two rearrange what follows them; splitting a long run of
+        // plain statements at each one would move it again and again.
+        if !matches!(b.statements[i].kind, K::Switch { .. } | K::Loop(_)) {
+            i += 1;
+            continue;
+        }
         let tail = b.statements.split_off(i + 1);
         let s = &mut b.statements[i];
         let rest = match &mut s.kind {
@@ -78,7 +80,7 @@ fn block(b: &mut Block, after: Option<&[Statement]>) {
                 block(inner, Some(&[again]));
                 last.unwrap_or(tail)
             }
-            _ => tail,
+            _ => unreachable!("only a switch or a loop gets here"),
         };
         b.statements.extend(rest);
         i += 1;

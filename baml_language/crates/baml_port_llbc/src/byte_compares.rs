@@ -32,11 +32,7 @@ pub(crate) fn restore(k: &mut TranslatedCrate) {
     if compare.is_empty() {
         return;
     }
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
-            restore_in(body, &compare);
-        }
-    }
+    crate::visit::each_body_mut(k, |_| true, |body| restore_in(body, &compare));
 }
 
 fn restore_in(body: &mut ExprBody, compare: &BTreeSet<FunDeclId>) {

@@ -5,9 +5,9 @@
 
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    Body, BodyVisitable, FnOperand, FnPtr, FnPtrKind, GenericArgs, IndexVec, LocalId, Operand,
-    Rvalue, TraitDeclId, TraitDeclRef, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate, Ty,
-    TyKind, TypeDeclId, TypeDeclRef, TypeSource, UnOp, VTableField,
+    BodyVisitable, FnOperand, FnPtr, FnPtrKind, GenericArgs, IndexVec, LocalId, Operand, Rvalue,
+    TraitDeclId, TraitDeclRef, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind,
+    TypeDeclId, TypeDeclRef, TypeSource, UnOp, VTableField,
 };
 use std::collections::BTreeMap;
 
@@ -29,11 +29,7 @@ pub(crate) fn restore(k: &mut TranslatedCrate) {
             Some((d.def_id, (id, args)))
         })
         .collect();
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
-            restore_body(body, &vtables);
-        }
-    }
+    crate::visit::each_body_mut(k, |_| true, |body| restore_body(body, &vtables));
 }
 
 fn restore_body(body: &mut ExprBody, vtables: &VTables) {

@@ -19,15 +19,11 @@
 use crate::early_exits::{breaks, goes_on, map_jumps, only_leaves};
 use crate::lower::llbc_diverges;
 use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
-use charon_lib::ast::{Body, BodyVisitable, LocalId, Operand, Rvalue, TranslatedCrate};
+use charon_lib::ast::{BodyVisitable, LocalId, Operand, Rvalue, TranslatedCrate};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn unwrap(k: &mut TranslatedCrate) {
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
-            unwrap_in(&mut body.body);
-        }
-    }
+    crate::visit::each_body_mut(k, |_| true, |body| unwrap_in(&mut body.body));
 }
 
 pub(crate) fn unwrap_in(b: &mut Block) {

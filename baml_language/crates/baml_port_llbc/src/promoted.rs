@@ -4,8 +4,8 @@
 
 use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
 use charon_lib::ast::{
-    Body, BodyVisitable, GlobalDeclId, GlobalKind, Local, LocalId, Operand, Place, PlaceKind,
-    Rvalue, TranslatedCrate,
+    BodyVisitable, GlobalDeclId, GlobalKind, Local, LocalId, Operand, Place, PlaceKind, Rvalue,
+    TranslatedCrate,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,14 +16,16 @@ pub(crate) fn sink(k: &mut TranslatedCrate) {
         .filter(|g| !matches!(g.global_kind, GlobalKind::Static { .. }))
         .map(|g| g.def_id)
         .collect();
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
+    crate::visit::each_body_mut(
+        k,
+        |_| true,
+        |body| {
             let promoted = promoted(&body.body, &body.locals.locals, &constants);
             if !promoted.is_empty() {
                 sink_in(&mut body.body, &promoted);
             }
-        }
-    }
+        },
+    );
 }
 
 /// The temporaries that only ever hold a constant, or a reference to one.

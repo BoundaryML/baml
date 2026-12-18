@@ -4,10 +4,32 @@ use std::any::Any;
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
-use charon_lib::ast::{AstVisitable, HashConsed, VisitAst, WithCachedTypeInfo};
+use charon_lib::ast::llbc_ast::ExprBody;
+use charon_lib::ast::{
+    AstVisitable, Body, FunDecl, HashConsed, TranslatedCrate, VisitAst, WithCachedTypeInfo,
+};
 use charon_lib::utils::hash_cons::HashConsable;
 use derive_generic_visitor::Visitor;
+use rayon::prelude::*;
 use rustc_hash::FxHashSet;
+
+/// Calls `f` on the body of every function of `k` that has one and that
+/// `within` holds for, many at a time: a rewrite of one body that reads no
+/// other gives the same whichever order they are done in.
+pub(crate) fn each_body_mut(
+    k: &mut TranslatedCrate,
+    within: impl Fn(&FunDecl) -> bool,
+    f: impl Fn(&mut ExprBody) + Send + Sync,
+) {
+    let bodies: Vec<&mut ExprBody> = (k.fun_decls.iter_mut())
+        .filter(|d| within(d))
+        .filter_map(|d| match &mut d.body {
+            Body::Structured(body) => Some(body),
+            _ => None,
+        })
+        .collect();
+    bodies.into_par_iter().for_each(f);
+}
 
 pub(crate) trait VisitOnce: AstVisitable + Sized {
     /// Calls `f` on every `T` in `self`, `self` included, outermost first.

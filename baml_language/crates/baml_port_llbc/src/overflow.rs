@@ -31,11 +31,7 @@ pub(crate) fn fold(k: &mut TranslatedCrate) {
     if ops.is_empty() {
         return;
     }
-    for d in k.fun_decls.iter_mut() {
-        if let Body::Structured(body) = &mut d.body {
-            fold_body(body, &ops);
-        }
-    }
+    crate::visit::each_body_mut(k, |_| true, |body| fold_body(body, &ops));
 }
 
 #[derive(Default)]
