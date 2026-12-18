@@ -6,12 +6,14 @@
 //! that runs its program is described by a provider the engine calls only
 //! when a recording starts.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use baml_db::{ProjectDatabase, SourceRoot};
 use bex_project::build::{BuildFacts, new_build_id, program_record, registration, unix_now_ns};
 use btel_types::{BuildOrigin, BuildRegistration, GitHash, GitInfo};
-use gix::bstr::{BString, ByteSlice};
 
 /// How to describe this build of `package`, whose compiled form is
 /// `program`'s root. `None` when the root records no unit hash, which leaves
@@ -131,12 +133,28 @@ pub(crate) fn register(
 }
 
 /// Where the package at `package_root` sits in git, or `None` when it is not
-/// in a repository with a work tree and a commit at `HEAD`.
+/// in a repository with a work tree and a commit at `HEAD`, or `git` cannot
+/// run.
 pub(crate) fn git_info(package_root: &Path) -> Option<GitInfo> {
-    let repo = gix::discover(package_root).ok()?;
-    let workdir = repo.workdir()?.canonicalize().ok()?;
-    let head = repo.head_id().ok()?;
-    let hash = match head.as_bytes() {
+    // `--show-toplevel` fails outside a work tree and `HEAD` fails before the
+    // first commit; `--symbolic-full-name HEAD` prints `HEAD` when detached.
+    let facts = git(
+        package_root,
+        &[
+            "rev-parse",
+            "--show-toplevel",
+            "HEAD",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+    )?;
+    let mut lines = facts.lines();
+    let (Some(workdir), Some(head), Some(head_name)) = (lines.next(), lines.next(), lines.next())
+    else {
+        return None;
+    };
+    let workdir = Path::new(workdir).canonicalize().ok()?;
+    let hash = match hex::decode(head).ok()? {
         bytes if bytes.len() == 20 => GitHash::Sha1(bytes.try_into().ok()?),
         bytes => GitHash::Sha256(bytes.try_into().ok()?),
     };
@@ -149,21 +167,17 @@ pub(crate) fn git_info(package_root: &Path) -> Option<GitInfo> {
         .map(|component| component.as_os_str().to_str())
         .collect::<Option<Vec<_>>>()?
         .join("/");
-    let branch = repo
-        .head_name()
-        .ok()
-        .flatten()
-        .map(|name| name.shorten().to_string())
+    let branch = head_name
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
         .or_else(ci_branch);
-    let remote = repo
-        .find_remote("origin")
-        .ok()
-        .and_then(|origin| https_form(origin.url(gix::remote::Direction::Fetch)?));
+    let remote =
+        git(&workdir, &["remote", "get-url", "origin"]).and_then(|url| https_form(url.trim_end()));
     Some(GitInfo {
         remote,
         hash,
         // A status that cannot be read proves nothing clean.
-        dirty: package_is_dirty(&repo, &package_path).unwrap_or(true),
+        dirty: package_is_dirty(&workdir, &package_path).unwrap_or(true),
         branch,
         package_path,
     })
@@ -172,23 +186,55 @@ pub(crate) fn git_info(package_root: &Path) -> Option<GitInfo> {
 /// Whether anything under `package_path` differs from `HEAD`: staged,
 /// modified, deleted, or untracked and not ignored. Scoped to the package,
 /// so unrelated edits elsewhere in the repository do not mark its build.
-fn package_is_dirty(repo: &gix::Repository, package_path: &str) -> Option<bool> {
-    let patterns: Vec<BString> = if package_path.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(":(top,literal){package_path}").into()]
-    };
-    let mut changes = repo
-        .status(gix::progress::Discard)
-        .ok()?
-        .untracked_files(gix::status::UntrackedFiles::Files)
-        .into_iter(patterns)
-        .ok()?;
-    match changes.next() {
-        None => Some(false),
-        Some(Ok(_)) => Some(true),
-        Some(Err(_)) => None,
+fn package_is_dirty(workdir: &Path, package_path: &str) -> Option<bool> {
+    let pathspec = format!(":(top,literal){package_path}");
+    let mut args = vec!["status", "--porcelain", "--untracked-files=normal"];
+    if !package_path.is_empty() {
+        args.extend(["--", &pathspec]);
     }
+    git(workdir, &args).map(|changes| !changes.is_empty())
+}
+
+/// Runs read-only `git` in the repository that holds `dir` and returns its
+/// stdout, or `None` when it cannot run or fails.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    // What `git rev-parse --local-env-vars` lists: each points git at a
+    // repository other than the one that holds `dir` (hooks export them).
+    const LOCAL_ENV_VARS: [&str; 16] = [
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_INDEX_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_PREFIX",
+        "GIT_INTERNAL_SUPER_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_COMMON_DIR",
+    ];
+    let mut command = Command::new("git");
+    // `--no-optional-locks` keeps `status` from refreshing the index on disk.
+    command
+        .arg("--no-optional-locks")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    for var in LOCAL_ENV_VARS {
+        command.env_remove(var);
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
 }
 
 /// The branch a CI checked out, for the detached `HEAD` it usually leaves.
@@ -207,15 +253,42 @@ fn ci_branch() -> Option<String> {
 /// A remote's URL in `https` form with no credentials, so one repository is
 /// one remote however it was cloned. `None` for a remote with no host (a
 /// local path), which has no such form.
-fn https_form(url: &gix::Url) -> Option<String> {
-    let host = url.host.as_deref()?;
+///
+/// Reads the forms `git clone` accepts: `scheme://[user@]host[:port]/path`
+/// and the scp-like `[user@]host:path`; anything else is a local path.
+fn https_form(url: &str) -> Option<String> {
+    let (scheme, authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        (Some(scheme), authority, path)
+    } else {
+        // git reads `host:path` as scp-like only when the colon comes before
+        // any slash; otherwise, and for a Windows drive letter, it is a path.
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') || (cfg!(windows) && authority.len() == 1) {
+            return None;
+        }
+        (None, authority, path)
+    };
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    // A bracketed IPv6 host holds colons of its own.
+    let (host, port) = match host_port.rfind(':') {
+        Some(colon) if !host_port[colon..].contains(']') => {
+            (&host_port[..colon], Some(&host_port[colon + 1..]))
+        }
+        _ => (host_port, None),
+    };
+    if host.is_empty() {
+        return None;
+    }
     // A port names the transport's endpoint: it carries over only from a URL
     // that already spoke HTTP.
-    let port = match url.scheme {
-        gix::url::Scheme::Http | gix::url::Scheme::Https => url.port,
-        _ => None,
-    };
-    let path = url.path.to_str().ok()?.trim_start_matches('/');
+    let speaks_http = scheme.is_some_and(|scheme| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    let port = port.filter(|port| speaks_http && !port.is_empty());
+    let path = path.trim_start_matches('/');
     Some(match port {
         Some(port) => format!("https://{host}:{port}/{path}"),
         None => format!("https://{host}/{path}"),
@@ -224,19 +297,16 @@ fn https_form(url: &gix::Url) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::fs;
 
     use super::*;
-
-    fn https(url: &str) -> Option<String> {
-        https_form(&gix::url::parse(url.as_bytes().as_bstr()).unwrap())
-    }
 
     #[test]
     fn remotes_take_one_https_form_without_credentials() {
         let expected = Some("https://github.com/acme/app.git".to_owned());
         for url in [
             "git@github.com:acme/app.git",
+            "github.com:acme/app.git",
             "ssh://git@github.com/acme/app.git",
             "ssh://git@github.com:22/acme/app.git",
             "https://github.com/acme/app.git",
@@ -244,14 +314,24 @@ mod tests {
             "http://github.com/acme/app.git",
             "git://github.com/acme/app.git",
         ] {
-            assert_eq!(https(url), expected, "{url}");
+            assert_eq!(https_form(url), expected, "{url}");
         }
         assert_eq!(
-            https("https://user:secret@git.example.com:8443/acme/app.git").as_deref(),
+            https_form("https://user:secret@git.example.com:8443/acme/app.git").as_deref(),
             Some("https://git.example.com:8443/acme/app.git")
         );
-        assert_eq!(https("/srv/git/app.git"), None);
-        assert_eq!(https("file:///srv/git/app.git"), None);
+        assert_eq!(
+            https_form("ssh://git@[::1]:22/acme/app.git").as_deref(),
+            Some("https://[::1]/acme/app.git")
+        );
+        assert_eq!(
+            https_form("https://[::1]:8443/acme/app.git").as_deref(),
+            Some("https://[::1]:8443/acme/app.git")
+        );
+        assert_eq!(https_form("/srv/git/app.git"), None);
+        assert_eq!(https_form("../app.git"), None);
+        assert_eq!(https_form("./dir:with/colon"), None);
+        assert_eq!(https_form("file:///srv/git/app.git"), None);
     }
 
     fn git(repo: &Path, args: &[&str]) {
@@ -373,7 +453,7 @@ mod tests {
         let plain = tempfile::tempdir().unwrap();
         // The temporary directory may itself sit under a repository; only a
         // directory outside every repository proves the `None`.
-        if gix::discover(plain.path()).is_err() {
+        if super::git(plain.path(), &["rev-parse", "--git-dir"]).is_none() {
             assert_eq!(git_info(plain.path()), None);
         }
     }

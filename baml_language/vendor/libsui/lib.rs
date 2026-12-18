@@ -73,7 +73,9 @@ use pe_edit::{
     IconDirectory, IconDirectoryEntry, ResourceData, ResourceEntry, ResourceEntryName,
     ResourceTable, CODE_PAGE_ID_EN_US, RT_GROUP_ICON, RT_ICON, RT_RCDATA,
 };
+#[cfg(feature = "icon")]
 use image::{imageops::FilterType::Lanczos3, ImageFormat, ImageReader};
+#[cfg(feature = "icon")]
 use std::io::Cursor;
 use std::io::Write;
 use zerocopy::{AsBytes, FromBytes, FromZeroes};
@@ -101,6 +103,7 @@ pub use pe::find_section_in_current_image;
 #[derive(Debug)]
 pub enum Error {
     InvalidObject(&'static str),
+    #[cfg(feature = "icon")]
     ImageError(image::ImageError),
     InternalError,
     IoError(std::io::Error),
@@ -111,12 +114,14 @@ impl std::fmt::Display for Error {
         match self {
             Error::InvalidObject(msg) => write!(f, "Invalid object: {}", msg),
             Error::InternalError => write!(f, "Internal error"),
+            #[cfg(feature = "icon")]
             Error::ImageError(err) => write!(f, "Image error: {}", err),
             Error::IoError(err) => write!(f, "I/O error: {}", err),
         }
     }
 }
 
+#[cfg(feature = "icon")]
 impl From<image::ImageError> for Error {
     fn from(err: image::ImageError) -> Self {
         Error::ImageError(err)
@@ -194,6 +199,7 @@ impl<'a> PortableExecutable<'a> {
     }
 
     /// Set the icon of the executable.
+    #[cfg(feature = "icon")]
     pub fn set_icon<T: AsRef<[u8]>>(mut self, icon: T) -> Result<Self, Error> {
         let root = self.resource_dir.root_mut();
         let icon = icon.as_ref();

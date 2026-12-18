@@ -10,6 +10,8 @@ license = "MIT"
 # note segment with .bss. Because the placement now follows the host's own
 # p_align, it is computed with checked arithmetic and an oversized layout is
 # rejected with InvalidObject.
+# `image` and `PortableExecutable::set_icon` sit behind an off-by-default
+# `icon` feature, since BAML never sets an icon.
 # Packaging omits upstream Markdown, CLI binary, experiment.rs, CI, and
 # integration test fixture binaries. Drop this vendored copy once upstream
 # libsui publishes the fix.

@@ -49,7 +49,6 @@ sys_ops = { workspace = true }
 sys_types = { workspace = true }
 bytes = { workspace = true, optional = true }
 flate2 = { workspace = true }
-fs2 = { workspace = true }
 futures = { workspace = true }
 getrandom = { workspace = true }
 http-body-util = { workspace = true, optional = true }

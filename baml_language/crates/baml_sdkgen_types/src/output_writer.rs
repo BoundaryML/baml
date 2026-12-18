@@ -19,8 +19,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
-use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -639,7 +637,7 @@ fn acquire_output_lock(output_directory: &Path) -> Result<File, OutputWriterErro
         .open(&lock_path)
         .map_err(|source| io_error("open output lock", &lock_path, source))?;
     #[cfg(not(target_arch = "wasm32"))]
-    lock.lock_exclusive()
+    lock.lock()
         .map_err(|source| io_error("acquire output lock", &lock_path, source))?;
     Ok(lock)
 }

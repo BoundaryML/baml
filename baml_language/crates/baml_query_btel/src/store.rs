@@ -1,12 +1,11 @@
 //! The derived database file and its writer lock.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use btel_core::reader::layout::SourceLayout;
-use fs2::FileExt;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
 use crate::{
@@ -43,19 +42,18 @@ impl WriterLock {
         let start = Instant::now();
         let mut pause = Duration::from_millis(2);
         loop {
-            match file.try_lock_exclusive() {
+            match file.try_lock() {
                 Ok(()) => return Ok((Self { file }, start.elapsed())),
-                Err(error)
-                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
-                        || error.kind() == std::io::ErrorKind::WouldBlock =>
-                {
+                Err(TryLockError::WouldBlock) => {
                     if start.elapsed() >= timeout {
                         return Err(Error::LockTimeout(timeout));
                     }
                     std::thread::sleep(pause.min(timeout.saturating_sub(start.elapsed())));
                     pause = (pause * 2).min(Duration::from_millis(50));
                 }
-                Err(error) => return Err(Error::Io(format!("{}: {error}", path.display()))),
+                Err(TryLockError::Error(error)) => {
+                    return Err(Error::Io(format!("{}: {error}", path.display())));
+                }
             }
         }
     }
@@ -63,7 +61,7 @@ impl WriterLock {
 
 impl Drop for WriterLock {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
+        let _ = self.file.unlock();
     }
 }
 

@@ -22,7 +22,6 @@ baml_env = { workspace = true }
 btel_snapshot = { workspace = true }
 base64 = { workspace = true }
 btel-core = { workspace = true, features = [ "reader" ] }
-fs2 = { workspace = true }
 prost = { workspace = true }
 rusqlite = { workspace = true, features = [ "bundled", "functions", "hooks", "limits" ] }
 rustc-hash = { workspace = true }

@@ -58,10 +58,8 @@ clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
 dunce = { workspace = true }
 flate2 = { workspace = true }
-gix = { workspace = true }
 glob = { workspace = true }
 hex = { workspace = true }
-indicatif = { workspace = true }
 jiff = { workspace = true }
 libsui = { workspace = true }
 mimalloc = { workspace = true }

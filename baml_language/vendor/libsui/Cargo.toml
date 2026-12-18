@@ -19,7 +19,9 @@ name = "libsui"
 path = "lib.rs"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["bmp", "ico", "png"] }
+# Optional: only `PortableExecutable::set_icon` decodes and resizes images, and
+# BAML never sets an icon. Off by default so `image` stays out of the build.
+image = { version = "0.25", default-features = false, features = ["bmp", "ico", "png"], optional = true }
 libc = "0.2"
 # The PE resource writer was reduced from the unmaintained editpe crate into
 # pe_edit.rs (see pe_edit.rs and LICENSE-editpe). Its resource writer miscomputed
@@ -29,6 +31,9 @@ thiserror = "1.0"
 zerocopy = { version = "0.7", features = ["derive"] }
 sha2 = "0.10"
 object = { version = "=0.36.3", default-features = false, features = ["build", "read_core", "elf", "std"] }
+
+[features]
+icon = ["dep:image"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_System", "Win32_System_LibraryLoader", "Win32_Foundation"] }

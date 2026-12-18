@@ -246,7 +246,6 @@ miette = { version = "7.6", default-features = false, features = [ "fancy-no-sys
 owo-colors = "4"
 crossbeam-channel = { version = "0.5" }
 derive_more = { version = "2.1.1", features = [ "from" ] }
-dirs = "7.0.0"
 dunce = "1.0.5"
 divan = "0.1.21"
 # Union-find with snapshot/rollback for hir_ty's InferenceTable - the same
@@ -254,12 +253,8 @@ divan = "0.1.21"
 ena = "0.14"
 find-msvc-tools = "0.1"
 flate2 = { version = "1" }
-fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }
 graphviz-rust = { version = "0.9" }
-# Read-only repository facts for build records: HEAD, branch, origin and
-# work-tree status. No network, no mutation.
-gix = { version = "0.90.0", default-features = false, features = [ "sha1", "sha256", "status" ] }
 glob = "0.3"
 hex = "0.4"
 hmac = "0.12"
@@ -268,7 +263,6 @@ http-body-util = "0.1"
 hyper = { version = "1", features = [ "server", "http1", "http2" ] }
 hyper-util = { version = "0.1", default-features = false }
 indexmap = { version = "2.13", features = [ "serde" ] }
-indicatif = "0.18"
 insta = { version = "1.34", features = [ "yaml", "redactions" ] }
 similar = "2"
 jiff = { version = "0.2" }
