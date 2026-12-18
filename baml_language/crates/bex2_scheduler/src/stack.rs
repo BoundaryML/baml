@@ -620,9 +620,21 @@ impl BexStackArenaPool {
         }
         drop(to_drop);
         if !to_scavenge.is_empty() {
+            // One `madvise` per run of address-adjacent slices: a spilled batch is
+            // mostly neighbours from one arena, and each call takes the process's
+            // VM map lock, which every worker and every page fault contends on.
+            to_scavenge.sort_unstable_by_key(|s| s.base as usize);
+            let mut run_base = to_scavenge[0].base;
+            let mut run_len = 0usize;
             for s in &to_scavenge {
-                scavenge_stack_pages(s.base, s.total_size);
+                if run_base as usize + run_len != s.base as usize {
+                    scavenge_stack_pages(run_base, run_len);
+                    run_base = s.base;
+                    run_len = 0;
+                }
+                run_len += s.total_size;
             }
+            scavenge_stack_pages(run_base, run_len);
             self.scavenged_count
                 .fetch_add(to_scavenge.len(), Ordering::Relaxed);
             let mut guard = self.inner.lock().unwrap();
