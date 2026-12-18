@@ -1,4 +1,4 @@
-name: Canary cache refresh
+name: Main cache refresh
 
 # To understand why this workflow exists, see the cache strategy
 # explanation at the top of cargo-tests.reusable.yaml.
@@ -19,15 +19,15 @@ permissions:
 
 jobs:
   purge:
-    name: "purge canary rust caches"
+    name: "purge main rust caches"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: "Delete rust-cache entries on default branch"
+      - name: "Delete rust-cache entries on main"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TARGET_REF: ${{ github.ref }}
+          TARGET_REF: refs/heads/main
         run: |
           # `gh cache list --key` is a *prefix* match. Swatinem/rust-cache@v2
           # prepends `prefix-key` (default `v0-rust`) to every entry, so

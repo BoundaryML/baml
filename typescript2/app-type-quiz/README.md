@@ -216,7 +216,7 @@ without one.
 ## Hosting
 
 The site is built and published by `.github/workflows/pages.yml` on every push
-to canary that touches it, under `type-quiz/`. That workflow owns the whole of
+to main that touches it, under `type-quiz/`. That workflow owns the whole of
 the repository's Pages site: a deploy uploads a complete site and replaces what
 was there, so there is exactly one publisher, and the stdlib matrix at the root
 is built and deployed alongside this. A commit touching either tool therefore

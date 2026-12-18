@@ -64,4 +64,4 @@ Apache-2.0
 
 ---
 
-This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar-hljs`](https://github.com/BoundaryML/baml/tree/canary/typescript2/pkg-grammar-hljs) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the language definition changes upstream.
+This repository is a **read-only mirror**, generated from [`typescript2/pkg-grammar-hljs`](https://github.com/BoundaryML/baml/tree/main/typescript2/pkg-grammar-hljs) in the BAML monorepo. Do not edit it by hand; changes land here automatically when the language definition changes upstream.

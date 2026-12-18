@@ -116,12 +116,12 @@ const nextConfig = {
       {
         source: '/telemetry',
         destination:
-          'https://github.com/BoundaryML/baml/blob/canary/TELEMETRY.md',
+          'https://github.com/BoundaryML/baml/blob/main/TELEMETRY.md',
         permanent: false,
       },
       {
         source: '/jobs',
-        destination: 'https://github.com/BoundaryML/baml/tree/canary/jobs',
+        destination: 'https://github.com/BoundaryML/baml/tree/main/jobs',
         permanent: false,
       },
       // Retired pages fold into their live successors.

@@ -4,7 +4,7 @@
 
 # Updating `schedule.oncall`
 
-- to swap shifts with someone, edit `schedule.oncall` - [click here to edit in github.dev](https://github.dev/BoundaryML/baml/blob/canary/tools/bctl_src/oncall/data/schedule.oncall)
+- to swap shifts with someone, edit `schedule.oncall` - [click here to edit in github.dev](https://github.dev/BoundaryML/baml/blob/main/tools/bctl_src/oncall/data/schedule.oncall)
 - to add someone to the oncall roster, add them to `roster_by_rotation` then run `bctl oncall check --fix` 
 
 # `schedule.oncall` file format

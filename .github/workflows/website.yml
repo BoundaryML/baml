@@ -1,7 +1,7 @@
 name: Website
 
 # Builds boundaryml.com (typescript2/app-website) on pull requests that touch it. Vercel builds this
-# site only after a merge to canary, so without this job a broken build, such as a blog preview keyed
+# site only after a merge to main, so without this job a broken build, such as a blog preview keyed
 # by a slug no post has, is first caught by the production deploy. The steps mirror
 # app-website/scripts/vercel-build.sh.
 
@@ -10,7 +10,7 @@ on:
   merge_group:
     types: [checks_requested]
   push:
-    branches: [main, canary]
+    branches: [main]
     paths:
       - "typescript2/app-website/**"
       - "typescript2/pkg-grammar/**"
