@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashSet,
-    fmt,
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -24,62 +23,57 @@ use crate::{
 
 // ── Progress ─────────────────────────────────────────────────────────────────
 
-/// Runs Cargo and shows which crates it compiles. It has to be a command with
+/// Runs Cargo and shows how far it is. It has to be a command with
 /// `--message-format=json-render-diagnostics`.
 pub(super) fn run_with_progress(
     mut command: Command,
     reporter: &Reporter,
 ) -> std::io::Result<Output> {
+    // Only Cargo's progress bar says how many steps there are. Cargo leaves it
+    // out when its output is not a terminal, and then needs a width too. The
+    // width is for the names after the bar.
     let mut child = command
+        .env("CARGO_TERM_PROGRESS_WHEN", "always")
+        .env("CARGO_TERM_PROGRESS_WIDTH", "500")
+        .env("CARGO_TERM_PROGRESS_TERM_INTEGRATION", "false")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
 
     let spinner = spinner();
     let progress = Mutex::new(Progress::default());
-    // The change returns a line that stays, for logs and for whoever watches
-    // without the spinner.
-    let show = |change: &dyn Fn(&mut Progress) -> Option<(&'static str, String)>| {
+    let update = |change: &dyn Fn(&mut Progress)| {
         let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((verb, line)) = change(&mut progress) {
-            spinner.suspend(|| reporter.spin(verb, line));
-        }
-        spinner.set_message(progress.message(Instant::now()));
+        change(&mut progress);
+        spinner.set_message(progress.message());
     };
     let (stdout, stderr) = std::thread::scope(|scope| {
         let (done, is_done) = mpsc::channel::<()>();
+        let (progress, spinner) = (&progress, &spinner);
+        // Cargo prints nothing while the same crates compile.
         scope.spawn(move || {
             while is_done.recv_timeout(Duration::from_secs(1)) == Err(RecvTimeoutError::Timeout) {
-                show(&|progress| Some(("Compiling", progress.slow(Instant::now())?)));
+                let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(line) = progress.line(Instant::now()) {
+                    // Agents get this too: they may watch a build that they
+                    // started in the background.
+                    spinner.suspend(|| reporter.status("Compiling", line));
+                }
             }
         });
-        let stdout = scope.spawn(|| {
-            read_lines(stdout, |line| {
-                if let Some(Message::Artifact {
-                    package_id,
-                    target,
-                    fresh,
-                    ..
-                }) = Message::parse(line)
-                    && !target.is_build_script()
-                {
-                    show(&|progress| {
-                        let line = progress.finished(&package_id, fresh, Instant::now())?;
-                        Some(("Compiled", line))
-                    });
-                }
-            })
+        let stdout = scope.spawn(move || {
+            let mut all = Vec::new();
+            // What is missing after an error shows in the exit status.
+            let _ = stdout.read_to_end(&mut all);
+            all
         });
         let stderr = read_lines(stderr, |line| {
             if is_waiting(line) {
-                spinner.suspend(|| reporter.spin("Waiting", "for another baml build to finish"));
+                spinner.suspend(|| reporter.status("Waiting", "for another baml build to finish"));
             }
-            show(&|progress| {
-                progress.started(line, Instant::now());
-                None
-            });
+            update(&|progress| progress.read(line, Instant::now()));
         });
         drop(done);
         let stdout = stdout
@@ -124,62 +118,82 @@ fn spinner() -> ProgressBar {
     spinner
 }
 
-/// Gives each line to `each`, and returns everything that was read.
+/// Gives each line to `each`, and returns them without those that the next one
+/// replaces in a terminal, such as a progress bar. These end in a lone `\r`.
 fn read_lines(source: impl Read, mut each: impl FnMut(&str)) -> Vec<u8> {
     let mut reader = BufReader::new(source);
     let mut all = Vec::new();
+    let mut line = Vec::new();
     loop {
-        let start = all.len();
-        match reader.read_until(b'\n', &mut all) {
-            Ok(1..) => each(&String::from_utf8_lossy(&all[start..])),
-            // What is missing after an error shows in the exit status.
-            Ok(0) | Err(_) => return all,
+        // What is missing after an error shows in the exit status.
+        let buffer = reader.fill_buf().unwrap_or_default();
+        let Some(&next) = buffer.first() else {
+            if !line.is_empty() && !line.ends_with(b"\r") {
+                each(&String::from_utf8_lossy(&line));
+                all.append(&mut line);
+            }
+            return all;
+        };
+        if line.ends_with(b"\r") && next != b'\n' {
+            line.clear();
+        }
+        let end = buffer.iter().position(|byte| matches!(byte, b'\r' | b'\n'));
+        let length = end.map_or(buffer.len(), |end| end + 1);
+        line.extend_from_slice(&buffer[..length]);
+        reader.consume(length);
+        if line.ends_with(b"\r") {
+            each(&String::from_utf8_lossy(&line));
+        } else if line.ends_with(b"\n") {
+            if !line.ends_with(b"\r\n") {
+                each(&String::from_utf8_lossy(&line));
+            }
+            all.append(&mut line);
         }
     }
 }
 
-/// How long a crate compiles before a line says so. The next one comes after
-/// twice that time, and so on.
-const SLOW: Duration = Duration::from_secs(10);
-
-/// A crate that Cargo has started.
-struct Running {
-    name: String,
-    /// Such as `1.0.228`.
-    version: String,
-    since: Instant,
-    /// When to say that it still compiles.
-    next_line: Duration,
-}
-
-impl fmt::Display for Running {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} v{}", self.name, self.version)
-    }
-}
+/// When a build first says how far it is. The next line comes after twice that
+/// time, and so on, so that a long build does not fill a log.
+const FIRST_LINE: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Progress {
-    running: Vec<Running>,
-    finished: usize,
     /// What Cargo does before it compiles.
     phase: String,
+    compiling: Option<Compiling>,
+}
+
+struct Compiling {
+    since: Instant,
+    next_line: Duration,
+    /// A step is a crate, or compiling or running a `build.rs`.
+    done: usize,
+    total: usize,
+    /// The crates that compile now. The first has been at it for longest.
+    running: Vec<String>,
 }
 
 impl Progress {
-    /// Reads a line such as `   Compiling serde v1.0.228`.
-    fn started(&mut self, line: &str, now: Instant) {
+    fn read(&mut self, line: &str, now: Instant) {
         let line = line.trim();
-        if let Some(krate) = line.strip_prefix("Compiling ") {
-            let mut words = krate.split_whitespace();
-            let name = words.next().unwrap_or_default().to_owned();
-            let version = words.next().unwrap_or_default();
-            self.running.push(Running {
-                name,
-                version: version.trim_start_matches('v').to_owned(),
+        if let Some((done, total, running)) = read_bar(line) {
+            let compiling = self.compiling.get_or_insert_with(|| Compiling {
                 since: now,
-                next_line: SLOW,
+                next_line: FIRST_LINE,
+                done,
+                total,
+                running: Vec::new(),
             });
+            (compiling.done, compiling.total) = (done, total);
+            // Cargo names them in any order.
+            compiling
+                .running
+                .retain(|krate| running.contains(&krate.as_str()));
+            for krate in running {
+                if !compiling.running.iter().any(|known| known == krate) {
+                    compiling.running.push(krate.to_owned());
+                }
+            }
         } else if ["Updating ", "Locking ", "Downloading ", "Downloaded "]
             .iter()
             .any(|phase| line.starts_with(phase))
@@ -188,57 +202,50 @@ impl Progress {
         }
     }
 
-    /// Returns what to say about it if it was slow.
-    fn finished(&mut self, package_id: &str, fresh: bool, now: Instant) -> Option<String> {
-        self.finished += usize::from(!fresh);
-        let (name, version) = name_and_version(package_id)?;
-        let position = self
-            .running
-            .iter()
-            .position(|krate| krate.name == name && krate.version == version)?;
-        let krate = self.running.remove(position);
-        let time = now.duration_since(krate.since);
-        (time >= SLOW).then(|| format!("{krate} in {}s", time.as_secs()))
+    /// A line that stays, if it is time for one.
+    fn line(&mut self, now: Instant) -> Option<String> {
+        let compiling = self.compiling.as_mut()?;
+        let time = now.duration_since(compiling.since);
+        if time < compiling.next_line {
+            return None;
+        }
+        compiling.next_line *= 2;
+        let now = match compiling.running.as_slice() {
+            [] => String::new(),
+            running => format!(" (now {})", few(running)),
+        };
+        Some(format!(
+            "Rust: {} of {} steps done after {}s{now}",
+            compiling.done,
+            compiling.total,
+            time.as_secs()
+        ))
     }
 
-    /// The crates that have become slow, or still are after the last line.
-    fn slow(&mut self, now: Instant) -> Option<String> {
-        let mut slow = Vec::new();
-        for krate in &mut self.running {
-            let time = now.duration_since(krate.since);
-            if time >= krate.next_line {
-                krate.next_line *= 2;
-                slow.push(format!("{krate} ({}s so far)", time.as_secs()));
-            }
+    fn message(&self) -> String {
+        match &self.compiling {
+            None => format!("cargo {}", self.phase),
+            Some(Compiling {
+                done,
+                total,
+                running,
+                ..
+            }) => format!("cargo [{done}/{total}] {}", few(running)),
         }
-        (!slow.is_empty()).then(|| few(&slow).to_string())
-    }
-
-    fn message(&self, now: Instant) -> String {
-        if self.running.is_empty() {
-            return format!("cargo {}", self.phase);
-        }
-        // The oldest is first, so this is what the build waits for.
-        let running: Vec<String> = self
-            .running
-            .iter()
-            .map(|krate| match now.duration_since(krate.since) {
-                time if time >= SLOW => format!("{krate} ({}s)", time.as_secs()),
-                _ => krate.to_string(),
-            })
-            .collect();
-        format!("cargo [{} built] {}", self.finished, few(&running))
     }
 }
 
-/// From Cargo's id of a package: `registry+https://…#serde@1.0.228`, or
-/// `path+file:///…/auth#0.0.0` if the folder has the name of the package.
-fn name_and_version(package_id: &str) -> Option<(&str, &str)> {
-    let (source, package) = package_id.rsplit_once('#')?;
-    package.split_once('@').or_else(|| {
-        let folder = source.split('?').next()?.rsplit('/').next()?;
-        Some((folder, package))
-    })
+/// Reads `Building [===>   ] 3/26: serde, ring(build.rs), ring(build)`.
+fn read_bar(line: &str) -> Option<(usize, usize, Vec<&str>)> {
+    let (_, steps) = line.strip_prefix("Building [")?.split_once("] ")?;
+    let (count, names) = steps.split_once(':').unwrap_or((steps, ""));
+    let (done, total) = count.split_once('/')?;
+    let names = names
+        .split(',')
+        .map(|name| name.split('(').next().unwrap_or_default().trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    Some((done.parse().ok()?, total.trim().parse().ok()?, names))
 }
 
 /// What Cargo prints before each crate or step, such as `   Compiling serde`,
@@ -335,7 +342,6 @@ impl Compiled {
 enum Message {
     #[serde(rename = "compiler-artifact")]
     Artifact {
-        package_id: String,
         fresh: bool,
         target: Target,
         filenames: Vec<PathBuf>,
@@ -349,14 +355,6 @@ enum Message {
 #[derive(serde::Deserialize)]
 struct Target {
     name: String,
-    kind: Vec<String>,
-}
-
-impl Target {
-    /// It is compiled before its crate.
-    fn is_build_script(&self) -> bool {
-        self.kind.iter().any(|kind| kind == "custom-build")
-    }
 }
 
 impl Message {
@@ -382,48 +380,66 @@ mod tests {
     }
 
     #[test]
-    fn slow_crates_are_named() {
+    fn a_long_build_says_how_far_it_is() {
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
         let mut progress = Progress::default();
-        // The library of `md-5` is called `md5`.
-        progress.started("   Compiling md-5 v0.10.6\n", start);
-        progress.started("   Compiling auth v0.0.0 (/shop/packages/auth)\n", start);
-        progress.started("   Compiling quick v1.0.0\n", after(8));
-        assert_eq!(progress.slow(after(9)), None);
+        assert_eq!(progress.line(after(0)), None);
+        progress.read("    Building [>   ] 1/9: ring(build.rs), serde   \r", start);
+        assert_eq!(progress.message(), "cargo [1/9] ring, serde");
+        assert_eq!(progress.line(after(9)), None);
+        progress.read("    Building [=>  ] 4/9: a, b, c, ring(build)\r", after(9));
         assert_eq!(
-            progress.slow(after(10)).unwrap(),
-            "md-5 v0.10.6 (10s so far), auth v0.0.0 (10s so far)"
+            progress.line(after(10)).unwrap(),
+            "Rust: 4 of 9 steps done after 10s (now ring, a, b and 1 more)"
         );
-        assert_eq!(progress.slow(after(11)), None);
+        assert_eq!(progress.line(after(19)), None);
+        progress.read("    Building [===>] 8/9: ring\r", after(19));
         assert_eq!(
-            progress.message(after(12)),
-            "cargo [0 built] md-5 v0.10.6 (12s), auth v0.0.0 (12s), quick v1.0.0"
+            progress.line(after(20)).unwrap(),
+            "Rust: 8 of 9 steps done after 20s (now ring)"
         );
+        assert_eq!(progress.line(after(39)), None);
+        assert!(progress.line(after(40)).is_some());
+    }
 
-        let registry = "registry+https://github.com/rust-lang/crates.io-index";
-        let quick = format!("{registry}#quick@1.0.0");
-        assert_eq!(progress.finished(&quick, false, after(13)), None);
-        let md5 = format!("{registry}#md-5@0.10.6");
-        let line = progress.finished(&md5, false, after(14)).unwrap();
-        assert_eq!(line, "md-5 v0.10.6 in 14s");
+    #[test]
+    fn errors_do_not_have_the_progress_bar() {
+        let source = "   Compiling a v1.0.0\n    Building [> ] 0/2: a  \r    \
+                      Building [=>] 1/2: b  \rerror: no\r\n  --> b.rs\nend";
+        let mut lines = Vec::new();
+        // One byte at a time, as a slow pipe would give them.
+        let slow = source
+            .as_bytes()
+            .chunks(1)
+            .fold(Box::new(std::io::empty()) as Box<dyn Read>, |all, byte| {
+                Box::new(all.chain(byte))
+            });
+        let kept = read_lines(slow, |line| lines.push(line.trim().to_owned()));
         assert_eq!(
-            progress.slow(after(20)).unwrap(),
-            "auth v0.0.0 (20s so far)"
+            String::from_utf8(kept).unwrap(),
+            "   Compiling a v1.0.0\nerror: no\r\n  --> b.rs\nend"
         );
-        let auth = "path+file:///shop/packages/auth#0.0.0";
-        let line = progress.finished(auth, false, after(21)).unwrap();
-        assert_eq!(line, "auth v0.0.0 in 21s");
-        assert_eq!(progress.slow(after(100)), None);
+        assert_eq!(
+            lines,
+            [
+                "Compiling a v1.0.0",
+                "Building [> ] 0/2: a",
+                "Building [=>] 1/2: b",
+                "error: no",
+                "--> b.rs",
+                "end"
+            ]
+        );
     }
 
     #[test]
     fn the_output_of_cargo_says_what_to_link() {
         let stdout = r#"
 {"reason":"build-script-executed","linked_paths":["native=/opt/lib","framework=/Frameworks","dependency=/deps","native=/opt/lib"]}
-{"reason":"compiler-artifact","package_id":"r#regex@1.0.0","fresh":false,"target":{"name":"regex","kind":["lib"]},"filenames":["/t/libregex.rlib"]}
-{"reason":"compiler-artifact","package_id":"r#serde@1.0.0","fresh":true,"target":{"name":"serde","kind":["lib"]},"filenames":["/t/libserde.rlib"]}
-{"reason":"compiler-artifact","package_id":"r#program_1@1.0.0","fresh":false,"target":{"name":"program_1","kind":["lib"]},"filenames":["/t/libprogram_1.a"]}
+{"reason":"compiler-artifact","fresh":false,"target":{"name":"regex"},"filenames":["/t/libregex.rlib"]}
+{"reason":"compiler-artifact","fresh":true,"target":{"name":"serde"},"filenames":["/t/libserde.rlib"]}
+{"reason":"compiler-artifact","fresh":false,"target":{"name":"program_1"},"filenames":["/t/libprogram_1.a"]}
 {"reason":"build-finished","success":true}
 "#;
         let stderr = "note: native-static-libs: -framework Security -liconv \"C:\\Program Files\\foo.lib\"\n";
