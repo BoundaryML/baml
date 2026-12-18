@@ -68,6 +68,8 @@ pub(crate) struct Sources {
     /// The methods of inherent impls that have a public twin (see
     /// [`forwarder`]), each by the module of its impl and its name.
     forwarded: BTreeSet<String>,
+    /// The functions of modules that have a public twin, each by its path.
+    twinned: BTreeSet<String>,
     /// The directory each crate's package was copied from, as Charon writes it,
     /// by crate name.
     originals: BTreeMap<String, PathBuf>,
@@ -86,6 +88,7 @@ struct Walked {
     aliases: BTreeMap<String, String>,
     open_types: BTreeSet<String>,
     forwarded: BTreeSet<String>,
+    twinned: BTreeSet<String>,
     originals: BTreeMap<String, PathBuf>,
 }
 
@@ -98,6 +101,7 @@ impl From<Sources> for Walked {
             aliases: sources.aliases,
             open_types: sources.open_types,
             forwarded: sources.forwarded,
+            twinned: sources.twinned,
             originals: sources.originals,
         }
     }
@@ -111,6 +115,7 @@ impl Sources {
         self.aliases.append(&mut walked.aliases);
         self.open_types.append(&mut walked.open_types);
         self.forwarded.append(&mut walked.forwarded);
+        self.twinned.append(&mut walked.twinned);
         self.originals.append(&mut walked.originals);
     }
 
@@ -137,6 +142,17 @@ impl Sources {
             format!("{ALIAS}{name}")
         } else {
             name.to_owned()
+        }
+    }
+
+    /// The path code outside its crate calls the function at `path`
+    /// (`a::b::f`) by.
+    pub(crate) fn fn_path(&self, path: &str) -> String {
+        match path.rsplit_once("::") {
+            Some((module, name)) if self.twinned.contains(path) => {
+                format!("{module}::{ALIAS}{name}")
+            }
+            _ => path.to_owned(),
         }
     }
 
@@ -708,6 +724,7 @@ fn patch_crate(
         seen: BTreeSet::new(),
         rustc_name,
         derefs,
+        item_macros: BTreeSet::new(),
     };
     p.file(root, &dir, name, false)
 }
@@ -791,6 +808,8 @@ struct Patcher<'s> {
     rustc_name: &'s str,
     /// See [`deref_types`].
     derefs: BTreeSet<String>,
+    /// The macros seen so far that only take items (see [`takes_items`]).
+    item_macros: BTreeSet<String>,
 }
 
 impl Patcher<'_> {
@@ -831,6 +850,7 @@ impl Patcher<'_> {
         test: bool,
     ) -> Result<()> {
         let mut aliases = vec![];
+        let mut fn_twins: Vec<syn::Item> = vec![];
         for item in items.iter_mut() {
             match item {
                 syn::Item::Mod(m) => {
@@ -887,8 +907,25 @@ impl Patcher<'_> {
                 }
                 syn::Item::Fn(f) => {
                     strip_lint_levels(&mut f.attrs);
-                    f.vis = public();
                     let harness = f.attrs.iter().any(|a| a.path().is_ident("test"));
+                    // A function that was hidden stays so: public, an import
+                    // of all the module has would bring its name to where
+                    // another of that name is in scope.
+                    let name = &f.sig.ident;
+                    let twin = match f.vis {
+                        syn::Visibility::Public(_) => None,
+                        _ if harness => None,
+                        _ => forwarder(&f.attrs, &f.sig, quote::quote!(#name), &self.cfg, test),
+                    };
+                    match twin {
+                        Some(twin) => {
+                            self.sources
+                                .twinned
+                                .insert(format!("{path}::{}", name.unraw()));
+                            fn_twins.push(syn::parse_quote!(#twin));
+                        }
+                        None => f.vis = public(),
+                    }
                     if !test
                         && (harness
                             || (self.cfg.enabled(&f.attrs, true)
@@ -902,17 +939,23 @@ impl Patcher<'_> {
                 syn::Item::Impl(imp) => {
                     strip_lint_levels(&mut imp.attrs);
                     if imp.trait_.is_none() {
-                        let mut twins = vec![];
+                        let mut twins: Vec<syn::ImplItem> = vec![];
                         for it in &mut imp.items {
                             match it {
-                                syn::ImplItem::Fn(f) => match forwarder(f, &self.cfg, test) {
-                                    Some(twin) => {
-                                        let name = f.sig.ident.unraw();
-                                        self.sources.forwarded.insert(format!("{path}::{name}"));
-                                        twins.push(syn::ImplItem::Fn(twin));
+                                syn::ImplItem::Fn(f) => {
+                                    let name = &f.sig.ident;
+                                    let callee = quote::quote!(Self::#name);
+                                    match forwarder(&f.attrs, &f.sig, callee, &self.cfg, test) {
+                                        Some(twin) => {
+                                            let name = name.unraw();
+                                            self.sources
+                                                .forwarded
+                                                .insert(format!("{path}::{name}"));
+                                            twins.push(syn::parse_quote!(#twin));
+                                        }
+                                        None => f.vis = public(),
                                     }
-                                    None => f.vis = public(),
-                                },
+                                }
                                 syn::ImplItem::Const(c) => c.vis = public(),
                                 syn::ImplItem::Type(t) => t.vis = public(),
                                 _ => {}
@@ -962,15 +1005,28 @@ impl Patcher<'_> {
                     m.mac.tokens = self.cfg_if(tokens, dir, here, path, test)?;
                 }
                 syn::Item::Macro(m) => {
+                    use quote::ToTokens as _;
                     let mut tokens = unrestricted(std::mem::take(&mut m.mac.tokens));
+                    let used = m.mac.path.get_ident().map(|i| i.unraw().to_string());
                     if m.mac.path.is_ident("macro_rules") {
                         tokens = matchers_as_written(tokens);
+                        if let Some(name) = &m.ident
+                            && takes_items(tokens.clone())
+                        {
+                            self.item_macros.insert(name.unraw().to_string());
+                        }
+                    } else if used.is_some_and(|name| self.item_macros.contains(&name))
+                        && let Ok(mut file) = syn::parse2::<syn::File>(tokens.clone())
+                    {
+                        self.items(&mut file.items, dir, here, path, test)?;
+                        tokens = file.to_token_stream();
                     }
                     m.mac.tokens = tokens;
                 }
                 _ => {}
             }
         }
+        items.extend(fn_twins);
         for (attrs, module, alias) in aliases {
             let cfgs: Vec<&syn::Attribute> =
                 attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
@@ -1040,18 +1096,25 @@ impl Patcher<'_> {
     }
 }
 
-/// A public twin of the method `f` of an inherent impl, which only calls
-/// it, for code outside the crate to call. The method keeps its visibility:
-/// where it is private, a call `x.f()` elsewhere is one of a trait's method
-/// of that name, and would be one of `f` if it were public. `None` for one
-/// that takes any number of arguments, which nothing can pass on. It has
-/// the parameters that `cfg` has `f` compiled with.
-fn forwarder(f: &syn::ImplItemFn, cfg: &Cfg, test: bool) -> Option<syn::ImplItemFn> {
-    let mut sig = f.sig.clone();
+/// A public twin of a function or of a method of an inherent impl, which
+/// only calls it as `callee`, for code outside the crate to call. The
+/// function keeps its visibility: where a method is private, a call `x.f()`
+/// elsewhere is one of a trait's method of that name, and would be one of
+/// `f` if it were public. `None` for one that takes any number of
+/// arguments, which nothing can pass on. It has the parameters that `cfg`
+/// has the function compiled with.
+fn forwarder(
+    attrs: &[syn::Attribute],
+    sig: &syn::Signature,
+    callee: proc_macro2::TokenStream,
+    cfg: &Cfg,
+    test: bool,
+) -> Option<proc_macro2::TokenStream> {
     if sig.variadic.is_some() {
         return None;
     }
-    let name = &f.sig.ident;
+    let mut sig = sig.clone();
+    let name = sig.ident.clone();
     sig.ident = quote::format_ident!("{ALIAS}{}", name.unraw());
     let mut args: Vec<proc_macro2::TokenStream> = vec![];
     let params = std::mem::take(&mut sig.inputs);
@@ -1082,7 +1145,7 @@ fn forwarder(f: &syn::ImplItemFn, cfg: &Cfg, test: bool) -> Option<syn::ImplItem
     } else {
         quote::quote!(::<#(#own),*>)
     };
-    let mut call = quote::quote!(Self::#name #own(#(#args),*));
+    let mut call = quote::quote!(#callee #own(#(#args),*));
     if sig.unsafety.is_some() {
         call = quote::quote!(unsafe { #call });
     }
@@ -1094,8 +1157,8 @@ fn forwarder(f: &syn::ImplItemFn, cfg: &Cfg, test: bool) -> Option<syn::ImplItem
             .iter()
             .any(|kind| a.path().is_ident(kind))
     };
-    let attrs: Vec<&syn::Attribute> = f.attrs.iter().filter(kept).collect();
-    Some(syn::parse_quote! {
+    let attrs: Vec<&syn::Attribute> = attrs.iter().filter(kept).collect();
+    Some(quote::quote! {
         #(#attrs)*
         #[doc(hidden)]
         pub #sig {
@@ -1143,6 +1206,50 @@ fn unrestricted(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         }
     }
     out.into_iter().collect()
+}
+
+/// Whether each of the `rules` of a `macro_rules!` matches `$($name:item)*`
+/// and nothing else: what a use of it holds are items of the module the use
+/// is in, which the patch opens like the module's others.
+fn takes_items(rules: proc_macro2::TokenStream) -> bool {
+    use proc_macro2::{Delimiter, TokenTree};
+    let items = |matcher: &proc_macro2::Group| {
+        let tokens: Vec<TokenTree> = matcher.stream().into_iter().collect();
+        let [
+            TokenTree::Punct(dollar),
+            TokenTree::Group(repeated),
+            TokenTree::Punct(star),
+        ] = &tokens[..]
+        else {
+            return false;
+        };
+        let repeated: Vec<TokenTree> = repeated.stream().into_iter().collect();
+        dollar.as_char() == '$'
+            && star.as_char() == '*'
+            && matches!(
+                &repeated[..],
+                [
+                    TokenTree::Punct(dollar),
+                    TokenTree::Ident(_),
+                    TokenTree::Punct(colon),
+                    TokenTree::Ident(kind),
+                ] if dollar.as_char() == '$' && colon.as_char() == ':' && kind == "item"
+            )
+    };
+    let mut rules = rules.into_iter().peekable();
+    let mut any = false;
+    while let Some(token) = rules.next() {
+        let arrow = matches!(rules.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+        if let TokenTree::Group(matcher) = &token
+            && arrow
+        {
+            if matcher.delimiter() == Delimiter::None || !items(matcher) {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
 }
 
 /// The rules of a `macro_rules!`, without the doc comments in what they
@@ -1382,12 +1489,22 @@ mod tests {
         let cfg = Cfg::parse("unix\n");
         patch_crate(&mut sources, cfg, &root, "k", "k").unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
-        assert!(u.contains("pub fn on_unix"), "{u}");
+        // A hidden function stays so, and has a public twin that calls it.
+        assert!(u.starts_with("fn on_unix"), "{u}");
+        assert!(
+            u.contains("pub fn __baml_port_on_unix() {\n    on_unix()"),
+            "{u}"
+        );
+        assert_eq!(
+            sources.fn_path("k::os::on_unix"),
+            "k::os::__baml_port_on_unix"
+        );
+        assert_eq!(sources.fn_path("k::os::other"), "k::os::other");
         let lib = std::fs::read_to_string(&root).unwrap();
         let a = std::fs::read_to_string(dir.path().join("a.rs")).unwrap();
         assert!(!lib.contains("deny"));
         assert!(lib.contains("pub mod a;"));
-        assert!(lib.contains("pub fn f()"));
+        assert!(lib.contains("pub fn __baml_port_f()"));
         assert!(a.contains("pub struct S;"));
         // The fields of a type that dereferences to another stay hidden.
         assert!(a.contains("pub struct Held(pub u8);"), "{a}");
@@ -1426,11 +1543,11 @@ mod tests {
         let lib = std::fs::read_to_string(&root).unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
         assert!(lib.contains("pub mod u;"), "{lib}");
-        assert!(lib.contains("pub fn g()"), "{lib}");
+        assert!(lib.contains("pub fn __baml_port_g()"), "{lib}");
         assert!(!lib.contains("pub mod w"), "{lib}");
         assert!(!lib.contains("pub mod other"), "{lib}");
         assert!(lib.contains("pub struct P(pub u8);"), "{lib}");
-        assert!(u.contains("pub fn on_unix"), "{u}");
+        assert!(u.contains("pub fn __baml_port_on_unix"), "{u}");
         assert!(sources.is_test_only("k::t"));
     }
 
@@ -1448,7 +1565,7 @@ mod tests {
         let mut sources = Sources::default();
         patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
         let inner = std::fs::read_to_string(dir.path().join("raw/mod.rs")).unwrap();
-        assert!(inner.contains("pub fn f()"), "{inner}");
+        assert!(inner.contains("pub fn __baml_port_f()"), "{inner}");
     }
 
     #[test]
@@ -1477,6 +1594,32 @@ mod tests {
         let items = syn::parse_file(&lib).unwrap().items;
         assert!(matches!(&items[..], [syn::Item::Verbatim(_)]), "{lib}");
         assert!(lib.contains("static ALL"), "{lib}");
+    }
+
+    #[test]
+    fn the_items_a_macro_takes_are_patched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "macro_rules! gated { ($($item:item)*) => { $(#[cfg(unix)] $item)* }; }\nmacro_rules! named { ($(mod $name:ident;)*) => { $(mod $name;)* }; }\ngated! { mod a; struct S(u8); }\nnamed! { mod b; }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("a.rs"), "struct T;\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "struct U;\n").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(lib.contains("pub mod a;"), "{lib}");
+        assert!(lib.contains("pub struct S(pub u8);"), "{lib}");
+        assert!(read("a.rs").contains("pub struct T;"));
+        // What another macro does with its tokens is not known.
+        assert!(
+            lib.contains("mod b;") && !lib.contains("pub mod b"),
+            "{lib}"
+        );
+        assert!(read("b.rs").starts_with("struct U;"));
     }
 
     #[test]

@@ -285,6 +285,11 @@ impl Gen<'_, '_> {
 
     /// The path of a local item, from its crate: `::krate::a::Name`.
     fn item_path(&self, id: impl Into<ItemId>) -> Result<String, String> {
+        Ok(self.path(&self.segments(id)?))
+    }
+
+    /// The names on the path of a local item.
+    fn segments(&self, id: impl Into<ItemId>) -> Result<Vec<String>, String> {
         let n = self.cx.k.item_name(id);
         let mut segs = vec![];
         for e in n.elems() {
@@ -293,6 +298,13 @@ impl Gen<'_, '_> {
             };
             segs.push(s.to_string());
         }
+        Ok(segs)
+    }
+
+    /// The path a local function that is no method is called by.
+    fn fn_path(&self, f: FunDeclId) -> Result<String, String> {
+        let path = self.sources.fn_path(&self.segments(f)?.join("::"));
+        let segs: Vec<String> = path.split("::").map(str::to_owned).collect();
         Ok(self.path(&segs))
     }
 
@@ -372,9 +384,8 @@ impl Gen<'_, '_> {
         }
         let args = args.join(", ");
         let call = match &d.src {
-            FunSource::Normal | FunSource::AdtConstructor => {
-                format!("{}({args})", self.item_path(d.def_id)?)
-            }
+            FunSource::Normal => format!("{}({args})", self.fn_path(d.def_id)?),
+            FunSource::AdtConstructor => format!("{}({args})", self.item_path(d.def_id)?),
             FunSource::InherentImpl { self_ty } => {
                 let self_ty = if f.is_whole() {
                     self_ty.clone()
