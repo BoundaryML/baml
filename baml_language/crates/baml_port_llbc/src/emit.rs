@@ -19,9 +19,10 @@ use charon_lib::ast::{
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// BAML names for a body's locals: the Rust name where there is one, made unique.
-pub(crate) fn name_locals(locals: &[Local]) -> Vec<String> {
-    let mut used: BTreeMap<String, usize> = BTreeMap::new();
+/// BAML names for a body's locals: the Rust name where there is one, made
+/// unique, and none of `taken`.
+pub(crate) fn name_locals(locals: &[Local], taken: &BTreeSet<String>) -> Vec<String> {
+    let mut used: BTreeMap<String, usize> = taken.iter().map(|n| (n.clone(), 1)).collect();
     let mut names: Vec<String> = Vec::with_capacity(locals.len());
     for (i, l) in locals.iter().enumerate() {
         if let Some(of) = l.shadows {
@@ -42,6 +43,23 @@ pub(crate) fn name_locals(locals: &[Local]) -> Vec<String> {
         *n += 1;
         names.push(if *n == 1 { base } else { format!("{base}_{n}") });
     }
+    names
+}
+
+/// The names `body` calls the items of its own namespace `ns` by, which is
+/// by the name alone (see [`localize`]): a local of that name would hide the
+/// item.
+fn own_names(ns: &[String], body: &Block) -> BTreeSet<String> {
+    let prefix = Cx::qualify(ns, "");
+    let mut names = BTreeSet::new();
+    ir::block_visit(body, &mut |e| {
+        if let Expr::Call(p, _) | Expr::Path(p) = e
+            && let Some(name) = p[0].strip_prefix(&prefix)
+            && (!ns.is_empty() || !name.starts_with("root."))
+        {
+            names.insert(name.split('.').next().unwrap_or(name).to_owned());
+        }
+    });
     names
 }
 
@@ -585,7 +603,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
             let id = f.id.expect("drop glue with a hole is not written");
             cx.holed.borrow_mut().insert(id, holes);
         }
-        let names = name_locals(&f.locals);
+        let names = name_locals(&f.locals, &own_names(&f.ns, &f.body));
         let e = Emit {
             names: &names,
             locals: &f.locals,
