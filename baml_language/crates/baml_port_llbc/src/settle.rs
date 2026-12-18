@@ -92,7 +92,6 @@ pub(crate) fn settle<R>(
     stages: &mut crate::Stages,
     then: impl FnOnce(&cx::Cx, &Boundary, crate::Port, &mut crate::Stages) -> R,
 ) -> R {
-    let mut verdicts = Verdicts::default();
     loop {
         let cx = choices.cx(&data.translated);
         let boundary = choices.boundary(&cx, sources, stages);
@@ -128,7 +127,7 @@ pub(crate) fn settle<R>(
         }
         let port = crate::build(&cx, &boundary, sources, &choices.outlines, stages);
         // Without a check there is no native build to keep holes out of.
-        if choices.binds && verdicts.revise(&cx, &boundary, &port.keys, &mut choices.ov) {
+        if choices.binds && revise(&cx, &boundary, &port.keys, &mut choices.ov) {
             continue;
         }
         return then(&cx, &boundary, port, stages);
@@ -151,72 +150,19 @@ fn reached_holes(
         .collect()
 }
 
-/// How often one function that did not port gets another try.
-const RETRIES: usize = 3;
-
-/// The callees each function had in Rust when it did not port. One found
-/// wanting while its callees were still in BAML may port once they are not:
-/// a type it could not express is a handle by then.
-#[derive(Default)]
-struct Verdicts {
-    tried: BTreeMap<FunDeclId, BTreeSet<BTreeSet<FunDeclId>>>,
-    /// How many times each got another try. Functions that call each other
-    /// would otherwise take turns for ever.
-    retries: BTreeMap<FunDeclId, usize>,
-}
-
-impl Verdicts {
-    /// Keeps in Rust what the port of `b` shows can't run as BAML or be
-    /// called from it, and says whether `ov` changed.
-    fn revise(&mut self, cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> bool {
-        let holes = reached_holes(cx, b);
-        let mut uncallable = keys.uncallable.clone();
-        uncallable.retain(|f, _| !ov.opaque.contains_key(f));
-        if !holes.is_empty() {
-            for (f, holes) in holes {
-                ov.add_holes(f, holes);
-            }
-            self.record(b, ov);
-        } else if !uncallable.is_empty() || !keys.unoutlinable.is_empty() {
-            ov.opaque.extend(uncallable);
-            ov.outlines.extend(keys.unoutlinable.clone());
-        } else if self.retry(b, ov) == 0 {
-            return false;
-        }
-        true
+/// Keeps in Rust what the port of `b` shows can't run as BAML or be called
+/// from it, and says whether `ov` changed.
+fn revise(cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> bool {
+    let holes = reached_holes(cx, b);
+    let mut uncallable = keys.uncallable.clone();
+    uncallable.retain(|f, _| !ov.opaque.contains_key(f));
+    let mut unoutlinable = keys.unoutlinable.clone();
+    unoutlinable.retain(|o, _| !ov.outlines.contains_key(o));
+    let changed = !holes.is_empty() || !uncallable.is_empty() || !unoutlinable.is_empty();
+    for (f, holes) in holes {
+        ov.add_holes(f, holes);
     }
-
-    /// Records that the functions `ov` adds to those `b` keeps in Rust did
-    /// not port in `b`.
-    fn record(&mut self, b: &Boundary, ov: &Overrides) {
-        for f in ov.unported.keys().chain(ov.holes.keys()) {
-            if !b.overrides.unported.contains_key(f) && !b.overrides.holes.contains_key(f) {
-                let tried = self.tried.entry(*f).or_default();
-                tried.insert(rust_callees(b, *f));
-            }
-        }
-    }
-
-    /// Takes out of `ov` the functions that may port now, and returns how
-    /// many.
-    fn retry(&mut self, b: &Boundary, ov: &mut Overrides) -> usize {
-        let mut stale: BTreeSet<FunDeclId> = ov.unported.keys().copied().collect();
-        stale.extend(ov.holes.keys());
-        stale.retain(|f| {
-            let now = rust_callees(b, *f);
-            let settled = self.tried.get(f).is_some_and(|t| t.contains(&now));
-            !settled && self.retries.get(f).is_none_or(|n| *n < RETRIES)
-        });
-        for f in &stale {
-            *self.retries.entry(*f).or_default() += 1;
-            ov.unported.remove(f);
-            ov.holes.remove(f);
-        }
-        stale.len()
-    }
-}
-
-fn rust_callees(b: &Boundary, f: FunDeclId) -> BTreeSet<FunDeclId> {
-    let kept = |g: &FunDeclId| b.in_rust(*g) && !b.is_unused(*g);
-    b.callees(f).filter(kept).collect()
+    ov.opaque.extend(uncallable);
+    ov.outlines.extend(unoutlinable);
+    changed
 }
