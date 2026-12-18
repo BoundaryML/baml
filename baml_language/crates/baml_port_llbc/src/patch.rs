@@ -65,6 +65,9 @@ pub(crate) struct Sources {
     /// the bindings can build and take apart their values. One a macro
     /// declares keeps the visibility the macro gives it.
     open_types: BTreeSet<String>,
+    /// The methods of inherent impls that have a public twin (see
+    /// [`forwarder`]), each by the module of its impl and its name.
+    forwarded: BTreeSet<String>,
     /// The directory each crate's package was copied from, as Charon writes it,
     /// by crate name.
     originals: BTreeMap<String, PathBuf>,
@@ -82,6 +85,7 @@ struct Walked {
     notes: Vec<String>,
     aliases: BTreeMap<String, String>,
     open_types: BTreeSet<String>,
+    forwarded: BTreeSet<String>,
     originals: BTreeMap<String, PathBuf>,
 }
 
@@ -93,6 +97,7 @@ impl From<Sources> for Walked {
             notes: sources.notes,
             aliases: sources.aliases,
             open_types: sources.open_types,
+            forwarded: sources.forwarded,
             originals: sources.originals,
         }
     }
@@ -105,6 +110,7 @@ impl Sources {
         self.notes.append(&mut walked.notes);
         self.aliases.append(&mut walked.aliases);
         self.open_types.append(&mut walked.open_types);
+        self.forwarded.append(&mut walked.forwarded);
         self.originals.append(&mut walked.originals);
     }
 
@@ -122,6 +128,16 @@ impl Sources {
             }
         }
         path.to_owned()
+    }
+
+    /// The name code outside its crate calls the method `name` by, of an
+    /// inherent impl in the module `module` (`a::b`).
+    pub(crate) fn method_name(&self, module: &str, name: &str) -> String {
+        if self.forwarded.contains(&format!("{module}::{name}")) {
+            format!("{ALIAS}{name}")
+        } else {
+            name.to_owned()
+        }
     }
 
     /// Whether the patch opened the struct or enum at `path` (`a::b::T`).
@@ -844,14 +860,23 @@ impl Patcher<'_> {
                 syn::Item::Impl(imp) => {
                     strip_lint_levels(&mut imp.attrs);
                     if imp.trait_.is_none() {
+                        let mut twins = vec![];
                         for it in &mut imp.items {
                             match it {
-                                syn::ImplItem::Fn(f) => f.vis = public(),
+                                syn::ImplItem::Fn(f) => match forwarder(f) {
+                                    Some(twin) => {
+                                        let name = f.sig.ident.unraw();
+                                        self.sources.forwarded.insert(format!("{path}::{name}"));
+                                        twins.push(syn::ImplItem::Fn(twin));
+                                    }
+                                    None => f.vis = public(),
+                                },
                                 syn::ImplItem::Const(c) => c.vis = public(),
                                 syn::ImplItem::Type(t) => t.vis = public(),
                                 _ => {}
                             }
                         }
+                        imp.items.extend(twins);
                     }
                 }
                 syn::Item::Struct(s) => {
@@ -960,6 +985,63 @@ impl Patcher<'_> {
         out.extend(head);
         Ok(out)
     }
+}
+
+/// A public twin of the method `f` of an inherent impl, which only calls
+/// it, for code outside the crate to call. The method keeps its visibility:
+/// where it is private, a call `x.f()` elsewhere is one of a trait's method
+/// of that name, and would be one of `f` if it were public. `None` for one
+/// that takes any number of arguments, which nothing can pass on.
+fn forwarder(f: &syn::ImplItemFn) -> Option<syn::ImplItemFn> {
+    let mut sig = f.sig.clone();
+    if sig.variadic.is_some() {
+        return None;
+    }
+    let name = &f.sig.ident;
+    sig.ident = quote::format_ident!("{ALIAS}{}", name.unraw());
+    let mut args: Vec<proc_macro2::TokenStream> = vec![];
+    for (i, arg) in sig.inputs.iter_mut().enumerate() {
+        match arg {
+            syn::FnArg::Receiver(_) => args.push(quote::quote!(self)),
+            syn::FnArg::Typed(arg) => {
+                let passed = quote::format_ident!("__p{i}");
+                *arg.pat = syn::parse_quote!(#passed);
+                args.push(quote::quote!(#passed));
+            }
+        }
+    }
+    // rustc can't infer one the arguments and the result don't name.
+    let own = sig.generics.params.iter().filter_map(|p| match p {
+        syn::GenericParam::Type(t) => Some(&t.ident),
+        syn::GenericParam::Const(c) => Some(&c.ident),
+        syn::GenericParam::Lifetime(_) => None,
+    });
+    let own: Vec<_> = own.collect();
+    let own = if own.is_empty() {
+        quote::quote!()
+    } else {
+        quote::quote!(::<#(#own),*>)
+    };
+    let mut call = quote::quote!(Self::#name #own(#(#args),*));
+    if sig.unsafety.is_some() {
+        call = quote::quote!(unsafe { #call });
+    }
+    if sig.asyncness.is_some() {
+        call = quote::quote!(#call.await);
+    }
+    let kept = |a: &&syn::Attribute| {
+        ["cfg", "cfg_attr", "target_feature"]
+            .iter()
+            .any(|kind| a.path().is_ident(kind))
+    };
+    let attrs: Vec<&syn::Attribute> = f.attrs.iter().filter(kept).collect();
+    Some(syn::parse_quote! {
+        #(#attrs)*
+        #[doc(hidden)]
+        pub #sig {
+            #call
+        }
+    })
 }
 
 fn public() -> syn::Visibility {
@@ -1159,7 +1241,14 @@ mod tests {
         assert!(lib.contains("pub mod a;"));
         assert!(lib.contains("pub fn f()"));
         assert!(a.contains("pub struct S;"));
-        assert!(a.contains("pub fn m(&self)"));
+        // A method keeps its visibility, and has a public twin that calls it.
+        assert!(a.contains("\n    fn m(&self)"), "{a}");
+        assert!(
+            a.contains("pub fn __baml_port_m(&self) {\n        Self::m(self)"),
+            "{a}"
+        );
+        assert_eq!(sources.method_name("k::a", "m"), "__baml_port_m");
+        assert_eq!(sources.method_name("k", "m"), "m");
         assert!(sources.is_test_only("k::tests::helper"));
         assert!(sources.is_test_only("k::a::only"));
         assert!(!sources.is_test_only("k::a::S"));

@@ -381,10 +381,21 @@ impl Gen<'_, '_> {
                 } else {
                     crate::inst::instantiate(self_ty.clone(), &f.args)
                 };
+                let module = self
+                    .cx
+                    .k
+                    .item_name(d.def_id)
+                    .elems()
+                    .map_while(|e| match e {
+                        PathElem::Ident(s, _) => Some(s.to_string()),
+                        _ => None,
+                    });
+                let module = module.collect::<Vec<_>>().join("::");
+                let name = self.cx.short(d.def_id);
                 format!(
                     "<{}>::{}({args})",
                     self.ty(&self_ty)?,
-                    ident(&self.cx.short(d.def_id))
+                    ident(&self.sources.method_name(&module, &name))
                 )
             }
             FunSource::TraitImpl { trait_ref, .. } => format!(
