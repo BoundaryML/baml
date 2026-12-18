@@ -49,11 +49,20 @@ impl Calls {
     }
 }
 
-/// The methods each function, or what it calls, calls through a bound, by
-/// the function's index. Functions that call each other share a set, and so
-/// does a function that only adds to what one callee reaches.
+/// The methods each function, or what it calls, calls through a bound.
+/// Functions that call each other share a set, and so does a function that
+/// only adds to what one callee reaches.
 #[derive(Default)]
-pub(crate) struct Dispatch(Vec<Option<Rc<BTreeSet<Method>>>>);
+pub(crate) struct Dispatch {
+    /// Which bit of a set each method is.
+    bits: HashMap<Method, usize>,
+    /// The set of each function, by the function's index.
+    reached: Vec<Option<Rc<[u64]>>>,
+}
+
+fn has_bit(set: &[u64], bit: usize) -> bool {
+    set[bit / 64] & (1 << (bit % 64)) != 0
+}
 
 impl Dispatch {
     /// Whether `f`, or what it calls, can call the method `m` of an impl of
@@ -62,8 +71,11 @@ impl Dispatch {
         if !has_body(cx, f) {
             return true;
         }
-        let reached = self.0.get(f.index()).and_then(Option::as_ref);
-        reached.is_some_and(|r| r.contains(&(t, None)) || r.contains(&(t, Some(m))))
+        let Some(reached) = self.reached.get(f.index()).and_then(Option::as_ref) else {
+            return false;
+        };
+        let has = |m: Method| self.bits.get(&m).is_some_and(|bit| has_bit(reached, *bit));
+        has((t, None)) || has((t, Some(m)))
     }
 
     /// What each function reaches, given the `calls` of each: the functions
@@ -85,6 +97,7 @@ impl Dispatch {
             graph.add_node(());
         }
         let node = |f: FunDeclId| (f.index() < slots).then(|| NodeIndex::new(f.index()));
+        let methods: BTreeSet<Method> = calls.values().flat_map(|c| &c.bound).copied().collect();
         for d in cx.k.fun_decls.iter() {
             let (f, Some(calls)) = (NodeIndex::new(d.def_id.index()), calls.get(&d.def_id)) else {
                 continue;
@@ -101,40 +114,60 @@ impl Dispatch {
                 }
             }
         }
+        let bits: HashMap<Method, usize> = methods.into_iter().zip(0..).collect();
+        let words = bits.len().div_ceil(64);
         // Tarjan's algorithm gives each group of functions that call each other
         // after every group it calls.
         let groups = tarjan_scc(&graph);
         let mut group_of: Vec<usize> = vec![0; slots];
-        let mut sets: Vec<Rc<BTreeSet<Method>>> = Vec::with_capacity(groups.len());
+        // The set of each group, and how many methods it has.
+        let mut sets: Vec<(Rc<[u64]>, u32)> = Vec::with_capacity(groups.len());
+        let none: Rc<[u64]> = vec![0; words].into();
+        let mut callees: Vec<usize> = vec![];
         for (i, group) in groups.iter().enumerate() {
             for f in group {
                 group_of[f.index()] = i;
             }
-            let callees: BTreeSet<usize> = group
-                .iter()
-                .flat_map(|&f| graph.neighbors(f))
-                .map(|g| group_of[g.index()])
-                .filter(|&j| j != i)
-                .collect();
+            callees.clear();
+            let called = group.iter().flat_map(|&f| graph.neighbors(f));
+            callees.extend(called.map(|g| group_of[g.index()]).filter(|&j| j != i));
+            callees.sort_unstable();
+            callees.dedup();
             let own = group
                 .iter()
                 .filter_map(|f| calls.get(&FunDeclId::new(f.index())));
-            let mut set: BTreeSet<Method> = own.flat_map(|c| c.bound.iter().copied()).collect();
-            for &j in &callees {
-                set.extend(sets[j].iter().copied());
+            let mut own = own.flat_map(|c| &c.bound).peekable();
+            // Most functions call nothing through a bound and reach nothing
+            // that does.
+            let most = callees.iter().map(|&j| sets[j].1).max().unwrap_or(0);
+            if own.peek().is_none() && most == 0 {
+                sets.push((Rc::clone(&none), 0));
+                continue;
             }
-            let same = callees.iter().find(|&&j| sets[j].len() == set.len());
+            let mut set = vec![0u64; words];
+            for m in own {
+                let bit = bits[m];
+                set[bit / 64] |= 1 << (bit % 64);
+            }
+            for &j in callees.iter().filter(|&&j| sets[j].1 > 0) {
+                for (word, of) in set.iter_mut().zip(sets[j].0.iter()) {
+                    *word |= of;
+                }
+            }
+            let count: u32 = set.iter().map(|word| word.count_ones()).sum();
+            // A set that holds a callee's and has as many methods is it.
+            let same = callees.iter().find(|&&j| sets[j].1 == count);
             sets.push(match same {
                 Some(&j) => sets[j].clone(),
-                None => Rc::new(set),
+                None => (set.into(), count),
             });
         }
         let mut reached = vec![None; slots];
         for d in cx.k.fun_decls.iter() {
             let f = d.def_id.index();
-            reached[f] = Some(sets[group_of[f]].clone());
+            reached[f] = Some(Rc::clone(&sets[group_of[f]].0));
         }
-        Dispatch(reached)
+        Dispatch { bits, reached }
     }
 }
 
