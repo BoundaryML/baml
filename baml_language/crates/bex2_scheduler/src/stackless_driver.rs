@@ -227,10 +227,12 @@ pub(super) struct TaskTurn {
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(worker: &mut OSWorker, ws: &WorkerSlot) -> Self {
+    pub(super) fn begin(worker: &mut OSWorker, ws: Option<&WorkerSlot>) -> Self {
         let start_ns = monotonic_now_ns();
         worker.set_fuel(fuel_refill());
-        ws.extra.turn_polls.store(0, Ordering::Relaxed);
+        if let Some(ws) = ws {
+            ws.extra.turn_polls.store(0, Ordering::Relaxed);
+        }
         Self { start_ns }
     }
 
@@ -410,7 +412,7 @@ impl BexScheduler {
 
     pub(super) fn ensure_root_stack(
         &self,
-        slot: usize,
+        slot: Option<usize>,
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) -> bool {
@@ -419,7 +421,7 @@ impl BexScheduler {
         // Stackless root tasks also get their stack on first run, so
         // roots that have not started hold no stack.
         if t.is_root && t.stack.is_none() {
-            match self.try_acquire_stack_fast(Some(slot)) {
+            match self.try_acquire_stack_fast(slot) {
                 Ok(stack) => t.init_stack(stack),
                 Err(err) => {
                     let (exc, ctx) = worker.build_panic_with_cause(
@@ -431,7 +433,7 @@ impl BexScheduler {
                     t.thrown_value = exc;
                     t.thrown_context = ctx;
                     t.has_exception = 1;
-                    self.complete_stackless_root(slot, task);
+                    self.complete_stackless_root(slot.unwrap_or(0), task);
                     return false;
                 }
             }
@@ -455,8 +457,8 @@ impl BexScheduler {
     }
 
     #[inline]
-    pub(super) fn complete_root_task(&self, slot: usize, task: *mut BexTask) {
-        self.complete_stackless_root(slot, task);
+    pub(super) fn complete_root_task(&self, slot: Option<usize>, task: *mut BexTask) {
+        self.complete_stackless_root(slot.unwrap_or(0), task);
     }
 
     pub(super) fn drain_backend_queues_on_drop(&self) {

@@ -235,7 +235,7 @@ pub(super) struct TaskTurn;
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(_worker: &mut OSWorker, _ws: &WorkerSlot) -> Self {
+    pub(super) fn begin(_worker: &mut OSWorker, _ws: Option<&WorkerSlot>) -> Self {
         Self
     }
 
@@ -415,7 +415,7 @@ impl BexScheduler {
     #[allow(clippy::unused_self)]
     pub(super) fn ensure_root_stack(
         &self,
-        _slot: usize,
+        _slot: Option<usize>,
         _worker: &mut OSWorker,
         _task: *mut BexTask,
     ) -> bool {
@@ -437,8 +437,8 @@ impl BexScheduler {
         }
     }
 
-    pub(super) fn complete_root_task(&self, slot: usize, task: *mut BexTask) {
-        let (sem_wakes, atomic_wakes) = self.release_task_resources(Some(slot), task);
+    pub(super) fn complete_root_task(&self, slot: Option<usize>, task: *mut BexTask) {
+        let (sem_wakes, atomic_wakes) = self.release_task_resources(slot, task);
         for (w, g) in sem_wakes {
             self.wake_task(w, g);
         }

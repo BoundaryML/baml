@@ -4856,8 +4856,8 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Resolves `baml.spawn.Plan`'s class and generic parameter count and the
-    /// field indices of `[body, semaphores, cancel_tokens, root]`.
-    fn plan_layout(&self) -> Result<(TypeDefId, usize, [usize; 4]), UnsupportedMir> {
+    /// field indices of `[body, semaphores, cancel_tokens, root, os_thread]`.
+    fn plan_layout(&self) -> Result<(TypeDefId, usize, [usize; 5]), UnsupportedMir> {
         patterns::plan_layout(self.program, self.reach).ok_or_else(|| {
             self.unsupported(
                 "Terminator::Spawn",
@@ -4881,9 +4881,11 @@ impl<'a> FuncLowerer<'a, '_> {
             SpawnSource::Plan(plan) => {
                 let plan_val = self.lower_operand(plan, unwind)?;
                 let (_, generics, fields) = self.plan_layout()?;
+                // Five 12-bit slot indices packed into 60 bits of `u64`:
+                // [body, semaphores, cancel_tokens, root, os_thread].
                 let packed_slots = fields.iter().enumerate().fold(0u64, |acc, (k, &i)| {
-                    acc | ((u64::try_from(generics + i).expect("slot index fits u64") & 0xFFFF)
-                        << (16 * k))
+                    acc | ((u64::try_from(generics + i).expect("slot index fits u64") & 0xFFF)
+                        << (12 * k))
                 });
                 let packed_val = self
                     .builder

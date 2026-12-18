@@ -297,6 +297,7 @@ named_types! {
     FutureState = ["future"] "State",
     CancelToken = ["spawn"] "CancelToken",
     TaskId = ["spawn"] "TaskId",
+    OsThread = ["sys"] "OsThread",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
     Channel = ["sync"] "Channel",

@@ -94,7 +94,9 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
 pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &'static str)> {
     Some(match op {
         CallHeapOp::Fallible(sub) => match sub {
-            FallibleHeapOp::ChannelTryRecv => return None,
+            FallibleHeapOp::ChannelTryRecv
+            | FallibleHeapOp::OsThreadSpawn
+            | FallibleHeapOp::OsThreadMain => return None,
             FallibleHeapOp::StringFromUtf8 => (BuiltinKind::Vm, "baml.String.from_utf8"),
             FallibleHeapOp::ArrayInsert => (BuiltinKind::Vm, "baml.Array.insert"),
             FallibleHeapOp::ArraySplice => (BuiltinKind::Vm, "baml.Array.splice"),

@@ -21,6 +21,7 @@ mod errors;
 mod expected;
 pub mod glue;
 mod json;
+mod os_thread;
 mod refs;
 mod values;
 
@@ -38,6 +39,9 @@ pub use errors::{
 pub use expected::Expected;
 use expected::Part;
 pub use json::{Json, JsonRef};
+pub use os_thread::{
+    LoopComplete, LoopContext, MainThreadError, OsThread, OsThreadBuilder, Pinned, ThreadError,
+};
 pub use refs::{Iter, MapIter, Ref};
 pub use values::RustObject;
 

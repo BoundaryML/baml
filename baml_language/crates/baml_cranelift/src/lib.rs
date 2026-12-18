@@ -1640,6 +1640,7 @@ mod tests {
                 | "task_stack"
                 | "cancel_token_new"
                 | "task_id_current"
+                | "os_thread_main"
                 | "sys_collect_garbage"
                 | "call_host_value" => (0, true),
                 _ if json => (1, false),

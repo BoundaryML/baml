@@ -205,6 +205,9 @@ fn runtime_function_address(id: RuntimeFunctionId) -> usize {
         RuntimeFunctionId::TaskIdHash => baml_rt_task_id_hash as *const (),
         RuntimeFunctionId::TaskIdToString => baml_rt_task_id_to_string as *const (),
 
+        RuntimeFunctionId::OsThreadSpawn => baml_rt_os_thread_baml_spawn as *const (),
+        RuntimeFunctionId::OsThreadMain => baml_rt_os_thread_baml_main as *const (),
+
         #[cfg(not(stackless))]
         RuntimeFunctionId::RtMain => crate::cli_entry::baml_rt_main as *const (),
         #[cfg(stackless)]

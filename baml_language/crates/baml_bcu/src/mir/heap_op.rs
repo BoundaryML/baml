@@ -150,6 +150,8 @@ macro_rules! heap_op_table {
                 ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) + JsonErrors];
                 FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), LateTypeArg, K(1)) + JsonErrors];
                 SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0))];
+                OsThreadSpawn = os_thread_spawn(name, stack_size) => [os_thread_spawn(M, Class(OsThread), V(0), V(1))];
+                OsThreadMain = os_thread_main() => [os_thread_main(M, Class(OsThread))];
                 ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0))];
                 ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0))];
                 EqualsStructuralDefault = equals_structural_default(lhs, rhs) => [value_eq(M, V(0), V(1))];

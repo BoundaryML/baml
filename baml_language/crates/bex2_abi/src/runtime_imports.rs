@@ -347,6 +347,9 @@ macro_rules! with_runtime_imports {
             TaskIdHash / task_id_hash : Anchored "baml_rt_task_id_hash" (Ptr, Value, Ptr) -> () [Out], GC, Always;
             TaskIdToString / task_id_to_string : Anchored "baml_rt_task_id_to_string" (Ptr, Value, Ptr) -> () [Out], GC, Always;
 
+            OsThreadSpawn / os_thread_spawn : Anchored "baml_rt_os_thread_baml_spawn" (Ptr, Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
+            OsThreadMain / os_thread_main : Anchored "baml_rt_os_thread_baml_main" (Ptr, Ptr, Ptr) -> () [Out], GC_THROW, Always;
+
             RtMain / rt_main : Anchored "baml_rt_main" (I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Usize) -> (I32) [Int], ENTRY, PackMain;
         }
     };

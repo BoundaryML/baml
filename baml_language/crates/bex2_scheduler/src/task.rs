@@ -1212,6 +1212,9 @@ pub struct BexTask {
     /// Optional host callback invoked once when a spawned task finishes and its
     /// `FutureObject` has been settled (used by dynamic package `$init` on stackful targets).
     pub on_done: Option<Box<dyn FnOnce() + Send>>,
+    /// Optional dedicated OS thread this task is pinned to (`Plan.os_thread`).
+    /// Not inherited by child `spawn`s.
+    pub os_thread: Option<Arc<crate::os_thread::OsThreadHandle>>,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
@@ -1317,6 +1320,7 @@ impl BexTask {
             next_free: ptr::null_mut(),
             resume: TaskResume::new(),
             on_done: None,
+            os_thread: None,
         }
     }
 
@@ -1495,6 +1499,7 @@ impl BexTask {
         self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
         self.resume.reset();
+        self.os_thread = None;
     }
 }
 

@@ -477,3 +477,67 @@ class HostInfo {
 //baml:effects Env
 //rust:async
 rust "std_sys" function host_info() -> HostInfo throws root.errors.Io
+
+/// A dedicated OS thread with a cooperative FIFO mailbox.
+///
+/// Use with `spawn with thread { ... }` to schedule BAML tasks cooperatively onto
+/// this real OS thread. Suspending at `await`, `sleep`, or I/O parks the task
+/// without blocking the OS thread and resumes it back on the exact same OS thread.
+/// Child `spawn { ... }` calls do not inherit `os_thread`.
+rust "baml_runtime" class OsThread {
+    /// Spawns a dedicated OS thread with an optional name and stack size (bytes).
+    /// On `wasm32`, returns a handle backed by the single browser main thread.
+    function new(name: string? = null, stack_size: int? = null) -> OsThread
+        throws root.errors.InvalidArgument
+    {
+        _os_thread_spawn(name, stack_size)
+    }
+
+    /// Returns the built-in handle for OS Thread 0 (`main`).
+    /// Throws `InvalidArgument` on embedded hosts where BAML does not own `main()`.
+    /// Always succeeds on standalone binaries and `wasm32`.
+    //baml:trust_me_bro
+    function main() -> OsThread throws root.errors.InvalidArgument {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call os_thread_main() -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+}
+
+/// (internal)
+//baml:trust_me_bro
+function _os_thread_spawn(name: string?, stack_size: int?) -> OsThread
+    throws root.errors.InvalidArgument
+{
+    `
+        bb0: {
+            _0 = do_not_use_heap_call os_thread_spawn(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
+
+implement<T, E> root.spawn.Modifier<T, E> for OsThread {
+    type ApplyError = root.errors.InvalidArgument;
+
+    function apply(self, plan: root.spawn.Plan<T, E>) -> root.spawn.Plan<T, E>
+        throws root.errors.InvalidArgument
+    {
+        if (plan.os_thread != null) {
+            throw root.errors.InvalidArgument {
+                message: "spawn already pinned to an OsThread",
+            };
+        }
+        root.spawn.Plan {
+            ...plan,
+            os_thread: self,
+        }
+    }
+}
