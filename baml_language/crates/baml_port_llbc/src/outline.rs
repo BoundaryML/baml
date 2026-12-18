@@ -538,6 +538,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
     }
 
     fn only_in_tests(&self, id: FunDeclId) -> bool {
+        let path = crate::shim::source_path(self.cx, id);
+        if self
+            .sources
+            .is_tested(path.split("::").next().unwrap_or_default())
+        {
+            return crate::shim::test_only(self.cx, self.sources, id);
+        }
         self.cx.k.fun_decls.get(id).is_some_and(|d| {
             let at = d.item_meta.span.data();
             let file = self.memo.files.parsed(self.cx, at.file_id);

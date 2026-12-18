@@ -403,6 +403,14 @@ pub(crate) fn is_test(d: &FunDecl) -> bool {
         .any(|a| format!("{a:?}").contains("RustcTestEntrypointMarker"))
 }
 
+/// Whether `d` is a test that passes when it panics.
+fn should_panic(d: &FunDecl) -> bool {
+    let attrs = d.item_meta.attr_info.attributes.iter();
+    attrs
+        .into_iter()
+        .any(|a| matches!(a, Attribute::Builtin(AttributeKind::ShouldPanic { .. })))
+}
+
 /// Every local type, function and test of the crate.
 pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
     let mut items: Vec<(Vec<String>, b::Item)> = vec![];
@@ -506,6 +514,26 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 cx.ns_of(d.def_id),
                 rust_function(cx, d, &Inst::whole(d.def_id)),
             ));
+            // A test kept in Rust is still one of the port's, which runs it
+            // there.
+            if is_test(d) {
+                let run = Expr::Call(vec![cx.fn_ref(d.def_id)], vec![]);
+                fns.push(FnIr {
+                    id: None,
+                    // Nothing calls a test.
+                    name: String::new(),
+                    decl: cx.fn_name(d.def_id),
+                    ns: cx.ns_of(d.def_id),
+                    locals: vec![Local::new(None, B::Void, Origin::Return)],
+                    body: vec![Stmt::Expr(run)],
+                    params: vec![],
+                    result: B::Void,
+                    generics: vec![],
+                    is_test: true,
+                    should_panic: should_panic(d),
+                    fixed_sig: false,
+                });
+            }
             continue;
         }
         if boundary.in_rust(d.def_id) {
@@ -560,12 +588,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 FunSource::TraitImpl { .. } | FunSource::TraitDefault { .. }
             ),
             is_test: is_test(d),
-            should_panic: d
-                .item_meta
-                .attr_info
-                .attributes
-                .iter()
-                .any(|a| matches!(a, Attribute::Builtin(AttributeKind::ShouldPanic { .. }))),
+            should_panic: should_panic(d),
         });
     }
     // These passes read one body and nothing else, so many run at a time.

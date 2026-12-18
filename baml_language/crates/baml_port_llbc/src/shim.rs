@@ -268,7 +268,7 @@ impl Body {
 impl Gen<'_, '_> {
     /// Whether `id` is compiled only for tests.
     fn test_only(&self, id: impl Into<ItemId>) -> bool {
-        self.sources.is_test_only(&self.source_path(id))
+        test_only(self.cx, self.sources, id)
     }
 
     fn source_path(&self, id: impl Into<ItemId>) -> String {
@@ -280,7 +280,7 @@ impl Gen<'_, '_> {
     fn available(&self, id: impl Into<ItemId> + Copy) -> bool {
         let path = self.source_path(id);
         let krate = path.split("::").next().unwrap_or_default();
-        self.sources.has_crate(krate) && !self.sources.is_test_only(&path)
+        self.sources.has_crate(krate) && !self.test_only(id)
     }
 
     /// The path of a local item, from its crate: `::krate::a::Name`.
@@ -1820,6 +1820,20 @@ fn inside_crate(item: &str, krate: &str) -> Result<syn::Item, String> {
 }
 
 /// The source path of `id`, without Charon's disambiguators (`f#1`).
+/// Whether `id` is compiled only for tests, so that the native build has
+/// none of it.
+pub(crate) fn test_only(cx: &Cx, sources: &Sources, id: impl Into<ItemId>) -> bool {
+    let id = id.into();
+    let path = source_path(cx, id);
+    let krate = path.split("::").next().unwrap_or_default();
+    let harness_only = |f: FunDeclId| {
+        sources.is_tested(krate)
+            && crate::emit::is_test(&cx.k.fun_decls[f])
+            && !sources.has_test(&path)
+    };
+    sources.is_test_only(&path) || matches!(id, ItemId::Fun(f) if harness_only(f))
+}
+
 pub(crate) fn source_path(cx: &Cx, id: impl Into<ItemId>) -> String {
     cx.k.item_name(id)
         .elems()

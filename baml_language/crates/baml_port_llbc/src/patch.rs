@@ -9,7 +9,10 @@
 //! binary crate is also a library. The
 //! walk follows `mod` declarations from each crate root, the way rustc
 //! does, and records which modules and functions are compiled only for
-//! tests, which the native build does not have.
+//! tests, which the native build does not have. The copy of a crate that is
+//! ported with its unit tests is the crate as its test harness has it: what
+//! `cfg(test)` guards is there, a `#[test]` function is one like any other,
+//! and its dev-dependencies are dependencies.
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, Package, PackageId, Target};
@@ -54,6 +57,11 @@ pub(crate) struct Sources {
     pub crates: BTreeMap<String, Krate>,
     /// Paths of modules and functions compiled only for tests.
     test_only: BTreeSet<String>,
+    /// The crates whose copies are compiled as for their tests.
+    tested: BTreeSet<String>,
+    /// The paths of the `#[test]` functions of those, which their copies
+    /// have. A test that a macro writes is only in the test harness.
+    plain_tests: BTreeSet<String>,
     /// A lock file to start the native workspace from, relative to the
     /// output directory.
     pub lock: Option<PathBuf>,
@@ -84,6 +92,8 @@ pub(crate) struct Sources {
 struct Walked {
     crates: BTreeMap<String, Krate>,
     test_only: BTreeSet<String>,
+    tested: BTreeSet<String>,
+    plain_tests: BTreeSet<String>,
     notes: Vec<String>,
     aliases: BTreeMap<String, String>,
     open_types: BTreeSet<String>,
@@ -97,6 +107,8 @@ impl From<Sources> for Walked {
         Walked {
             crates: sources.crates,
             test_only: sources.test_only,
+            tested: sources.tested,
+            plain_tests: sources.plain_tests,
             notes: sources.notes,
             aliases: sources.aliases,
             open_types: sources.open_types,
@@ -111,6 +123,8 @@ impl Sources {
     fn absorb(&mut self, mut walked: Walked) {
         self.crates.append(&mut walked.crates);
         self.test_only.append(&mut walked.test_only);
+        self.tested.append(&mut walked.tested);
+        self.plain_tests.append(&mut walked.plain_tests);
         self.notes.append(&mut walked.notes);
         self.aliases.append(&mut walked.aliases);
         self.open_types.append(&mut walked.open_types);
@@ -193,6 +207,17 @@ impl Sources {
         let mut known = self.nameable.borrow_mut();
         known.insert(from.to_owned(), Rc::clone(&seen));
         seen
+    }
+
+    /// Whether the copy of the crate `krate` is compiled as for its tests.
+    pub(crate) fn is_tested(&self, krate: &str) -> bool {
+        self.tested.contains(krate)
+    }
+
+    /// Whether the copy of its crate has the test at `path` (`a::b::t`) as a
+    /// function.
+    pub(crate) fn has_test(&self, path: &str) -> bool {
+        self.plain_tests.contains(path)
     }
 
     pub(crate) fn is_test_only(&self, key: &str) -> bool {
@@ -359,6 +384,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
         &out.join(&copy).join("src/lib.rs"),
         krate,
         krate,
+        true,
     )?;
     sources.crates.insert(
         krate.to_owned(),
@@ -416,7 +442,21 @@ impl Build<'_> {
             let path = rel.to_str().context("a source path is not UTF-8")?;
             make_lib(&dir.join("Cargo.toml"), &unit.name, path)?;
         }
-        patch_crate(sources, cfg, &dir.join(rel), &unit.name, &unit.rustc_name)?;
+        if unit.tested {
+            edit_manifest(&dir.join("Cargo.toml"), |doc| {
+                need_dev_dependencies(doc);
+                Ok(())
+            })?;
+        }
+        let root = dir.join(rel);
+        patch_crate(
+            sources,
+            cfg,
+            &root,
+            &unit.name,
+            &unit.rustc_name,
+            unit.tested,
+        )?;
         sources
             .originals
             .insert(unit.name.clone(), unit.sources.clone());
@@ -464,6 +504,9 @@ fn separate(
         .context("a member is outside the workspace")?;
     let original = format!("{up}{}", root.display());
     edit_manifest(&out.join(copy).join("Cargo.toml"), |doc| {
+        if unit.tested {
+            need_dev_dependencies(doc);
+        }
         for key in [
             "lib",
             "bin",
@@ -512,6 +555,60 @@ fn separate(
         }
         Ok(())
     })
+}
+
+/// Makes the dev-dependencies of the manifest dependencies, as they are of
+/// the package's test harness. One that is both has the features of both.
+fn need_dev_dependencies(doc: &mut toml_edit::DocumentMut) {
+    fn merge(table: &mut dyn toml_edit::TableLike) {
+        let Some(dev) = table.remove("dev-dependencies") else {
+            return;
+        };
+        let Some(dev) = dev.as_table_like() else {
+            return;
+        };
+        let deps = table.entry("dependencies").or_insert_with(toml_edit::table);
+        let Some(deps) = deps.as_table_like_mut() else {
+            return;
+        };
+        for (name, dep) in dev.iter() {
+            let features = |d: &toml_edit::Item| {
+                let features = d.as_table_like()?.get("features")?.as_array()?;
+                Some(features.clone())
+            };
+            match deps.get_mut(name) {
+                None => {
+                    deps.insert(name, dep.clone());
+                }
+                Some(had) => {
+                    let (Some(new), Some(had)) = (features(dep), had.as_table_like_mut()) else {
+                        continue;
+                    };
+                    let mut all = had
+                        .get("features")
+                        .and_then(|f| f.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let known = |all: &toml_edit::Array, f: &toml_edit::Value| {
+                        all.iter().any(|g| g.as_str() == f.as_str())
+                    };
+                    for f in &new {
+                        if !known(&all, f) {
+                            all.push(f.clone());
+                        }
+                    }
+                    had.insert("features", toml_edit::value(all));
+                }
+            }
+        }
+    }
+    merge(doc.as_table_mut());
+    let targets = doc.get_mut("target").and_then(|t| t.as_table_like_mut());
+    for (_, of_target) in targets.into_iter().flat_map(|t| t.iter_mut()) {
+        if let Some(table) = of_target.as_table_like_mut() {
+            merge(table);
+        }
+    }
 }
 
 /// Makes the path dependencies in `table` start from `original`.
@@ -704,13 +801,15 @@ fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
 }
 
 /// `name` is what the port calls the crate, and `rustc_name` what the crates
-/// that depend on it do.
+/// that depend on it do. `tested` says whether the copy is the crate as
+/// compiled for its tests.
 fn patch_crate(
     sources: &mut Sources,
     cfg: Cfg,
     root: &Path,
     name: &str,
     rustc_name: &str,
+    tested: bool,
 ) -> Result<()> {
     let dir = root
         .parent()
@@ -718,9 +817,13 @@ fn patch_crate(
         .to_owned();
     let mut derefs = BTreeSet::new();
     deref_types(&dir, &mut derefs)?;
+    if tested {
+        sources.tested.insert(name.to_owned());
+    }
     let mut p = Patcher {
         sources,
         cfg,
+        tested,
         seen: BTreeSet::new(),
         rustc_name,
         derefs,
@@ -803,6 +906,8 @@ fn unparse(mut ast: syn::File) -> String {
 struct Patcher<'s> {
     sources: &'s mut Sources,
     cfg: Cfg,
+    /// Whether the copy is the crate as compiled for its tests.
+    tested: bool,
     seen: BTreeSet<PathBuf>,
     /// What the crates that depend on this one call it.
     rustc_name: &'s str,
@@ -835,6 +940,11 @@ impl Patcher<'_> {
             .context("module file has no directory")?
             .to_owned();
         self.items(&mut ast.items, dir, &here, path, test)?;
+        if self.tested {
+            use quote::ToTokens as _;
+            ast = syn::parse2(for_tests(ast.into_token_stream()))
+                .with_context(|| format!("parsing {} as compiled for tests", file.display()))?;
+        }
         std::fs::write(file, unparse(ast))?;
         Ok(())
     }
@@ -873,7 +983,7 @@ impl Patcher<'_> {
                     let name = m.ident.unraw().to_string();
                     let child = format!("{path}::{name}");
                     let child_test = test || !self.cfg.enabled(&m.attrs, false);
-                    if child_test && !test {
+                    if child_test && !test && !self.tested {
                         self.sources.test_only.insert(child.clone());
                     }
                     if let Some((_, content)) = &mut m.content {
@@ -907,7 +1017,18 @@ impl Patcher<'_> {
                 }
                 syn::Item::Fn(f) => {
                     strip_lint_levels(&mut f.attrs);
-                    let harness = f.attrs.iter().any(|a| a.path().is_ident("test"));
+                    let mut harness = f.attrs.iter().any(|a| a.path().is_ident("test"));
+                    let here = format!("{path}::{}", f.sig.ident.unraw());
+                    if self.tested && harness {
+                        f.attrs.retain(|a| !a.path().is_ident("test"));
+                        self.sources.plain_tests.insert(here.clone());
+                        harness = false;
+                    } else if self.tested && test && f.attrs.iter().any(expands) {
+                        // What the macro makes of a test is only in the
+                        // harness.
+                        self.sources.test_only.insert(here);
+                        continue;
+                    }
                     // A function that was hidden stays so: public, an import
                     // of all the module has would bring its name to where
                     // another of that name is in scope.
@@ -915,7 +1036,10 @@ impl Patcher<'_> {
                     let twin = match f.vis {
                         syn::Visibility::Public(_) => None,
                         _ if harness => None,
-                        _ => forwarder(&f.attrs, &f.sig, &quote::quote!(#name), &self.cfg, test),
+                        _ => {
+                            let test = test || self.tested;
+                            forwarder(&f.attrs, &f.sig, &quote::quote!(#name), &self.cfg, test)
+                        }
                     };
                     match twin {
                         Some(twin) => {
@@ -927,6 +1051,7 @@ impl Patcher<'_> {
                         None => f.vis = public(),
                     }
                     if !test
+                        && !self.tested
                         && (harness
                             || (self.cfg.enabled(&f.attrs, true)
                                 && !self.cfg.enabled(&f.attrs, false)))
@@ -948,7 +1073,8 @@ impl Patcher<'_> {
                             match it {
                                 syn::ImplItem::Fn(f) => {
                                     let name = &f.sig.ident;
-                                    if !test && (impl_for_tests || for_tests(&self.cfg, &f.attrs)) {
+                                    let only = impl_for_tests || for_tests(&self.cfg, &f.attrs);
+                                    if !test && !self.tested && only {
                                         // The source path of a method has
                                         // no name where its impl is.
                                         self.sources
@@ -956,6 +1082,7 @@ impl Patcher<'_> {
                                             .insert(format!("{path}::::{}", name.unraw()));
                                     }
                                     let callee = quote::quote!(Self::#name);
+                                    let test = test || self.tested;
                                     match forwarder(&f.attrs, &f.sig, &callee, &self.cfg, test) {
                                         Some(twin) => {
                                             let name = name.unraw();
@@ -1105,6 +1232,104 @@ impl Patcher<'_> {
         out.extend(head);
         Ok(out)
     }
+}
+
+/// Whether `a` is an attribute that a macro of some crate expands, as far
+/// as its path tells: those of the language have one name, and those of
+/// tools change nothing.
+fn expands(a: &syn::Attribute) -> bool {
+    let mut path = a.path().segments.iter();
+    match (path.next(), path.next()) {
+        (Some(tool), Some(_)) => !["rustfmt", "clippy", "diagnostic", "rustdoc", "miri"]
+            .iter()
+            .any(|t| tool.ident == t),
+        _ => false,
+    }
+}
+
+/// `tokens` with every `cfg` and `cfg_attr` attribute and every `cfg!` as
+/// they are when the crate is compiled for its tests: the predicate `test`
+/// holds.
+fn for_tests(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
+    fn group(g: &Group, of: TokenStream) -> TokenTree {
+        let mut new = Group::new(g.delimiter(), of);
+        new.set_span(g.span());
+        TokenTree::Group(new)
+    }
+    fn predicate(tokens: TokenStream) -> TokenStream {
+        let mut out = TokenStream::new();
+        for tt in tokens {
+            match tt {
+                TokenTree::Ident(i) if i == "test" => {
+                    out.extend([
+                        TokenTree::Ident(Ident::new("all", i.span())),
+                        TokenTree::Group(Group::new(Delimiter::Parenthesis, TokenStream::new())),
+                    ]);
+                }
+                TokenTree::Group(g) => out.extend([group(&g, predicate(g.stream()))]),
+                other => out.extend([other]),
+            }
+        }
+        out
+    }
+    /// The inside of an attribute, or of the list a `cfg_attr` holds.
+    fn attribute(tokens: TokenStream) -> TokenStream {
+        let mut out = TokenStream::new();
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(tt) = tokens.next() {
+            let of = match &tt {
+                TokenTree::Ident(i) if i == "cfg" || i == "cfg_attr" => Some(i == "cfg_attr"),
+                _ => None,
+            };
+            out.extend([tt]);
+            let (Some(conditional), Some(TokenTree::Group(_))) = (of, tokens.peek()) else {
+                continue;
+            };
+            let Some(TokenTree::Group(g)) = tokens.next() else {
+                continue;
+            };
+            if !conditional {
+                out.extend([group(&g, predicate(g.stream()))]);
+                continue;
+            }
+            let mut inner = g.stream().into_iter();
+            let is_comma = |tt: &TokenTree| matches!(tt, TokenTree::Punct(p) if p.as_char() == ',');
+            let condition: TokenStream = inner.by_ref().take_while(|tt| !is_comma(tt)).collect();
+            let mut new = predicate(condition);
+            new.extend([TokenTree::Punct(proc_macro2::Punct::new(
+                ',',
+                proc_macro2::Spacing::Alone,
+            ))]);
+            new.extend(attribute(inner.collect()));
+            out.extend([group(&g, new)]);
+        }
+        out
+    }
+    let is = |tt: Option<&TokenTree>, c: char| matches!(tt, Some(TokenTree::Punct(p)) if p.as_char() == c);
+    let mut out: Vec<TokenTree> = vec![];
+    for tt in tokens {
+        let TokenTree::Group(g) = tt else {
+            out.push(tt);
+            continue;
+        };
+        let n = out.len();
+        let before = |back: usize| n.checked_sub(back).and_then(|i| out.get(i));
+        let attr = g.delimiter() == Delimiter::Bracket
+            && (is(before(1), '#') || (is(before(1), '!') && is(before(2), '#')));
+        let cfg_macro = g.delimiter() == Delimiter::Parenthesis
+            && is(before(1), '!')
+            && matches!(before(2), Some(TokenTree::Ident(i)) if i == "cfg");
+        let inner = if attr {
+            attribute(g.stream())
+        } else if cfg_macro {
+            predicate(g.stream())
+        } else {
+            for_tests(g.stream())
+        };
+        out.push(group(&g, inner));
+    }
+    out.into_iter().collect()
 }
 
 /// A public twin of a function or of a method of an inherent impl, which
@@ -1498,7 +1723,7 @@ mod tests {
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
         let mut sources = Sources::default();
         let cfg = Cfg::parse("unix\n");
-        patch_crate(&mut sources, cfg, &root, "k", "k").unwrap();
+        patch_crate(&mut sources, cfg, &root, "k", "k", false).unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
         // A hidden function stays so, and has a public twin that calls it.
         assert!(u.starts_with("fn on_unix"), "{u}");
@@ -1551,7 +1776,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
         assert!(lib.contains("pub mod u;"), "{lib}");
@@ -1575,7 +1800,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("raw")).unwrap();
         std::fs::write(dir.path().join("raw/mod.rs"), "fn f() {}\n").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let inner = std::fs::read_to_string(dir.path().join("raw/mod.rs")).unwrap();
         assert!(inner.contains("pub fn __baml_port_f()"), "{inner}");
     }
@@ -1590,7 +1815,7 @@ mod tests {
         )
         .unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         assert!(sources.is_test_only("k::tests"));
     }
 
@@ -1601,7 +1826,7 @@ mod tests {
         // `linkme` fills a static that has no value of its own.
         std::fs::write(&root, "#[distributed_slice]\nstatic ALL: [u8];\n").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         let items = syn::parse_file(&lib).unwrap().items;
         assert!(matches!(&items[..], [syn::Item::Verbatim(_)]), "{lib}");
@@ -1620,7 +1845,7 @@ mod tests {
         std::fs::write(dir.path().join("a.rs"), "struct T;\n").unwrap();
         std::fs::write(dir.path().join("b.rs"), "struct U;\n").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
         assert!(lib.contains("pub mod a;"), "{lib}");
@@ -1642,7 +1867,7 @@ mod tests {
         std::fs::write(dir.path().join("k.rs"), "pub fn f() {}\nfn g() {}\n").unwrap();
         std::fs::write(dir.path().join("memmem.rs"), "").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         assert!(lib.contains("\nmod k;"), "{lib}");
         assert!(lib.contains("pub mod __baml_port_k"), "{lib}");
@@ -1662,7 +1887,7 @@ mod tests {
         )
         .unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k", false).unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         assert!(!lib.contains("Skipped"), "{lib}");
         assert!(lib.contains("kept") && lib.contains("Kept."), "{lib}");
