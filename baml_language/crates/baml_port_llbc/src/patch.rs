@@ -44,6 +44,9 @@ pub(crate) struct Krate {
     pub features: Vec<String>,
     /// What its own code calls the crates it depends on, by `name`.
     pub externs: BTreeMap<String, String>,
+    /// The repository it comes from, when it is a git dependency: the
+    /// crates that name it there are patched to the copy too.
+    pub git: Option<String>,
 }
 
 #[derive(Default)]
@@ -246,6 +249,16 @@ pub(crate) fn from_cargo(
             }
         }
     }
+    let versions: BTreeMap<&Path, String> = meta
+        .packages
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.manifest_path.parent()?.as_std_path(),
+                p.version.to_string(),
+            ))
+        })
+        .collect();
     let dep = |id: &PackageId| -> Result<Walked> {
         let p = pkgs[id];
         let root = p
@@ -254,6 +267,16 @@ pub(crate) fn from_cargo(
             .context("manifest has no directory")?;
         let copy = Path::new(DIR).join(format!("{}-{}", p.name, p.version));
         copy_dir(root.as_std_path(), &out.join(&copy))?;
+        // A registry's packages already stand alone.
+        if !p
+            .source
+            .as_ref()
+            .is_some_and(|s| s.repr.starts_with("registry+") || s.repr.starts_with("sparse+"))
+        {
+            let manifest = out.join(&copy).join("Cargo.toml");
+            stand_alone(&manifest, root.as_std_path(), &versions)
+                .with_context(|| format!("the manifest of {}", p.name))?;
+        }
         let mut of_dep = Sources::default();
         for u in units.iter().filter(|u| u.package == *id) {
             build.add(&mut of_dep, p, u, &copy)?;
@@ -317,6 +340,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
             depth: 0,
             features: vec![],
             externs: BTreeMap::new(),
+            git: None,
         },
     );
     Ok(sources)
@@ -381,6 +405,10 @@ impl Build<'_> {
                 depth: unit.depth,
                 features,
                 externs: crate::units::externs(self.meta, self.units, unit),
+                git: p.source.as_ref().and_then(|s| {
+                    let url = s.repr.strip_prefix("git+")?;
+                    Some(url.split(['?', '#']).next().unwrap_or(url).to_owned())
+                }),
             },
         );
         Ok(())
@@ -468,6 +496,124 @@ fn relocate(table: &mut dyn toml_edit::TableLike, original: &str) {
             }
         }
     }
+}
+
+/// The manifest of the workspace that the package in `dir` is a member of,
+/// and its directory.
+fn workspace_of(dir: &Path) -> Result<Option<(PathBuf, toml_edit::DocumentMut)>> {
+    for dir in dir.ancestors() {
+        let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .with_context(|| format!("parsing the manifest in {}", dir.display()))?;
+        if doc.contains_key("workspace") {
+            return Ok(Some((dir.to_owned(), doc)));
+        }
+    }
+    Ok(None)
+}
+
+fn inherits(item: &toml_edit::Item) -> bool {
+    let inherits = item.as_table_like().and_then(|t| t.get("workspace"));
+    inherits.and_then(toml_edit::Item::as_bool) == Some(true)
+}
+
+/// Makes the manifest of a copy of the package in `original`, which is from
+/// no registry, stand alone as one from a registry does: what it inherits
+/// from its workspace is written out, and a dependency by path is one by
+/// version, which the port's workspace patches to its copy. `versions` has
+/// the version of the package in each directory.
+fn stand_alone(manifest: &Path, original: &Path, versions: &BTreeMap<&Path, String>) -> Result<()> {
+    let workspace = workspace_of(original)?;
+    let shared = |table: &str, key: &str| -> Result<&toml_edit::Item> {
+        let found = workspace
+            .as_ref()
+            .and_then(|(_, doc)| doc["workspace"].get(table)?.get(key));
+        found.with_context(|| format!("the workspace has no `{table}.{key}` to inherit"))
+    };
+    let dependency = |name: &str, dep: &mut toml_edit::Item| -> Result<()> {
+        let mut from = original;
+        if inherits(dep) {
+            let mut own = toml_edit::InlineTable::new();
+            match shared("dependencies", name)? {
+                toml_edit::Item::Value(toml_edit::Value::String(version)) => {
+                    own.insert("version", version.value().as_str().into());
+                }
+                table => {
+                    let parts = table.as_table_like().into_iter().flat_map(|t| t.iter());
+                    for (key, value) in parts {
+                        own.extend(value.as_value().map(|v| (key, v.clone())));
+                    }
+                }
+            }
+            let of_member = dep.as_table_like().into_iter().flat_map(|t| t.iter());
+            for (key, value) in of_member {
+                let Some(value) = value.as_value() else {
+                    continue;
+                };
+                match (key, own.get_mut(key).and_then(|v| v.as_array_mut())) {
+                    ("workspace", _) => {}
+                    // The member's features are added to the workspace's.
+                    ("features", Some(features)) => {
+                        features.extend(value.as_array().into_iter().flatten().cloned());
+                    }
+                    _ => {
+                        own.insert(key, value.clone());
+                    }
+                }
+            }
+            *dep = toml_edit::value(own);
+            from = workspace.as_ref().map_or(original, |(dir, _)| dir);
+        }
+        let Some(table) = dep.as_table_like_mut() else {
+            return Ok(());
+        };
+        let Some(path) = table.remove("path") else {
+            return Ok(());
+        };
+        if !table.contains_key("version") {
+            let dir = from.join(path.as_str().context("a `path` is not a string")?);
+            let dir = dir
+                .canonicalize()
+                .with_context(|| format!("finding {}", dir.display()))?;
+            let version = versions
+                .get(&*dir)
+                .with_context(|| format!("no package of the build is in {}", dir.display()))?;
+            table.insert("version", toml_edit::value(format!("={version}")));
+        }
+        Ok(())
+    };
+    let dependencies = |table: &mut dyn toml_edit::TableLike| -> Result<()> {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            let deps = table.get_mut(kind).and_then(|d| d.as_table_like_mut());
+            for (name, dep) in deps.into_iter().flat_map(|d| d.iter_mut()) {
+                dependency(name.get(), dep)?;
+            }
+        }
+        Ok(())
+    };
+    edit_manifest(manifest, |doc| {
+        let package = doc.get_mut("package").and_then(|p| p.as_table_like_mut());
+        for (key, value) in package.into_iter().flat_map(|p| p.iter_mut()) {
+            if inherits(value) {
+                *value = shared("package", key.get())?.clone();
+            }
+        }
+        dependencies(doc.as_table_mut())?;
+        let targets = doc.get_mut("target").and_then(|t| t.as_table_like_mut());
+        for (_, of_target) in targets.into_iter().flat_map(|t| t.iter_mut()) {
+            if let Some(table) = of_target.as_table_like_mut() {
+                dependencies(table)?;
+            }
+        }
+        // The copies' lint levels are dropped where they are set in source.
+        if doc.get("lints").is_some_and(inherits) {
+            doc.remove("lints");
+        }
+        Ok(())
+    })
 }
 
 fn edit_manifest(
@@ -1104,5 +1250,54 @@ mod tests {
         assert_eq!(sources.public_path("k::k::g"), "k::__baml_port_k::g");
         assert_eq!(sources.public_path("k::kk::g"), "k::kk::g");
         assert_eq!(sources.public_path("k::memmem::x"), "k::memmem::x");
+    }
+
+    #[test]
+    fn a_member_of_another_workspace_stands_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let (member, sys, other) = (
+            dir.join("crates/api"),
+            dir.join("crates/sys"),
+            dir.join("x"),
+        );
+        for d in [&member, &sys, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2024\"\nversion = \"0.2.1\"\n[workspace.dependencies]\nsys = { path = \"crates/sys\", version = \"0.2.1\", features = [\"a\"] }\nlog = \"0.4\"\n[workspace.lints.rust]\nunused = \"deny\"\n",
+        )
+        .unwrap();
+        let manifest = member.join("Cargo.toml");
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"api\"\nversion.workspace = true\nedition.workspace = true\n[dependencies]\nsys = { workspace = true, features = [\"b\"], optional = true }\nlog.workspace = true\nother = { path = \"../../x\" }\nbitflags = \"2\"\n[target.'cfg(unix)'.build-dependencies]\nsys.workspace = true\n[lints]\nworkspace = true\n",
+        )
+        .unwrap();
+        let versions = BTreeMap::from([(&*sys, "0.2.1".to_owned()), (&*other, "1.5.0".to_owned())]);
+        stand_alone(&manifest, &member, &versions).unwrap();
+        let doc: toml_edit::DocumentMut =
+            std::fs::read_to_string(&manifest).unwrap().parse().unwrap();
+        assert_eq!(doc["package"]["version"].as_str(), Some("0.2.1"));
+        assert_eq!(doc["package"]["edition"].as_str(), Some("2024"));
+        let deps = &doc["dependencies"];
+        let sys = &deps["sys"];
+        let features = sys["features"].as_array().unwrap().iter();
+        assert_eq!(
+            features.map(|f| f.as_str().unwrap()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(sys["version"].as_str(), Some("0.2.1"));
+        assert_eq!(sys["optional"].as_bool(), Some(true));
+        assert!(sys.get("path").is_none() && sys.get("workspace").is_none());
+        assert_eq!(deps["log"]["version"].as_str(), Some("0.4"));
+        assert_eq!(deps["other"]["version"].as_str(), Some("=1.5.0"));
+        assert!(deps["other"].get("path").is_none());
+        assert_eq!(deps["bitflags"].as_str(), Some("2"));
+        let of_target = &doc["target"]["cfg(unix)"]["build-dependencies"]["sys"];
+        assert_eq!(of_target["version"].as_str(), Some("0.2.1"));
+        assert!(of_target.get("path").is_none());
+        assert!(doc.get("lints").is_none());
     }
 }
