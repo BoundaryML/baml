@@ -45,6 +45,8 @@ struct StandIn {
 
 const UNREACHED: &str = "value whose type shares its BAML type with another that has the trait";
 
+const UNMET: &str = "value of a type whose impl has no `implements`";
+
 const UNWRAPPED: &str = "value that needs a class to stand in for it where the call can't make one";
 
 /// `T` of a clause `T: Trait`.
@@ -324,6 +326,8 @@ impl Lower<'_, '_> {
         let mut found: BTreeMap<TypeVarId, Option<StandIn>> = BTreeMap::new();
         // Whether an argument would run the methods of another impl.
         let mut unreached = false;
+        // Whether one is of a type BAML has no `implements` for.
+        let mut unmet = false;
         for (i, c) in g.trait_clauses.iter_enumerated() {
             let (Some(v), Some(proof)) = (bounded(c), given.trait_refs.get(i)) else {
                 continue;
@@ -337,6 +341,11 @@ impl Lower<'_, '_> {
             // A class has one interface.
             let first = !found.contains_key(&v);
             let proof = &proof.0.skip_binder;
+            if let TraitRefKind::TraitImpl(r) = &proof.kind
+                && self.cx.unmet.borrow().contains(&r.id)
+            {
+                unmet = true;
+            }
             let with = self.stand_in(t, proof);
             if with.is_err() && self.has_other(t, proof) {
                 unreached = true;
@@ -378,8 +387,12 @@ impl Lower<'_, '_> {
             }
             tys.insert(v, with.ty);
         }
-        if unreached || unwrapped {
-            let hole = self.cx.hole(if unreached { UNREACHED } else { UNWRAPPED });
+        if unreached || unwrapped || unmet {
+            let hole = self.cx.hole(match (unreached, unmet) {
+                (true, _) => UNREACHED,
+                (false, true) => UNMET,
+                (false, false) => UNWRAPPED,
+            });
             if let Some(arg) = args.first_mut() {
                 *arg = hole;
             }

@@ -120,7 +120,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         }
         if !imp.item_meta.is_local
             || !cx.is_interface(imp.impl_trait.id)
-            || !cx.quiet(|| meets_bounds(cx, imp))
+            || !cx.quiet(|| meets_bounds(cx, imp, boundary))
         {
             continue;
         }
@@ -634,7 +634,7 @@ fn assoc_types(cx: &Cx, imp: &TraitImpl) -> Vec<(String, B)> {
 
 /// Whether what `imp` gives for an associated type of the interface can
 /// implement the interfaces that must.
-fn meets_bounds(cx: &Cx, imp: &TraitImpl) -> bool {
+fn meets_bounds(cx: &Cx, imp: &TraitImpl, boundary: &Boundary) -> bool {
     let decl = &cx.k.trait_decls[imp.impl_trait.id];
     imp.types.iter_indexed().all(|(aid, t)| {
         decl.types.get(aid).is_none_or(|of| {
@@ -642,6 +642,8 @@ fn meets_bounds(cx: &Cx, imp: &TraitImpl) -> bool {
                 || match cx.ty(&t.skip_binder.value, &imp.generics) {
                     // An enum with one variant is that variant's class.
                     B::Union(ts) if ts.len() == 1 => true,
+                    // One with more that takes no types has a name.
+                    B::Named(_) if is_union(cx, &t.skip_binder.value, boundary) => false,
                     t => implements(&t),
                 }
         })
@@ -676,13 +678,16 @@ fn by_claim<'k>(cx: &Cx<'k>) -> Vec<&'k TraitImpl> {
 /// dispatched to.
 pub(crate) type Dispatched = std::collections::BTreeMap<(TraitDeclId, String), TraitImplId>;
 
+/// Also notes the impls [`Cx::unmet`] is of.
 pub(crate) fn dispatched(cx: &Cx, boundary: &Boundary) -> Dispatched {
     let mut out = Dispatched::new();
+    let mut unmet = std::collections::BTreeSet::new();
     for imp in by_claim(cx) {
-        if !imp.item_meta.is_local
-            || !cx.is_interface(imp.impl_trait.id)
-            || !cx.quiet(|| meets_bounds(cx, imp))
-        {
+        if !imp.item_meta.is_local || !cx.is_interface(imp.impl_trait.id) {
+            continue;
+        }
+        if !cx.quiet(|| meets_bounds(cx, imp, boundary)) {
+            unmet.insert(imp.def_id);
             continue;
         }
         let Some(of) = imp.impl_trait.generics.types.iter().next() else {
@@ -700,6 +705,7 @@ pub(crate) fn dispatched(cx: &Cx, boundary: &Boundary) -> Dispatched {
             out.entry(key).or_insert(imp.def_id);
         }
     }
+    *cx.unmet.borrow_mut() = unmet;
     out
 }
 

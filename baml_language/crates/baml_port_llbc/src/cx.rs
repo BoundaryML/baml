@@ -188,6 +188,9 @@ pub(crate) struct Cx<'a> {
     pub copy_origins: BTreeMap<FunDeclId, (FunDeclId, GenericArgs)>,
     /// What [`crate::traits::dispatched`] gives for the boundary.
     pub dispatched: RefCell<crate::traits::Dispatched>,
+    /// The impls of interfaces that have no `implements`: one gives, for a
+    /// type of the interface that has bounds, a type that can implement none.
+    pub unmet: RefCell<BTreeSet<TraitImplId>>,
     /// The impls whose classes of [`crate::stand_ins`] calls make.
     pub stand_ins: RefCell<BTreeSet<TraitImplId>>,
     /// Why each local type asked about is not `Send`, or `None` if it is.
@@ -595,6 +598,7 @@ impl<'a> Cx<'a> {
             copy_ids: BTreeMap::new(),
             copy_origins: BTreeMap::new(),
             dispatched: RefCell::default(),
+            unmet: RefCell::default(),
             stand_ins: RefCell::default(),
             not_send: RefCell::default(),
             impls_by_type: std::cell::OnceCell::new(),

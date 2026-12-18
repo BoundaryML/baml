@@ -320,6 +320,14 @@ fn seeds() {
     );
 }
 
+/// An impl that gives an enum of two variants for a type of its trait that
+/// has a bound has no `implements`: what gives a value of its type to a type
+/// parameter of the trait stays in Rust.
+#[test]
+fn sheets() {
+    port_and_run("sheets", &["sheets::main", "sheets::blank"], &[], &[]);
+}
+
 #[test]
 fn fallible() {
     port_and_run("fallible", &["fallible::main", "fallible::parse"], &[], &[]);
