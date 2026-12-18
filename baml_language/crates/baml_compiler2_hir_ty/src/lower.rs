@@ -2768,14 +2768,19 @@ pub fn signature_lowering_diagnostics<'db>(
         for error in crate::interfaces::type_generic_bound_errors(db, &scope_env, &lowered) {
             out.push((elaborated_map.type_refs.span(throws), error));
         }
-        // Panics are orthogonal to `throws` contracts. Body-bearing functions
-        // already trigger E0097 when `throws` lists a panic type; bodyless
-        // declarations (interface required methods, `rust function` and `builtin function`)
-        // reject panic types in `throws` explicitly here.
+        // Panics are orthogonal to `throws` contracts. Regular body-bearing
+        // functions trigger E0097 via `judge_throws_contract_coverage`;
+        // bodyless declarations (interface required methods, `rust function`,
+        // `builtin function`) and interface default methods (whose `throws`
+        // contract governs overriding implementors) reject panic types in
+        // `throws` explicitly here.
         if matches!(
             baml_compiler2_hir::body::function_body(db, function).as_ref(),
             baml_compiler2_hir::body::FunctionBody::Missing
                 | baml_compiler2_hir::body::FunctionBody::Builtin(_)
+        ) || matches!(
+            baml_compiler2_hir::item_data::method_owner(db, function),
+            Some(baml_compiler2_hir::item_data::MethodOwner::Interface(_))
         ) || baml_compiler2_hir::item_data::function_data(db, function)
             .trust_me_bro
             .is_some()

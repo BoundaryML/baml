@@ -14688,7 +14688,18 @@ impl<'db> InferenceContext<'db> {
                 }
             }
         };
-        if let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
+        // Interface default methods declare a throws contract for all overriding
+        // implementors (e.g. `throws Self.Error` on a no-op visitor hook). Their
+        // default body does not have to exercise every declared error type —
+        // only illegal panic types are checked in `lower.rs`.
+        let is_interface_default_method = self.owner_function().is_some_and(|function| {
+            matches!(
+                baml_compiler2_hir::item_data::method_owner(self.db, function),
+                Some(baml_compiler2_hir::item_data::MethodOwner::Interface(_))
+            )
+        });
+        if !is_interface_default_method
+            && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
             self.throws_contracts.push(ThrowsContract {

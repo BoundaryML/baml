@@ -165,6 +165,26 @@ function f(value: unknown) -> int throws unknown | UnusedError {
 }
 
 #[test]
+fn interface_default_method_throws_contract_does_not_warn_e0097() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"interface Visitor {
+  type Error
+  function on_node(self, x: int) -> null throws Self.Error {
+    null
+  }
+}"#,
+    );
+
+    let output = render_tir(&db, file);
+    assert!(
+        !output.contains("extraneous throws declaration"),
+        "interface default methods declare a throws contract for implementors and must not emit E0097, got:\n{output}"
+    );
+}
+
+#[test]
 fn match_bare_type_arm_narrows_scrutinee_in_arm_scope() {
     let mut db = make_db();
     let file = db.file(
@@ -1070,5 +1090,99 @@ fn defer_break_escape_reports_error() {
     assert!(
         output.contains("`break` cannot leave a `defer` body"),
         "expected DeferControlFlowEscape error for break escaping to the outer loop, got:\n{output}"
+    );
+}
+
+#[test]
+fn captured_scrutinee_in_int_literal_or_pattern_is_not_narrowed() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"function f() -> 92 | 34 | 10 {
+  let b = 10;
+  let updater = (x: int) -> { b = x };
+  match (b) {
+    92 | 34 | 10 => b,
+    _ => 10
+  }
+}"#,
+    );
+    let output = render_tir(&db, file);
+    assert!(
+        output.contains("type mismatch: expected 10 | 34 | 92, got int"),
+        "captured local `b` must not be narrowed by match arms without rebinding, got:\n{output}"
+    );
+}
+
+#[test]
+fn interface_default_method_throws_generic_alias_panic_is_rejected_with_e0165() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"type Id<T> = T
+type Wrapped<T> = T | MyErr
+
+class MyPanic {
+  msg: string
+  implements baml.panics.Panic {}
+}
+
+class MyErr {
+  msg: string
+}
+
+interface I {
+  function bad_direct(self) -> void throws Id<MyPanic> {}
+  function bad_union(self) -> void throws MyErr | Id<MyPanic> {}
+  function bad_nested(self) -> void throws Wrapped<Wrapped<MyPanic>> {}
+  function good_err(self) -> void throws Id<MyErr> {}
+  function good_nested(self) -> void throws Wrapped<Wrapped<MyErr>> {}
+}"#,
+    );
+    let output = render_tir(&db, file);
+    let panic_count = output
+        .matches("extraneous throws declaration: MyPanic")
+        .count();
+    assert_eq!(
+        panic_count, 3,
+        "expected panic-in-throws rejection for `bad_direct`, `bad_union`, and `bad_nested` (and NOT `good_err` / `good_nested`), got:\n{output}"
+    );
+    assert!(
+        !output.contains("extraneous throws declaration: MyErr"),
+        "non-panic `Id<MyErr>` and `Wrapped<Wrapped<MyErr>>` must be accepted, got:\n{output}"
+    );
+}
+
+#[test]
+fn interface_default_method_throws_deep_alias_chain_beyond_64_is_rejected() {
+    use std::fmt::Write as _;
+
+    let mut src = String::from(
+        "class MyPanic {\n  msg: string\n  implements baml.panics.Panic {}\n}\n\
+         class MyErr {\n  msg: string\n}\n\
+         type A0 = MyPanic\n",
+    );
+    for i in 1..=65 {
+        let _ = writeln!(src, "type A{i} = A{}", i - 1);
+    }
+    src.push_str("type Wrap<T> = T | MyErr\n");
+    let mut nested = String::from("MyPanic");
+    for _ in 0..65 {
+        nested = format!("Wrap<{nested}>");
+    }
+    let _ = writeln!(
+        src,
+        "interface I {{\n  function bad_plain(self) -> void throws A65 {{}}\n  function bad_generic(self) -> void throws {nested} {{}}\n}}"
+    );
+
+    let mut db = make_db();
+    let file = db.file("test.baml", &src);
+    let output = render_tir(&db, file);
+    let panic_count = output
+        .matches("extraneous throws declaration: MyPanic")
+        .count();
+    assert_eq!(
+        panic_count, 2,
+        "expected panic-in-throws rejection across 65-deep plain and generic alias chains, got:\n{output}"
     );
 }
