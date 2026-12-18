@@ -204,7 +204,7 @@ fn git_toplevel(dir: &Path) -> Option<PathBuf> {
 /// The user's canonicalized home directory (`HOME`, or `USERPROFILE` on
 /// Windows). Not [`baml_release::baml_home`], which is `~/.baml` state
 /// storage and overridable via `BAML_HOME`.
-pub(crate) fn user_home_dir() -> Option<PathBuf> {
+fn user_home_dir() -> Option<PathBuf> {
     baml_env::os_var("HOME")
         .or_else(|| baml_env::os_var("USERPROFILE"))
         .map(PathBuf::from)

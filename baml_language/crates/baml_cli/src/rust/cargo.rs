@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use super::{RUST_VERSION, RustOptions, read_toml};
-use crate::{native_link, skill_command::user_home_dir};
+use crate::native_link;
 
 /// Points at a `rustc` to use instead of the one from rustup.
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
@@ -271,7 +271,7 @@ fn has_nightly_settings(dir: &Path, cargo_home: Option<OsString>) -> bool {
         .filter(|path| !path.is_empty())
         // Cargo runs in `dir`.
         .map(|path| dir.join(path))
-        .or_else(|| Some(user_home_dir()?.join(".cargo")));
+        .or_else(|| Some(std::env::home_dir()?.join(".cargo")));
     let folders = dir.ancestors().map(|folder| folder.join(".cargo"));
     folders
         .chain(cargo_home)
