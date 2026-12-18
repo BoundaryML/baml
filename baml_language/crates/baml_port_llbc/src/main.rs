@@ -40,6 +40,7 @@ mod iter;
 mod location;
 mod lower;
 mod mentions;
+mod merge;
 mod names;
 mod newtypes;
 mod noted;
@@ -128,20 +129,26 @@ impl Stages {
     }
 
     fn done(&mut self, stage: &str) {
-        self.print(stage, self.since);
+        self.print(stage, self.since.elapsed());
         self.since = std::time::Instant::now();
         self.part_since = self.since;
     }
 
     /// A part of the stage that is running is done; the stage goes on.
     fn part(&mut self, part: &str) {
-        self.print(&format!("  {part}"), self.part_since);
+        self.beside(part, self.part_since.elapsed());
         self.part_since = std::time::Instant::now();
     }
 
-    fn print(&self, what: &str, since: std::time::Instant) {
+    /// A part of the stage that is running took `took` while its other
+    /// parts went on.
+    fn beside(&self, part: &str, took: std::time::Duration) {
+        self.print(&format!("  {part}"), took);
+    }
+
+    fn print(&self, what: &str, took: std::time::Duration) {
         if self.on {
-            let took = since.elapsed().as_secs_f64();
+            let took = took.as_secs_f64();
             // Timings are for whoever asked; a closed stderr loses nothing.
             let _ = writeln!(std::io::stderr().lock(), "{what}: {took:.1}s");
         }
@@ -192,17 +199,26 @@ enum Cmd {
     /// Write the native crate behind a port's `rust function`s, from the
     /// `shim.json` the port wrote.
     Fill,
-    /// Internal to `cargo`: write a per-crate translation's file table.
+    /// Internal to `cargo`: write a per-crate translation's file table and
+    /// what its items mention.
     #[command(hide = true)]
-    ListFiles { file: PathBuf, out: PathBuf },
+    ListFiles {
+        file: PathBuf,
+        own: usize,
+        units: PathBuf,
+        out: PathBuf,
+    },
     /// Internal to `cargo`: renumber a per-crate translation's files and
-    /// rename its crates.
+    /// items, and rename its crates.
     #[command(hide = true)]
     Renumber {
         file: PathBuf,
         own: usize,
         shared: PathBuf,
         out: PathBuf,
+        left_out: PathBuf,
+        #[arg(long)]
+        reached: Option<PathBuf>,
     },
 }
 
@@ -255,19 +271,22 @@ fn main() -> Result<()> {
             };
             let ws = cargo::Workspace::load(dir, &scope)?;
             stages.part("workspace");
-            let (mut data, cfgs) =
+            let (translations, cfgs) =
                 cargo::translate(charon, &ws, charon_out.as_deref(), &mut stages)?;
-            stages.part("merge");
-            let sources = patch::from_cargo(dir, &cli.out, &ws, cfgs)?;
-            stages.part("sources");
+            // The copies of the sources need nothing of the merged crate.
+            let (data, sources, copying) = std::thread::scope(|s| {
+                let merging = s.spawn(|| translations.merge(&ws, &mut stages));
+                let started = std::time::Instant::now();
+                let sources = patch::from_cargo(dir, &cli.out, &ws, cfgs);
+                let copying = started.elapsed();
+                let data = merging
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                (data, sources, copying)
+            });
+            stages.beside("sources", copying);
             stages.done("translate");
-            let roots = sources.crates.values().filter(|c| c.selected);
-            let roots = roots.map(|c| c.name.clone()).collect();
-            let before = data.translated.all_items().count();
-            prune::to_roots(&mut data.translated, &roots);
-            let after = data.translated.all_items().count();
-            stages.done(&format!("prune (kept {after} of {before} items)"));
-            (data, sources)
+            (data?, sources?)
         }
         Cmd::Fill => {
             let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
@@ -283,13 +302,20 @@ fn main() -> Result<()> {
                 ),
             };
         }
-        Cmd::ListFiles { file, out } => return cargo::list_files(file, out),
+        Cmd::ListFiles {
+            file,
+            own,
+            units,
+            out,
+        } => return cargo::list_files(file, *own, units, out),
         Cmd::Renumber {
             file,
             own,
             shared,
             out,
-        } => return cargo::renumber(file, *own, shared, out),
+            left_out,
+            reached,
+        } => return cargo::renumber(file, *own, shared, out, left_out, reached.as_deref()),
     };
     let ov = boundary::Overrides {
         leaves: match cli.command {
