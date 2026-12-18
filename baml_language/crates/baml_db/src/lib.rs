@@ -17,6 +17,7 @@
 pub mod check;
 pub mod db;
 pub mod discovery;
+pub mod dynamic;
 pub mod manifest;
 pub mod outside;
 pub mod program;

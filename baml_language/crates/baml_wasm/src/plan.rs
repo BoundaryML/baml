@@ -1146,6 +1146,14 @@ impl Expander<'_, '_> {
                 segment: *segment,
                 offset: *offset,
             }),
+            Operand::ArenaRoAddr { id, addend } => out.push(Inst::ArenaRoAddr {
+                id: *id,
+                addend: *addend,
+            }),
+            Operand::ArenaDataAddr { id, addend } => out.push(Inst::ArenaDataAddr {
+                id: *id,
+                addend: *addend,
+            }),
             Operand::FuncTableIndex(f) => out.push(Inst::FuncTableIndex(*f)),
         }
     }
@@ -1460,7 +1468,7 @@ impl Expander<'_, '_> {
                         self.spill_code(&mut insts, &site.dirty_spills);
                         insts.extend([
                             w(Instruction::LocalGet(self.my())),
-                            w(Instruction::I32Const(id.cast_signed())),
+                            Inst::SiteId(id),
                             w(Instruction::I32Store(mem(0, 2))),
                         ]);
                     }
@@ -1643,7 +1651,7 @@ impl Expander<'_, '_> {
                             w(Instruction::I32And),
                             w(Instruction::LocalTee(my)),
                             w(Instruction::I32Load(mem(0, 2))),
-                            w(Instruction::I32Const(self.ctx.first_site_id.cast_signed())),
+                            Inst::SiteId(self.ctx.first_site_id),
                             w(Instruction::I32Sub),
                             w(Instruction::LocalSet(c)),
                         ],

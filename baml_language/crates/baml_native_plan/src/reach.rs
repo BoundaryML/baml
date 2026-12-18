@@ -767,6 +767,62 @@ pub struct ReachOptions {
     pub runtime_compile_natives: bool,
 }
 
+/// Linker symbol name of `reflect.Package._compile`.
+pub const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
+
+/// Whether code reachable from `roots` calls `reflect.Package.compile`.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    let reach = analyze_with(
+        program,
+        roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    );
+    reach.has_runtime_compile()
+}
+
+impl ReachableSet {
+    /// Whether this reachable set includes `reflect.Package._compile`.
+    pub fn has_runtime_compile(&self) -> bool {
+        self.rust_fns()
+            .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
+}
+
+/// Extends `roots` with all functions, nominal types, and globals declared in
+/// every built-in language package (`PackageKind::Language(_)`) so a static
+/// binary that reaches `reflect.Package.compile` exposes live stdlib objects
+/// (`PackageObject`, `ClassObject`, `RawFunctionObject`, etc.) to grafted
+/// scions without re-compiling stdlib at runtime.
+pub fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+    let mut r = roots.clone();
+    for pkg in &program.packages {
+        if matches!(pkg.kind, PackageKind::Language(_)) {
+            for raw in pkg.func_range.clone() {
+                let fid = FuncId::new(raw);
+                if !r.funcs.contains(&fid) {
+                    r.funcs.push(fid);
+                }
+            }
+            for raw in pkg.type_def_range.clone() {
+                let tid = TypeDefId::new(raw);
+                if !r.types.contains(&tid) {
+                    r.types.push(tid);
+                }
+            }
+            for raw in pkg.global_range.clone() {
+                let gid = GlobalId::new(raw);
+                if !r.globals.contains(&gid) {
+                    r.globals.push(gid);
+                }
+            }
+        }
+    }
+    r
+}
+
 /// Computes the deterministic reachable closure of `program` from `roots`.
 pub fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
     analyze_with(program, roots, ReachOptions::default())
@@ -1421,17 +1477,49 @@ impl<'a> ReachState<'a> {
         self.seed_reflect_types();
         let program = self.program;
         let pkg = program.package(pkg_idx);
+        let ordinary_deps: Vec<PackageIdx> = pkg
+            .edges
+            .iter()
+            .map(|e| e.target)
+            .filter(|&target| program.package(target).kind == PackageKind::Ordinary)
+            .collect();
         self.enqueue_types(pkg.type_def_range.clone().map(TypeDefId::new));
         for fid in pkg.func_range.clone().map(FuncId::new) {
             let lf = &program.func(fid).1;
-            if matches!(lf.key, FuncKey::Free(_))
-                && !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal)
-            {
-                self.func_value(fid);
+            let is_callable = matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+                || matches!(lf.body.kind, MirFunctionKind::Builtin { rust: Some(_), .. });
+            if !is_callable {
+                continue;
+            }
+            match &lf.key {
+                FuncKey::Free(_)
+                    if !matches!(lf.body.origin, baml_bcu::mir::FunctionOrigin::Internal) =>
+                {
+                    self.func_value(fid);
+                }
+                FuncKey::Method { .. }
+                | FuncKey::InterfaceDefault { .. }
+                | FuncKey::ImplMethod { .. }
+                    if self.options.open_world =>
+                {
+                    self.func_value(fid);
+                }
+                _ => {}
+            }
+        }
+        if self.options.open_world {
+            for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
+                if *owner == pkg_idx {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                }
             }
         }
         for gid in pkg.global_range.clone().map(GlobalId::new) {
             self.globals.push(gid);
+        }
+        for dep in ordinary_deps {
+            self.seed_package_exports(dep);
         }
     }
 

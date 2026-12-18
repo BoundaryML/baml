@@ -6,6 +6,7 @@
 //! ([`crate::gc_verify`]), and local allocator ([`crate::alloc`]) operate on
 //! this IR before [`crate::structure`] produces structured wasm bytecode.
 
+use bex2_heap_types::{IdIn, section};
 use wasm_encoder::{Instruction, ValType};
 
 use crate::util::to_u32;
@@ -142,6 +143,18 @@ pub enum Inst {
     DataSymAddr { symbol: String, offset: u32 },
     /// Push `my + offset` as `i32`.
     FrameAddr(u32),
+    /// Push `env.__baml_ro_base + offset_of(id) + addend` (scion mode only).
+    ArenaRoAddr {
+        id: IdIn<section::ReadOnly>,
+        addend: u32,
+    },
+    /// Push `env.__baml_data_base + offset_of(id) + addend` (scion mode only).
+    ArenaDataAddr {
+        id: IdIn<section::Data>,
+        addend: u32,
+    },
+    /// Push `site_id` (`i32.const` in `.o`/dynamic mode, or `env.__baml_site_base + id` in scion mode).
+    SiteId(u32),
     /// `return_call` (produced by the planner from [`Terminator::TailCall`]).
     ReturnCall(FuncId),
     /// `return_call_indirect` (produced by the planner from [`Terminator::TailCall`]).
@@ -182,7 +195,18 @@ pub enum Operand {
     FrameAddr(u32),
     IncomingFp,
     Worker,
-    DataAddr { segment: DataSegId, offset: u32 },
+    DataAddr {
+        segment: DataSegId,
+        offset: u32,
+    },
+    ArenaRoAddr {
+        id: IdIn<section::ReadOnly>,
+        addend: u32,
+    },
+    ArenaDataAddr {
+        id: IdIn<section::Data>,
+        addend: u32,
+    },
     FuncTableIndex(FuncId),
 }
 

@@ -704,6 +704,67 @@ macro_rules! for_each_corpus_suite {
                 cranelift_excludes = [],
                 wasm_excludes = [],
                 cranelift_envs = [];
+
+            // ================================================================
+            // Dynamic `reflect.Package.compile` Suites (Native + WASM)
+            // ================================================================
+
+            e2e_baml_suite_compiled_package_identity:
+                root = "baml_src",
+                suite = "compiled_package_identity",
+                files = ["compiled_package_identity/compiled_package_identity.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_mount_transitive_identity:
+                root = "baml_src",
+                suite = "mount_transitive_identity",
+                files = ["mount_transitive_identity/mount_transitive_identity.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_mounted_package_calls:
+                root = "baml_src",
+                suite = "mounted_package_calls",
+                files = ["mounted_package_calls/mounted_package_calls.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_runtime_package_compile_phase1:
+                root = "baml_src",
+                suite = "runtime_package_compile_phase1",
+                files = [
+                    "runtime_package_compile_phase1/current_package.baml",
+                    "runtime_package_compile_phase1/finish_pins.baml",
+                    "runtime_package_compile_phase1/mounts_implementing_a_third_packages_interface/mounts_implementing_a_third_packages_interface.baml",
+                    "runtime_package_compile_phase1/runtime_package_compile_phase1.baml",
+                ],
+                excludes = [
+                    // Uses `Package.with_types` / `Class.new` (deferred dynamic-type reflection).
+                    "*finish refuses the base of the view*",
+                    "*mounted runtime types do not leak into phantom stub diagnostics*",
+                    // Uses LLM `rpc_extract@parse` / `rpc_extract@render_prompt`.
+                    "*runtime schema compiles parses and encodes*",
+                    "*render prompt uses the runtime package schema*",
+                ],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
+
+            e2e_baml_suite_dynamic_package_deps:
+                root = "native_baml_src",
+                suite = "dynamic_package_deps",
+                files = ["dynamic_package_deps/dynamic_package_deps.baml"],
+                excludes = [],
+                cranelift_excludes = [],
+                wasm_excludes = [],
+                cranelift_envs = [];
         }
     };
 }

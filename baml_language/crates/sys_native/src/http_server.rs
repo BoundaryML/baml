@@ -20,11 +20,15 @@
 use std::{
     convert::Infallible,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
 
+use base64::Engine as _;
 use bex_external_types::{BexExternalAdt, TaggedHeapHandleKind};
 use bytes::Bytes;
 use http_body_util::{
@@ -475,7 +479,7 @@ pub(crate) fn serve(
         // Caps concurrent connections; a permit is held for each connection's
         // lifetime and released when its task ends.
         let conn_limit = Arc::new(Semaphore::new(max_connections));
-        let mut accept_backoff_ms: u64 = 0;
+        let mut accept_backoff = Duration::ZERO;
         loop {
             let accepted = tokio::select! {
                 result = lease.listener().accept() => result,
@@ -486,15 +490,17 @@ pub(crate) fn serve(
 
             let stream = match accepted {
                 Ok((stream, _peer)) => {
-                    accept_backoff_ms = 0;
+                    accept_backoff = Duration::ZERO;
                     stream
                 }
                 Err(_) => {
                     // Transient accept errors (ECONNABORTED, or EMFILE/ENFILE under
                     // FD exhaustion) must never take the server down; back off
-                    // (capped at 1s) instead of hot-spinning, then retry.
-                    accept_backoff_ms = accept_backoff_ms.saturating_mul(2).clamp(1, 1000);
-                    tokio::time::sleep(std::time::Duration::from_millis(accept_backoff_ms)).await;
+                    // (from 1ms, doubling up to `MAX_ACCEPT_BACKOFF`) instead of
+                    // hot-spinning, then retry.
+                    accept_backoff =
+                        (accept_backoff * 2).clamp(Duration::from_millis(1), MAX_ACCEPT_BACKOFF);
+                    tokio::time::sleep(accept_backoff).await;
                     continue;
                 }
             };
@@ -540,7 +546,11 @@ pub(crate) fn serve(
                 };
 
                 let io = TokioIo::new(stream);
+                // Set once hyper dispatches the connection's first request.
+                let dispatched = Arc::new(AtomicBool::new(false));
+                let first_request = Arc::clone(&dispatched);
                 let service = service_fn(move |req: HyperRequest<Incoming>| {
+                    first_request.store(true, Ordering::Release);
                     let handler = handler.clone();
                     let websocket = websocket.clone();
                     let spawner = Arc::clone(&spawner);
@@ -562,11 +572,22 @@ pub(crate) fn serve(
                     }
                 });
 
-                serve_connection(io, service, allow_http1, allow_http2, header_read_timeout).await;
+                serve_connection(
+                    io,
+                    service,
+                    allow_http1,
+                    allow_http2,
+                    header_read_timeout,
+                    &dispatched,
+                )
+                .await;
             });
         }
     })
 }
+
+/// The longest the accept loop backs off after an accept error.
+const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Serve a single connection with the protocol(s) the server allows. Both
 /// allowed → negotiate automatically (ALPN for TLS, prefix sniffing for
@@ -582,6 +603,7 @@ async fn serve_connection<S>(
     allow_http1: bool,
     allow_http2: bool,
     header_read_timeout: Option<Duration>,
+    dispatched: &AtomicBool,
 ) where
     S: hyper::service::Service<
             HyperRequest<Incoming>,
@@ -600,7 +622,25 @@ async fn serve_connection<S>(
                 .timer(TokioTimer::new())
                 .header_read_timeout(t);
         }
-        let _ = builder.serve_connection_with_upgrades(io, service).await;
+        let conn = builder.serve_connection_with_upgrades(io, service);
+        match header_read_timeout {
+            // hyper-util reads the bytes that tell HTTP/2 from HTTP/1 with no
+            // timer, and HTTP/1's header timeout starts only after them. So a
+            // connection that has not sent a request by the time
+            // `header_read_timeout` passes is dropped.
+            Some(t) => {
+                let raced =
+                    futures::future::select(Box::pin(conn), Box::pin(tokio::time::sleep(t))).await;
+                if let futures::future::Either::Right(((), conn)) = raced
+                    && dispatched.load(Ordering::Acquire)
+                {
+                    let _ = conn.await;
+                }
+            }
+            None => {
+                let _ = conn.await;
+            }
+        }
     } else if allow_http1 {
         let mut builder = hyper::server::conn::http1::Builder::new();
         if let Some(t) = header_read_timeout {
@@ -673,8 +713,9 @@ async fn handle_request(
 /// an upgrade from a plain `GET` — so a request that merely looks websocket-ish
 /// falls through to the normal `handler` rather than being refused. HTTP/2
 /// carries WebSocket over extended CONNECT (RFC 8441) instead, which this
-/// server does not implement; the `HTTP_11` check is what excludes it.
-fn websocket_key(req: &HyperRequest<Incoming>) -> Option<HeaderValue> {
+/// server does not implement; the `HTTP_11` check is what excludes it. The
+/// native server's `websocket_key` applies the same rules.
+fn websocket_key<B>(req: &HyperRequest<B>) -> Option<HeaderValue> {
     if req.method() != hyper::Method::GET || req.version() != hyper::Version::HTTP_11 {
         return None;
     }
@@ -692,7 +733,18 @@ fn websocket_key(req: &HyperRequest<Incoming>) -> Option<HeaderValue> {
     {
         return None;
     }
-    req.headers().get(SEC_WEBSOCKET_KEY).cloned()
+    // Exactly one key, of 16 bytes in base64 (§4.1).
+    let mut keys = req.headers().get_all(SEC_WEBSOCKET_KEY).iter();
+    match (keys.next(), keys.next()) {
+        (Some(key), None)
+            if base64::engine::general_purpose::STANDARD
+                .decode(key.as_bytes())
+                .is_ok_and(|key| key.len() == 16) =>
+        {
+            Some(key.clone())
+        }
+        _ => None,
+    }
 }
 
 /// Whether any comma-separated token of header `name` equals `token`, ignoring
@@ -1098,5 +1150,124 @@ pub(crate) fn build_streaming_response(
             sender: tokio::sync::Mutex::new(Some(tx)),
             receiver: std::sync::Mutex::new(Some(rx)),
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+
+    fn handshake_request(key: Option<&str>) -> HyperRequest<()> {
+        let mut req = HyperRequest::builder()
+            .method("GET")
+            .uri("/ws")
+            .version(hyper::Version::HTTP_11)
+            .header(hyper::header::HOST, "localhost")
+            .header(CONNECTION, "keep-alive, Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13");
+        if let Some(key) = key {
+            req = req.header(SEC_WEBSOCKET_KEY, key);
+        }
+        req.body(()).unwrap()
+    }
+
+    #[test]
+    fn websocket_handshake_needs_a_16_byte_base64_key() {
+        // The example key of RFC 6455.
+        let key = websocket_key(&handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ==")))
+            .expect("a valid handshake");
+        assert_eq!(
+            derive_accept_key(key.as_bytes()),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+
+        for key in [
+            None,
+            Some(""),
+            Some("not base64!!"),
+            Some("AAAA"),                             // 3 bytes
+            Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), // 24 bytes
+        ] {
+            assert!(websocket_key(&handshake_request(key)).is_none(), "{key:?}");
+        }
+
+        let mut two_keys = handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ=="));
+        two_keys.headers_mut().append(
+            SEC_WEBSOCKET_KEY,
+            HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+        );
+        assert!(websocket_key(&two_keys).is_none());
+    }
+
+    /// Serves one auto-mode connection with a 200 ms `header_read_timeout`,
+    /// answering each request after `handler_delay`.
+    async fn serve_one(
+        handler_delay: Duration,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let dispatched = Arc::new(AtomicBool::new(false));
+            let first_request = Arc::clone(&dispatched);
+            let service = service_fn(move |_req: HyperRequest<Incoming>| {
+                first_request.store(true, Ordering::Release);
+                async move {
+                    tokio::time::sleep(handler_delay).await;
+                    Ok::<_, Infallible>(status_response(200, "ok"))
+                }
+            });
+            serve_connection(
+                TokioIo::new(MaybeTlsStream::Plain(stream)),
+                service,
+                true,
+                true,
+                Some(Duration::from_millis(200)),
+                &dispatched,
+            )
+            .await;
+        });
+        (addr, server)
+    }
+
+    #[tokio::test]
+    async fn auto_mode_drops_a_client_that_sends_nothing() {
+        let (addr, server) = serve_one(Duration::ZERO).await;
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let start = std::time::Instant::now();
+        let read = tokio::time::timeout(Duration::from_secs(5), client.read(&mut [0; 1]))
+            .await
+            .expect("the server closes the connection");
+        assert!(
+            matches!(&read, Ok(0))
+                || matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset),
+            "{read:?}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_mode_keeps_a_request_that_outlasts_the_timeout() {
+        let (addr, server) = serve_one(Duration::from_millis(400)).await;
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut response))
+            .await
+            .expect("the server answers")
+            .unwrap();
+        assert!(
+            response.starts_with(b"HTTP/1.1 200"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        server.await.unwrap();
     }
 }

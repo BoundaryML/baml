@@ -34,6 +34,7 @@ WORKSPACE = ROOT / "baml_language"
 
 SDK_ROOT_CRATE = "baml_native_rt"
 RUNTIME_CRATE = "bex2_runtime"
+NATIVE_COMPILER_CRATE = "baml_native_compiler"
 WASM_TARGET = "wasm32-unknown-unknown"
 WASM_RUNTIME_CRATE = "bex2_wasm"
 WASM_RUNTIME_LIB = "bex2_wasm_runtime"
@@ -455,7 +456,8 @@ def build_libs(
     if is_wasm_target(target):
         return build_wasm_libs(out, cargo, target_dir)
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
-    crates = [RUNTIME_CRATE, *native_std_crates(packages)]
+    std_crates = native_std_crates(packages)
+    crates = [RUNTIME_CRATE, NATIVE_COMPILER_CRATE, *std_crates]
     # Relative to the repository root, as `cross` mounts the project there.
     # Pin `RUSTUP_TOOLCHAIN` to `baml_language/rust-toolchain.toml` when unset,
     # because `cwd=ROOT` sits outside `baml_language/` where rustup would
@@ -481,7 +483,15 @@ def build_libs(
         stage_musl_sysroot(target, dest)
         strip_sysroot_debug_info(dest / "sysroot", target)
     (dest / "native-libs.json").write_text(
-        json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n",
+        json.dumps(
+            {
+                "runtime": RUNTIME_CRATE,
+                "compiler": NATIVE_COMPILER_CRATE,
+                "std": std_crates,
+            },
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
     print(f"staged {len(crates)} native archives at {dest}")
@@ -608,10 +618,17 @@ def check(root: Path, target: str) -> None:
         crates = [expected_runtime, *listed.get("std", [])]
         if not listed.get("std"):
             problems.append("native-libs.json lists no std crates")
-        if wasm and listed.get("compiler") != WASM_COMPILER_FILE:
-            problems.append(
-                f"native-libs.json compiler is {listed.get('compiler')!r}; expected {WASM_COMPILER_FILE!r}"
-            )
+        if wasm:
+            if listed.get("compiler") != WASM_COMPILER_FILE:
+                problems.append(
+                    f"native-libs.json compiler is {listed.get('compiler')!r}; expected {WASM_COMPILER_FILE!r}"
+                )
+        else:
+            if listed.get("compiler") != NATIVE_COMPILER_CRATE:
+                problems.append(
+                    f"native-libs.json compiler is {listed.get('compiler')!r}; expected {NATIVE_COMPILER_CRATE!r}"
+                )
+            crates.append(NATIVE_COMPILER_CRATE)
     for crate in crates:
         path = lib / static_lib_name(crate, target)
         if not path.is_file() or path.stat().st_size == 0:

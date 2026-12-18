@@ -182,6 +182,31 @@ pub enum LangPackage {
     Vercel,
     /// See [`Self::Openai`].
     ClaudeCode,
+    /// See [`Self::Openai`].
+    Codex,
+}
+
+impl LangPackage {
+    /// Returns the canonical manifest / source package name for this built-in package.
+    pub const fn manifest_name(self) -> &'static str {
+        match self {
+            Self::Baml => "baml",
+            Self::Reflect => "reflect",
+            Self::Ai => "ai",
+            Self::Log => "log",
+            Self::Trace => "trace",
+            Self::Testing => "testing",
+            Self::Assert => "assert",
+            Self::Openai => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Typesafeai => "typesafeai",
+            Self::Google => "google",
+            Self::Aws => "aws",
+            Self::Vercel => "vercel",
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+        }
+    }
 }
 
 /// An entry of a package's edge table on the heap: a package, or a class or

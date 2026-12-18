@@ -1135,3 +1135,105 @@ function main() -> string throws never {
         std_url_syms.join("\n")
     );
 }
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn pack_native_reflect_package_compile_e2e() {
+    let built = ensure_native_built();
+
+    // 1. Dynamic binary calling `reflect.Package.compile` with mounted static root package.
+    let dyn_proj = tempfile::tempdir().unwrap();
+    common::write_project(
+        dyn_proj.path(),
+        r#"
+class HostPoint {
+    x int
+    y int
+}
+
+function main() -> int {
+    let host_pkg = reflect.Package.root();
+    let dyn_pkg = reflect.Package.compile(
+        {
+            "main.baml": "const OFFSET = 3;\nfunction sum_point(p: host.HostPoint) -> int { p.x + p.y + OFFSET }",
+        },
+        packages = { "host": host_pkg },
+    );
+    let f = dyn_pkg.get_function<(HostPoint) -> int>("root.sum_point");
+    f(HostPoint { x: 19, y: 20 })
+}
+"#,
+    );
+    let dyn_bin = dyn_proj.path().join("dyn_compile");
+    let pack_out = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "main",
+            "--native",
+            "--project-dir",
+            dyn_proj.path().to_str().unwrap(),
+            "-o",
+            dyn_bin.to_str().unwrap(),
+        ],
+    )
+    .output()
+    .expect("pack native binary calling reflect.Package.compile");
+    assert!(
+        pack_out.status.success(),
+        "baml build --native failed for dynamic compile:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack_out.stdout),
+        String::from_utf8_lossy(&pack_out.stderr),
+    );
+    let run_out = run_native_binary(&dyn_bin, &[]);
+    assert!(
+        run_out.status.success(),
+        "dynamic binary failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr),
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
+
+    // 2. Plain binary does NOT link `baml_native_compiler`.
+    #[cfg(unix)]
+    {
+        let plain_proj = tempfile::tempdir().unwrap();
+        common::write_project(
+            plain_proj.path(),
+            r#"
+function main() -> int throws never { 123 }
+"#,
+        );
+        let plain_bin = plain_proj.path().join("plain_no_compiler");
+        let pack_plain = baml_cli_cmd(
+            &built.baml_cli,
+            &[
+                "build",
+                "main",
+                "--native",
+                "--project-dir",
+                plain_proj.path().to_str().unwrap(),
+                "-o",
+                plain_bin.to_str().unwrap(),
+            ],
+        )
+        .output()
+        .expect("pack plain native binary");
+        assert!(
+            pack_plain.status.success(),
+            "baml build --native failed for plain binary:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&pack_plain.stdout),
+            String::from_utf8_lossy(&pack_plain.stderr),
+        );
+        let nm_out = Command::new("nm")
+            .arg(&plain_bin)
+            .output()
+            .expect("run nm on plain binary");
+        assert!(nm_out.status.success());
+        let symbols = String::from_utf8_lossy(&nm_out.stdout);
+        assert!(
+            !symbols.contains("baml_native_compiler_init"),
+            "plain binary must NOT link baml_native_compiler"
+        );
+    }
+}

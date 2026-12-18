@@ -1,12 +1,21 @@
 //! Pre-declared Cranelift function/data symbols, runtime helper imports,
 //! anchor stubs, and read-only declaration snapshots for parallel codegen.
 
-use std::{marker::PhantomData, ops::Deref};
+use std::{
+    marker::PhantomData,
+    ops::{ControlFlow, Deref},
+};
 
-use baml_bcu::{FuncId, LocalTypeDecl, TypeDefId};
+use baml_bcu::{
+    FuncId, GlobalId, LocalTypeDecl, TypeDefId,
+    mir::{Constant, FuncUse, GlobalUse, MirVisitor, Operand, Terminator},
+};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 pub(crate) use baml_native_plan::runtime_imports::RtRet;
-use baml_native_plan::runtime_imports::{AbiType, RtImport, RtKind};
+use baml_native_plan::{
+    runtime_imports::{AbiType, RtImport, RtKind},
+    scion_plan::{DynamicPackagePlan, bake_dynamic_package_arena},
+};
 use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
@@ -24,10 +33,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     CompileError,
     reach::{
-        CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet, RustCallAbi,
-        ScalarAbi,
+        BuiltinCallee, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet,
+        RustCallAbi, ScalarAbi, TypeKey,
     },
     rodata::{self, RuntimeTable, StaticMetadataPlan},
+    scion_module::ScionModule,
 };
 
 type EmitResult<T> = Result<T, CompileError>;
@@ -346,6 +356,55 @@ impl SymbolDecls {
     }
 }
 
+/// How compiled scion code obtains a live runtime thin pointer (`ClassObject`,
+/// `EnumObject`, `InterfaceObject`, `EnumVariantObject`, `RawFunctionObject`,
+/// `TypeObject`, or `StringObject`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PtrSource {
+    /// Local object baked directly into the scion's `PackageArena`: take its address.
+    DirectAddr(DataId),
+    /// Foreign object patched into an 8-byte `data` slot at graft time: load `i64`.
+    IndirectSlot(DataId),
+}
+
+/// Pre-declared arena `DataId`s for dynamic scion compilation (`ScionModule`).
+#[derive(Debug, Clone)]
+pub(crate) struct ScionSlots {
+    pub class_ptrs: FxHashMap<TypeDefId, PtrSource>,
+    pub enum_ptrs: FxHashMap<TypeDefId, PtrSource>,
+    pub interface_ptrs: FxHashMap<TypeDefId, PtrSource>,
+    pub variant_ptrs: FxHashMap<(TypeDefId, u32), PtrSource>,
+    pub raw_func_ptrs: FxHashMap<FuncId, PtrSource>,
+    pub lambda_func_ptrs: FxHashMap<CompiledFuncId, DataId>,
+    /// Direct calls to mounted foreign functions: 8-byte `data` slot holding `TrampolineFn`.
+    pub foreign_func_entries: FxHashMap<FuncId, DataId>,
+    /// 1-to-1 with `reach.static_types`: direct address of baked `TypeObject`.
+    pub type_ptrs: Vec<DataId>,
+    /// 1-to-1 with `reach.static_types`: 4-byte `data` slot patched with `OwnTypeIndex`.
+    pub type_index_slots: Vec<DataId>,
+    /// Keyed by `reach.strings` index for long strings (`> SmallStringObject::MAX_LEN`).
+    pub long_string_ptrs: FxHashMap<usize, DataId>,
+    /// 8-byte `data` slot holding runtime `TypeTag` (`OwnTag` or `ForeignTag`) per class/enum.
+    pub type_tag_slots: FxHashMap<TypeDefId, DataId>,
+    /// 4-byte `data` slot holding runtime global slot index (`OwnGlobal` or `ForeignGlobal`).
+    pub global_slot_slots: FxHashMap<GlobalId, DataId>,
+    /// 4-byte `data` slot patched with `FixupValue::OwnPackageId`.
+    pub own_package_id_slot: DataId,
+    /// Direct address of baked `TypeKey::Unknown` (`TypeObject`).
+    pub unknown_type_data: DataId,
+    /// Per local interface with associated types or `requires` edges:
+    /// `(iface_alloc, assoc_names, requires_type_ids)`.
+    pub interface_meta: Vec<(
+        bex2_heap_types::AllocationId,
+        Vec<String>,
+        Vec<bex2_heap_types::ImageTypeId>,
+    )>,
+}
+
+/// Symbol exported by `libbaml_native_compiler.a` to register in-process
+/// `CompilerHooks` during `baml_program_init` when `reaches_runtime_compile` is true.
+pub(crate) const NATIVE_COMPILER_INIT_SYMBOL: &str = "baml_native_compiler_init";
+
 /// Complete table of pre-declared Cranelift symbols for one compilation unit.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
@@ -360,15 +419,16 @@ pub(crate) struct CompiledSymbols {
     /// Uniform C-ABI `TrampolineFn` per `CompiledFuncId` that needs one.
     pub trampolines: FxHashMap<CompiledFuncId, CraneliftFuncId>,
 
-    /// Pre-serialized `StaticProgramMetadata` plan & deterministic table indices.
-    pub static_meta_plan: StaticMetadataPlan,
+    /// Pre-serialized `StaticProgramMetadata` plan & deterministic table indices
+    /// (populated for static AOT objects; `None` for dynamic scions).
+    pub static_meta_plan: Option<StaticMetadataPlan>,
 
     /// Borsh-encoded `StaticProgramMetadata` blob (`__baml_static_meta`).
-    pub static_meta_data: DataId,
+    pub static_meta_data: Option<DataId>,
     /// Relocated compiled function pointer array (`__baml_static_fn_ptrs`).
     pub static_fn_ptrs_data: Option<DataId>,
     /// `StaticRuntimeTables` descriptor (`__baml_static_tables`).
-    pub static_tables_data: DataId,
+    pub static_tables_data: Option<DataId>,
 
     /// Each [`RuntimeTable`] (indexed by `RuntimeTable as usize`), declared iff non-empty.
     runtime_tables: [Option<DataId>; RuntimeTable::ALL.len()],
@@ -393,17 +453,23 @@ pub(crate) struct CompiledSymbols {
     /// Declared external BEP-092 `rust function` symbols (+ anchor stubs for non-bare calls).
     pub bep092_rust_funcs: FxHashMap<FuncId, RuntimeCallSpec>,
 
-    /// Exported `baml_program_init` function.
-    pub program_init_fn: CraneliftFuncId,
+    /// Exported `baml_program_init` function (or local scion `$init` entry if any).
+    pub program_init_fn: Option<CraneliftFuncId>,
+    /// Optional `baml_native_compiler_init()` import called from `baml_program_init`
+    /// when the static program reaches `reflect.Package.compile`.
+    pub native_compiler_init_fn: Option<CraneliftFuncId>,
     /// Exported C `main` entrypoint and imported `baml_rt_main` target, emitted
     /// only for standalone packed executables (`pack.is_some()`).
     pub c_main_fn: Option<(CraneliftFuncId, CraneliftFuncId)>,
-    /// Exported `.rodata` root symbols.
-    pub export_table_data: DataId,
-    pub pack_dispatch_data: DataId,
-    pub stack_maps_data: DataId,
-    pub unwind_table_data: DataId,
-    pub global_count_data: DataId,
+    /// Exported `.rodata` root symbols (static AOT only).
+    pub export_table_data: Option<DataId>,
+    pub pack_dispatch_data: Option<DataId>,
+    pub stack_maps_data: Option<DataId>,
+    pub unwind_table_data: Option<DataId>,
+    pub global_count_data: Option<DataId>,
+
+    /// Present iff compiling a dynamic [`bex2_abi::Scion`] via [`ScionModule`].
+    pub scion: Option<ScionSlots>,
 
     /// Read-only declaration snapshot for parallel workers.
     pub decls: SymbolDecls,
@@ -503,6 +569,14 @@ fn packages_named_by_rust_glue(
 }
 
 impl CompiledSymbols {
+    /// Returns the static metadata plan (only valid in static AOT mode).
+    #[inline]
+    pub(crate) fn static_meta_plan(&self) -> &StaticMetadataPlan {
+        self.static_meta_plan
+            .as_ref()
+            .expect("static_meta_plan only present in static AOT mode")
+    }
+
     /// The `.bss` table `t`, or `None` when it has no slots.
     pub(crate) fn table(&self, t: RuntimeTable) -> Option<DataId> {
         self.runtime_tables[t as usize]
@@ -515,6 +589,7 @@ impl CompiledSymbols {
         reach: &ReachableSet,
         c_conv: CallConv,
         emit_c_main: bool,
+        can_compile: bool,
     ) -> EmitResult<Self> {
         let triple = module.isa().triple();
         let supports_stack_switch =
@@ -548,7 +623,7 @@ impl CompiledSymbols {
 
         // 3. Class hook adapters (FromJson, ToJson, Eq, Hash, ToString share `TrampolineFn`;
         //    Cleanup keeps its dedicated `CleanupFn` signature).
-        let c_sig = cleanup_hook_sig(c_conv);
+        let cleanup_sig = cleanup_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
             let Some(hooks) = reach.class_hooks.get(&tid) else {
@@ -559,7 +634,7 @@ impl CompiledSymbols {
                 if let Some(id) = *hook {
                     let sym = format!("__baml_hook_{}_{}", kind.name(), tid.raw());
                     let sig = if kind == HookKind::Cleanup {
-                        &c_sig
+                        &cleanup_sig
                     } else {
                         &t_sig
                     };
@@ -610,13 +685,23 @@ impl CompiledSymbols {
             .iter()
             .map(|(&fid, spec)| (fid, spec.rt_func_id))
             .collect();
-        let static_meta_plan = rodata::prepare_static_metadata(
-            program,
-            reach,
-            &trampolines,
-            &class_hook_funcs,
-            &bep092_handles,
-        );
+        let static_meta_plan = if can_compile {
+            rodata::prepare_static_metadata_with_surfaces(
+                program,
+                reach,
+                &trampolines,
+                &class_hook_funcs,
+                &bep092_handles,
+            )
+        } else {
+            rodata::prepare_static_metadata(
+                program,
+                reach,
+                &trampolines,
+                &class_hook_funcs,
+                &bep092_handles,
+            )
+        };
 
         let static_meta_data =
             module.declare_data(STATIC_META_SYMBOL, Linkage::Local, false, false)?;
@@ -712,6 +797,12 @@ impl CompiledSymbols {
         let init_sig = program_init_sig(c_conv);
         let program_init_fn =
             module.declare_function(PROGRAM_INIT_SYMBOL, Linkage::Export, &init_sig)?;
+        let native_compiler_init_fn = if can_compile {
+            let sig = c_sig(c_conv, &[], &[]);
+            Some(module.declare_function(NATIVE_COMPILER_INIT_SYMBOL, Linkage::Import, &sig)?)
+        } else {
+            None
+        };
         let c_main_fn = if emit_c_main {
             let rt_sig = rt_main_sig(c_conv);
             let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
@@ -748,10 +839,10 @@ impl CompiledSymbols {
             runtime,
             internal_funcs,
             trampolines,
-            static_meta_plan,
-            static_meta_data,
+            static_meta_plan: Some(static_meta_plan),
+            static_meta_data: Some(static_meta_data),
             static_fn_ptrs_data,
-            static_tables_data,
+            static_tables_data: Some(static_tables_data),
             runtime_tables,
             class_symbol_data,
             enum_symbol_data,
@@ -761,13 +852,406 @@ impl CompiledSymbols {
             raw_bytes_data,
             class_hook_funcs,
             bep092_rust_funcs,
-            program_init_fn,
+            program_init_fn: Some(program_init_fn),
+            native_compiler_init_fn,
             c_main_fn,
-            export_table_data,
-            pack_dispatch_data,
-            stack_maps_data,
-            unwind_table_data,
-            global_count_data,
+            export_table_data: Some(export_table_data),
+            pack_dispatch_data: Some(pack_dispatch_data),
+            stack_maps_data: Some(stack_maps_data),
+            unwind_table_data: Some(unwind_table_data),
+            global_count_data: Some(global_count_data),
+            scion: None,
+            decls: SymbolDecls {
+                funcs: funcs_snap,
+                data_colocated: data_snap,
+            },
+        })
+    }
+
+    /// Pre-declares all functions and baked `ArenaImage` data/patch slots for
+    /// a dynamic package compiled via [`ScionModule`].
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn declare_scion(
+        module: &mut ScionModule,
+        plan: &DynamicPackagePlan<'_>,
+        surface_bytes: Vec<u8>,
+        reach: &ReachableSet,
+        c_conv: CallConv,
+    ) -> EmitResult<Self> {
+        let program = plan.program;
+        let triple = module.isa().triple();
+        let supports_stack_switch =
+            matches!(
+                triple.architecture,
+                target_lexicon::Architecture::Aarch64(_)
+            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
+                && !matches!(
+                    triple.operating_system,
+                    target_lexicon::OperatingSystem::Windows
+                ));
+
+        module.set_dependencies(plan.dependencies.clone());
+
+        let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
+
+        // 1. Internal compiled BAML functions (root package only).
+        let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
+        for spec in &reach.funcs {
+            let sig = internal_baml_sig(spec);
+            let cl_id = module.declare_function(&spec.symbol_name, Linkage::Local, &sig)?;
+            internal_funcs.push(cl_id);
+        }
+
+        // 2. Uniform C-ABI trampolines.
+        let t_sig = trampoline_sig(c_conv);
+        let mut trampolines = FxHashMap::default();
+        for &compiled_func_id in &reach.trampoline_funcs {
+            let spec = &reach.funcs[compiled_func_id.as_usize()];
+            let sym = format!("__baml_trampoline_{}", spec.id.0);
+            let cl_id = module.declare_function(&sym, Linkage::Local, &t_sig)?;
+            trampolines.insert(compiled_func_id, cl_id);
+        }
+
+        // 3. Class hook adapters (only for local classes in the dynamic package).
+        let c_sig = cleanup_hook_sig(c_conv);
+        let mut class_hook_funcs = FxHashMap::default();
+        for &tid in &reach.types {
+            if !plan.is_local_type(tid) {
+                continue;
+            }
+            let Some(hooks) = reach.class_hooks.get(&tid) else {
+                continue;
+            };
+            let mut cf = ClassHookFuncs::default();
+            for (kind, (slot, hook)) in HookKind::ALL.into_iter().zip(cf.iter_mut().zip(hooks)) {
+                if let Some(id) = *hook {
+                    let sym = format!("__baml_hook_{}_{}", kind.name(), tid.raw());
+                    let sig = if kind == HookKind::Cleanup {
+                        &c_sig
+                    } else {
+                        &t_sig
+                    };
+                    *slot = Some((id, module.declare_function(&sym, Linkage::Local, sig)?));
+                }
+            }
+            class_hook_funcs.insert(tid, cf);
+        }
+
+        // 4. Optional `$init` entry point for the dynamic package.
+        let has_init = reach
+            .init_funcs
+            .iter()
+            .any(|&fid| reach.compiled_func_id(fid).is_some());
+        let program_init_fn = if has_init {
+            let init_sig = program_init_sig(c_conv);
+            let fn_id = module.declare_function("__baml_scion_init", Linkage::Local, &init_sig)?;
+            module.set_init_fn(fn_id);
+            Some(fn_id)
+        } else {
+            None
+        };
+
+        // 5. Bake all local declarations, types, strings, and raw_bytes into `module.arena()`.
+        let mut func_symbols: FxHashMap<
+            CompiledFuncId,
+            bex2_heap_types::Symbol<bex2_abi::HostSymbol>,
+        > = FxHashMap::default();
+        for (&cfid, &tramp_id) in &trampolines {
+            let sym = module
+                .function_symbol(tramp_id)
+                .map_err(|e| CompileError::Module(e.to_string()))?;
+            func_symbols.insert(cfid, sym);
+        }
+        let mut hook_symbols: FxHashMap<
+            TypeDefId,
+            Vec<(String, bex2_heap_types::Symbol<bex2_abi::HostSymbol>)>,
+        > = FxHashMap::default();
+        for (&tid, hooks) in &class_hook_funcs {
+            let mut entries = Vec::new();
+            for (kind, hook) in HookKind::ALL.into_iter().zip(hooks.iter()) {
+                if let Some((_, adapter_id)) = *hook {
+                    let sym = module
+                        .function_symbol(adapter_id)
+                        .map_err(|e| CompileError::Module(e.to_string()))?;
+                    entries.push((kind.method().to_owned(), sym));
+                }
+            }
+            hook_symbols.insert(tid, entries);
+        }
+
+        let mut baked = bake_dynamic_package_arena(
+            plan,
+            reach,
+            surface_bytes,
+            module.arena(),
+            |cfid| func_symbols.get(&cfid).copied(),
+            &hook_symbols,
+        );
+
+        // 6. Collect all foreign items actually referenced by MIR in `reach.funcs`.
+        let refs = collect_scion_foreign_refs(plan, reach);
+
+        // 7. Register every baked arena object and patch slot as a local Cranelift `DataId`.
+        let mut small_string_data = FxHashMap::default();
+        let mut small_keys: Vec<usize> = baked.small_strings.keys().copied().collect();
+        small_keys.sort_unstable();
+        for idx in small_keys {
+            let alloc_id = baked.small_strings[&idx];
+            let did = module.register_ro_data(&format!("__baml_sstr_{idx}"), alloc_id)?;
+            small_string_data.insert(idx, did);
+        }
+
+        let mut raw_bytes_data = Vec::with_capacity(baked.raw_bytes.len());
+        for (idx, &alloc_id) in baked.raw_bytes.iter().enumerate() {
+            let did = module.register_ro_data(&format!("__baml_rbytes_{idx}"), alloc_id)?;
+            raw_bytes_data.push(did);
+        }
+
+        let mut long_string_ptrs = FxHashMap::default();
+        for (idx, ptr_opt) in baked.strings.iter().enumerate() {
+            if let Some(ptr) = ptr_opt {
+                let did =
+                    module.register_rw_data(&format!("__baml_lstr_{idx}"), ptr.allocation())?;
+                long_string_ptrs.insert(idx, did);
+            }
+        }
+
+        let mut type_ptrs = Vec::with_capacity(baked.types.len());
+        let mut type_index_slots = Vec::with_capacity(baked.type_desc_ids.len());
+        for idx in 0..baked.types.len() {
+            let ptr = baked.types[idx];
+            let desc_id = baked.type_desc_ids[idx];
+            let p_did = module.register_rw_data(&format!("__baml_ty_{idx}"), ptr.allocation())?;
+            type_ptrs.push(p_did);
+            let slot_id = baked.intern_own_type_index(module.arena(), desc_id);
+            let idx_did = module.register_rw_data(&format!("__baml_tyidx_{idx}"), slot_id)?;
+            type_index_slots.push(idx_did);
+        }
+
+        let mut class_ptrs = FxHashMap::default();
+        let mut enum_ptrs = FxHashMap::default();
+        let mut interface_ptrs = FxHashMap::default();
+        let mut variant_ptrs = FxHashMap::default();
+        let mut type_tag_slots = FxHashMap::default();
+
+        for &tid in &reach.types {
+            let (_, td) = program.type_def(tid);
+            if plan.is_local_type(tid) {
+                match &td.decl {
+                    LocalTypeDecl::Class(_) => {
+                        if let Some(&ptr) = baked.local_classes.get(&tid) {
+                            let did = module.register_rw_data(
+                                &format!("__baml_cls_{}", tid.raw()),
+                                ptr.allocation(),
+                            )?;
+                            class_ptrs.insert(tid, PtrSource::DirectAddr(did));
+                        }
+                        if let Some(&tag_off) = baked.local_type_tags.get(&tid) {
+                            let slot_id = baked.intern_own_tag(module.arena(), tag_off);
+                            let did = module
+                                .register_rw_data(&format!("__baml_tag_{}", tid.raw()), slot_id)?;
+                            type_tag_slots.insert(tid, did);
+                        }
+                    }
+                    LocalTypeDecl::Enum(edecl) => {
+                        if let Some(&ptr) = baked.local_enums.get(&tid) {
+                            let did = module.register_rw_data(
+                                &format!("__baml_enm_{}", tid.raw()),
+                                ptr.allocation(),
+                            )?;
+                            enum_ptrs.insert(tid, PtrSource::DirectAddr(did));
+                        }
+                        if let Some(&tag_off) = baked.local_type_tags.get(&tid) {
+                            let slot_id = baked.intern_own_tag(module.arena(), tag_off);
+                            let did = module
+                                .register_rw_data(&format!("__baml_tag_{}", tid.raw()), slot_id)?;
+                            type_tag_slots.insert(tid, did);
+                        }
+                        for idx in 0..edecl.variants.len() {
+                            let v_idx = u32::try_from(idx).expect("variant index fits u32");
+                            if let Some(&vptr) = baked.local_variants.get(&(tid, v_idx)) {
+                                let did = module.register_rw_data(
+                                    &format!("__baml_var_{}_{v_idx}", tid.raw()),
+                                    vptr.allocation(),
+                                )?;
+                                variant_ptrs.insert((tid, v_idx), PtrSource::DirectAddr(did));
+                            }
+                        }
+                    }
+                    LocalTypeDecl::Interface(_) => {
+                        if let Some(&ptr) = baked.local_interfaces.get(&tid) {
+                            let did = module.register_rw_data(
+                                &format!("__baml_ifc_{}", tid.raw()),
+                                ptr.allocation(),
+                            )?;
+                            interface_ptrs.insert(tid, PtrSource::DirectAddr(did));
+                        }
+                    }
+                    LocalTypeDecl::RecursiveTypeAlias { .. } => {}
+                }
+            } else {
+                let ptr_sym = plan.foreign_type_symbol(module.arena(), tid);
+                let ptr_slot = baked.intern_foreign_ptr(module.arena(), ptr_sym);
+                match &td.decl {
+                    LocalTypeDecl::Class(_) => {
+                        let did = module
+                            .register_rw_data(&format!("__baml_fcls_{}", tid.raw()), ptr_slot)?;
+                        class_ptrs.insert(tid, PtrSource::IndirectSlot(did));
+                        let tag_sym = plan.foreign_type_tag_symbol(module.arena(), tid);
+                        let tag_slot = baked.intern_foreign_tag(module.arena(), tag_sym);
+                        let t_did = module
+                            .register_rw_data(&format!("__baml_ftag_{}", tid.raw()), tag_slot)?;
+                        type_tag_slots.insert(tid, t_did);
+                    }
+                    LocalTypeDecl::Enum(_) => {
+                        let did = module
+                            .register_rw_data(&format!("__baml_fenm_{}", tid.raw()), ptr_slot)?;
+                        enum_ptrs.insert(tid, PtrSource::IndirectSlot(did));
+                        let tag_sym = plan.foreign_type_tag_symbol(module.arena(), tid);
+                        let tag_slot = baked.intern_foreign_tag(module.arena(), tag_sym);
+                        let t_did = module
+                            .register_rw_data(&format!("__baml_ftag_{}", tid.raw()), tag_slot)?;
+                        type_tag_slots.insert(tid, t_did);
+                    }
+                    LocalTypeDecl::Interface(_) => {
+                        let did = module
+                            .register_rw_data(&format!("__baml_fifc_{}", tid.raw()), ptr_slot)?;
+                        interface_ptrs.insert(tid, PtrSource::IndirectSlot(did));
+                    }
+                    LocalTypeDecl::RecursiveTypeAlias { .. } => {}
+                }
+            }
+        }
+
+        let mut foreign_variants: Vec<(TypeDefId, u32)> = refs.variants.into_iter().collect();
+        foreign_variants.sort_unstable();
+        for (tid, v_idx) in foreign_variants {
+            let sym = plan.foreign_enum_variant_symbol(module.arena(), tid, v_idx);
+            let slot = baked.intern_foreign_ptr(module.arena(), sym);
+            let did =
+                module.register_rw_data(&format!("__baml_fvar_{}_{v_idx}", tid.raw()), slot)?;
+            variant_ptrs.insert((tid, v_idx), PtrSource::IndirectSlot(did));
+        }
+
+        let mut raw_func_ptrs = FxHashMap::default();
+        let mut local_fids: Vec<FuncId> = baked.local_functions.keys().copied().collect();
+        local_fids.sort_unstable();
+        for fid in local_fids {
+            let ptr = baked.local_functions[&fid];
+            let did = module
+                .register_rw_data(&format!("__baml_fnobj_{}", fid.raw()), ptr.allocation())?;
+            raw_func_ptrs.insert(fid, PtrSource::DirectAddr(did));
+        }
+
+        let mut foreign_raw_fids: Vec<FuncId> = refs.raw_funcs.into_iter().collect();
+        foreign_raw_fids.sort_unstable();
+        for fid in foreign_raw_fids {
+            let sym = plan.foreign_func_symbol(module.arena(), fid, false);
+            let slot = baked.intern_foreign_ptr(module.arena(), sym);
+            let did = module.register_rw_data(&format!("__baml_ffn_{}", fid.raw()), slot)?;
+            raw_func_ptrs.insert(fid, PtrSource::IndirectSlot(did));
+        }
+
+        let mut foreign_func_entries = FxHashMap::default();
+        let mut foreign_call_fids: Vec<FuncId> = refs.call_funcs.into_iter().collect();
+        foreign_call_fids.sort_unstable();
+        for fid in foreign_call_fids {
+            let sym = plan.foreign_func_symbol(module.arena(), fid, true);
+            let slot = baked.intern_foreign_ptr(module.arena(), sym);
+            let did = module.register_rw_data(&format!("__baml_fentry_{}", fid.raw()), slot)?;
+            foreign_func_entries.insert(fid, did);
+        }
+
+        let mut lambda_func_ptrs = FxHashMap::default();
+        let mut local_lambdas: Vec<CompiledFuncId> = baked.local_lambdas.keys().copied().collect();
+        local_lambdas.sort_unstable();
+        for cfid in local_lambdas {
+            let ptr = baked.local_lambdas[&cfid];
+            let did =
+                module.register_rw_data(&format!("__baml_lam_{}", cfid.0), ptr.allocation())?;
+            lambda_func_ptrs.insert(cfid, did);
+        }
+
+        let mut global_slot_slots = FxHashMap::default();
+        let mut local_gids: Vec<GlobalId> = baked.local_global_slots.keys().copied().collect();
+        local_gids.sort_unstable();
+        for gid in local_gids {
+            let off = baked.local_global_slots[&gid];
+            let slot = baked.intern_own_global(module.arena(), off);
+            let did = module.register_rw_data(&format!("__baml_gslot_{}", gid.raw()), slot)?;
+            global_slot_slots.insert(gid, did);
+        }
+        let mut foreign_gids: Vec<GlobalId> = refs.globals.into_iter().collect();
+        foreign_gids.sort_unstable();
+        for gid in foreign_gids {
+            let sym = plan.foreign_global_symbol(module.arena(), gid);
+            let slot = baked.intern_foreign_global(module.arena(), sym);
+            let did = module.register_rw_data(&format!("__baml_fgslot_{}", gid.raw()), slot)?;
+            global_slot_slots.insert(gid, did);
+        }
+
+        let own_package_id_slot =
+            module.register_rw_data("__baml_own_pkg_id", baked.own_package_id_slot)?;
+        let unknown_type_data = type_ptrs[reach.static_types.index(&TypeKey::Unknown)];
+
+        // Snapshot all declarations into a read-only table for parallel workers.
+        let mut funcs_snap = FxHashMap::default();
+        for (fid, decl) in module.declarations().get_functions() {
+            funcs_snap.insert(fid, (decl.signature.clone(), decl.linkage.is_final()));
+        }
+        let mut data_snap = FxHashMap::default();
+        for (did, decl) in module.declarations().get_data_objects() {
+            data_snap.insert(did, decl.linkage.is_final());
+        }
+
+        Ok(Self {
+            c_conv,
+            supports_stack_switch,
+            runtime,
+            internal_funcs,
+            trampolines,
+            static_meta_plan: None,
+            static_meta_data: None,
+            static_fn_ptrs_data: None,
+            static_tables_data: None,
+            runtime_tables: [None; RuntimeTable::ALL.len()],
+            class_symbol_data: Vec::new(),
+            enum_symbol_data: Vec::new(),
+            class_symbol_slots_data: None,
+            enum_symbol_slots_data: None,
+            small_string_data,
+            raw_bytes_data,
+            class_hook_funcs,
+            bep092_rust_funcs: FxHashMap::default(),
+            program_init_fn,
+            native_compiler_init_fn: None,
+            c_main_fn: None,
+            export_table_data: None,
+            pack_dispatch_data: None,
+            stack_maps_data: None,
+            unwind_table_data: None,
+            global_count_data: None,
+            scion: Some(ScionSlots {
+                class_ptrs,
+                enum_ptrs,
+                interface_ptrs,
+                variant_ptrs,
+                raw_func_ptrs,
+                lambda_func_ptrs,
+                foreign_func_entries,
+                type_ptrs,
+                type_index_slots,
+                long_string_ptrs,
+                type_tag_slots,
+                global_slot_slots,
+                own_package_id_slot,
+                unknown_type_data,
+                interface_meta: baked
+                    .interface_meta
+                    .into_iter()
+                    .map(|(ptr, assoc, reqs)| (ptr.allocation().into(), assoc, reqs))
+                    .collect(),
+            }),
             decls: SymbolDecls {
                 funcs: funcs_snap,
                 data_colocated: data_snap,
@@ -778,6 +1262,15 @@ impl CompiledSymbols {
     #[inline]
     pub(crate) fn internal_func_id(&self, compiled_func_id: CompiledFuncId) -> CraneliftFuncId {
         self.internal_funcs[compiled_func_id.as_usize()]
+    }
+
+    /// Returns the 8-byte `data` slot holding the `TrampolineFn` pointer of a
+    /// foreign mounted function when compiling a dynamic scion.
+    #[inline]
+    pub(crate) fn scion_foreign_func_entry(&self, fid: FuncId) -> Option<DataId> {
+        self.scion
+            .as_ref()
+            .and_then(|s| s.foreign_func_entries.get(&fid).copied())
     }
 
     /// Returns every anchor stub with the import it wraps (runtime helpers, then
@@ -809,6 +1302,103 @@ impl CompiledSymbols {
             .map(|spec| spec.rt_func_id.as_u32())
             .collect()
     }
+}
+
+#[derive(Default)]
+struct ScionForeignRefs {
+    variants: FxHashSet<(TypeDefId, u32)>,
+    raw_funcs: FxHashSet<FuncId>,
+    call_funcs: FxHashSet<FuncId>,
+    globals: FxHashSet<GlobalId>,
+}
+
+struct ScionRefCollector<'a> {
+    plan: &'a DynamicPackagePlan<'a>,
+    reach: &'a ReachableSet,
+    refs: ScionForeignRefs,
+}
+
+impl MirVisitor<'_> for ScionRefCollector<'_> {
+    fn visit_global(
+        &mut self,
+        global: &GlobalId,
+        _use: GlobalUse,
+    ) -> ControlFlow<std::convert::Infallible> {
+        if !self.plan.is_local_global(*global) {
+            self.refs.globals.insert(*global);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn visit_constant(&mut self, constant: &Constant) -> ControlFlow<std::convert::Infallible> {
+        if let Constant::EnumVariant { enum_ref, index } = constant
+            && !self.plan.is_local_type(*enum_ref)
+        {
+            self.refs.variants.insert((*enum_ref, *index));
+        }
+        self.super_constant(constant)
+    }
+
+    fn visit_func(
+        &mut self,
+        func: &FuncId,
+        use_kind: FuncUse,
+    ) -> ControlFlow<std::convert::Infallible> {
+        if matches!(
+            use_kind,
+            FuncUse::Constant
+                | FuncUse::GenericConstant
+                | FuncUse::BoundMethod
+                | FuncUse::GenericFunction
+        ) && !self.plan.is_local_func(*func)
+        {
+            self.refs.raw_funcs.insert(*func);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn visit_terminator(
+        &mut self,
+        terminator: &Terminator,
+    ) -> ControlFlow<std::convert::Infallible> {
+        if let Terminator::Call { callee, args, .. } = terminator
+            && let Operand::Constant(
+                Constant::Function(fid)
+                | Constant::GlobalInitializer(fid)
+                | Constant::GenericFunction { func: fid, .. },
+            ) = callee
+        {
+            if !self.plan.is_local_func(*fid)
+                && !matches!(
+                    self.reach.builtins.get(fid),
+                    Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+                )
+            {
+                self.refs.call_funcs.insert(*fid);
+            }
+            for arg in args {
+                let _ = self.visit_operand(arg);
+            }
+            return ControlFlow::Continue(());
+        }
+        self.super_terminator(terminator)
+    }
+}
+
+fn collect_scion_foreign_refs(
+    plan: &DynamicPackagePlan<'_>,
+    reach: &ReachableSet,
+) -> ScionForeignRefs {
+    let mut collector = ScionRefCollector {
+        plan,
+        reach,
+        refs: ScionForeignRefs::default(),
+    };
+    for spec in &reach.funcs {
+        let body = spec.mir_body(plan.program);
+        let _ = collector.visit_body(body);
+    }
+    collector.refs
 }
 
 pub(crate) trait CallValAbiClifExt {

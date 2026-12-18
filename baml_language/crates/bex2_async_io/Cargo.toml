@@ -37,6 +37,7 @@ proxy = [
 bex2_blocking = { workspace = true }
 bex2_netpoll = { workspace = true }
 base64 = { workspace = true, optional = true }
+futures = { workspace = true }
 http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true, features = [ "client-proxy" ] }
@@ -47,6 +48,7 @@ url = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+socket2 = { workspace = true, features = [ "all" ] }
 
 [dev-dependencies]
 bex2_abi = { workspace = true }

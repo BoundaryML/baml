@@ -364,6 +364,30 @@ impl<'a> FnCx<'_, 'a> {
         otherwise: usize,
     ) -> R<()> {
         let d = self.eval_i64(disc)?;
+        if self.m.is_scion() && arms.iter().any(|(k, _)| matches!(k, SwitchKey::Class(_))) {
+            // In scion mode, nominal class TypeTags are patched at graft time;
+            // emit a dynamic comparison chain loading each class tag from the arena.
+            for (k, t) in arms {
+                match k {
+                    SwitchKey::Int(n) => {
+                        self.get(d);
+                        self.i64c(*n);
+                    }
+                    SwitchKey::Class(tid) => {
+                        let tag = self.scion_type_tag_i64(*tid);
+                        self.get(d);
+                        self.get(tag);
+                    }
+                }
+                self.i(I::I64Eq);
+                let hit = self.edge_target(bb, t.0);
+                let next = self.block();
+                self.br_stack(hit, next);
+                self.switch_to(next);
+            }
+            self.jump_mir(bb, otherwise);
+            return Ok(());
+        }
         let keys: Vec<(i64, usize)> = arms
             .iter()
             .map(|(k, t)| {
@@ -440,6 +464,10 @@ impl<'a> FnCx<'_, 'a> {
         generics: &[TyTemplate],
         method: &str,
     ) -> Vec<(TypeDefId, MirFuncId)> {
+        // In scion mode, foreign/dynamic impl rules resolve through `VirtualResolve`.
+        if self.m.is_scion() {
+            return Vec::new();
+        }
         let program = self.m.program;
         let Some(rule_indices) = self.m.reach.interface_rules.get(&iface) else {
             return Vec::new();
@@ -752,6 +780,13 @@ impl<'a> FnCx<'_, 'a> {
             for &ri in rules {
                 max_frame = max_frame.max(program.impl_rules[ri].1.generic_arity);
             }
+        }
+        // In open-world / scion builds, a later-grafted package may register a
+        // generic `implements` rule for `iface` not statically visible here;
+        // reserve baseline capacity so `VirtualResolve` can always deliver its
+        // bound frame type arguments.
+        if self.m.is_scion() || self.m.reach.has_runtime_compile() {
+            max_frame = max_frame.max(16);
         }
         let ip = self.interface_ptr_operand(iface)?;
         let total = max_frame + type_args.len();
@@ -1089,6 +1124,23 @@ impl<'a> FnCx<'_, 'a> {
     ) -> R<Option<ValueLocal>> {
         let program = self.m.program;
         let (_, lf) = program.func(fid);
+        if self.m.is_foreign_func(fid)
+            && !matches!(
+                self.m.reach.builtins.get(&fid),
+                Some(BuiltinCallee::NativeIntrinsic | BuiltinCallee::ReflectRenderCause)
+            )
+        {
+            let fn_idx = self.foreign_func_entry_idx(fid);
+            let (ta_ptr, ta_len) = if type_args.is_empty() {
+                (Operand::I32(0), Operand::I32(0))
+            } else {
+                (
+                    self.val_slice(type_args),
+                    Operand::I32(len32(type_args.len())),
+                )
+            };
+            return Ok(Some(self.call_trampoline(fn_idx, vals, ta_ptr, ta_len)?));
+        }
         match &lf.body.kind {
             MirFunctionKind::Bytecode(_) => {
                 let callee = self.compiled_callee(fid)?;

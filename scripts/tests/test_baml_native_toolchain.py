@@ -113,10 +113,16 @@ class LayoutCheckTests(unittest.TestCase):
     def stage(self, root: Path, target: str, std=("std_fs",)):
         lib = root / "lib" / target
         lib.mkdir(parents=True)
-        for crate in ("bex2_runtime", *std):
+        for crate in ("bex2_runtime", tool.NATIVE_COMPILER_CRATE, *std):
             (lib / tool.static_lib_name(crate, target)).write_bytes(b"!<arch>\n")
         (lib / "native-libs.json").write_text(
-            json.dumps({"runtime": "bex2_runtime", "std": list(std)})
+            json.dumps(
+                {
+                    "runtime": "bex2_runtime",
+                    "compiler": tool.NATIVE_COMPILER_CRATE,
+                    "std": list(std),
+                }
+            )
         )
         sdk = root / "rust" / "baml_native_rt" / "src"
         sdk.mkdir(parents=True)

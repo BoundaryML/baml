@@ -15,16 +15,16 @@ use bex2_abi::{
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET,
     CLOSURE_CAPTURES_OFFSET, INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET,
     OS_WORKER_ANCHOR_HEAD_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_RUST_DEPTH_OFFSET,
-    RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
+    PANIC_BIT, RUST_INSTANCE_SLOTS_OFFSET, RUST_INSTANCE_TYPE_ARGS_OFFSET, TAG_OBJ_TYPE,
+    VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
 };
-use bex2_heap_types::TruncatedTypeTag;
+use bex2_heap_types::{TAG_TRUNC_CLASS, TruncatedTypeTag};
 use cranelift_codegen::{
     ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types},
     isa::TargetFrontendConfig,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::FuncId as CraneliftFuncId;
+use cranelift_module::{DataId, FuncId as CraneliftFuncId};
 
 use crate::{
     UnsupportedMir,
@@ -352,19 +352,32 @@ fn define_stub<I>(
     func
 }
 
-/// Imports the `.bss` types table into `func` when `needed`, returning it with
-/// the slot of `TypeKey::Unknown`.
+/// Where a stub reads `TypeKey::Unknown`'s `TypeObject` pointer from.
+#[derive(Clone, Copy)]
+enum UnknownTySource {
+    TableSlot(ir::GlobalValue, usize),
+    DirectAddr(ir::GlobalValue),
+}
+
+/// Imports `TypeKey::Unknown` into `func` when `needed`.
 fn import_unknown_ty(
     func: &mut ir::Function,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     needed: bool,
-) -> Option<(ir::GlobalValue, usize)> {
+) -> Option<UnknownTySource> {
     needed.then(|| {
+        if let Some(scion) = &symbols.scion {
+            return UnknownTySource::DirectAddr(
+                symbols
+                    .decls
+                    .import_data_in_func(scion.unknown_type_data, func),
+            );
+        }
         let did = symbols
             .table(RuntimeTable::Types)
             .expect("types table declared when Unknown type is reachable");
-        (
+        UnknownTySource::TableSlot(
             symbols.decls.import_data_in_func(did, func),
             reach.static_types.index(&TypeKey::Unknown),
         )
@@ -378,7 +391,7 @@ fn import_callee(
     spec: &CompiledFuncSpec,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
-) -> (ir::FuncRef, Option<(ir::GlobalValue, usize)>) {
+) -> (ir::FuncRef, Option<UnknownTySource>) {
     let callee_ref = symbols
         .decls
         .import_func_in_func(symbols.internal_func_id(spec.id), func);
@@ -391,12 +404,18 @@ fn import_callee(
 /// The `(TAG_OBJ_TYPE header, TypeObject pointer)` of `TypeKey::Unknown`.
 fn load_unknown_ty(
     builder: &mut FunctionBuilder<'_>,
-    (types_gv, unknown_idx): (ir::GlobalValue, usize),
+    src: UnknownTySource,
 ) -> (ir::Value, ir::Value) {
     let hdr = builder
         .ins()
         .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-    (hdr, load_table_ptr(builder, types_gv, unknown_idx))
+    let ptr = match src {
+        UnknownTySource::TableSlot(types_gv, unknown_idx) => {
+            load_table_ptr(builder, types_gv, unknown_idx)
+        }
+        UnknownTySource::DirectAddr(gv) => builder.ins().symbol_value(types::I64, gv),
+    };
+    (hdr, ptr)
 }
 
 /// Loads the `(header, payload)` of the `Value` at `base + byte_off`.
@@ -641,7 +660,7 @@ fn push_function_type_args(
     clo_ptr: Option<ir::Value>,
     (type_args_ptr, type_arg_count): (ir::Value, ir::Value),
     type_arity: usize,
-    unknown_ty_src: Option<(ir::GlobalValue, usize)>,
+    unknown_ty_src: Option<UnknownTySource>,
     call_args: &mut Vec<ir::Value>,
 ) {
     let Some(unknown_ty_src) = unknown_ty_src else {
@@ -776,7 +795,7 @@ fn push_hook_type_args(
     self_ptr: Option<ir::Value>,
     explicit_ta: Option<(ir::Value, ir::Value)>,
     type_arity: usize,
-    unknown_ty_src: Option<(ir::GlobalValue, usize)>,
+    unknown_ty_src: Option<UnknownTySource>,
     call_args: &mut Vec<ir::Value>,
 ) {
     let Some(unknown_ty_src) = unknown_ty_src else {
@@ -873,12 +892,19 @@ fn push_hook_type_args(
 ///
 /// Validates `callee_spec.arity >= 1` and pads any extra defaulted parameters
 /// with `Value::OMITTED`.
+/// How [`build_cleanup_hook_adapter`] computes the receiver instance's `Value` header.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CleanupHeader {
+    Static(u64),
+    ScionSlot { tag_slot: DataId, is_panic: bool },
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_cleanup_hook_adapter(
     adapter_cl_id: CraneliftFuncId,
     callee_spec: &CompiledFuncSpec,
     self_kind: HookSelfKind,
-    inst_hdr_bits: u64,
+    header: CleanupHeader,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
@@ -900,8 +926,17 @@ pub(crate) fn build_cleanup_hook_adapter(
         cleanup_hook_sig(symbols.c_conv),
         fb_ctx,
         frontend_config,
-        |func| import_callee(func, callee_spec, reach, symbols),
-        |builder, params, (callee_ref, unknown_ty_src)| {
+        |func| {
+            let (callee_ref, unknown_ty_src) = import_callee(func, callee_spec, reach, symbols);
+            let tag_gv = match header {
+                CleanupHeader::Static(_) => None,
+                CleanupHeader::ScionSlot { tag_slot, .. } => {
+                    Some(symbols.decls.import_data_in_func(tag_slot, func))
+                }
+            };
+            (callee_ref, unknown_ty_src, tag_gv)
+        },
+        |builder, params, (callee_ref, unknown_ty_src, tag_gv)| {
             let mutator = params[0];
             let obj_ptr = params[1];
 
@@ -909,9 +944,30 @@ pub(crate) fn build_cleanup_hook_adapter(
 
             let zero = builder.ins().iconst(types::I64, 0);
             // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
-            let inst_hdr = builder
-                .ins()
-                .iconst(types::I64, inst_hdr_bits.cast_signed());
+            let inst_hdr = match header {
+                CleanupHeader::Static(bits) => builder.ins().iconst(types::I64, bits.cast_signed()),
+                CleanupHeader::ScionSlot { is_panic, .. } => {
+                    let gv = tag_gv.expect("tag_gv imported for ScionSlot");
+                    let addr = builder.ins().symbol_value(types::I64, gv);
+                    let raw_tag = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::trusted(), addr, 0);
+                    let fits = builder.ins().icmp_imm_s(
+                        IntCC::UnsignedLessThanOrEqual,
+                        raw_tag,
+                        i64::from(u32::MAX),
+                    );
+                    let trunc_fallback = builder
+                        .ins()
+                        .iconst(types::I64, TAG_TRUNC_CLASS.raw().cast_signed());
+                    let trunc = builder.ins().select(fits, raw_tag, trunc_fallback);
+                    if is_panic {
+                        builder.ins().bor_imm_s(trunc, PANIC_BIT.cast_signed())
+                    } else {
+                        trunc
+                    }
+                }
+            };
             let omitted_hdr = omitted_hdr(builder);
             let mut call_args = Vec::with_capacity(
                 usize::from(callee_spec.is_closure())
@@ -961,9 +1017,9 @@ pub(crate) fn build_program_init(
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
-    let plan = &symbols.static_meta_plan;
+    let plan = symbols.static_meta_plan();
     define_stub(
-        symbols.program_init_fn,
+        symbols.program_init_fn.expect("program_init_fn"),
         program_init_sig(symbols.c_conv),
         fb_ctx,
         frontend_config,
@@ -971,15 +1027,19 @@ pub(crate) fn build_program_init(
             let init_meta_ref = symbols
                 .decls
                 .import_func_in_func(symbols.runtime.init_static_metadata.call_target(), func);
+            let compiler_init_ref = symbols
+                .native_compiler_init_fn
+                .map(|fid| symbols.decls.import_func_in_func(fid, func));
             let static_meta_gv = symbols
                 .decls
-                .import_data_in_func(symbols.static_meta_data, func);
+                .import_data_in_func(symbols.static_meta_data.expect("static_meta_data"), func);
             let static_fn_ptrs_gv = symbols
                 .static_fn_ptrs_data
                 .map(|did| symbols.decls.import_data_in_func(did, func));
-            let static_tables_gv = symbols
-                .decls
-                .import_data_in_func(symbols.static_tables_data, func);
+            let static_tables_gv = symbols.decls.import_data_in_func(
+                symbols.static_tables_data.expect("static_tables_data"),
+                func,
+            );
             let init_targets: Vec<(ir::FuncRef, usize)> = reach
                 .init_funcs
                 .iter()
@@ -999,6 +1059,7 @@ pub(crate) fn build_program_init(
             );
             (
                 init_meta_ref,
+                compiler_init_ref,
                 static_meta_gv,
                 static_fn_ptrs_gv,
                 static_tables_gv,
@@ -1010,6 +1071,7 @@ pub(crate) fn build_program_init(
          params,
          (
             init_meta_ref,
+            compiler_init_ref,
             static_meta_gv,
             static_fn_ptrs_gv,
             static_tables_gv,
@@ -1046,8 +1108,103 @@ pub(crate) fn build_program_init(
                 ],
             );
 
+            // 1b. If this binary reaches `reflect.Package.compile`, register
+            //     the linked `libbaml_native_compiler.a` hooks.
+            if let Some(compiler_init) = compiler_init_ref {
+                let _ = builder.ins().call(compiler_init, &[]);
+            }
+
             let frame = EntryFrame::enter(builder, mutator);
 
+            let unknown_ty = unknown_ty_src.map(|src| load_unknown_ty(builder, src));
+            let mem = MemFlagsData::trusted();
+            let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
+
+            let exit_bb = builder.create_block();
+            let exc_exit_bb = (!init_targets.is_empty()).then(|| {
+                let bb = builder.create_block();
+                builder.set_cold_block(bb);
+                bb
+            });
+
+            for (fref, type_arity) in init_targets {
+                let mut call_args = Vec::with_capacity(type_arity * 2);
+                if let Some((ty_hdr, ty_ptr)) = unknown_ty {
+                    for _ in 0..type_arity {
+                        call_args.push(ty_hdr);
+                        call_args.push(ty_ptr);
+                    }
+                }
+                let _ = builder.ins().call(fref, &call_args);
+                let cur_worker = builder.ins().get_pinned_reg(types::I64);
+                let has_exc = builder.ins().load(types::I64, mem, cur_worker, exc_off);
+                let exc_set = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
+                let next_bb = builder.create_block();
+                builder.ins().brif(
+                    exc_set,
+                    exc_exit_bb.expect("exc_exit_bb allocated when init_targets is non-empty"),
+                    &[],
+                    next_bb,
+                    &[],
+                );
+                builder.switch_to_block(next_bb);
+                builder.seal_block(next_bb);
+            }
+
+            builder.ins().jump(exit_bb, &[]);
+
+            if let Some(exc_bb) = exc_exit_bb {
+                builder.switch_to_block(exc_bb);
+                builder.seal_block(exc_bb);
+                builder.ins().jump(exit_bb, &[]);
+            }
+
+            builder.switch_to_block(exit_bb);
+            builder.seal_block(exit_bb);
+            frame.exit(builder);
+            builder.ins().return_(&[]);
+        },
+    )
+}
+
+/// Builds a dynamic scion's `$init` entry point (`ProgramInitFn(mutator: *mut c_void)`),
+/// running only the scion's own reachable `$init` functions (metadata was already grafted
+/// directly into the `PackageArena`).
+pub(crate) fn build_scion_package_init(
+    init_fn_id: CraneliftFuncId,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    fb_ctx: &mut FunctionBuilderContext,
+    frontend_config: TargetFrontendConfig,
+) -> ir::Function {
+    define_stub(
+        init_fn_id,
+        program_init_sig(symbols.c_conv),
+        fb_ctx,
+        frontend_config,
+        |func| {
+            let init_targets: Vec<(ir::FuncRef, usize)> = reach
+                .init_funcs
+                .iter()
+                .filter_map(|&fid| reach.compiled_func_id(fid))
+                .map(|compiled_func_id| {
+                    let spec = &reach.funcs[compiled_func_id.0 as usize];
+                    let cl_id = symbols.internal_func_id(compiled_func_id);
+                    let fref = symbols.decls.import_func_in_func(cl_id, func);
+                    (fref, spec.type_arity)
+                })
+                .collect();
+            let unknown_ty_src = import_unknown_ty(
+                func,
+                reach,
+                symbols,
+                init_targets.iter().any(|&(_, ta)| ta > 0),
+            );
+            (init_targets, unknown_ty_src)
+        },
+        |builder, params, (init_targets, unknown_ty_src)| {
+            let mutator = params[0];
+            let frame = EntryFrame::enter(builder, mutator);
             let unknown_ty = unknown_ty_src.map(|src| load_unknown_ty(builder, src));
             let mem = MemFlagsData::trusted();
             let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
@@ -1118,13 +1275,13 @@ pub(crate) fn build_c_main(
             let rt_main_ref = symbols.decls.import_func_in_func(rt_main_fn, func);
             let program_init_ref = symbols
                 .decls
-                .import_func_in_func(symbols.program_init_fn, func);
+                .import_func_in_func(symbols.program_init_fn.expect("program_init_fn"), func);
             let data = [
-                symbols.export_table_data,
-                symbols.pack_dispatch_data,
-                symbols.stack_maps_data,
-                symbols.unwind_table_data,
-                symbols.global_count_data,
+                symbols.export_table_data.expect("export_table_data"),
+                symbols.pack_dispatch_data.expect("pack_dispatch_data"),
+                symbols.stack_maps_data.expect("stack_maps_data"),
+                symbols.unwind_table_data.expect("unwind_table_data"),
+                symbols.global_count_data.expect("global_count_data"),
             ]
             .map(|did| symbols.decls.import_data_in_func(did, func));
             (rt_main_ref, program_init_ref, data)

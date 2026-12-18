@@ -956,8 +956,13 @@ impl FnCx<'_, '_> {
             StatementKind::StoreGlobal { global, value } => {
                 let v = self.lower_operand(value)?;
                 let g = self.globals_ptr();
-                let slot = self.m.reloc.global_slot(*global);
-                self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
+                if self.m.is_scion() {
+                    let addr = self.scion_global_addr(g, *global);
+                    self.store_val_plain(addr, 0, v);
+                } else {
+                    let slot = self.m.reloc.global_slot(*global);
+                    self.store_val_plain(g, u32_of(slot * bex2_abi::VALUE_SIZE), v);
+                }
             }
             StatementKind::VirtualFieldStore {
                 iface,

@@ -25,13 +25,13 @@ pub use ir::{
 };
 pub use lower::{
     CompileError, CompileOptions, DynamicSpec, ImportedFunction, PackMode, PackTargetSpec,
-    RuntimeProfile, UnsupportedMir, WasmObject, compile, compile_dynamic, compile_object,
-    compile_object_with_image, compile_with_image, reachable_user_rust_crates,
+    RuntimeProfile, UnsupportedMir, WasmObject, compile, compile_dynamic, compile_dynamic_scion,
+    compile_object, compile_object_with_image, compile_with_image, reachable_user_rust_crates,
     reaches_runtime_compile, runtime_import_signature, worker_layout,
 };
 pub use module::{
-    DataReloc, DynamicModuleOutput, ExportedDataSym, ModuleBuilder, ObjectOutput, validate_module,
-    validate_module_exports,
+    DataReloc, DynamicModuleOutput, ExportedDataSym, ModuleBuilder, ObjectOutput, ScionWasmOutput,
+    validate_module, validate_module_exports,
 };
 pub use site_table::{
     RefKind, RefSlot, SITE_TABLE_VERSION, SiteEntry, SiteTableError, decode_site_table,

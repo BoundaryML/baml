@@ -21,7 +21,7 @@ use bex2_abi::{
     TUPLE_DATA_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, VALUE_SIZE, WORD_SIZE,
     instance_alloc_size,
 };
-use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
+use bex2_heap_types::{ObjectLayout, TAG_TRUNC_CLASS, TruncatedTypeTag};
 use wasm_encoder::Instruction as I;
 
 use super::{
@@ -678,24 +678,59 @@ impl<'a> FnCx<'_, 'a> {
                 self.get(raw);
                 self.i64c(word0.cast_signed());
                 self.i(I::I64Store(mem(0, 3)));
-                self.get(raw);
-                self.i64c(nominal_type_tag(self.m.reloc.type_def(*class)).cast_signed());
-                self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
-                let cp = self.class_ptr(*class)?;
-                self.get(raw);
-                self.get(cp);
-                self.i(I::I64ExtendI32U);
-                self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
-                self.get(raw);
-                self.i64c(0);
-                self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
-                for (i, s) in slots.iter().enumerate() {
-                    self.store_val_plain(raw, u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE), *s);
+                if self.m.is_scion() {
+                    let full_tag = self.scion_type_tag_i64(*class);
+                    self.get(raw);
+                    self.get(full_tag);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
+                    let cp = self.class_ptr(*class)?;
+                    self.get(raw);
+                    self.get(cp);
+                    self.i(I::I64ExtendI32U);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
+                    self.get(raw);
+                    self.i64c(0);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
+                    for (i, s) in slots.iter().enumerate() {
+                        self.store_val_plain(
+                            raw,
+                            u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE),
+                            *s,
+                        );
+                    }
+                    let hdr =
+                        self.scion_truncated_tag_hdr(full_tag, TAG_TRUNC_CLASS.raw(), is_panic);
+                    let v = self.new_val();
+                    self.get(hdr);
+                    self.set(v.header);
+                    self.get(raw);
+                    self.i(I::I64ExtendI32U);
+                    self.set(v.payload);
+                    Ok(v)
+                } else {
+                    self.get(raw);
+                    self.i64c(nominal_type_tag(self.m.reloc.type_def(*class)).cast_signed());
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_TYPE_TAG_OFFSET), 3)));
+                    let cp = self.class_ptr(*class)?;
+                    self.get(raw);
+                    self.get(cp);
+                    self.i(I::I64ExtendI32U);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_CLASS_OFFSET), 3)));
+                    self.get(raw);
+                    self.i64c(0);
+                    self.i(I::I64Store(mem(u32_of(INSTANCE_IDENTITY_ID_OFFSET), 3)));
+                    for (i, s) in slots.iter().enumerate() {
+                        self.store_val_plain(
+                            raw,
+                            u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE),
+                            *s,
+                        );
+                    }
+                    self.get(raw);
+                    self.i(I::I64ExtendI32U);
+                    let hdr = instance_value_header(self.m.reloc.type_def(*class), is_panic);
+                    Ok(self.val_with_header(hdr.cast_signed()))
                 }
-                self.get(raw);
-                self.i(I::I64ExtendI32U);
-                let hdr = instance_value_header(self.m.reloc.type_def(*class), is_panic);
-                Ok(self.val_with_header(hdr.cast_signed()))
             }
             AggregateKind::Tuple { element_templates } => {
                 let mut elems = Vec::new();

@@ -25,6 +25,7 @@ bex2_heap = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
 bex2_tokio_compat = { workspace = true }
+borsh = { workspace = true }
 
 [dev-dependencies]
 bex2_abi = { workspace = true }

@@ -45,6 +45,12 @@ pub enum FixupValue<Target, Text> {
     /// A `u32` global variable slot index of a foreign package global resolved
     /// from `target` when the image is placed.
     ForeignGlobal(Target),
+    /// The runtime `u32` type-template index (`type_base + id.0`) for
+    /// `baml_rt_eval_type_template` when instantiating a non-ground `TyTemplate`.
+    OwnTypeIndex(ImageTypeId),
+    /// The runtime `u32` `package_id` allocated for this grafted scion (passed
+    /// to `baml_rt_current_package` for `Rvalue::CurrentPackage`).
+    OwnPackageId,
 }
 
 impl<Target, Text> FixupValue<Target, Text> {
@@ -56,7 +62,10 @@ impl<Target, Text> FixupValue<Target, Text> {
             Self::Template(_) => size_of::<TyTemplate<TypeHead>>(),
             Self::Realized(_) => size_of::<RealizedTy<TypeHead>>(),
             Self::OwnTag { .. } | Self::ForeignTag(_) => size_of::<TypeTag>(),
-            Self::OwnGlobal { .. } | Self::ForeignGlobal(_) => size_of::<u32>(),
+            Self::OwnGlobal { .. }
+            | Self::ForeignGlobal(_)
+            | Self::OwnTypeIndex(_)
+            | Self::OwnPackageId => size_of::<u32>(),
         }
     }
 
@@ -79,6 +88,8 @@ impl<Target, Text> FixupValue<Target, Text> {
             Self::ForeignTag(target) => FixupValue::ForeignTag(rename(target)?),
             Self::OwnGlobal { offset } => FixupValue::OwnGlobal { offset },
             Self::ForeignGlobal(target) => FixupValue::ForeignGlobal(rename(target)?),
+            Self::OwnTypeIndex(id) => FixupValue::OwnTypeIndex(id),
+            Self::OwnPackageId => FixupValue::OwnPackageId,
         })
     }
 }

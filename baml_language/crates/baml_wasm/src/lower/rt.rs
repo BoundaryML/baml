@@ -157,6 +157,8 @@ impl FnCx<'_, '_> {
             Operand::FrameAddr(off) => self.frame_addr(off),
             Operand::Worker => self.worker(),
             Operand::DataAddr { segment, offset } => self.inst(Inst::DataAddr { segment, offset }),
+            Operand::ArenaRoAddr { id, addend } => self.inst(Inst::ArenaRoAddr { id, addend }),
+            Operand::ArenaDataAddr { id, addend } => self.inst(Inst::ArenaDataAddr { id, addend }),
             Operand::FuncTableIndex(fid) => self.inst(Inst::FuncTableIndex(fid)),
             Operand::IncomingFp => unreachable!("IncomingFp is only a tail-call argument"),
         }
