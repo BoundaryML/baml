@@ -883,6 +883,13 @@ impl Gen<'_, '_> {
             TyKind::Adt(r) if self.cx.is_arguments(r) => {
                 Ok(format!("::core::format_args!(\"{{}}\", {v})"))
             }
+            // The text it arrives as is borrowed for as long as the call.
+            TyKind::Ref(region, inner, RefKind::Shared)
+                if *region != Region::Static
+                    && matches!(inner.kind(), TyKind::Adt(r) if self.cx.adt(r) == Adt::Str) =>
+            {
+                Ok(v.to_owned())
+            }
             _ => self.nested(t, v),
         }
     }
