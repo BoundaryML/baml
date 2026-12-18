@@ -1064,6 +1064,7 @@ dependencies = [
  "clap",
  "derive_generic_visitor",
  "fixedbitset 0.5.7",
+ "mimalloc",
  "petgraph 0.8.3",
  "prettyplease",
  "proc-macro2",
