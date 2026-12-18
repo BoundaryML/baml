@@ -3,7 +3,7 @@
 use crate::boundary::{Access, Boundary};
 use crate::cx::{Cx, Holes, Support};
 use crate::inst::{FnInst, Inst, TypeInst};
-use crate::ir::{self, Block, Expr, Lit, Local, Pattern, Stmt};
+use crate::ir::{self, Arm, Block, Expr, Lit, Local, Origin, Pattern, Stmt};
 use crate::lower::Lower;
 use crate::outline::Outline;
 use crate::results::FnIr;
@@ -550,6 +550,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
     fns.par_iter_mut()
         .for_each(|f| crate::passes::restructure(&mut f.locals, &mut f.body));
     fns.append(&mut cx.drop_fns.borrow_mut().fns);
+    fns.extend(reporting_entry(cx, boundary));
     if crate::results::apply(&mut fns, &rust_throws(cx, boundary)) {
         cx.need(Support::Std);
     }
@@ -668,21 +669,106 @@ fn globals(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
     out
 }
 
-/// The package's entry point: a root `main` that runs the one binary's
-/// `main` and exits with its code. `None` when no single binary has one, or
-/// when that `main` is already the root's.
-pub(crate) fn entry(cx: &Cx, boundary: &Boundary) -> Option<b::Item> {
+/// The one binary's `main`, when the package's entry point is a root
+/// `main` that runs it: `None` when no single binary has one, or when that
+/// `main` is already the root's.
+fn wrapped_main<'k>(cx: &Cx<'k>, boundary: &Boundary) -> Option<&'k FunDecl> {
     let main = &cx.k.fun_decls[binary_main(cx)?];
-    if (boundary.in_rust(main.def_id) && !boundary.is_bound(main.def_id))
-        || cx.fn_ref(main.def_id) == "main"
-    {
+    let unbound = boundary.in_rust(main.def_id) && !boundary.is_bound(main.def_id);
+    (!unbound && cx.fn_ref(main.def_id) != "main").then_some(main)
+}
+
+/// The `E` of a `Result<(), E>`.
+fn fallible_unit<'t>(cx: &Cx, t: &'t Ty) -> Option<&'t Ty> {
+    let TyKind::Adt(r) = t.kind() else {
         return None;
-    }
-    let call = b::Expr::var(cx.fn_ref(main.def_id)).call(vec![]);
-    let stmt = if cx.is_unit(&main.signature.output) {
-        b::Stmt::Eval(call)
+    };
+    let mut args = r.generics.types.iter();
+    let (ok, error) = (args.next()?, args.next()?);
+    (cx.adt(r) == crate::cx::Adt::Result && cx.is_unit(ok)).then_some(error)
+}
+
+/// The package's entry point where the one binary's `main` gives a
+/// `Result<(), E>`: it runs that `main` and reports an error as the Rust
+/// runtime does, with `Error: {e:?}` and the exit code 1.
+fn reporting_entry(cx: &Cx, boundary: &Boundary) -> Option<FnIr> {
+    let main = wrapped_main(cx, boundary)?;
+    let error = fallible_unit(cx, &main.signature.output)?;
+    let g = GenericParams::empty();
+    let failed = B::Apply("Err".into(), vec![cx.ty(error, &g)]);
+    let locals = vec![
+        Local::new(None, B::Void, Origin::Return),
+        Local::new(Some("failed".into()), failed.clone(), Origin::Binder),
+    ];
+    let rty = vec![Ty::mk_unit(), main.signature.output.clone()];
+    let mut l = Lower::bare(cx, &g, locals, rty, true);
+    // A hole here is the entry point's, which is then not written.
+    let (current, holes) = (cx.current.replace("main".into()), cx.holes.take());
+    let shown = crate::debug::string(&mut l, Expr::Local(1).field("error"), error);
+    cx.holes.replace(holes);
+    let text = Expr::Template(vec![("Error: ".into(), Some(shown)), ("\n".into(), None)]);
+    let report = vec![
+        Stmt::Expr(Expr::call("baml.io.eprint", vec![text])),
+        Stmt::Expr(Expr::call("baml.sys.exit", vec![Expr::int(1)])),
+    ];
+    let entry = if self::holes(&report).is_some() {
+        cx.hole(format!(
+            "entry point: `{{:?}}` of the {} that `main` fails with",
+            cx.ty_str(error)
+        ));
+        None
     } else {
+        let arm = |pat, body| Arm {
+            pat,
+            guard: None,
+            body,
+        };
+        let run = Expr::Call(vec![cx.fn_ref(main.def_id)], vec![]);
+        let arms = vec![
+            arm(Pattern::Bind(1, Some(failed)), report),
+            arm(Pattern::Wild, vec![]),
+        ];
+        Some(FnIr {
+            id: None,
+            name: "main".into(),
+            decl: "main".into(),
+            ns: vec![],
+            locals: l.locals,
+            body: vec![Stmt::Match(run, arms)],
+            params: vec![],
+            result: B::Void,
+            generics: vec![],
+            is_test: false,
+            should_panic: false,
+            fixed_sig: false,
+        })
+    };
+    cx.current.replace(current);
+    entry
+}
+
+/// The package's entry point: a root `main` that runs the one binary's
+/// `main` and exits with its code. `None` when there is no `main` to run,
+/// or when it gives what [`reporting_entry`] reports, or what only the Rust
+/// runtime knows how to.
+pub(crate) fn entry(cx: &Cx, boundary: &Boundary) -> Option<b::Item> {
+    let main = wrapped_main(cx, boundary)?;
+    let call = b::Expr::var(cx.fn_ref(main.def_id)).call(vec![]);
+    let output = &main.signature.output;
+    let stmt = if cx.is_unit(output) {
+        b::Stmt::Eval(call)
+    } else if matches!(cx.adt_of(output), Some((crate::cx::Adt::Foreign(k), _)) if k == "std::process::ExitCode")
+    {
         b::Stmt::Eval(b::Expr::var("baml.sys.exit").call(vec![call]))
+    } else {
+        if fallible_unit(cx, output).is_none() {
+            cx.current.replace("main".into());
+            cx.hole(format!(
+                "entry point: `main` gives a {}, which the Rust runtime reports",
+                cx.ty_str(output)
+            ));
+        }
+        return None;
     };
     Some(b::Item::Function(b::Function {
         name: "main".into(),
