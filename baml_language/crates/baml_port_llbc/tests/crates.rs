@@ -264,6 +264,23 @@ fn fallible() {
 }
 
 #[test]
+fn failures() {
+    port_and_run("failures", &["failures::main", "failures::parse"], &[], &[]);
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates");
+    let fails = |binary: PathBuf| {
+        let failed = Command::new(binary)
+            .env("FAILURES_MORE", "two")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr).into_owned();
+        (failed.status.code(), stderr)
+    };
+    let original = fails(tmp.join("original/debug/failures"));
+    assert_eq!(original.0, Some(1));
+    assert_eq!(fails(tmp.join("failures.port")), original);
+}
+
+#[test]
 fn depths() {
     let boundary = port_with(
         "depths",

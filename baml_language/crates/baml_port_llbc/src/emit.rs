@@ -742,7 +742,7 @@ fn wrapped_main<'k>(cx: &Cx<'k>, boundary: &Boundary) -> Option<&'k FunDecl> {
 }
 
 /// The `E` of a `Result<(), E>`.
-fn fallible_unit<'t>(cx: &Cx, t: &'t Ty) -> Option<&'t Ty> {
+pub(crate) fn fallible_unit<'t>(cx: &Cx, t: &'t Ty) -> Option<&'t Ty> {
     let TyKind::Adt(r) = t.kind() else {
         return None;
     };

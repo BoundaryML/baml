@@ -1336,6 +1336,16 @@ fn finish(climb: Climb, at: &At) -> Boundary {
         let formats = climb.formats.get(f);
         out.accessors.extend(formats.into_iter().flatten().cloned());
     }
+    // The entry point shows the error that `main` fails with.
+    let cx = at.program.cx;
+    if let Some(main) = crate::emit::binary_main(cx)
+        && let output = &cx.k.fun_decls[main].signature.output
+        && let Some(error) = crate::emit::fallible_unit(cx, output)
+        && let TyKind::Adt(r) = error.kind()
+        && let Some(t) = at.access().handle_of(r)
+    {
+        out.accessors.insert((t, Access::Fmt { debug: true }));
+    }
     for (id, mut blockers) in climb.unportable {
         blockers.sort();
         out.unportable.insert(id, blockers);
