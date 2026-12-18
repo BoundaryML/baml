@@ -1,5 +1,12 @@
 //! Remembers what a function's body says about the boundary, from one set of
 //! bound types to the next.
+//!
+//! What is found about a function or a signature depends on which of the
+//! types it names are handles and which are plain, and on the same of the
+//! types their fields name: it asks about a type by name, or about a field
+//! of one. A [`Types`] gives each type one number for all of that, its
+//! [`Types::state`], so what was found is looked up by the numbers of the
+//! types named and never by the sets themselves.
 
 use crate::cx::Cx;
 use crate::inst::TypeInst;
@@ -7,14 +14,29 @@ use crate::visit::VisitOnce;
 use charon_lib::ast::{
     AstVisitable, FunDecl, FunDeclId, TraitImplId, TranslatedCrate, Ty, TyKind, TypeDeclId,
 };
-use fixedbitset::FixedBitSet;
+use petgraph::algo::tarjan_scc;
+use petgraph::graphmap::DiGraphMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-/// Which of the types a function can see are bound, by number, and which are
-/// plain. Nothing else that its scan depends on changes.
-type Seen = (Vec<usize>, FixedBitSet);
+/// What tells one state of the types something can see from another.
+pub(crate) type Key = u128;
+
+/// A key of the `parts`: two hashes of them that start differently, so two
+/// lists of parts share a key only if both hashes collide.
+fn key_of(parts: impl Iterator<Item = u128>) -> Key {
+    let mut hashers = [DefaultHasher::new(), DefaultHasher::new()];
+    hashers[1].write_u8(1);
+    for p in parts {
+        for h in &mut hashers {
+            p.hash(h);
+        }
+    }
+    u128::from(hashers[0].finish()) << 64 | u128::from(hashers[1].finish())
+}
 
 /// What `S` a scan of each function gave for what it saw.
 pub(crate) struct Scans<S> {
@@ -22,15 +44,20 @@ pub(crate) struct Scans<S> {
 }
 
 struct State<S> {
-    /// The types that the fields of each type name, and its impls' associated
-    /// types.
-    named: Option<Rc<BTreeMap<TypeDeclId, Vec<TypeDeclId>>>>,
+    graph: Option<Rc<Graph>>,
     /// What each function gives whatever types are bound.
-    fixed: BTreeMap<FunDeclId, Rc<Fixed<S>>>,
-    /// The types each function can see.
-    visible: BTreeMap<FunDeclId, Rc<FixedBitSet>>,
+    fixed: FxHashMap<FunDeclId, Rc<Fixed<S>>>,
     numbers: BTreeMap<TypeInst, usize>,
-    scans: BTreeMap<FunDeclId, BTreeMap<Seen, Rc<S>>>,
+    scans: FxHashMap<FunDeclId, FxHashMap<Key, Rc<S>>>,
+}
+
+/// The types that the fields of each type name, and its impls' associated
+/// types.
+struct Graph {
+    named: BTreeMap<TypeDeclId, Vec<TypeDeclId>>,
+    /// The types in groups that name each other, each group after every
+    /// group it names.
+    groups: Vec<Vec<TypeDeclId>>,
 }
 
 struct Fixed<S> {
@@ -44,11 +71,10 @@ struct Fixed<S> {
 impl<S> Default for State<S> {
     fn default() -> Self {
         State {
-            named: None,
-            fixed: BTreeMap::new(),
-            visible: BTreeMap::new(),
+            graph: None,
+            fixed: FxHashMap::default(),
             numbers: BTreeMap::new(),
-            scans: BTreeMap::new(),
+            scans: FxHashMap::default(),
         }
     }
 }
@@ -63,27 +89,93 @@ impl<S> Default for Scans<S> {
 
 /// The types that are bound or plain at one time.
 pub(crate) struct Types {
-    bound: Vec<(TypeDeclId, usize)>,
-    bound_ids: HashSet<TypeDeclId>,
-    plain: FixedBitSet,
+    bound_ids: FxHashSet<TypeDeclId>,
+    /// For each type that is bound or plain, or names one that is, what
+    /// tells which of those are.
+    states: FxHashMap<TypeDeclId, Key>,
+    /// The same, for the types that each can see: those it names, those
+    /// they name, and so on.
+    seen: FxHashMap<TypeDeclId, Key>,
+}
+
+impl Types {
+    /// What tells which of `types` and of the types they name are bound, and
+    /// which are plain.
+    pub(crate) fn state(&self, types: impl Iterator<Item = TypeDeclId> + Clone) -> Key {
+        let state = |t: TypeDeclId| self.states.get(&t).copied().unwrap_or(0);
+        key_of(types.map(state))
+    }
+
+    /// What tells which of the types that `types` can see are bound, and
+    /// which are plain.
+    pub(crate) fn seen(&self, types: impl Iterator<Item = TypeDeclId> + Clone) -> Key {
+        let seen = |t: TypeDeclId| self.seen.get(&t).copied().unwrap_or(0);
+        key_of(types.map(seen))
+    }
 }
 
 impl<S> Scans<S> {
+    /// The types that are `bound` or `plain`, or held some `other` way.
     pub(crate) fn types<'a>(
         &self,
+        k: &TranslatedCrate,
         bound: impl Iterator<Item = &'a TypeInst>,
         plain: impl Iterator<Item = &'a TypeDeclId>,
+        other: impl Iterator<Item = TypeDeclId>,
     ) -> Types {
-        let numbers = &mut self.state.borrow_mut().numbers;
-        let number = |t: &TypeInst| {
+        let state = &mut *self.state.borrow_mut();
+        let graph = state.graph(k);
+        let numbers = &mut state.numbers;
+        let mut own: FxHashMap<TypeDeclId, Vec<u128>> = FxHashMap::default();
+        let mut bound_ids = FxHashSet::default();
+        for t in bound {
             let next = numbers.len();
-            (t.id, *numbers.entry(t.clone()).or_insert(next))
-        };
-        let bound: Vec<_> = bound.map(number).collect();
+            let n = *numbers.entry(t.clone()).or_insert(next);
+            own.entry(t.id).or_default().push(n as u128 + 1);
+            bound_ids.insert(t.id);
+        }
+        for t in plain {
+            own.entry(*t).or_default().push(0);
+        }
+        for t in other {
+            own.entry(t).or_default().push(u128::MAX);
+        }
+        let own: FxHashMap<TypeDeclId, Key> = own
+            .into_iter()
+            .map(|(t, mut own)| {
+                own.sort_unstable();
+                own.push(t.index() as u128);
+                (t, key_of(own.iter().copied()))
+            })
+            .collect();
+        let mut states: FxHashMap<TypeDeclId, Key> = FxHashMap::default();
+        let mut seen: FxHashMap<TypeDeclId, Key> = FxHashMap::default();
+        let mut parts: Vec<u128> = vec![];
+        for group in &graph.groups {
+            for t in group {
+                let named = graph.named.get(t).into_iter().flatten();
+                parts.extend(own.get(t));
+                parts.extend(named.filter_map(|n| own.get(n)));
+                if !parts.is_empty() {
+                    states.insert(*t, key_of(parts.iter().copied()));
+                    parts.clear();
+                }
+            }
+            for t in group {
+                let named = graph.named.get(t).into_iter().flatten();
+                parts.extend(own.get(t));
+                parts.extend(named.filter_map(|n| seen.get(n)));
+            }
+            if !parts.is_empty() {
+                let all = key_of(parts.iter().copied());
+                seen.extend(group.iter().map(|t| (*t, all)));
+                parts.clear();
+            }
+        }
         Types {
-            bound_ids: bound.iter().map(|(t, _)| *t).collect(),
-            bound,
-            plain: plain.map(|t| t.index()).collect(),
+            bound_ids,
+            states,
+            seen,
         }
     }
 
@@ -102,11 +194,7 @@ impl<S> Scans<S> {
         if !fixed.handle && !fixed.types.iter().any(|t| types.bound_ids.contains(t)) {
             return Rc::clone(&fixed.scan);
         }
-        let visible = self.visible(cx.k, d.def_id, &fixed.types);
-        let bound = types.bound.iter().filter(|(t, _)| visible[t.index()]);
-        let mut plain = (*visible).clone();
-        plain.intersect_with(&types.plain);
-        let seen = (bound.map(|(_, n)| *n).collect(), plain);
+        let seen = types.state(fixed.types.iter().copied());
         let found = |s: &State<S>| s.scans.get(&d.def_id)?.get(&seen).cloned();
         if let Some(found) = found(&self.state.borrow()) {
             return found;
@@ -118,11 +206,19 @@ impl<S> Scans<S> {
         new
     }
 
+    /// What tells which of the types `d` can see are bound and which are
+    /// plain, once `d` has a scan.
+    pub(crate) fn seen(&self, d: FunDeclId, types: &Types) -> Option<Key> {
+        let state = self.state.borrow();
+        let fixed = state.fixed.get(&d)?;
+        Some(types.state(fixed.types.iter().copied()))
+    }
+
     /// Forgets functions whose bodies changed, and what the types name, as
     /// there are new functions and may be new types.
     pub(crate) fn forget(&mut self, changed: impl Iterator<Item = FunDeclId>) {
         let state = self.state.get_mut();
-        state.named = None;
+        state.graph = None;
         for f in changed {
             state.forget(f);
         }
@@ -135,14 +231,14 @@ impl<S> Scans<S> {
         of: &[TypeDeclId],
     ) -> Vec<FunDeclId> {
         let state = self.state.get_mut();
-        let named = state.named(k);
-        let mut named_by: HashMap<TypeDeclId, Vec<TypeDeclId>> = HashMap::new();
-        for (by, types) in &*named {
+        let graph = state.graph(k);
+        let mut named_by: FxHashMap<TypeDeclId, Vec<TypeDeclId>> = FxHashMap::default();
+        for (by, types) in &graph.named {
             for t in types {
                 named_by.entry(*t).or_default().push(*by);
             }
         }
-        let mut lead_to: HashSet<TypeDeclId> = HashSet::new();
+        let mut lead_to: FxHashSet<TypeDeclId> = FxHashSet::default();
         let mut work = of.to_vec();
         while let Some(t) = work.pop() {
             if lead_to.insert(t) {
@@ -153,10 +249,12 @@ impl<S> Scans<S> {
             let mut types = fixed.types.iter();
             types.any(|t| lead_to.contains(t))
         });
-        let seeing: Vec<FunDeclId> = seeing.map(|(f, _)| *f).collect();
+        let mut seeing: Vec<FunDeclId> = seeing.map(|(f, _)| *f).collect();
+        seeing.sort_unstable();
         for f in &seeing {
             state.forget(*f);
         }
+        state.graph = None;
         seeing
     }
 
@@ -176,41 +274,21 @@ impl<S> Scans<S> {
         fixed.insert(d.def_id, Rc::clone(&new));
         new
     }
-
-    /// The types that `f`, which names `types`, can see.
-    fn visible(&self, k: &TranslatedCrate, f: FunDeclId, types: &[TypeDeclId]) -> Rc<FixedBitSet> {
-        let state = &mut *self.state.borrow_mut();
-        if let Some(found) = state.visible.get(&f) {
-            return Rc::clone(found);
-        }
-        let named = state.named(k);
-        let mut visible = FixedBitSet::with_capacity(k.type_decls.slot_count());
-        let mut work = types.to_vec();
-        while let Some(t) = work.pop() {
-            if !visible.put(t.index()) {
-                work.extend(named.get(&t).into_iter().flatten());
-            }
-        }
-        let visible = Rc::new(visible);
-        state.visible.insert(f, Rc::clone(&visible));
-        visible
-    }
 }
 
 impl<S> State<S> {
-    fn named(&mut self, k: &TranslatedCrate) -> Rc<BTreeMap<TypeDeclId, Vec<TypeDeclId>>> {
-        Rc::clone(self.named.get_or_insert_with(|| Rc::new(named(k))))
+    fn graph(&mut self, k: &TranslatedCrate) -> Rc<Graph> {
+        Rc::clone(self.graph.get_or_insert_with(|| Rc::new(Graph::of(k))))
     }
 
     fn forget(&mut self, f: FunDeclId) {
         self.fixed.remove(&f);
-        self.visible.remove(&f);
         self.scans.remove(&f);
     }
 }
 
 /// The types `x` names, and those the impls it names do.
-fn types_in(k: &TranslatedCrate, x: &impl AstVisitable) -> Vec<TypeDeclId> {
+pub(crate) fn types_in(k: &TranslatedCrate, x: &impl AstVisitable) -> Vec<TypeDeclId> {
     let mut out = vec![];
     x.visit_once(|t: &TypeDeclId| out.push(*t));
     x.visit_once(|i: &TraitImplId| {
@@ -223,24 +301,33 @@ fn types_in(k: &TranslatedCrate, x: &impl AstVisitable) -> Vec<TypeDeclId> {
     out
 }
 
-fn named(k: &TranslatedCrate) -> BTreeMap<TypeDeclId, Vec<TypeDeclId>> {
-    let mut out: BTreeMap<TypeDeclId, Vec<TypeDeclId>> = k
-        .type_decls
-        .iter()
-        .map(|d| (d.def_id, types_in(k, d)))
-        .collect();
-    for imp in &k.trait_impls {
-        let of = imp.impl_trait.generics.types.iter().next();
-        if let Some(TyKind::Adt(r)) = of.map(Ty::kind) {
-            let of = out.entry(r.id).or_default();
-            for t in &imp.types {
-                of.extend(types_in(k, t));
+impl Graph {
+    fn of(k: &TranslatedCrate) -> Self {
+        let mut named: BTreeMap<TypeDeclId, Vec<TypeDeclId>> = k
+            .type_decls
+            .iter()
+            .map(|d| (d.def_id, types_in(k, d)))
+            .collect();
+        for imp in &k.trait_impls {
+            let of = imp.impl_trait.generics.types.iter().next();
+            if let Some(TyKind::Adt(r)) = of.map(Ty::kind) {
+                let of = named.entry(r.id).or_default();
+                for t in &imp.types {
+                    of.extend(types_in(k, t));
+                }
             }
         }
+        let mut graph: DiGraphMap<TypeDeclId, ()> = DiGraphMap::new();
+        for (t, types) in &mut named {
+            types.sort_unstable();
+            types.dedup();
+            graph.add_node(*t);
+            for n in types.iter() {
+                graph.add_edge(*t, *n, ());
+            }
+        }
+        // Tarjan's algorithm gives each group after every group it names.
+        let groups = tarjan_scc(&graph);
+        Graph { named, groups }
     }
-    for types in out.values_mut() {
-        types.sort_unstable();
-        types.dedup();
-    }
-    out
 }

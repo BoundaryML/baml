@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use charon_lib::ast::{FunSource, TraitImplId, TranslatedCrate, Ty, TyKind, TypeDeclId};
+use charon_lib::ast::{FunDeclId, FunSource, TraitImplId, TranslatedCrate, Ty, TyKind, TypeDeclId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Convention {
@@ -35,12 +35,13 @@ pub(crate) struct Conventions {
 }
 
 impl Conventions {
-    /// Adds those of `asked`, and says how many are new.
+    /// Adds those of `asked`, and says how many are new, with the functions
+    /// that are local no more.
     pub(crate) fn extend(
         &mut self,
         k: &mut TranslatedCrate,
         asked: &BTreeSet<Convention>,
-    ) -> usize {
+    ) -> (usize, Vec<FunDeclId>) {
         let mut lists = BTreeSet::new();
         let mut added = 0;
         for c in asked {
@@ -49,14 +50,13 @@ impl Conventions {
                 Convention::StaticRef(t) => self.static_refs.insert(*t),
             });
         }
-        mark_lists(k, &lists);
-        added
+        (added, mark_lists(k, &lists))
     }
 }
 
 /// Makes the iterators `of` foreign ones: a list in BAML, with what `iter.rs`
-/// maps for any other.
-fn mark_lists(k: &mut TranslatedCrate, of: &BTreeSet<TypeDeclId>) {
+/// maps for any other. Gives the functions that are local no more.
+fn mark_lists(k: &mut TranslatedCrate, of: &BTreeSet<TypeDeclId>) -> Vec<FunDeclId> {
     let impls: BTreeSet<TraitImplId> = k
         .trait_impls
         .iter()
@@ -72,9 +72,14 @@ fn mark_lists(k: &mut TranslatedCrate, of: &BTreeSet<TypeDeclId>) {
     for id in &impls {
         k.trait_impls[*id].item_meta.is_local = false;
     }
+    let mut fns = vec![];
     for d in &mut k.fun_decls {
-        if matches!(&d.src, FunSource::TraitImpl { impl_ref, .. } if impls.contains(&impl_ref.id)) {
+        if matches!(&d.src, FunSource::TraitImpl { impl_ref, .. } if impls.contains(&impl_ref.id))
+            && d.item_meta.is_local
+        {
             d.item_meta.is_local = false;
+            fns.push(d.def_id);
         }
     }
+    fns
 }

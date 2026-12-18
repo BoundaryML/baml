@@ -2,10 +2,9 @@
 //! written.
 
 use crate::boundary::{self, Boundary, Overrides};
-use crate::mentions::Mentions;
 use crate::scans::Scans;
 use crate::{conventions, conversions, cx, outline, patch, shim, specialize};
-use charon_lib::ast::{FunDeclId, TranslatedCrate};
+use charon_lib::ast::{FunDeclId, PathElem, TranslatedCrate};
 use charon_lib::export::CrateData;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +15,7 @@ pub(crate) struct Choices {
     pub conventions: conventions::Conventions,
     pub specializer: specialize::Specializer,
     pub scans: Scans<boundary::Scan>,
-    pub mentions: Mentions,
+    pub mentions: crate::mentions::Mentions,
     pub found: boundary::Memo,
     pub outlines: outline::Memo,
     /// Whether what can't be ported stays in Rust.
@@ -54,14 +53,31 @@ impl Choices {
         }
     }
 
-    pub(crate) fn boundary(&self, cx: &cx::Cx, sources: &patch::Sources) -> boundary::Boundary {
+    pub(crate) fn boundary(
+        &self,
+        cx: &cx::Cx,
+        sources: &patch::Sources,
+        stages: &mut crate::Stages,
+    ) -> boundary::Boundary {
         let open = |id| sources.is_open(&shim::source_path(cx, id));
         let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
         let mentioned = self.mentions.of(cx, &self.ov);
+        stages.part("mentions");
         let memos = (&self.scans, &self.found);
-        boundary::compute(cx, &self.ov, &open, outline, memos, &mentioned)
+        // Of a crate that is only depended on, the port has what the
+        // others use; a copy is there for the calls of it.
+        let is_root = |f: FunDeclId| {
+            let selected = match cx.k.item_name(f).first() {
+                Some(PathElem::Ident(name, _)) => {
+                    sources.crates.get(name.as_str()).is_none_or(|k| k.selected)
+                }
+                _ => true,
+            };
+            selected && !cx.copies.contains_key(&f)
+        };
+        boundary::compute(cx, &self.ov, (&open, &is_root), outline, memos, &mentioned)
     }
 }
 
@@ -79,19 +95,19 @@ pub(crate) fn settle<R>(
     let mut verdicts = Verdicts::default();
     loop {
         let cx = choices.cx(&data.translated);
-        let boundary = choices.boundary(&cx, sources);
+        let boundary = choices.boundary(&cx, sources, stages);
         stages.done("settle: boundary");
         if !boundary.conventions.is_empty() {
             drop(cx);
             let asked = &boundary.conventions;
-            let added = choices.conventions.extend(&mut data.translated, asked);
+            let (added, mut seeing) = choices.conventions.extend(&mut data.translated, asked);
             let of: Vec<_> = asked.iter().map(|c| c.of()).collect();
-            for f in choices.scans.forget_types(&data.translated, &of) {
-                choices.outlines.forget(f);
+            seeing.extend(choices.scans.forget_types(&data.translated, &of));
+            for f in &seeing {
+                choices.outlines.forget(*f);
             }
-            // What is local changed, and what crosses.
-            choices.mentions = Mentions::default();
-            choices.found = boundary::Memo::default();
+            choices.mentions.forget_types(seeing.into_iter());
+            choices.found.forget_stages();
             assert!(added > 0, "asked twice for {asked:?}");
             continue;
         }
@@ -103,6 +119,7 @@ pub(crate) fn settle<R>(
             handles: boundary.bound_types.keys().cloned().collect(),
         };
         let plan = choices.specializer.plan(&cx, callers, &wanted);
+        stages.part("plan");
         if !plan.is_empty() {
             drop(cx);
             choices.copy(&mut data.translated, plan, &wanted);
@@ -199,6 +216,6 @@ impl Verdicts {
 }
 
 fn rust_callees(b: &Boundary, f: FunDeclId) -> BTreeSet<FunDeclId> {
-    let callees = b.callees.get(&f).into_iter().flatten();
-    callees.copied().filter(|g| b.in_rust(*g)).collect()
+    let kept = |g: &FunDeclId| b.in_rust(*g) && !b.is_unused(*g);
+    b.callees(f).filter(kept).collect()
 }

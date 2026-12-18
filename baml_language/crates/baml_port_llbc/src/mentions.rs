@@ -154,6 +154,27 @@ struct Local {
     noted: Option<Box<Noted>>,
 }
 
+impl Local {
+    /// Takes what `f`, which this is of, mentions out of what all do.
+    fn forget(
+        &self,
+        f: FunDeclId,
+        uses: &mut BTreeMap<FunDeclId, BTreeSet<Use>>,
+        dropped: &mut Dropped,
+        copied_by: &mut BTreeMap<TypeDeclId, BTreeSet<FunDeclId>>,
+    ) {
+        for (callee, us) in &self.uses {
+            forget(uses, callee, us);
+        }
+        for t in &self.found.dropped {
+            forget(dropped, t, [&f]);
+        }
+        for t in &self.found.copied {
+            forget(copied_by, t, [&f]);
+        }
+    }
+}
+
 type Passed = (FunDeclId, FunDeclId, TraitDeclId, TraitMethodId);
 
 /// What the body of a function says of what it mentions, which holds until
@@ -179,6 +200,14 @@ impl Mentions {
         self.state.get_mut().changed.extend(changed);
     }
 
+    /// Has the functions `seeing` read again, which can see types that are
+    /// held another way now: what is local changed, and what a drop runs.
+    pub(crate) fn forget_types(&mut self, seeing: impl Iterator<Item = FunDeclId>) {
+        let state = self.state.get_mut();
+        state.changed.extend(seeing);
+        state.run_by_drop.clear();
+    }
+
     pub(crate) fn of(&self, cx: &Cx, ov: &Overrides) -> Mentioned {
         let state = &mut *self.state.borrow_mut();
         state.update(cx, ov);
@@ -194,7 +223,8 @@ impl State {
             stale.extend(self.without_copy.remove(&key.0).into_iter().flatten());
         }
         self.copies.extend(cx.copy_ids.keys().cloned());
-        let mut rewired = false;
+        // Whether a body was read again, and whether what one calls changed.
+        let (mut reread, mut rewired) = (false, false);
         let globals = Rc::make_mut(&mut self.all.globals);
         let drops = Rc::make_mut(&mut self.all.drops);
         let leaves = Rc::make_mut(&mut self.all.leaves);
@@ -203,8 +233,10 @@ impl State {
             if self.calls.contains_key(&f) && !stale.contains(&f) {
                 continue;
             }
-            self.calls.insert(f, Calls::of(cx, d));
-            rewired = true;
+            let calls = Calls::of(cx, d);
+            rewired |= self.calls.get(&f) != Some(&calls);
+            self.calls.insert(f, calls);
+            reread = true;
             if is_drop(cx, f) {
                 drops.insert(f);
             }
@@ -246,10 +278,29 @@ impl State {
         let callees = Rc::make_mut(&mut self.all.callees);
         let dropped = Rc::make_mut(&mut self.all.dropped);
         let mut recopied = false;
+        // A function that is local no more mentions nothing, and what
+        // mentioned it no longer does.
+        let mut unmentioned: BTreeSet<FunDeclId> = BTreeSet::new();
+        for f in &stale {
+            if k.fun_decls.get(*f).is_some_and(|d| d.item_meta.is_local) {
+                continue;
+            }
+            if let Some(old) = self.local.remove(f) {
+                old.forget(*f, uses, dropped, &mut self.copied_by);
+                self.type_uses.forget(&old.found.type_uses);
+                callees.remove(f);
+                recopied = true;
+            }
+            if !foreign_initializer(cx, *f) {
+                let by = uses.get(f).into_iter().flatten();
+                unmentioned.extend(by.map(|u| u.caller));
+            }
+        }
         for d in k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
             let f = d.def_id;
             let read = !self.local.contains_key(&f) || stale.contains(&f);
-            if !read && !rewired {
+            let again = read || unmentioned.contains(&f);
+            if !again && !rewired {
                 continue;
             }
             let old = self.local.remove(&f);
@@ -272,19 +323,11 @@ impl State {
             let can_call = |(_, to, t, m): &Passed| self.dispatch.can_call(cx, *to, *t, *m);
             let called: Vec<bool> = found.passed.iter().map(can_call).collect();
             if let Some(old) = old {
-                if !read && old.called == called {
+                if !again && old.called == called {
                     self.local.insert(f, old);
                     continue;
                 }
-                for (callee, us) in &old.uses {
-                    forget(uses, callee, us);
-                }
-                for t in &old.found.dropped {
-                    forget(dropped, t, [&f]);
-                }
-                for t in &old.found.copied {
-                    forget(&mut self.copied_by, t, [&f]);
-                }
+                old.forget(f, uses, dropped, &mut self.copied_by);
             }
             let run_by_drop = &mut self.run_by_drop;
             let (new, noted) = Noted::of(cx, || found.uses(cx, f, &called, run_by_drop));
@@ -317,7 +360,7 @@ impl State {
         if recopied {
             self.all.copied = copied(cx, &self.copied_by).into();
         }
-        if rewired {
+        if reread {
             self.all.pointed_to = Rc::new(self.pointing.keys().copied().collect());
             self.all.type_uses = self.type_uses.named().into();
             self.all.version += 1;

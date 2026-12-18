@@ -17,7 +17,10 @@ use charon_lib::ast::{
     GenericArgs, GenericParams, ItemId, Name, PathElem, Region, TraitRef, TraitRefKind,
     TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// A function with more uses than this keeps its generic form.
 const MAX_COPIES: usize = 24;
@@ -32,6 +35,9 @@ pub(crate) struct Specializer {
     counts: BTreeMap<FunDeclId, usize>,
     /// What names the types each copy is for.
     pub names: BTreeMap<FunDeclId, String>,
+    /// The calls in each function that may be of a generic function, each
+    /// once, in the order of its body.
+    calls: RefCell<FxHashMap<FunDeclId, Rc<[FnPtr]>>>,
 }
 
 /// A use of a generic function to make a copy for.
@@ -96,8 +102,7 @@ pub(crate) fn candidates(
             }));
             let mut work: Vec<FunDeclId> = all.iter().copied().collect();
             while let Some(f) = work.pop() {
-                let callees = b.callees.get(&f).into_iter().flatten();
-                for g in callees.copied().filter(|g| !b.in_rust(*g) || movable(g)) {
+                for g in b.callees(f).filter(|g| !b.in_rust(*g) || movable(g)) {
                     if all.insert(g) {
                         work.push(g);
                     }
@@ -131,7 +136,22 @@ impl Specializer {
                 continue;
             }
             let mut calls = BTreeMap::new();
-            d.body.visit_once(|f: &FnPtr| {
+            let made = Rc::clone(self.calls.borrow_mut().entry(id).or_insert_with(|| {
+                let mut seen = FxHashSet::default();
+                let mut all = vec![];
+                d.body.visit_once(|f: &FnPtr| {
+                    let g = &f.generics;
+                    let plain = matches!(&*f.kind, FnPtrKind::Fun(_))
+                        && g.types.is_empty()
+                        && g.const_generics.is_empty()
+                        && g.trait_refs.is_empty();
+                    if !plain && seen.insert(f.clone()) {
+                        all.push(f.clone());
+                    }
+                });
+                all.into()
+            }));
+            for f in made.iter() {
                 for m in called_for(cx, f) {
                     if let Some(w) = wanted_use(cx, wanted, &m)
                         && known.insert(w.key.clone())
@@ -141,12 +161,12 @@ impl Specializer {
                     }
                 }
                 let Some(w) = wanted_use(cx, wanted, f) else {
-                    return;
+                    continue;
                 };
                 if !known.contains(&w.key) {
                     let n = counts.entry(w.key.0).or_default();
                     if *n == MAX_COPIES {
-                        return;
+                        continue;
                     }
                     *n += 1;
                     known.insert(w.key.clone());
@@ -155,7 +175,7 @@ impl Specializer {
                 } else {
                     calls.insert(f.clone(), w.key);
                 }
-            });
+            }
             if !calls.is_empty() {
                 plan.calls.push((id, calls));
             }
@@ -173,6 +193,7 @@ impl Specializer {
             self.copies.insert(w.key, copy);
         }
         for (caller, calls) in plan.calls {
+            self.calls.get_mut().remove(&caller);
             k.fun_decls[caller].body.dyn_visit_mut(|f: &mut FnPtr| {
                 if let Some(key) = calls.get(f) {
                     *f = FnPtr::new(FnPtrKind::Fun(self.copies[key]), GenericArgs::empty());

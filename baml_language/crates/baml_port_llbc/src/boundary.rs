@@ -13,7 +13,7 @@ use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::mentions::{Copied, Dropped, Mentioned, Use};
 use crate::noted::Noted;
 use crate::outline::{Exit, Outline};
-use crate::scans::Scans;
+use crate::scans::{Key, Scans, Types};
 use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
@@ -23,10 +23,9 @@ use charon_lib::ast::{
     TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -66,6 +65,8 @@ pub(crate) enum Blocker {
     /// Names a static that can change and that code kept in Rust reaches: a
     /// BAML copy of it would be a second one.
     Static(GlobalDeclId),
+    /// Nothing that runs as BAML mentions it, so the port has no use for it.
+    Unused,
 }
 
 /// What lowering and the shim found wanting (see `settle.rs`).
@@ -157,10 +158,10 @@ pub(crate) struct Boundary {
     pub(crate) uncrossable: BTreeMap<FnInst, String>,
     /// Ported functions that call into the boundary, and what they call.
     pub(crate) callers: BTreeMap<FunDeclId, BTreeSet<FnInst>>,
-    /// Every local function each local function mentions.
-    pub(crate) callees: BTreeMap<FunDeclId, BTreeSet<FunDeclId>>,
-    /// Those mentions that only pass a function to callees, and the callees.
-    pub(crate) passed: BTreeMap<(FunDeclId, FunDeclId), BTreeSet<FunDeclId>>,
+    /// What the functions mention.
+    mentioned: Mentioned,
+    /// What held for the types that are bound.
+    stage: Option<Rc<Stage>>,
     /// Local types that cross by value, as their ported BAML class, enum or
     /// union (see [`plain_types`]).
     pub(crate) by_value: BTreeSet<TypeDeclId>,
@@ -194,6 +195,14 @@ impl Boundary {
         self.unportable.contains_key(&id)
     }
 
+    /// Whether `id` has no BAML body only because nothing that runs as BAML
+    /// mentions it.
+    pub(crate) fn is_unused(&self, id: FunDeclId) -> bool {
+        self.unportable
+            .get(&id)
+            .is_some_and(|why| *why == [Blocker::Unused])
+    }
+
     /// Whether the non-generic function `id` is bound.
     pub(crate) fn is_bound(&self, id: FunDeclId) -> bool {
         self.bound_fns.contains_key(&Inst::whole(id))
@@ -202,6 +211,33 @@ impl Boundary {
     /// Whether every use of the type `id` is a handle.
     pub(crate) fn is_bound_type(&self, id: TypeDeclId) -> bool {
         self.bound_types.contains_key(&Inst::whole(id))
+    }
+
+    /// The mentions of `f`, with the calls of it as a `clone` (see [`clones`]).
+    fn uses(&self, f: FunDeclId) -> Option<&BTreeSet<Use>> {
+        let clones = self.stage.as_ref().and_then(|s| s.clones.get(&f));
+        clones.or_else(|| self.mentioned.uses.get(&f))
+    }
+
+    /// Every local function that the local function `f` mentions. One may
+    /// come twice.
+    pub(crate) fn callees(&self, f: FunDeclId) -> impl Iterator<Item = FunDeclId> + '_ {
+        let callees = self.mentioned.callees.get(&f);
+        let cloned = self.stage.as_ref().and_then(|s| s.cloners.get(&f));
+        callees.into_iter().chain(cloned).flatten().copied()
+    }
+
+    /// The callees that `f` passes `g` to, when that is its only mention
+    /// of it.
+    fn passed_to(&self, f: FunDeclId, g: FunDeclId) -> Option<&BTreeSet<FunDeclId>> {
+        let from = Use {
+            caller: f,
+            inst: None,
+            passed_to: None,
+        };
+        let uses = self.uses(g)?.range(from..);
+        let mut uses = uses.take_while(|u| u.caller == f);
+        uses.find_map(|u| u.passed_to.as_ref())
     }
 }
 
@@ -248,86 +284,127 @@ pub(crate) type FindOutlines<'f> = &'f dyn Fn(
     crate::outline::Accept,
 ) -> Result<Vec<Outline>, String>;
 
-/// What one boundary found that the next finds again (see [`Handled`]).
+/// What one boundary found that the next finds again. Each thing found is
+/// kept with the [`Key`] of what the types it can see were, so it is found
+/// again whenever they are the same, in whichever boundary that is.
 #[derive(Default)]
 pub(crate) struct Memo {
-    /// By the types that are handles.
-    handled: RefCell<BTreeMap<Vec<TypeInst>, Rc<Handled>>>,
+    /// What holds while the same types are handles, by those.
+    stages: RefCell<BTreeMap<Vec<TypeInst>, Rc<Stage>>>,
     /// How many boundaries there were.
     boundaries: Cell<usize>,
-    /// The outlines the shim could not make, when those in `handled` were
+    /// The outlines the shim could not make, when those in `outlined` were
     /// found.
     rejected: RefCell<BTreeMap<(FunDeclId, String), String>>,
-}
-
-/// What a function's statements that hold its calls to some callees and some
-/// more places are.
-type Outlined = HashMap<
-    (FunDeclId, BTreeSet<FunDeclId>, Vec<SpanData>),
-    (Result<Vec<Outline>, String>, Option<Box<Noted>>),
->;
-
-/// Whether a use crosses, and what finding that noted.
-type Crossed = (Rc<Crossable>, Option<Rc<Noted>>);
-
-/// What holds while the same types are handles.
-#[derive(Default)]
-struct Handled {
-    /// The last boundary with these handles.
-    used: Cell<usize>,
-    stage: RefCell<Option<Rc<Stage>>>,
     /// Whether each use asked about crosses.
     crossed: RefCell<FxHashMap<FnInst, Crossed>>,
     outlined: RefCell<Outlined>,
+    /// The `Drop::drop`s that dropping each type runs.
+    ran: RefCell<Ran>,
+}
+
+/// The `Drop::drop`s dropping each type runs, by what the type sees.
+type Ran = FxHashMap<Ty, Vec<(Key, Rc<BTreeSet<FunDeclId>>)>>;
+
+/// What each function's outlines were sought for last, and what was found.
+type Sought = FxHashMap<FunDeclId, (Vec<Blocker>, Result<Vec<Outline>, String>)>;
+
+/// What a function's statements that hold its calls to some callees and some
+/// more places are.
+type Outlined = FxHashMap<(FunDeclId, BTreeSet<FunDeclId>, Vec<SpanData>), Vec<FoundOutlines>>;
+
+type FoundOutlines = (Key, Result<Vec<Outline>, String>, Option<Rc<Noted>>);
+
+/// The types a use's signature names, and whether it crosses for each state
+/// of them, with what finding that noted.
+struct Crossed {
+    types: Vec<TypeDeclId>,
+    found: Vec<(Key, Rc<Crossable>, Option<Rc<Noted>>)>,
 }
 
 /// What holds while the same types are handles and no body changes.
 struct Stage {
+    /// The last boundary with these handles.
+    used: Cell<usize>,
     /// The [`Mentioned::version`] it is for.
     version: usize,
     plain: BTreeSet<TypeDeclId>,
-    /// What [`with_handles`] gives for each local function.
-    scans: Vec<(FunDeclId, Rc<Scan>)>,
+    types: Types,
+    /// What [`with_handles`] gives for each local function asked about.
+    scans: RefCell<FxHashMap<FunDeclId, Option<Rc<Scan>>>>,
+    /// The uses of functions that were asked about.
+    insts: RefCell<Insts>,
+    /// The mentions of each function asked about.
+    uses: RefCell<FxHashMap<FunDeclId, Rc<UsesOf>>>,
     /// See [`ran_drops`].
-    ran_drops: BTreeSet<(FunDeclId, FunDeclId)>,
+    ran_drops: FxHashSet<(FunDeclId, FunDeclId)>,
     /// See [`clones`].
     clones: BTreeMap<FunDeclId, BTreeSet<Use>>,
     /// The functions that call each `clone` for these.
     cloners: BTreeMap<FunDeclId, Vec<FunDeclId>>,
     /// See [`holders`].
     held: BTreeMap<TypeInst, TypeDeclId>,
-    /// What keeps each function in Rust by itself, when nothing is outlined
-    /// or overridden.
-    kept: BTreeMap<FunDeclId, Vec<Blocker>>,
-    /// The functions of leaves that nothing else keeps in Rust.
-    portable_leaves: BTreeSet<FunDeclId>,
-    /// The accessors each function's body needs.
-    accesses: BTreeMap<FunDeclId, BTreeSet<(TypeInst, Access)>>,
-    /// The statements that use a handle's fields in a way no accessor serves.
-    opaque: BTreeMap<FunDeclId, Vec<SpanData>>,
-    /// The mentioned functions that are a [`foreign_initializer`].
-    initializers: Vec<FunDeclId>,
     /// What finding all but `scans` noted.
     noted: Option<Box<Noted>>,
+}
+
+/// Uses of functions, each with whether it crosses once that is asked,
+/// whatever the shim can call.
+#[derive(Default)]
+struct Insts {
+    index: FxHashMap<FnInst, usize>,
+    all: Vec<(FnInst, OnceCell<Rc<Crossable>>)>,
+}
+
+/// The mentions of one function, as a climb reads them.
+struct UsesOf {
+    /// Which of [`Stage::insts`] the function is, when it is not generic.
+    whole: Option<usize>,
+    /// Whether what `main` reaches has it, or there is no `main`.
+    matters: bool,
+    by: Vec<UseOf>,
+}
+
+/// A [`Use`] of a function, with what a stage knows of it.
+struct UseOf {
+    caller: FunDeclId,
+    /// Whether what `main` reaches has the caller, or there is no `main`.
+    matters: bool,
+    /// Whether the function is a `Drop::drop` that a handle runs for the
+    /// caller.
+    by_handle: bool,
+    /// Which of [`Stage::insts`] it is a use of.
+    inst: Option<usize>,
+    passed_to: Option<Rc<BTreeSet<FunDeclId>>>,
+    /// The accessor that formats a value in place of the mention.
+    fmt: Option<Box<(TypeInst, Access)>>,
 }
 
 impl Memo {
     /// Forgets what was found in the functions `changed`, whose bodies did.
     pub(crate) fn forget(&mut self, changed: &BTreeSet<FunDeclId>) {
-        for handled in self.handled.get_mut().values() {
-            let mut outlined = handled.outlined.borrow_mut();
-            outlined.retain(|(f, ..), _| !changed.contains(f));
-        }
+        let outlined = self.outlined.get_mut();
+        outlined.retain(|(f, ..), _| !changed.contains(f));
+    }
+
+    /// Forgets what held while no body changed: every body is read again.
+    pub(crate) fn forget_stages(&mut self) {
+        self.stages.get_mut().clear();
     }
 
     /// Starts a boundary, for which the shim could not make `rejected`.
     fn start(&self, rejected: &BTreeMap<(FunDeclId, String), String>) {
         self.boundaries.set(self.boundaries.get() + 1);
-        if *self.rejected.borrow() != *rejected {
-            for handled in self.handled.borrow().values() {
-                handled.outlined.borrow_mut().clear();
-            }
-            self.rejected.borrow_mut().clone_from(rejected);
+        let mut known = self.rejected.borrow_mut();
+        if *known != *rejected {
+            let changed = |(of, why): (&(FunDeclId, String), &String)| {
+                (known.get(of) != Some(why) || !rejected.contains_key(of)).then_some(of.0)
+            };
+            let changed: BTreeSet<FunDeclId> =
+                rejected.iter().chain(&*known).filter_map(changed).collect();
+            let mut outlined = self.outlined.borrow_mut();
+            outlined.retain(|(f, ..), _| !changed.contains(f));
+            known.clone_from(rejected);
         }
     }
 
@@ -335,16 +412,8 @@ impl Memo {
     /// likely to.
     fn end(&self) {
         let now = self.boundaries.get();
-        let mut handled = self.handled.borrow_mut();
-        handled.retain(|_, h| h.used.get() == now);
-    }
-
-    fn handled(&self, bound_types: &BTreeMap<TypeInst, Vec<Blocker>>) -> Rc<Handled> {
-        let mut handled = self.handled.borrow_mut();
-        let handles = bound_types.keys().cloned().collect();
-        let handled = handled.entry(handles).or_default();
-        handled.used.set(self.boundaries.get());
-        Rc::clone(handled)
+        let mut stages = self.stages.borrow_mut();
+        stages.retain(|_, s| s.used.get() == now);
     }
 }
 
@@ -356,10 +425,14 @@ struct Program<'a, 'c> {
     local_fns: &'a [&'c FunDecl],
     mentioned: &'a Mentioned,
     traits: &'a TraitImpls,
+    scans: &'a Scans<Scan>,
+    memo: &'a Memo,
+    /// The functions the port has whatever mentions them.
+    roots: Vec<FunDeclId>,
     /// The local functions that name each changing static.
     statics: BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>>,
     /// What the binary's `main` reaches.
-    reached: Option<BTreeSet<FunDeclId>>,
+    reached: Option<FxHashSet<FunDeclId>>,
     /// The functions that a caller only passes to others, with those.
     passed: OnceCell<Vec<(FunDeclId, &'a BTreeSet<FunDeclId>)>>,
 }
@@ -376,107 +449,63 @@ impl<'a> Program<'a, '_> {
         })
     }
 
-    /// The stage of `handled`, whose handles are `bound_types`.
-    fn stage(
-        &self,
-        handled: &Handled,
-        bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
-        scans: &Scans<Scan>,
-    ) -> Rc<Stage> {
-        let (cx, mentioned) = (self.cx, self.mentioned);
-        let old = handled.stage.borrow().clone();
-        if let Some(old) = &old
+    /// What holds while `bound_types` are the handles.
+    fn stage(&self, bound_types: &BTreeMap<TypeInst, Vec<Blocker>>) -> Rc<Stage> {
+        let (cx, mentioned, memo) = (self.cx, self.mentioned, self.memo);
+        let handles: Vec<TypeInst> = bound_types.keys().cloned().collect();
+        let old = memo.stages.borrow().get(&handles).cloned();
+        if let Some(old) = old
             && old.version == mentioned.version
         {
             if let Some(noted) = &old.noted {
                 noted.again(cx);
             }
-            return Rc::clone(old);
+            old.used.set(memo.boundaries.get());
+            return old;
         }
-        let ((plain, clones, ran_drops, held), noted) = Noted::of(cx, || {
-            (
-                plain_types(cx, bound_types, &mentioned.pointed_to, self.open),
-                clones(&mentioned.uses, &mentioned.copied, bound_types),
-                ran_drops(cx, &mentioned.dropped, bound_types),
-                holders(cx, &mentioned.type_uses, bound_types),
-            )
+        let ((plain, types, clones, ran_drops, held), noted) = Noted::of(cx, || {
+            let plain = plain_types(cx, bound_types, &mentioned.pointed_to, self.open);
+            let lists = cx.conventions.lists.iter();
+            let other = lists.chain(&cx.conventions.static_refs).copied();
+            let types = (self.scans).types(cx.k, bound_types.keys(), plain.iter(), other);
+            let ran_drops = ran_drops(cx, &mentioned.dropped, bound_types, &types, memo);
+            let clones = clones(&mentioned.uses, &mentioned.copied, bound_types);
+            let held = holders(cx, &mentioned.type_uses, bound_types);
+            (plain, types, clones, ran_drops, held)
         });
-        // What crosses is the same until a type is bound or stops being plain.
-        if old.is_some_and(|old| old.plain != plain) {
-            handled.crossed.borrow_mut().clear();
-            handled.outlined.borrow_mut().clear();
-        }
-        let access = AccessCx {
-            cx,
-            bound_types,
-            plain: &plain,
-            open: self.open,
-            traits: self.traits,
-        };
-        let types = scans.types(bound_types.keys(), plain.iter());
-        let scan = |d: &&FunDecl| {
-            let fixed = || fixed_blockers(cx, d);
-            let scan = scans.of(cx, d, &types, fixed, |fixed| {
-                with_handles(cx, d, fixed, &access)
-            });
-            (d.def_id, scan)
-        };
-        let scans: Vec<_> = self.local_fns.iter().map(scan).collect();
-        let (mut kept, mut portable_leaves) = (BTreeMap::new(), BTreeSet::new());
-        let (mut accesses, mut opaque) = (BTreeMap::new(), BTreeMap::new());
-        for (id, scan) in &scans {
-            let (blockers, needs, sites) = &**scan;
-            if !sites.is_empty() {
-                opaque.insert(*id, sites.clone());
-            }
-            if !needs.is_empty() {
-                accesses.insert(*id, needs.clone());
-            }
-            let leaf = mentioned.leaves.contains(id);
-            if leaf && blockers.is_empty() {
-                portable_leaves.insert(*id);
-            }
-            if leaf {
-                kept.insert(*id, vec![Blocker::Leaf]);
-            } else if !blockers.is_empty() {
-                kept.insert(*id, blockers.clone());
-            }
-        }
         let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
         for (clone, us) in &clones {
             for u in us {
                 cloners.entry(u.caller).or_default().push(*clone);
             }
         }
-        let mentions = mentioned.uses.keys().chain(clones.keys());
-        let initializers = mentions.filter(|f| foreign_initializer(cx, **f));
         let stage = Rc::new(Stage {
+            used: Cell::new(memo.boundaries.get()),
             version: mentioned.version,
-            initializers: initializers.copied().collect(),
+            scans: RefCell::default(),
+            insts: RefCell::default(),
+            uses: RefCell::default(),
             ran_drops,
             held,
             noted,
             plain,
-            scans,
+            types,
             clones,
             cloners,
-            kept,
-            portable_leaves,
-            accesses,
-            opaque,
         });
-        *handled.stage.borrow_mut() = Some(Rc::clone(&stage));
+        memo.stages.borrow_mut().insert(handles, Rc::clone(&stage));
         stage
     }
 }
 
 /// `open` says which local types the bindings can build and take apart
-/// (see [`plain_types`]); `outline` finds the statements of a function
+/// (see [`plain_types`]); `is_root` says which functions the port has
+/// whatever mentions them; `outline` finds the statements of a function
 /// that hold every call of it to the given callees.
 pub(crate) fn compute(
     cx: &Cx,
     ov: &Overrides,
-    open: &dyn Fn(TypeDeclId) -> bool,
+    (open, is_root): (&dyn Fn(TypeDeclId) -> bool, &dyn Fn(FunDeclId) -> bool),
     outline: FindOutlines,
     (scans, memo): (&Scans<Scan>, &Memo),
     mentioned: &Mentioned,
@@ -511,6 +540,7 @@ pub(crate) fn compute(
             callees(f).into_iter().flatten().flatten().copied()
         })
     });
+    let roots = local_fns.iter().map(|d| d.def_id);
     let program = Program {
         cx,
         ov,
@@ -518,6 +548,9 @@ pub(crate) fn compute(
         local_fns: &local_fns,
         mentioned,
         traits: &traits,
+        scans,
+        memo,
+        roots: roots.filter(|f| is_root(*f)).collect(),
         statics: crate::statics::readers(cx, &local_fns, &mentioned.globals),
         reached,
         passed: OnceCell::new(),
@@ -527,68 +560,49 @@ pub(crate) fn compute(
     // Binding a type blocks the functions that read its fields, which may
     // need more types bound, so this runs until no new type is needed.
     loop {
-        let handled = memo.handled(&bound_types);
-        let stage = program.stage(&handled, &bound_types, scans);
+        let stage = program.stage(&bound_types);
         let at = At {
             program: &program,
             bound_types: &bound_types,
-            handled: &handled,
             stage: &stage,
         };
         // Outlining a function ports it, which can leave its callers kept
         // only for calls to it, so this runs until no new outline is found.
-        let mut outlines: BTreeMap<FunDeclId, Vec<Outline>> = BTreeMap::new();
+        let mut outlines = Outlines::default();
         let mut not_outlined = BTreeMap::new();
+        let mut sought: Sought = FxHashMap::default();
+        let mut ground = Ground::new(&at, &freed);
         let climb = loop {
-            let climb = climb(&at, &outlines, &freed);
+            let climb = climb(&at, &ground, &outlines, &freed);
             if !climb.asked.is_empty() {
                 break climb;
             }
             if !climb.freed.is_empty() {
                 freed.extend(climb.freed);
+                ground = Ground::new(&at, &freed);
                 continue;
             }
             let mut found_now: BTreeMap<FunDeclId, Vec<Outline>> = BTreeMap::new();
             for (id, blockers) in &climb.unportable {
-                let mut callees = BTreeSet::new();
-                let outlines_could_hold = blockers.iter().all(|b| {
-                    if let Blocker::Calls(f) = b {
-                        callees.insert(*f);
-                    }
-                    matches!(b, Blocker::Calls(_) | Blocker::Holed | Blocker::Opaque(_))
-                });
-                if !outlines_could_hold || outlines.contains_key(id) {
+                let outlines_could_hold = blockers
+                    .iter()
+                    .all(|b| matches!(b, Blocker::Calls(_) | Blocker::Holed | Blocker::Opaque(_)));
+                if !outlines_could_hold || outlines.of.contains_key(id) {
                     continue;
                 }
-                let holes = match ov.holes.get(id) {
-                    Some(h) => h.sites.clone(),
-                    None => Some(vec![]),
-                };
-                let Some(mut sites) = holes else {
-                    continue;
-                };
-                sites.extend(stage.opaque.get(id).into_iter().flatten());
-                let key = (*id, callees, sites);
-                let known = handled.outlined.borrow().get(&key).map(|(found, noted)| {
-                    if let Some(noted) = noted {
-                        noted.again(cx);
-                    }
-                    found.clone()
-                });
-                let found = known.unwrap_or_else(|| {
-                    let (id, callees, sites) = &key;
-                    let accept = |o: &Outline| {
-                        if let Some(why) = ov.outlines.get(&(*id, o.source.clone())) {
-                            return Err(format!("its outline is rejected: {why}"));
+                let found = match sought.get(id) {
+                    Some((for_blockers, found)) if for_blockers == blockers => found.clone(),
+                    _ => {
+                        let found = at.outlines(*id, blockers, outline);
+                        if let Some(found) = &found {
+                            sought.insert(*id, (blockers.clone(), found.clone()));
                         }
-                        outline_crosses(cx, o, &bound_types, &stage.plain)
-                    };
-                    let d = &k.fun_decls[*id];
-                    let (found, noted) = Noted::of(cx, || outline(d, callees, sites, &accept));
-                    let mut outlined = handled.outlined.borrow_mut();
-                    outlined.insert(key, (found.clone(), noted));
-                    found
-                });
+                        let Some(found) = found else {
+                            continue;
+                        };
+                        found
+                    }
+                };
                 match found {
                     Ok(o) => {
                         found_now.insert(*id, o);
@@ -610,7 +624,7 @@ pub(crate) fn compute(
             }
             for (id, o) in found_now {
                 not_outlined.remove(&id);
-                outlines.insert(id, o);
+                outlines.insert(cx, id, o);
             }
         };
         let mut asked = climb.asked.clone();
@@ -627,9 +641,9 @@ pub(crate) fn compute(
             };
         }
         let mut needed: BTreeMap<TypeInst, Vec<Blocker>> = BTreeMap::new();
-        let crosses: BTreeMap<FnInst, Rc<Crossable>> = climb.crosses.into_iter().collect();
+        let crosses: BTreeMap<&FnInst, &Rc<Crossable>> = climb.crosses.iter().collect();
         for (f, c) in &crosses {
-            if let Crossable::NeedsTypes(ts) = &**c {
+            if let Crossable::NeedsTypes(ts) = &***c {
                 for t in ts {
                     needed
                         .entry(t.clone())
@@ -643,7 +657,9 @@ pub(crate) fn compute(
             needed.entry(t.clone()).or_default().push(holds);
         }
         if needed.is_empty() {
-            let mut b = finish(climb.unportable, crosses, &climb.formats, &at);
+            drop(crosses);
+            let mut b = finish(climb, &at);
+            let mut outlines = outlines.of;
             outlines.retain(|id, _| !b.unportable.contains_key(id));
             b.outlines = outlines;
             b.not_outlined = not_outlined;
@@ -651,13 +667,15 @@ pub(crate) fn compute(
             b.overrides = ov.clone();
             b.by_value.clone_from(&stage.plain);
             b.bound_types = bound_types;
+            b.mentioned = mentioned.clone();
+            b.stage = Some(stage);
             memo.end();
             return b;
         }
         let mut new = vec![];
         for (t, bs) in needed {
             if let Some(Blocker::Handle(f)) = bs.first() {
-                let calls = calls_to_cause(*f, &climb.unportable, &outlines);
+                let calls = calls_to_cause(*f, &climb.unportable, &outlines.of);
                 let last = calls.last().and_then(|f| climb.unportable.get(f));
                 let why = last.cloned().unwrap_or_default();
                 bound_for.push(FirstBound {
@@ -669,6 +687,22 @@ pub(crate) fn compute(
             new.push((t, bs));
         }
         bound_types.extend(new);
+    }
+}
+
+/// The outlines found so far for one set of handles.
+#[derive(Default)]
+struct Outlines {
+    of: BTreeMap<FunDeclId, Vec<Outline>>,
+    /// The functions and the globals that each function's outlines name.
+    named: BTreeMap<FunDeclId, (BTreeSet<FunDeclId>, BTreeSet<GlobalDeclId>)>,
+}
+
+impl Outlines {
+    fn insert(&mut self, cx: &Cx, id: FunDeclId, outlines: Vec<Outline>) {
+        let named = crate::statics::outlined(cx, &cx.k.fun_decls[id], &outlines);
+        self.named.insert(id, named);
+        self.of.insert(id, outlines);
     }
 }
 
@@ -824,7 +858,6 @@ pub(crate) fn in_leaf(cx: &Cx, ov: &Overrides, id: impl Into<ItemId>) -> bool {
 struct At<'a, 'p, 'c> {
     program: &'a Program<'p, 'c>,
     bound_types: &'a BTreeMap<TypeInst, Vec<Blocker>>,
-    handled: &'a Handled,
     stage: &'a Stage,
 }
 
@@ -835,20 +868,126 @@ impl<'a> At<'a, '_, '_> {
         clones.or_else(|| self.program.mentioned.uses.get(&f))
     }
 
-    /// Every function that has mentions, with them.
-    fn all_uses(&self) -> impl Iterator<Item = (FunDeclId, &'a BTreeSet<Use>)> {
-        let clones = &self.stage.clones;
-        let rest = self.program.mentioned.uses.iter();
-        let rest = rest.filter(|(f, _)| !clones.contains_key(f));
-        rest.chain(clones).map(|(f, us)| (*f, us))
+    /// The functions `f` mentions, with each `clone` it calls.
+    fn callees(&self, f: FunDeclId) -> impl Iterator<Item = FunDeclId> + use<'a> {
+        let callees = self.program.mentioned.callees.get(&f);
+        let cloned = self.stage.cloners.get(&f);
+        callees.into_iter().chain(cloned).flatten().copied()
+    }
+
+    /// What [`with_handles`] gives for the local function `f`.
+    fn scan(&self, f: FunDeclId) -> Option<Rc<Scan>> {
+        if let Some(known) = self.stage.scans.borrow().get(&f) {
+            return known.clone();
+        }
+        let cx = self.program.cx;
+        let d = cx.k.fun_decls.get(f).filter(|d| d.item_meta.is_local);
+        let scan = d.map(|d| {
+            let fixed = || fixed_blockers(cx, d);
+            let types = &self.stage.types;
+            (self.program.scans).of(cx, d, types, fixed, |fixed| {
+                with_handles(cx, d, fixed, &self.access())
+            })
+        });
+        self.stage.scans.borrow_mut().insert(f, scan.clone());
+        scan
+    }
+
+    /// What keeps `f` in Rust by itself, given the `outlines` it has and
+    /// the functions of leaves that are `freed`, and whether it is a
+    /// function of a leaf that nothing else keeps there.
+    fn own(&self, f: FunDeclId, outlines: &Outlines, freed: &BTreeSet<FunDeclId>) -> Own {
+        let (cx, ov) = (self.program.cx, self.program.ov);
+        let Some(scan) = self.scan(f) else {
+            let blockers = if foreign_initializer(cx, f) {
+                vec![Blocker::NoBody]
+            } else {
+                vec![]
+            };
+            return Own {
+                blockers,
+                portable_leaf: false,
+            };
+        };
+        let outlined = outlines.of.contains_key(&f);
+        let mut blockers = scan.0.clone();
+        if outlined {
+            blockers.retain(|b| !matches!(b, Blocker::Opaque(_)));
+        }
+        if ov.unported.contains_key(&f) {
+            blockers.push(Blocker::Unported);
+        }
+        if ov.holes.contains_key(&f) && !outlined {
+            blockers.push(Blocker::Holed);
+        }
+        let leaf = self.program.mentioned.leaves.contains(&f) && !freed.contains(&f);
+        let portable_leaf = leaf && blockers.is_empty();
+        if leaf {
+            blockers = vec![Blocker::Leaf];
+        }
+        Own {
+            blockers,
+            portable_leaf,
+        }
+    }
+
+    /// Which of the stage's uses `i` is.
+    fn inst(&self, i: &FnInst) -> usize {
+        let insts = &mut *self.stage.insts.borrow_mut();
+        if let Some(known) = insts.index.get(i) {
+            return *known;
+        }
+        insts.all.push((i.clone(), OnceCell::new()));
+        insts.index.insert(i.clone(), insts.all.len() - 1);
+        insts.all.len() - 1
+    }
+
+    /// Whether the use `i` of the stage's crosses, could the shim call it.
+    fn crossed(&self, i: usize) -> Rc<Crossable> {
+        let insts = self.stage.insts.borrow();
+        let (i, crossed) = &insts.all[i];
+        Rc::clone(crossed.get_or_init(|| self.crossable(i)))
+    }
+
+    /// The mentions of `id`, as a climb reads them.
+    fn uses_of(&self, id: FunDeclId) -> Rc<UsesOf> {
+        if let Some(known) = self.stage.uses.borrow().get(&id) {
+            return Rc::clone(known);
+        }
+        let (program, stage) = (self.program, self.stage);
+        let matters = |f: FunDeclId| program.reached.as_ref().is_none_or(|r| r.contains(&f));
+        let drop = program.mentioned.drops.contains(&id);
+        let access = self.access();
+        let by = self.uses(id).into_iter().flatten().map(|u| UseOf {
+            caller: u.caller,
+            matters: matters(u.caller),
+            by_handle: drop && !stage.ran_drops.contains(&(u.caller, id)),
+            inst: u.inst.as_ref().map(|i| self.inst(i)),
+            passed_to: u.passed_to.clone().map(Rc::new),
+            fmt: access.fmt_access(id, u.inst.as_ref()).map(Box::new),
+        });
+        let of = Rc::new(UsesOf {
+            whole: (!is_generic(program.cx, id)).then(|| self.inst(&Inst::whole(id))),
+            matters: matters(id),
+            by: by.collect(),
+        });
+        stage.uses.borrow_mut().insert(id, Rc::clone(&of));
+        of
     }
 
     fn crossable(&self, i: &FnInst) -> Rc<Crossable> {
         let cx = self.program.cx;
-        if let Some(why) = self.program.ov.opaque.get(i) {
-            return Rc::new(Crossable::No(why.clone()));
-        }
-        if let Some((known, noted)) = self.handled.crossed.borrow().get(i) {
+        let mut crossed = self.program.memo.crossed.borrow_mut();
+        let known = crossed.entry(i.clone()).or_insert_with(|| {
+            let mut types = crate::scans::types_in(cx.k, &cx.k.fun_decls[i.id].signature);
+            types.extend(crate::scans::types_in(cx.k, &i.args));
+            types.sort_unstable();
+            types.dedup();
+            let found = vec![];
+            Crossed { types, found }
+        });
+        let seen = self.stage.types.state(known.types.iter().copied());
+        if let Some((_, known, noted)) = known.found.iter().find(|(key, ..)| *key == seen) {
             if let Some(noted) = noted {
                 noted.again(cx);
             }
@@ -857,9 +996,54 @@ impl<'a> At<'a, '_, '_> {
         let (bound_types, plain) = (self.bound_types, &self.stage.plain);
         let (c, noted) = Noted::of(cx, || crossable(cx, i, bound_types, plain));
         let c = Rc::new(c);
-        let mut crossed = self.handled.crossed.borrow_mut();
-        crossed.insert(i.clone(), (Rc::clone(&c), noted.map(Rc::from)));
+        known.found.push((seen, Rc::clone(&c), noted.map(Rc::from)));
         c
+    }
+
+    /// The statements of `id`, kept in Rust for `blockers` that outlines
+    /// could hold, that do hold them; `None` when it has holes nowhere in
+    /// particular.
+    fn outlines(
+        &self,
+        id: FunDeclId,
+        blockers: &[Blocker],
+        outline: FindOutlines,
+    ) -> Option<Result<Vec<Outline>, String>> {
+        let (cx, ov, memo) = (self.program.cx, self.program.ov, self.program.memo);
+        let calls = blockers.iter().filter_map(|b| match b {
+            Blocker::Calls(f) => Some(*f),
+            _ => None,
+        });
+        let mut sites = match ov.holes.get(&id) {
+            Some(h) => h.sites.clone()?,
+            None => vec![],
+        };
+        let scan = self.scan(id);
+        sites.extend(scan.iter().flat_map(|s| &s.2));
+        let key = (id, calls.collect(), sites);
+        let seen = self.program.scans.seen(id, &self.stage.types);
+        let seen = seen.expect("a function with blockers was scanned");
+        if let Some(known) = memo.outlined.borrow().get(&key)
+            && let Some((_, found, noted)) = known.iter().find(|(key, ..)| *key == seen)
+        {
+            if let Some(noted) = noted {
+                noted.again(cx);
+            }
+            return Some(found.clone());
+        }
+        let (_, callees, sites) = &key;
+        let accept = |o: &Outline| {
+            if let Some(why) = ov.outlines.get(&(id, o.source.clone())) {
+                return Err(format!("its outline is rejected: {why}"));
+            }
+            outline_crosses(cx, o, self.bound_types, &self.stage.plain)
+        };
+        let d = &cx.k.fun_decls[id];
+        let (found, noted) = Noted::of(cx, || outline(d, callees, sites, &accept));
+        let mut outlined = memo.outlined.borrow_mut();
+        let known = outlined.entry(key).or_default();
+        known.push((seen, found.clone(), noted.map(Rc::from)));
+        Some(found)
     }
 
     fn access(&self) -> AccessCx<'a, '_> {
@@ -870,6 +1054,62 @@ impl<'a> At<'a, '_, '_> {
             open: self.program.open,
             traits: self.program.traits,
         }
+    }
+}
+
+/// What keeps a function in Rust by itself.
+struct Own {
+    blockers: Vec<Blocker>,
+    /// Whether it is a function of a leaf that nothing else keeps there.
+    portable_leaf: bool,
+}
+
+/// The functions looked at for one set of handles and of leaves that are
+/// freed: those the port has whatever mentions them, and what each mentions
+/// that may run as BAML. What a function kept in Rust for more than an
+/// outline could hold mentions runs in Rust with it, so it is not looked at,
+/// and nothing is found about it. Outlines change none of this.
+struct Ground {
+    examined: FxHashSet<FunDeclId>,
+    /// What keeps each in Rust by itself, with no outlines.
+    own: BTreeMap<FunDeclId, Vec<Blocker>>,
+    /// The functions of leaves that nothing else keeps in Rust.
+    portable_leaves: FxHashSet<FunDeclId>,
+    /// Which of [`Stage::insts`] the shim can't call, with why.
+    opaque: FxHashMap<usize, Rc<Crossable>>,
+}
+
+impl Ground {
+    fn new(at: &At, freed: &BTreeSet<FunDeclId>) -> Self {
+        let outlines = Outlines::default();
+        let mut ground = Ground {
+            examined: FxHashSet::default(),
+            own: BTreeMap::new(),
+            portable_leaves: FxHashSet::default(),
+            opaque: FxHashMap::default(),
+        };
+        let mut next: Vec<FunDeclId> = at.program.roots.iter().rev().copied().collect();
+        while let Some(f) = next.pop() {
+            if !ground.examined.insert(f) {
+                continue;
+            }
+            let own = at.own(f, &outlines, freed);
+            if own.portable_leaf {
+                ground.portable_leaves.insert(f);
+            }
+            let may_port = |b: &Blocker| matches!(b, Blocker::Opaque(_) | Blocker::Holed);
+            if own.blockers.iter().all(may_port) {
+                next.extend(at.callees(f).filter(|g| !ground.examined.contains(g)));
+            }
+            if !own.blockers.is_empty() {
+                ground.own.insert(f, own.blockers);
+            }
+        }
+        for (i, why) in &at.program.ov.opaque {
+            let why = Rc::new(Crossable::No(why.clone()));
+            ground.opaque.insert(at.inst(i), why);
+        }
+        ground
     }
 }
 
@@ -885,70 +1125,55 @@ struct Climb {
     asked: BTreeSet<Convention>,
 }
 
-/// The unportable functions at `at`: those with a blocker, then the callers
-/// of each one through a use whose signature can't cross.
-fn climb(
-    at: &At,
-    outlines: &BTreeMap<FunDeclId, Vec<Outline>>,
-    freed: &BTreeSet<FunDeclId>,
-) -> Climb {
+/// A use that a climb asked about.
+const ASKED: u8 = 1;
+/// A use that ported code makes.
+const CALLED: u8 = 2;
+
+/// The unportable functions of `ground`: those with a blocker, then the
+/// callers of each one through a use whose signature can't cross.
+fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDeclId>) -> Climb {
     let (program, stage) = (at.program, at.stage);
-    let (cx, ov, mentioned) = (program.cx, program.ov, program.mentioned);
     let reached = program.reached.as_ref();
-    let mut unportable = stage.kept.clone();
-    let mut portable_leaves = Cow::Borrowed(&stage.portable_leaves);
-    // The stage has what keeps the rest in Rust.
-    let overridden = ov.unported.keys().chain(ov.holes.keys());
-    for id in outlines.keys().chain(overridden).chain(freed) {
-        let Ok(scan) = stage.scans.binary_search_by_key(id, |(f, _)| *f) else {
-            continue;
-        };
-        let outlined = outlines.contains_key(id);
-        let mut blockers = stage.scans[scan].1.0.clone();
-        if outlined {
-            blockers.retain(|b| !matches!(b, Blocker::Opaque(_)));
-        }
-        if ov.unported.contains_key(id) {
-            blockers.push(Blocker::Unported);
-        }
-        if ov.holes.contains_key(id) && !outlined {
-            blockers.push(Blocker::Holed);
-        }
-        let leaf = mentioned.leaves.contains(id) && !freed.contains(id);
-        let portable = leaf && blockers.is_empty();
-        if leaf {
-            blockers = vec![Blocker::Leaf];
-        }
-        if portable && !portable_leaves.contains(id) {
-            portable_leaves.to_mut().insert(*id);
-        } else if !portable && portable_leaves.contains(id) {
-            portable_leaves.to_mut().remove(id);
-        }
-        if blockers.is_empty() {
-            unportable.remove(id);
+    let mut unportable = ground.own.clone();
+    for f in outlines.of.keys() {
+        let own = at.own(*f, outlines, freed);
+        if own.blockers.is_empty() {
+            unportable.remove(f);
         } else {
-            unportable.insert(*id, blockers);
+            unportable.insert(*f, own.blockers);
         }
     }
-    for f in &stage.initializers {
-        unportable.insert(*f, vec![Blocker::NoBody]);
-    }
-    let in_rust: BTreeSet<FunDeclId> = unportable.keys().copied().collect();
+    let in_rust = |f: &FunDeclId| {
+        if ground.examined.contains(f) && !outlines.of.contains_key(f) {
+            ground.own.contains_key(f)
+        } else {
+            !at.own(*f, outlines, freed).blockers.is_empty()
+        }
+    };
     let mut work: Vec<FunDeclId> = unportable.keys().rev().copied().collect();
-    let mut crosses: FxHashMap<FnInst, Rc<Crossable>> = FxHashMap::default();
-    // Types become handles for what `main` reaches, not for the rest, such
-    // as tests.
-    let matters = |f: FunDeclId| reached.is_none_or(|r| r.contains(&f));
-    let mut asked = BTreeSet::new();
-    let mut cross = |i: &FnInst, caller: FunDeclId| -> bool {
-        if !crosses.contains_key(i) {
-            crosses.insert(i.clone(), at.crossable(i));
+    // What was asked of each of the stage's uses.
+    let mut flags: Vec<u8> = vec![];
+    let flag = |flags: &mut Vec<u8>, i: usize, flag: u8| {
+        if flags.len() <= i {
+            flags.resize(i + 1, 0);
         }
-        match &*crosses[i] {
+        flags[i] |= flag;
+    };
+    let crossed = |i: usize| match ground.opaque.get(&i) {
+        Some(no) => Rc::clone(no),
+        None => at.crossed(i),
+    };
+    let mut asked = BTreeSet::new();
+    // Types become handles for what `main` reaches, not for the rest, such
+    // as tests: `matters` says whether it reaches the caller.
+    let mut cross = |i: usize, matters: bool| -> bool {
+        flag(&mut flags, i, ASKED);
+        match &*crossed(i) {
             Crossable::Yes => true,
-            Crossable::NeedsTypes(_) => matters(caller),
+            Crossable::NeedsTypes(_) => matters,
             Crossable::Asks(how, _) => {
-                if matters(caller) {
+                if matters {
                     asked.insert(*how);
                 }
                 false
@@ -956,42 +1181,39 @@ fn climb(
             Crossable::No(_) => false,
         }
     };
-    // The calls that ported code leaves to run in Rust; `drop` says whether
-    // the callee, `id`, is a `Drop::drop`.
-    let runs_in_rust = |u: &Use, id: FunDeclId, drop: bool| {
+    // The calls of `id` that ported code leaves to run in Rust.
+    let runs_in_rust = |u: &UseOf, id: FunDeclId| {
         let outlined = |os: &Vec<Outline>| os.iter().any(|o| o.callees.contains(&id));
-        let by_handle = drop && !stage.ran_drops.contains(&(u.caller, id));
-        by_handle
-            || outlines.get(&u.caller).is_some_and(outlined)
+        u.by_handle
+            || outlines.of.get(&u.caller).is_some_and(outlined)
             || u.passed_to
                 .as_ref()
-                .is_some_and(|to| to.is_subset(&in_rust))
+                .is_some_and(|to| to.iter().all(in_rust))
     };
-    let access = at.access();
     let mut formats: BTreeMap<FunDeclId, BTreeSet<(TypeInst, Access)>> = BTreeMap::new();
     let mut newly_freed = BTreeSet::new();
     while let Some(id) = work.pop().or_else(|| {
-        share_statics(at, outlines, &mut unportable, &mut work);
+        share_statics(at, ground, outlines, &mut unportable, &mut work);
         work.pop()
     }) {
-        if !is_generic(cx, id) {
-            cross(&Inst::whole(id), id);
+        let of = at.uses_of(id);
+        if let Some(whole) = of.whole {
+            cross(whole, of.matters);
         }
-        let drop = mentioned.drops.contains(&id);
-        for u in at.uses(id).into_iter().flatten() {
-            if runs_in_rust(u, id, drop) {
+        for u in of.by.iter().filter(|u| ground.examined.contains(&u.caller)) {
+            if runs_in_rust(u, id) {
                 continue;
             }
-            if u.inst.as_ref().is_some_and(|i| cross(i, u.caller)) {
+            if u.inst.is_some_and(|i| cross(i, u.matters)) {
                 continue;
             }
-            if let Some(a) = access.fmt_access(id, u.inst.as_ref()) {
-                formats.entry(u.caller).or_default().insert(a);
+            if let Some(a) = &u.fmt {
+                formats.entry(u.caller).or_default().insert((**a).clone());
                 continue;
             }
             if !unportable.contains_key(&u.caller)
-                && matters(u.caller)
-                && portable_leaves.contains(&id)
+                && u.matters
+                && ground.portable_leaves.contains(&id)
             {
                 newly_freed.insert(id);
                 continue;
@@ -1008,21 +1230,27 @@ fn climb(
         }
     }
     // Nothing needs a binding of what only Rust calls.
-    let mut called: FxHashSet<&FnInst> = FxHashSet::default();
     for id in unportable.keys() {
-        let drop = mentioned.drops.contains(id);
-        for u in at.uses(*id).into_iter().flatten() {
-            if !unportable.contains_key(&u.caller) && !runs_in_rust(u, *id, drop) {
-                called.extend(&u.inst);
+        let of = at.uses_of(*id);
+        for u in of.by.iter().filter(|u| ground.examined.contains(&u.caller)) {
+            if let Some(i) = u.inst
+                && !unportable.contains_key(&u.caller)
+                && !runs_in_rust(u, *id)
+            {
+                flag(&mut flags, i, CALLED);
             }
         }
     }
-    let entry = |i: &FnInst, c: &Crossable| {
-        at.uses(i.id).is_none() && (reached.is_none() || *c == Crossable::Yes)
-    };
-    crosses.retain(|i, c| {
-        called.contains(i) || entry(i, c) || matches!(**c, Crossable::No(_) | Crossable::Asks(..))
-    });
+    let mut crosses: FxHashMap<FnInst, Rc<Crossable>> = FxHashMap::default();
+    let insts = stage.insts.borrow();
+    for (i, flags) in flags.iter().enumerate().filter(|(_, f)| **f & ASKED != 0) {
+        let (inst, c) = (&insts.all[i].0, crossed(i));
+        let entry = || at.uses(inst.id).is_none() && (reached.is_none() || *c == Crossable::Yes);
+        let refused = matches!(*c, Crossable::No(_) | Crossable::Asks(..));
+        if flags & CALLED != 0 || refused || entry() {
+            crosses.insert(inst.clone(), c);
+        }
+    }
     Climb {
         unportable,
         crosses,
@@ -1032,46 +1260,49 @@ fn climb(
     }
 }
 
-/// Moves every function that names a changing static to Rust, and into `work`,
-/// once Rust reaches that static.
+/// Moves every function looked at that names a changing static to Rust, and
+/// into `work`, once Rust reaches that static.
 fn share_statics(
     at: &At,
-    outlines: &BTreeMap<FunDeclId, Vec<Outline>>,
+    ground: &Ground,
+    outlines: &Outlines,
     unportable: &mut BTreeMap<FunDeclId, Vec<Blocker>>,
     work: &mut Vec<FunDeclId>,
 ) {
-    let (program, stage) = (at.program, at.stage);
+    let program = at.program;
     let cx = program.cx;
-    if program.statics.is_empty() {
+    // Only a static that a function still to port names can move one.
+    let moves = |f: &FunDeclId| ground.examined.contains(f) && !unportable.contains_key(f);
+    let statics = program.statics.iter();
+    let statics: Vec<_> = statics.filter(|(_, by)| by.iter().any(moves)).collect();
+    if statics.is_empty() {
         return;
     }
-    let mut reached: BTreeSet<FunDeclId> = unportable.keys().copied().collect();
+    let mut reached: FxHashSet<FunDeclId> = unportable.keys().copied().collect();
     for (callee, to) in program.passed() {
         if !to.is_empty() && to.iter().all(|f| unportable.contains_key(f)) {
             reached.insert(*callee);
         }
     }
-    let mut named = BTreeSet::new();
-    for (f, outlines) in outlines {
-        let (fns, globals) = crate::statics::outlined(cx, &cx.k.fun_decls[*f], outlines);
+    let mut named: BTreeSet<GlobalDeclId> = BTreeSet::new();
+    for (fns, globals) in outlines.named.values() {
         reached.extend(fns);
         named.extend(globals);
     }
     let mut next: Vec<FunDeclId> = reached.iter().copied().collect();
     while let Some(f) = next.pop() {
-        let callees = [program.mentioned.callees.get(&f), stage.cloners.get(&f)];
-        for g in callees.into_iter().flatten().flatten() {
-            if reached.insert(*g) {
-                next.push(*g);
+        for g in at.callees(f) {
+            if reached.insert(g) {
+                next.push(g);
             }
         }
     }
-    for (g, readers) in &program.statics {
+    for (g, readers) in statics {
         let foreign = !cx.k.global_decls[*g].item_meta.is_local;
-        if !foreign && !named.contains(g) && readers.is_disjoint(&reached) {
+        if !foreign && !named.contains(g) && readers.iter().all(|f| !reached.contains(f)) {
             continue;
         }
-        for f in readers {
+        for f in readers.iter().filter(|f| ground.examined.contains(f)) {
             if !unportable.contains_key(f) {
                 unportable.insert(*f, vec![Blocker::Static(*g)]);
                 work.push(*f);
@@ -1085,23 +1316,29 @@ pub(crate) fn is_generic(cx: &Cx, id: FunDeclId) -> bool {
     !g.types.is_empty() || !g.const_generics.is_empty()
 }
 
-/// The boundary for what a climb found: `formats` has its [`Climb::formats`].
-fn finish(
-    unportable: BTreeMap<FunDeclId, Vec<Blocker>>,
-    crosses: BTreeMap<FnInst, Rc<Crossable>>,
-    formats: &BTreeMap<FunDeclId, BTreeSet<(TypeInst, Access)>>,
-    at: &At,
-) -> Boundary {
+/// The boundary for what `climb` found.
+fn finish(climb: Climb, at: &At) -> Boundary {
     let mut out = Boundary::default();
-    for (f, needs) in at.stage.accesses.iter().chain(formats) {
-        if !unportable.contains_key(f) {
-            out.accessors.extend(needs.iter().cloned());
+    // What only functions kept in Rust mention runs there with them.
+    let mut used: FxHashSet<FunDeclId> = FxHashSet::default();
+    let mut next = at.program.roots.clone();
+    while let Some(f) = next.pop() {
+        if used.insert(f) && !climb.unportable.contains_key(&f) {
+            next.extend(at.callees(f).filter(|g| !used.contains(g)));
         }
     }
-    for (id, mut blockers) in unportable {
+    for f in used.iter().filter(|f| !climb.unportable.contains_key(f)) {
+        let scan = at.scan(*f);
+        out.accessors
+            .extend(scan.iter().flat_map(|s| s.1.iter().cloned()));
+        let formats = climb.formats.get(f);
+        out.accessors.extend(formats.into_iter().flatten().cloned());
+    }
+    for (id, mut blockers) in climb.unportable {
         blockers.sort();
         out.unportable.insert(id, blockers);
     }
+    let crosses: BTreeMap<FnInst, Rc<Crossable>> = climb.crosses.into_iter().collect();
     for (i, c) in crosses {
         match &*c {
             Crossable::No(why) | Crossable::Asks(_, why) => {
@@ -1116,19 +1353,24 @@ fn finish(
             }
         }
     }
-    for (callee, us) in at.all_uses() {
-        for u in us {
-            out.callees.entry(u.caller).or_default().insert(callee);
-            if let Some(to) = &u.passed_to {
-                out.passed.insert((u.caller, callee), to.clone());
-            }
+    let mut bound: BTreeSet<FunDeclId> = BTreeSet::new();
+    bound.extend(out.bound_fns.keys().map(|i| i.id));
+    for callee in bound {
+        for u in at.uses(callee).into_iter().flatten() {
             if let Some(i) = &u.inst
                 && out.bound_fns.contains_key(i)
+                && used.contains(&u.caller)
                 && !out.in_rust(u.caller)
             {
                 out.callers.entry(u.caller).or_default().insert(i.clone());
             }
         }
+    }
+    let local = at.program.local_fns.iter().map(|d| d.def_id);
+    for f in local.filter(|f| !used.contains(f)) {
+        out.unportable
+            .entry(f)
+            .or_insert_with(|| vec![Blocker::Unused]);
     }
     out
 }
@@ -1144,7 +1386,7 @@ pub(crate) struct Reach {
 /// is not followed: what it calls runs in Rust too.
 pub(crate) fn reach(cx: &Cx, b: &Boundary) -> Option<Reach> {
     let main = crate::emit::binary_main(cx)?;
-    let all = closure(main, |f| b.callees.get(&f).into_iter().flatten().copied());
+    let all = closure(main, |f| b.callees(f));
     let mut ported = BTreeSet::new();
     let mut work = vec![main];
     while let Some(f) = work.pop() {
@@ -1153,14 +1395,12 @@ pub(crate) fn reach(cx: &Cx, b: &Boundary) -> Option<Reach> {
         }
         // What `f` only passes to Rust runs there.
         let runs = |g: &FunDeclId| {
-            !b.passed
-                .get(&(f, *g))
-                .is_some_and(|to| to.iter().all(|c| b.in_rust(*c)))
+            let to = b.passed_to(f, *g);
+            !to.is_some_and(|to| to.iter().all(|c| b.in_rust(*c)))
         };
-        let callees = b.callees.get(&f).into_iter().flatten().copied();
-        work.extend(callees.filter(runs));
+        work.extend(b.callees(f).filter(runs));
     }
-    let rust = all.difference(&ported).copied().collect();
+    let rust = all.into_iter().filter(|f| !ported.contains(f)).collect();
     Some(Reach { ported, rust })
 }
 
@@ -1168,8 +1408,8 @@ pub(crate) fn reach(cx: &Cx, b: &Boundary) -> Option<Reach> {
 fn closure<I: Iterator<Item = FunDeclId>>(
     main: FunDeclId,
     callees: impl Fn(FunDeclId) -> I,
-) -> BTreeSet<FunDeclId> {
-    let mut all = BTreeSet::from([main]);
+) -> FxHashSet<FunDeclId> {
+    let mut all = FxHashSet::from_iter([main]);
     let mut work = vec![main];
     while let Some(f) = work.pop() {
         for g in callees(f) {
@@ -1919,18 +2159,36 @@ fn clones(
 }
 
 /// Each function that drops something, with each `Drop::drop` it runs.
+/// `types` are those bound, and `memo` has what dropping each type ran
+/// before.
 fn ran_drops(
     cx: &Cx,
     dropped: &Dropped,
     bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
-) -> BTreeSet<(FunDeclId, FunDeclId)> {
+    types: &Types,
+    memo: &Memo,
+) -> FxHashSet<(FunDeclId, FunDeclId)> {
     let handle = |r: &TypeDeclRef| is_handle(cx, bound_types, r);
-    let ran = dropped.iter().flat_map(|(t, by)| {
-        let ran = cx.run_by_drop(t, &handle);
-        by.iter()
-            .flat_map(move |f| ran.clone().into_iter().map(move |d| (*f, d)))
-    });
-    ran.collect()
+    let mut known = memo.ran.borrow_mut();
+    let mut out = FxHashSet::default();
+    for (t, by) in dropped {
+        let mut named = vec![];
+        t.visit_once(|id: &TypeDeclId| named.push(*id));
+        let seen = types.seen(named.iter().copied());
+        let known = known.entry(t.clone()).or_default();
+        let ran = match known.iter().find(|(key, _)| *key == seen) {
+            Some((_, ran)) => Rc::clone(ran),
+            None => {
+                let ran = Rc::new(cx.run_by_drop(t, &handle));
+                known.push((seen, Rc::clone(&ran)));
+                ran
+            }
+        };
+        for f in by {
+            out.extend(ran.iter().map(|d| (*f, *d)));
+        }
+    }
+    out
 }
 
 /// Whether `f` initializes a foreign global that is neither in the std table
@@ -2536,7 +2794,9 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
         "kept in Rust behind a bound function",
         b.unportable
             .iter()
-            .filter(|(id, _)| !b.unbindable.contains_key(id) && !b.is_bound(**id))
+            .filter(|(id, _)| {
+                !b.unbindable.contains_key(id) && !b.is_bound(**id) && !b.is_unused(**id)
+            })
             .map(|(id, bs)| {
                 let why = crossable(cx, &Inst::whole(*id), &b.bound_types, &b.by_value);
                 let uses = uncrossable_uses.remove(id).unwrap_or_default();
