@@ -9,7 +9,9 @@
 //! and `cargo` keeps what is still current from one port to the next.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId};
+use cargo_metadata::{
+    DependencyKind, Message, Metadata, MetadataCommand, Package, PackageId, Target,
+};
 use charon_lib::ast::{
     AstVisitable, File, FileId, FileName, FunSource, GenericArgs, IndexVec, ItemId, Name, PathElem,
     TraitDeclId, TranslatedCrate,
@@ -160,7 +162,11 @@ impl Workspace {
                 let root = members.find(|id| meta[*id].name.as_str() == name);
                 vec![root.with_context(|| format!("no workspace member is named `{name}`"))?]
             }
-            None => meta.workspace_members.iter().collect(),
+            // A proc macro runs in the compiler, so the port is of none.
+            None => {
+                let runs = |id: &&PackageId| !meta[*id].targets.iter().any(Target::is_proc_macro);
+                meta.workspace_members.iter().filter(runs).collect()
+            }
         };
         let graph = graph(&meta, &roots, &selection)?;
         let named = match package {
