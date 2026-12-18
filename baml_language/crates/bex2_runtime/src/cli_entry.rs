@@ -1005,6 +1005,7 @@ mod crash_signal_handler {
     fn current_thread_token() -> usize {
         // `pthread_self()` is a non-zero pointer/integer handle on all Unix platforms
         // and is async-signal-safe.
+        #[allow(clippy::cast_possible_truncation)]
         let raw = unsafe { libc::pthread_self() as usize };
         if raw == 0 { 1 } else { raw }
     }
