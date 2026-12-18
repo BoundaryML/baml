@@ -162,38 +162,40 @@ fn index_function(
             continue;
         };
         let expr = &expr_body.exprs[expr_id];
-        match expr {
-            // A qualified global (`root.settings.TIMEOUT`): the checker
-            // resolved it, so its qualifiers are the package and namespaces
-            // and its last root segment the readonly binding, whether or not
-            // a bare-name or package-path lookup could spell it from here.
-            Expr::Path(segments)
-                if inference
-                    .global_roots
-                    .get(&expr_id)
-                    .is_some_and(|root| root.segments > 1) =>
-            {
-                let root = inference.global_roots[&expr_id];
-                let foreign = match root.binding {
-                    baml_compiler2_hir::loc::DeclRef::Source(binding) => {
-                        baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root
-                            != baml_compiler2_hir::file_package::file_package(db, file).root
-                    }
-                    baml_compiler2_hir::loc::DeclRef::External(_) => true,
+        // A qualified global (`root.settings.TIMEOUT`): the checker resolved
+        // it, so its qualifiers are the package and namespaces and its last
+        // root segment the readonly binding, whether or not a bare-name or
+        // package-path lookup could spell it from here.
+        if let Expr::Path(segments) = expr
+            && let Some(path) = inference.path_resolutions.get(&expr_id)
+            && let baml_compiler2_hir_ty::infer::PathRoot::Global {
+                binding,
+                segments: root_segments,
+            } = path.root
+            && root_segments > 1
+        {
+            let foreign = match binding {
+                baml_compiler2_hir::loc::DeclRef::Source(binding) => {
+                    baml_compiler2_hir::file_package::file_package(db, binding.file(db)).root
+                        != baml_compiler2_hir::file_package::file_package(db, file).root
+                }
+                baml_compiler2_hir::loc::DeclRef::External(_) => true,
+            };
+            for k in 0..root_segments {
+                let span = source_map.path_segment_span(expr_id, k);
+                let class = if k + 1 == root_segments {
+                    (SemanticTokenType::Variable, ModifierSet::READONLY)
+                } else {
+                    classify::namespace_class(foreign)
                 };
-                for k in 0..root.segments {
-                    let span = source_map.path_segment_span(expr_id, k);
-                    let class = if k + 1 == root.segments {
-                        (SemanticTokenType::Variable, ModifierSet::READONLY)
-                    } else {
-                        classify::namespace_class(foreign)
-                    };
-                    record(index, span, class);
-                }
-                if segments.len() > root.segments {
-                    index_path_tail(db, file, expr_id, segments, source_map, inference, index);
-                }
+                record(index, span, class);
             }
+            if segments.len() > root_segments {
+                index_path_tail(db, file, expr_id, segments, source_map, inference, index);
+            }
+            continue;
+        }
+        match expr {
             Expr::Path(segments) if !segments.is_empty() => {
                 let seg_span = source_map.path_segment_span(expr_id, 0);
                 // For a generic-applied callee (`id<int>(...)`), segment 0's span
@@ -267,26 +269,23 @@ fn index_path_tail(
         resolve_name_at(db, file, root_span.start(), &segments[0]),
         ResolvedName::Local { .. }
     );
-    // Per-segment member resolutions for local-rooted paths (`obj.a.b`).
-    let members = inference.path_resolutions.get(&expr_id);
+    // Per-segment member resolutions for value-rooted paths (`obj.a.b`).
+    let path = inference.path_resolutions.get(&expr_id);
     let leaf = segments.len() - 1;
     // A qualified global's root segments were classified by the caller.
-    let first_member = inference.path_root_qualifiers(expr_id) + 1;
+    let first_member = path.map_or(1, |path| path.root.written_segments());
 
     for k in first_member..segments.len() {
         let span = source_map.path_segment_span(expr_id, k);
         // 1. A recorded field/variant/method resolution wins.
-        if let Some(res) = inference
-            .path_segment_at_written(expr_id, k)
-            .and_then(|s| s.resolution.as_ref())
-        {
+        if let Some(res) = inference.path_member_resolution_at_written(expr_id, k) {
             record(index, span, classify::classify_member(res));
             continue;
         }
         // 2. A type-rooted leaf member (e.g. `Status.Active`) lives in
         //    `resolution`, not `path_member_resolution`.
         if k == leaf
-            && members.is_none()
+            && path.is_none()
             && let Some(res) = inference.member_resolutions.get(&expr_id)
         {
             record(index, span, classify::classify_member(res));

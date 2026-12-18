@@ -420,10 +420,10 @@ fn find_member_usages(
                     continue;
                 }
                 let range = if let Expr::Path(segments) = &expr_body.exprs[*expr_id] {
-                    let ladder_resolved =
-                        inference.path_resolutions.get(expr_id).is_some_and(|path| {
-                            path.segments.iter().any(|step| step.resolution.is_some())
-                        });
+                    let ladder_resolved = inference
+                        .path_resolutions
+                        .get(expr_id)
+                        .is_some_and(|path| path.resolutions().next().is_some());
                     if ladder_resolved {
                         continue;
                     }
@@ -447,16 +447,15 @@ fn find_member_usages(
 
             // Non-root segments of multi-segment `Path`s.
             for (expr_id, resolved_path) in &inference.path_resolutions {
-                // Ladder entry `i` is written segment `i + qualifiers`: a
-                // qualified global's qualifiers have no entry of their own.
-                let written_offset = inference.path_root_qualifiers(*expr_id);
-                for (seg_idx, step) in resolved_path.segments.iter().enumerate().skip(1) {
+                // The members follow the written segments that name the root.
+                let first_member = resolved_path.root.written_segments();
+                for (member_idx, step) in resolved_path.members.iter().enumerate() {
                     let Some(resolution) = step.resolution.as_ref() else {
                         continue;
                     };
                     if member_resolution_target(db, resolution) == Some(target) {
                         let range =
-                            source_map.path_segment_span(*expr_id, seg_idx + written_offset);
+                            source_map.path_segment_span(*expr_id, first_member + member_idx);
                         if !range.is_empty() {
                             results.push(Location { file: sf, range });
                         }

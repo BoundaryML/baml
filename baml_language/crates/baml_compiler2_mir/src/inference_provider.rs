@@ -6,9 +6,7 @@ use baml_compiler2_hir::{
     loc::{FunctionLoc, LetLoc},
 };
 use baml_compiler2_hir_ty::infer::{self, checked_body};
-pub(crate) use baml_compiler2_hir_ty::infer::{
-    GlobalRoot, ParamBinding, Receiver, ScopedTypeBinding,
-};
+pub(crate) use baml_compiler2_hir_ty::infer::{ParamBinding, Receiver, ScopedTypeBinding};
 
 use crate::ir::{DeclRuntimeTy, MirInternalError};
 
