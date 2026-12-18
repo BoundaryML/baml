@@ -32,8 +32,8 @@ use baml_db::{
 use baml_rust_workspace::package::{VERSIONS_CRATE, suffixed, types_crate_name};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, RustDirs, files::PackageManifest, read_toml, real_path,
-    relative, resolve_inside, sdk::resolve_rust_sdk, slashes, write_inside, written_by_baml,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, RustDirs, files::PackageManifest, libraries::USED_FEATURE,
+    read_toml, real_path, relative, resolve_inside, sdk::resolve_rust_sdk, slashes, write_inside,
 };
 
 /// The project that a command is about.
@@ -253,7 +253,8 @@ impl OutsidePackage {
     }
 
     /// An empty crate that names the libraries of this one. All are optional, so
-    /// nothing compiles them.
+    /// nothing compiles them. Its feature [`USED_FEATURE`] turns on those that are
+    /// not optional for the author.
     fn versions_toml(&self, home: &Path, folder: &Path) -> Result<toml::Table> {
         let shared = self.shared()?;
         let mut table = toml::Table::new();
@@ -271,6 +272,7 @@ impl OutsidePackage {
         {
             platform.remove("dev-dependencies");
         }
+        let mut used = Vec::new();
         each_dependency(&mut table, &mut |name, dependency| {
             let (mut dependency, target) = self.written_out(home, &shared, name, dependency)?;
             match target {
@@ -282,11 +284,16 @@ impl OutsidePackage {
                 }
                 None => {}
             }
-            dependency.insert("optional".into(), true.into());
+            let was_optional = dependency.insert("optional".into(), true.into());
+            if was_optional != Some(true.into()) && !used.iter().any(|other| other == name) {
+                used.push(name.to_owned());
+            }
             Ok(Some(dependency))
         })?;
         let name = format!("{VERSIONS_CRATE}_{}", self.folder_name());
         let mut manifest = empty_crate(&name);
+        let features = toml::Table::from_iter([(USED_FEATURE.to_owned(), used.into())]);
+        manifest.insert("features".into(), features.into());
         manifest.extend(table);
         Ok(manifest)
     }
@@ -458,7 +465,7 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
             let entry = entry?;
             let is_used = names.iter().any(|name| entry.file_name() == **name);
             // Does not follow the links in there.
-            if !is_used && entry.file_type()?.is_dir() && written_by_baml(&entry.path()) {
+            if !is_used && entry.file_type()?.is_dir() && is_written_by_baml(&entry.path()) {
                 fs::remove_dir_all(entry.path())
                     .with_context(|| format!("cannot delete {}", entry.path().display()))?;
             }
@@ -487,7 +494,7 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
             resolved.display()
         );
     }
-    if folder.join(CARGO_TOML).is_file() && !written_by_baml(folder) {
+    if folder.join(CARGO_TOML).is_file() && !is_written_by_baml(folder) {
         bail!(
             "baml has to write to {}, but the `{CARGO_TOML}` there is not from baml. Move that \
              folder somewhere else",
@@ -502,7 +509,7 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
 fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = own_folder(home, folder)?;
     let is_empty = fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none());
-    if !is_empty && !written_by_baml(folder) {
+    if !is_empty && !is_written_by_baml(folder) {
         bail!(
             "baml has to write to {}, but it has files that are not from baml. Move them \
              somewhere else",
@@ -525,13 +532,18 @@ fn own_versions(home: &Path, folder: &Path) -> Result<PathBuf> {
                 && [CARGO_LOCK, "copied.lock"]
                     .iter()
                     .any(|name| entry.file_name() == **name);
-            is_lockfile || (kind.is_dir() && written_by_baml(&entry.path()))
+            is_lockfile || (kind.is_dir() && is_written_by_baml(&entry.path()))
         })
     });
     if only_from_baml {
         return own_folder(home, folder);
     }
     own_crate(home, folder)
+}
+
+fn is_written_by_baml(folder: &Path) -> bool {
+    fs::read_to_string(folder.join(CARGO_TOML))
+        .is_ok_and(|text| text.starts_with(&format!("# {DO_NOT_EDIT}")))
 }
 
 fn write_crate(home: &Path, folder: &Path, manifest: &toml::Table) -> Result<()> {

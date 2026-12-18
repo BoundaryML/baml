@@ -11,7 +11,7 @@
 //! .baml/rust/generated/           baml_auth and connectors_auth, always up to date
 //! .baml/rust/outside/             packages that are not a part of the project
 //! .baml/rust/versions/            the libraries of those, for the `Cargo.lock`
-//! .baml/rust/program/             one Cargo workspace for every program
+//! .baml/rust/program/             what is compiled for one program
 //! .baml/rust/target/              what Cargo compiled for baml
 //! ```
 //!
@@ -22,6 +22,7 @@
 mod build;
 mod cargo;
 mod files;
+mod libraries;
 mod output;
 mod outside;
 mod package;
@@ -98,19 +99,9 @@ impl RustDirs {
         self.rust().join("versions")
     }
 
-    /// The Cargo workspace with a crate for each program.
-    pub(crate) fn programs(&self) -> PathBuf {
-        self.rust().join("program")
-    }
-
-    /// Held while baml writes to or deletes from the generated crates.
-    pub(crate) fn lock(&self) -> PathBuf {
-        self.rust().join("lock")
-    }
-
-    /// Held while baml changes the workspace of [`Self::programs`].
-    pub(crate) fn programs_lock(&self) -> PathBuf {
-        self.rust().join("program.lock")
+    /// What is compiled for the program `id`.
+    pub(crate) fn program(&self, id: &str) -> PathBuf {
+        self.rust().join("program").join(id)
     }
 
     /// What Cargo compiled, for every command of baml.
@@ -168,29 +159,6 @@ impl RustOptions {
     }
 }
 
-/// Whether `text` is a `Cargo.toml` that baml wrote.
-fn is_baml_manifest(text: &str) -> bool {
-    text.strip_prefix("# ")
-        .is_some_and(|rest| rest.starts_with(DO_NOT_EDIT))
-}
-
-/// Whether baml wrote the crate in `folder`.
-fn written_by_baml(folder: &Path) -> bool {
-    std::fs::read_to_string(folder.join(CARGO_TOML)).is_ok_and(|text| is_baml_manifest(&text))
-}
-
-/// What is in `folder`, by name; nothing if it is missing.
-fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
-    if !folder.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = std::fs::read_dir(folder).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
-    let entries = entries.with_context(|| format!("cannot read {}", folder.display()))?;
-    let mut paths: Vec<PathBuf> = entries.iter().map(std::fs::DirEntry::path).collect();
-    paths.sort();
-    Ok(paths)
-}
-
 fn read(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
 }
@@ -233,37 +201,6 @@ fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
         );
     };
     Ok(home.join(inside))
-}
-
-/// Keeps other baml processes from changing what a file guards until it is
-/// dropped.
-struct Locked {
-    _file: std::fs::File,
-    /// False on a drive that has no locks, such as some network drives. Then
-    /// other baml processes can change the files at the same time.
-    held: bool,
-}
-
-/// Locks the file `path` in the project at `home`.
-fn lock_file(home: &Path, path: &Path) -> Result<Locked> {
-    let path = resolve_inside(home, path)?;
-    let folder = path.parent().expect("a file is in a folder");
-    std::fs::create_dir_all(folder)
-        .with_context(|| format!("cannot create the folder {}", folder.display()))?;
-    let file = std::fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    let held = match file.lock() {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => false,
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot lock {}", path.display()));
-        }
-    };
-    Ok(Locked { _file: file, held })
 }
 
 /// `path` without links. Windows adds `\\?\` to such a path, which Cargo does

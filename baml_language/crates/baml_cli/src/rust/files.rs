@@ -250,9 +250,7 @@ impl PackageManifest {
 
 /// Every library that the package of a `Cargo.toml` uses, also those for tests,
 /// build scripts and single platforms.
-pub(super) fn dependencies(
-    manifest: &toml::Table,
-) -> impl Iterator<Item = (&String, &toml::Value)> {
+fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml::Value)> {
     let for_targets = manifest.get("target").and_then(toml::Value::as_table);
     for_targets
         .into_iter()

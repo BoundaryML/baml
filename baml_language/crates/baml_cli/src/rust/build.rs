@@ -1,39 +1,32 @@
 //! Compiles the Rust that one program needs into one library file.
 //!
-//! `.baml/rust/program/` is one Cargo workspace for every program of the
-//! project, with one `Cargo.lock`. It is not part of the user's workspace, so
-//! it gets copies of the `[profile]` and `[patch]` sections and of the
-//! `Cargo.lock`. Each program has a crate `program_<id>` there, which depends
-//! on the connectors of its packages.
-//!
-//! Cargo picks the features of a library from the crates that one command
-//! builds, so two programs with other packages would compile the same library
-//! twice, with other features. `program_all` depends on the connectors of every
-//! package, and each build compiles it too: the libraries get the same
-//! features in every program.
+//! `.baml/rust/program/<id>/` is a small Cargo workspace of its own, with one
+//! crate that depends on the connectors of each package. It is not part of the
+//! user's workspace, so it gets copies of the `[profile]` and `[patch]` sections
+//! and of the `Cargo.lock`. It also names the libraries that it uses, with the
+//! features that [`libraries`](super::libraries) finds for the whole project, so
+//! that all programs can use the same compiled libraries.
 
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Command,
     time::Instant,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use baml_rust_workspace::package::{STRICT_FEATURE, USER_CRATE, suffixed, types_crate_name};
+use baml_rust_workspace::package::{STRICT_FEATURE, VERSIONS_CRATE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, Locked, RustDirs, RustOptions,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs, RustOptions,
     cargo::Cargo,
-    entries_in,
-    files::{HomeManifest, dependencies},
-    lock_file,
+    files::HomeManifest,
+    libraries::{Libraries, Members},
     output::{self, Compiled},
-    outside::Home,
+    outside::{Home, OutsidePackage},
     project::{RustPackage, complete},
-    read, read_toml, relative, resolve_inside, slashes, write, write_inside, written_by_baml,
+    read, relative, slashes, write, write_inside,
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
@@ -53,13 +46,30 @@ pub(crate) fn build(
     let cargo = Cargo::find(config.rust)?;
     let manifest = complete(project)?;
     let home = &*project.dir;
-    // Until Cargo is done: another baml would change the workspace under it.
-    let workspace = Workspace::open(home, &manifest, config.rust.strict)?;
-    let program = workspace.add(packages, config.rust.strict)?;
-    workspace.write_root(&manifest)?;
-    lock(&cargo, home, &manifest, &workspace.dir, config.rust.locked)?;
-
     let triple = config.target_triple;
+    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
+    // The Cargo workspace that has the libraries of every package.
+    let every = if manifest.generated.is_empty() {
+        RustDirs::of(home).versions()
+    } else {
+        home.to_path_buf()
+    };
+    let members = Members::read(&cargo, &every, home)?;
+    let libraries = Libraries::read(&cargo, &every, &members, triple, &versions)?;
+    let profiles = profiles(
+        manifest.table.get("profile"),
+        &user_crates(&members, project),
+    )?;
+    let program = Program::write(
+        packages,
+        home,
+        &manifest,
+        profiles,
+        &libraries,
+        config.rust.strict,
+    )?;
+    lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+
     let is_cross = triple != native_link::host_target_triple();
     if is_cross {
         cargo.add_target(triple)?;
@@ -68,37 +78,25 @@ pub(crate) fn build(
         NativeBuildProfile::Dev => "dev",
         NativeBuildProfile::Release => "release",
     };
-    let run = |with_all: bool| -> Result<Output> {
-        let command = || {
-            let mut command = cargo.command(&workspace.dir);
-            command.args(["build", "--lib", "--message-format=json-render-diagnostics"]);
-            command.args(["--package", &program.name]);
-            if with_all {
-                command.args(["--package", ALL]);
-            }
-            shared_args(&mut command, home, profile, triple, &workspace.profiles);
-            if config.rust.locked {
-                command.arg("--locked");
-            }
-            if is_cross && triple != native_link::WASM_TARGET_TRIPLE {
-                set_linker(&mut command, triple);
-            }
-            if output_kind == NativeOutputKind::SharedLibrary && native_link::is_linux(triple) {
-                let flags = [RUSTFLAGS, "-Crelocation-model=pic"].join("\x1f");
-                command.env("CARGO_ENCODED_RUSTFLAGS", flags);
-            }
-            command
-        };
-        cargo.run(command, output::run_with_progress)
+    let command = || {
+        let mut command = cargo.command(&program.dir);
+        command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
+        shared_args(&mut command, home, profile, triple, &program.profiles);
+        if config.rust.locked {
+            command.arg("--locked");
+        }
+        if is_cross && triple != native_link::WASM_TARGET_TRIPLE {
+            set_linker(&mut command, triple);
+        }
+        if output_kind == NativeOutputKind::SharedLibrary && native_link::is_linux(triple) {
+            command.env("CARGO_ENCODED_RUSTFLAGS", "-Crelocation-model=pic");
+        }
+        command.args(["--", "--print=native-static-libs"]);
+        command
     };
-    let mut output = run(true)?;
-    let mut with_all = true;
-    if !output.status.success() {
-        // The Rust of a package that this program does not use may not
-        // compile. Then this program gets libraries of its own.
-        output = run(false)?;
-        with_all = false;
-    }
+    let output = cargo.run(command, |command| {
+        output::run_with_progress(command, config.reporter)
+    })?;
     if !output.status.success() {
         let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
         let hint = is_cross
@@ -112,20 +110,7 @@ pub(crate) fn build(
             stderr.trim()
         );
     }
-    // The other packages' build scripts must not change where the linker
-    // looks for this program's native libraries.
-    let used = if with_all {
-        Some(dependencies_of(
-            &cargo,
-            &workspace.dir,
-            &program.name,
-            triple,
-            config.rust.locked,
-        )?)
-    } else {
-        None
-    };
-    let compiled = Compiled::read(&output, &program.name, used.as_ref())?;
+    let compiled = Compiled::read(&output, &program.name)?;
     if compiled.new_crates > 0 {
         config.reporter.spin(
             "Compiled",
@@ -148,8 +133,8 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     let cargo = Cargo::find(options)?;
     let ids: Vec<String> = packages.iter().map(package_id).collect::<Result<_>>()?;
     let manifest = HomeManifest::read(&home.dir)?;
-    let user_crates = Connectors::on_disk(&home.dir)?.user_crates();
-    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
+    let members = Members::read(&cargo, &home.dir, &home.dir)?;
+    let profiles = profiles(manifest.table.get("profile"), &user_crates(&members, home))?;
     let host = native_link::host_target_triple();
     let command = || {
         let mut command = cargo.command(&home.dir);
@@ -194,149 +179,76 @@ fn package_id(package: &RustPackage) -> Result<String> {
     Ok(format!("path+{url}#{}", package.crate_name))
 }
 
-// ── The connectors ───────────────────────────────────────────────────────────
+/// The crates of all packages that the project uses, so that every command has
+/// the same settings for them.
+fn user_crates(members: &Members, project: &Home) -> BTreeSet<String> {
+    let outside = project.outside().iter().map(OutsidePackage::crate_name);
+    members.own().map(str::to_owned).chain(outside).collect()
+}
 
-/// The connectors crates that baml wrote for the packages of a project, in the
-/// order of their folders. Baml writes one when it looks at a package.
-struct Connectors(Vec<Connector>);
+// ── The program crate ────────────────────────────────────────────────────────
 
-struct Connector {
+/// The crate that everything is packed into.
+struct Program {
     dir: PathBuf,
-    /// The name of the package's own crate.
-    user_crate: String,
-}
-
-impl Connectors {
-    fn on_disk(home: &Path) -> Result<Self> {
-        let folder = RustDirs::of(home).generated();
-        let mut connectors = Vec::new();
-        for dir in crates_in(&folder)? {
-            let manifest = read_toml(&dir.join(CARGO_TOML))?;
-            let user_crate = manifest
-                .get("dependencies")
-                .and_then(|dependencies| dependencies.get(USER_CRATE)?.get("package")?.as_str());
-            if let Some(user_crate) = user_crate {
-                connectors.push(Connector {
-                    dir,
-                    user_crate: user_crate.to_owned(),
-                });
-            }
-        }
-        Ok(Self(connectors))
-    }
-
-    /// The crates of the users, which get the incremental cache in every
-    /// command, so that each command can use what another one compiled.
-    fn user_crates(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.0.iter().map(|c| c.user_crate.clone()).collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-}
-
-/// The folders in `folder` with a `Cargo.toml` that baml wrote, by name.
-fn crates_in(folder: &Path) -> Result<Vec<PathBuf>> {
-    let mut crates = entries_in(folder)?;
-    crates.retain(|dir| written_by_baml(dir));
-    Ok(crates)
-}
-
-// ── The workspace ────────────────────────────────────────────────────────────
-
-/// The crate that depends on the connectors of every package. Its name starts
-/// with [`PROGRAM`], so that [`member`] keeps it.
-const ALL: &str = "program_all";
-
-/// How the name of every crate in the workspace starts.
-const PROGRAM: &str = "program_";
-
-/// `.baml/rust/program/`, which no other baml changes while this is alive.
-struct Workspace {
-    dir: PathBuf,
-    home: PathBuf,
     /// Its `[profile]`.
     profiles: toml::Table,
-    connectors: Connectors,
-    lock: Locked,
+    /// Has the id too, because Cargo puts the libraries of all programs in one
+    /// folder and other programs may be built at the same time.
+    name: String,
 }
 
-/// What a folder in the workspace is.
-enum Member {
-    /// A crate that baml finished writing, and that Cargo can load.
-    Ready,
-    /// A crate that baml wrote, which Cargo cannot load: its packages are gone,
-    /// a baml stopped writing it, or an older baml wrote it.
-    Old,
-    /// Something that baml did not write. It stays, and is no member.
-    Unknown,
-}
-
-impl Workspace {
-    /// Writes `program_all`.
-    fn open(home: &Path, manifest: &HomeManifest, strict: bool) -> Result<Self> {
-        let dirs = RustDirs::of(home);
-        let lock = lock_file(home, &dirs.programs_lock())?;
-        // Before anything is deleted: a link from there out of the project
-        // would make baml delete outside it.
-        let dir = resolve_inside(home, &dirs.programs())?;
-        let connectors = Connectors::on_disk(home)?;
-        let profiles = profiles(manifest.table.get("profile"), &connectors.user_crates())?;
-        let workspace = Self {
-            dir,
-            home: home.to_path_buf(),
-            profiles,
-            connectors,
-            lock,
-        };
-        let every: Vec<&Path> = workspace.connectors.0.iter().map(|c| &*c.dir).collect();
-        workspace.write_crate(ALL, "lib", &every, strict)?;
-        Ok(workspace)
-    }
-
+impl Program {
     /// Writes the crate for this combination of packages.
-    fn add(&self, packages: &[RustPackage], strict: bool) -> Result<Program> {
+    fn write(
+        packages: &[RustPackage],
+        home: &Path,
+        manifest: &HomeManifest,
+        profiles: toml::Table,
+        libraries: &Libraries,
+        strict: bool,
+    ) -> Result<Self> {
         check_names(packages)?;
         // The same packages in another order are the same program.
         let mut connectors: Vec<PathBuf> = packages.iter().map(RustPackage::connectors).collect();
         connectors.sort();
-        connectors.dedup();
         let mut id = Sha256::new();
         for folder in &connectors {
-            id.update(slashes(&relative(&self.home, folder)));
+            id.update(slashes(&relative(home, folder)));
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        let name = format!("{PROGRAM}{}", hex::encode(&id.finalize()[..8]));
-        let connectors: Vec<&Path> = connectors.iter().map(PathBuf::as_path).collect();
-        self.write_crate(&name, "staticlib", &connectors, strict)?;
-        Ok(Program { name })
-    }
+        let id = hex::encode(&id.finalize()[..8]);
+        let program = Self {
+            profiles,
+            dir: RustDirs::of(home).program(&id),
+            name: format!("program_{id}"),
+        };
 
-    /// Writes a member `name` that depends on the connectors crates in
-    /// `connectors`.
-    fn write_crate(
-        &self,
-        name: &str,
-        crate_type: &str,
-        connectors: &[&Path],
-        strict: bool,
-    ) -> Result<()> {
-        let dir = self.dir.join(name);
         let features = if strict { vec![STRICT_FEATURE] } else { vec![] };
         let mut code = format!("// {DO_NOT_EDIT}\n\n");
-        let mut dependencies = toml::Table::new();
-        for folder in connectors {
-            let crate_name = folder.file_name().expect("the connectors have a folder");
-            let crate_name = crate_name.to_string_lossy();
-            code.push_str(&format!("extern crate {crate_name};\n"));
+        let roots: HashSet<String> = packages
+            .iter()
+            .map(|package| match &package.suffix {
+                None => package.crate_name.clone(),
+                Some(suffix) => {
+                    format!("{VERSIONS_CRATE}_{}", suffixed(&package.name, Some(suffix)))
+                }
+            })
+            .collect();
+        // Only for their features: the code does not use them.
+        let (mut dependencies, for_build) = libraries.with_features(&roots, home);
+        for folder in &connectors {
+            let name = folder.file_name().expect("the connectors have a folder");
+            let name = name.to_string_lossy();
+            code.push_str(&format!("extern crate {name};\n"));
+            let path = slashes(&relative(&program.dir, folder));
             let mut source = toml::Table::new();
-            source.insert("path".into(), slashes(&relative(&dir, folder)).into());
+            source.insert("path".into(), path.into());
             source.insert("features".into(), features.clone().into());
-            dependencies.insert(crate_name.into_owned(), source.into());
+            dependencies.insert(name.into_owned(), source.into());
         }
-        let name = name.to_owned();
-        let crate_type = crate_type.to_owned();
+        let name = program.name.clone();
         let mut file = toml::toml! {
             [package]
             name = name
@@ -345,149 +257,24 @@ impl Workspace {
             publish = false
 
             [lib]
-            crate-type = [crate_type]
+            crate-type = ["staticlib"]
+
+            [lints.cargo]
+            unused_dependencies = "allow"
+
+            [workspace]
         };
         file.insert("dependencies".into(), dependencies.into());
-        let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
-        // The `Cargo.toml` last: with it, the crate is finished and baml's.
-        write_inside(&self.home, &lib_rs(&dir), &code)?;
-        write_inside(&self.home, &dir.join(CARGO_TOML), &file)
-    }
-
-    /// Writes the root `Cargo.toml`, whose members are the crates that baml
-    /// finished. Deletes those that Cargo cannot load, if no other baml can
-    /// be writing them now.
-    fn write_root(&self, manifest: &HomeManifest) -> Result<()> {
-        let mut members = Vec::new();
-        for dir in entries_in(&self.dir)? {
-            if !dir.is_dir() {
-                continue;
-            }
-            match member(&dir)? {
-                Member::Ready => members.push(name_of(&dir)),
-                Member::Old if self.lock.held => fs::remove_dir_all(&dir)
-                    .with_context(|| format!("cannot delete {}", dir.display()))?,
-                Member::Old | Member::Unknown => {}
-            }
-        }
-        let mut file = toml::toml! {
-            [workspace]
-            resolver = "3"
-        };
-        let workspace = file["workspace"].as_table_mut().expect("it is a table");
-        workspace.insert("members".into(), members.into());
-        file.insert("profile".into(), self.profiles.clone().into());
+        file.insert("build-dependencies".into(), for_build.into());
+        file.insert("profile".into(), program.profiles.clone().into());
         if let Some(patch) = manifest.table.get("patch") {
-            file.insert("patch".into(), with_absolute_paths(patch, &self.home));
+            file.insert("patch".into(), with_absolute_paths(patch, home));
         }
         let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
-        write_inside(&self.home, &self.dir.join(CARGO_TOML), &file)
+        write_inside(home, &program.dir.join(CARGO_TOML), &file)?;
+        write_inside(home, &program.dir.join("src").join(LIB_RS), &code)?;
+        Ok(program)
     }
-}
-
-/// The `lib.rs` of the crate in `dir`.
-fn lib_rs(dir: &Path) -> PathBuf {
-    dir.join("src").join(LIB_RS)
-}
-
-fn name_of(dir: &Path) -> String {
-    dir.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// What the folder `dir` in the workspace is.
-fn member(dir: &Path) -> Result<Member> {
-    if !written_by_baml(dir) {
-        return Ok(Member::Unknown);
-    }
-    let is_program = dir
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(PROGRAM));
-    if !is_program || !lib_rs(dir).is_file() {
-        return Ok(Member::Old);
-    }
-    let Ok(manifest) = read(&dir.join(CARGO_TOML))?.parse::<toml::Table>() else {
-        return Ok(Member::Old);
-    };
-    let paths = dependencies(&manifest).filter_map(|(_, source)| source.get("path")?.as_str());
-    let mut paths = paths.map(|path| dir.join(path).join(CARGO_TOML));
-    Ok(if paths.all(|path| path.is_file()) {
-        Member::Ready
-    } else {
-        Member::Old
-    })
-}
-
-/// The crate of one program, which everything is packed into.
-struct Program {
-    /// Has the id too, because Cargo puts the libraries of all programs in one
-    /// folder and other programs may be built at the same time.
-    name: String,
-}
-
-/// The crates that the crate `name` of the workspace at `dir` is linked with on
-/// `triple`, as Cargo names them in its messages.
-fn dependencies_of(
-    cargo: &Cargo,
-    dir: &Path,
-    name: &str,
-    triple: &str,
-    locked: bool,
-) -> Result<HashSet<String>> {
-    let command = || {
-        let mut command = cargo.command(dir);
-        command.args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--filter-platform",
-            triple,
-        ]);
-        if locked {
-            command.arg("--locked");
-        }
-        command
-    };
-    let output = cargo.run(command, |mut command| command.output())?;
-    if !output.status.success() {
-        bail!(
-            "cannot read the Rust libraries of {}\n\n{}",
-            dir.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("cannot read `cargo metadata`")?;
-    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
-    let packages = metadata["packages"].as_array().into_iter().flatten();
-    let root = packages
-        .filter(|package| package["name"] == name)
-        .find_map(|package| text(&package["id"]))
-        .with_context(|| format!("Cargo does not know the crate `{name}`"))?;
-    let nodes: HashMap<String, &serde_json::Value> = metadata["resolve"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|node| Some((text(&node["id"])?, node)))
-        .collect();
-    let mut used = HashSet::from([root.clone()]);
-    let mut next = vec![root];
-    while let Some(id) = next.pop() {
-        let deps = nodes.get(&id).and_then(|node| node["deps"].as_array());
-        for dep in deps.into_iter().flatten() {
-            // Not build scripts and tests: those are not linked.
-            let kinds = dep["dep_kinds"].as_array().into_iter().flatten();
-            let is_linked = kinds.clone().any(|kind| kind["kind"].is_null());
-            if let Some(dep) = text(&dep["pkg"]).filter(|_| is_linked)
-                && used.insert(dep.clone())
-            {
-                next.push(dep);
-            }
-        }
-    }
-    Ok(used)
 }
 
 fn check_names(packages: &[RustPackage]) -> Result<()> {
@@ -507,10 +294,6 @@ fn check_names(packages: &[RustPackage]) -> Result<()> {
     }
     Ok(())
 }
-
-/// Makes the static library of a program say what it has to be linked with.
-/// Other crates print nothing.
-const RUSTFLAGS: &str = "--print=native-static-libs";
 
 /// What every command of baml passes to Cargo for the Rust of the project at
 /// `home`, so that Cargo can use what another one compiled: `build.rs`
@@ -534,12 +317,9 @@ fn shared_args(
         // Native runtimes catch Rust panics; the wasm runtime is built with
         // `panic = "abort"`, and Rust linked with it has to match.
         .args(["--config", &format!("profile.{profile}.panic=\"{panic}\"")])
-        .args(["--config", &format!("profile.{profile}.lto=false")])
-        // For the crates of `triple`. Cargo gives them to build scripts too,
-        // and runs a script again for other flags.
-        .env("CARGO_ENCODED_RUSTFLAGS", RUSTFLAGS);
-    // The settings of each crate in [`profiles`]. Only the `Cargo.toml` of the
-    // programs has them.
+        .args(["--config", &format!("profile.{profile}.lto=false")]);
+    // The settings of each crate in [`profiles`]. Only the program's own
+    // `Cargo.toml` has them.
     let packages = profiles
         .get(profile)
         .and_then(|settings| settings.get("package"))
@@ -555,7 +335,7 @@ fn shared_args(
 
 /// The user's profiles, where libraries have no debug info and no incremental
 /// cache unless they say so. Both take a lot of disk space.
-fn profiles(own: Option<&toml::Value>, user_crates: &[String]) -> Result<toml::Table> {
+fn profiles(own: Option<&toml::Value>, user_crates: &BTreeSet<String>) -> Result<toml::Table> {
     let mut profiles = match own {
         Some(profiles) => profiles
             .as_table()
@@ -614,26 +394,36 @@ fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     outside.collect()
 }
 
-/// Makes the program use the library versions of the project's `Cargo.lock`.
-fn lock(
+/// The text of the project's `Cargo.lock`, with every library that its packages
+/// use.
+fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
+    locked: bool,
+) -> Result<String> {
+    if manifest.generated.is_empty() {
+        return lock_without_rust(cargo, home, locked);
+    }
+    complete_lockfile(cargo, home, locked)?;
+    read(&home.join(CARGO_LOCK))
+}
+
+/// Makes the program use the library versions in `versions`, the text of the
+/// project's `Cargo.lock`.
+fn lock_program(
+    cargo: &Cargo,
+    home: &Path,
+    versions: &str,
     program: &Path,
     locked: bool,
 ) -> Result<()> {
-    let versions = if manifest.generated.is_empty() {
-        lock_without_rust(cargo, home, locked)?
-    } else {
-        complete_lockfile(cargo, home, locked)?;
-        read(&home.join(CARGO_LOCK))?
-    };
-    copy_lockfile(&versions, program)?;
+    copy_lockfile(versions, program)?;
     if locked {
         // The copy never has the program's own crates at first, so `--locked`
         // works only after Cargo has added them. Nothing else may be new.
         complete_lockfile(cargo, program, false)?;
-        let added = added_libraries(&versions, &read(&program.join(CARGO_LOCK))?)?;
+        let added = added_libraries(versions, &read(&program.join(CARGO_LOCK))?)?;
         if !added.is_empty() {
             bail!(
                 "`--locked` is set, and the program needs Rust libraries that are not in {}: {}",

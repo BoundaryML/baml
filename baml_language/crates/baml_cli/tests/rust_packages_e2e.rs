@@ -897,15 +897,8 @@ fn programs_share_what_cargo_compiled() {
         text.lines().map(str::to_owned).collect()
     };
 
-    // A folder that baml did not write stays, and is not a crate of Cargo.
-    project.write(".baml/rust/program/program_notes/notes.txt", "mine\n");
     project.works("", &["test", "--native", "--workspace"]);
     assert_eq!(runs(), ["auth search"]);
-    assert!(
-        project
-            .path(".baml/rust/program/program_notes/notes.txt")
-            .is_file()
-    );
     // The connectors of a package and the program are compiled again, because
     // the tests of the package under test are a part of its interface. The
     // libraries are not.
@@ -915,22 +908,79 @@ fn programs_share_what_cargo_compiled() {
     project.works("", &["check", "--rust"]);
     assert_eq!(runs(), ["auth search"]);
     // `auth`, `search`, and both, whatever the order.
-    let programs = project.path(".baml/rust/program");
-    let programs: Vec<_> = fs::read_dir(programs)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("program_"))
-        .filter(|name| !["program_all", "program_notes"].contains(&&**name))
-        .collect();
-    assert_eq!(programs.len(), 3, "{programs:?}");
+    assert_eq!(
+        fs::read_dir(project.path(".baml/rust/program"))
+            .unwrap()
+            .count(),
+        3
+    );
 
-    // And the other way round.
-    fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
-    fs::remove_file(&log).unwrap();
+    // On another computer, where baml has not looked at the other packages yet.
+    let start_again = || {
+        fs::remove_dir_all(project.path(".baml")).unwrap();
+        fs::remove_file(&log).unwrap();
+    };
+    start_again();
     project.works("", &["check", "--rust"]);
     project.works("packages/auth", &["test", "--native"]);
     project.works("", &["test", "--native", "--workspace"]);
     assert_eq!(runs(), ["auth search"]);
+    start_again();
+    for folder in ["packages/search", "packages/auth", "apps/app"] {
+        project.works(folder, &["test", "--native"]);
+    }
+    assert_eq!(runs(), ["auth search"]);
+
+    // The Rust of a package that the program does not use is not compiled.
+    start_again();
+    let code = "use via_search as _;\n";
+    let broken = "use via_search as _;\ncompile_error!(\"not finished\");\n";
+    project.replace("packages/search/baml_src/lib.rs", code, broken);
+    project.works("packages/auth", &["test", "--native"]);
+    project.fails("packages/search", &["test", "--native"], &["not finished"]);
+    project.replace("packages/search/baml_src/lib.rs", broken, code);
+    project.works("packages/search", &["test", "--native"]);
+    assert_eq!(runs(), ["auth search"]);
+}
+
+/// The project is in a folder of another Cargo workspace, and uses one of its
+/// crates.
+#[test]
+fn a_project_inside_another_cargo_workspace() {
+    let project = Project::empty();
+    project.write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"a_tool\"]\n\n\
+         [workspace.package]\nedition = \"2024\"\n",
+    );
+    project.write(
+        "a_tool/Cargo.toml",
+        "[package]\nname = \"a_tool\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n\
+         [features]\ndefault = [\"word\"]\nword = []\n",
+    );
+    project.write(
+        "a_tool/src/lib.rs",
+        "#[cfg(feature = \"word\")]\npub const WORD: &str = \"tool\";\n",
+    );
+    project.write("baml/baml.workspace.toml", "");
+    project.add_package("baml/packages/auth/", "auth");
+    project.write(
+        "baml/packages/auth/baml_src/lib.rs",
+        &name_function("auth").replace("\"auth {text}\"", "\"{} {text}\", a_tool::WORD"),
+    );
+    project.works("baml", &["check"]);
+    project.replace(
+        "baml/Cargo.toml",
+        "[workspace.dependencies]\n",
+        "[workspace.dependencies]\na_tool = { path = \"../a_tool\" }\n",
+    );
+    project.replace(
+        "baml/packages/auth/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\na_tool = { workspace = true }\n",
+    );
+    let printed = project.works("baml/packages/auth", &["run", "main", "--native"]);
+    assert!(printed.contains("tool hi"), "{printed}");
 }
 
 #[test]
