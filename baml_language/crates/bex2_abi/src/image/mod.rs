@@ -125,6 +125,23 @@ pub enum DependencyItemKind {
     ClassMethod,
     /// `EntryPoint` of method `member` on class `(namespace, name)`.
     ClassMethodEntry,
+    /// `ThinPtr<RawFunctionObject>` of default method `member` on interface `(namespace, name)`.
+    InterfaceDefault,
+    /// `EntryPoint` of default method `member` on interface `(namespace, name)`.
+    InterfaceDefaultEntry,
+    /// `ThinPtr<RawFunctionObject>` of method `member` on the `rule_index`-th
+    /// impl rule owned by `dep` targeting the interface `(namespace, name)`
+    /// declared in `iface_dep` (in canonical `BcuMeta::rows.impls` order).
+    ImplMethod {
+        iface_dep: ImageDependencyId,
+        rule_index: u32,
+    },
+    /// `EntryPoint` of method `member` on the `rule_index`-th impl rule owned
+    /// by `dep` targeting the interface `(namespace, name)` in `iface_dep`.
+    ImplMethodEntry {
+        iface_dep: ImageDependencyId,
+        rule_index: u32,
+    },
     /// `u32` global variable slot index in `dep.global_slots[LocalName(namespace, name)]`.
     GlobalSlot,
 }
@@ -150,6 +167,9 @@ pub enum HostSymbol {
         name: ImageTextId,
         member: Option<ImageTextId>,
     },
+    /// A function entry slot (`wasm_table_base + local_slot`) in this WASM
+    /// scion's reserved indirect call table slice.
+    WasmTableEntry(u32),
 }
 
 /// How a live dependency package (or anonymous `with_types` declaration) is

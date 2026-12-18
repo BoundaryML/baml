@@ -1237,6 +1237,12 @@ pub(crate) unsafe fn materialize_bound(
                 .iter()
                 .map(|(mname, fi)| (SharedStr::from(mname.as_str()), func_ptrs[*fi as usize])),
         );
+        let cleanup_slot = cls.cleanup.and_then(|_| {
+            unsafe { methods_map.as_slice_unchecked() }
+                .iter()
+                .position(|entry| &*entry.key == bex2_abi::CLASS_HOOK_CLEANUP)
+                .map(|idx| u32::try_from(idx).expect("class method index fits in u32"))
+        });
         #[allow(clippy::ptr_as_ptr)]
         let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
             as *mut ClassObject;
@@ -1252,7 +1258,7 @@ pub(crate) unsafe fn materialize_bound(
                 .write(cls.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
-            (&raw mut (*prefix).cleanup).write(cls.cleanup.into());
+            (&raw mut (*prefix).cleanup).write(cleanup_slot.into());
             (&raw mut (*prefix).attrs).write(ClassAttributes {
                 description: cls.description.as_deref().map(SharedStr::from),
                 alias: cls.alias.as_deref().map(SharedStr::from),

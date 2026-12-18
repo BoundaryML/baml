@@ -121,9 +121,7 @@ impl<F> StaticMetadataPlan<F> {
 /// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
 const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
     match kind {
-        PackageKind::Ordinary | PackageKind::Language(baml_base::LangPackage::Codex) => {
-            StaticPackageKind::Ordinary
-        }
+        PackageKind::Ordinary => StaticPackageKind::Ordinary,
         PackageKind::Language(lp) => StaticPackageKind::Language(match lp {
             baml_base::LangPackage::Baml => StaticLangPackage::Baml,
             baml_base::LangPackage::Reflect => StaticLangPackage::Reflect,
@@ -139,7 +137,7 @@ const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
             baml_base::LangPackage::Aws => StaticLangPackage::Aws,
             baml_base::LangPackage::Vercel => StaticLangPackage::Vercel,
             baml_base::LangPackage::ClaudeCode => StaticLangPackage::ClaudeCode,
-            baml_base::LangPackage::Codex => unreachable!(),
+            baml_base::LangPackage::Codex => StaticLangPackage::Codex,
         }),
     }
 }
@@ -583,6 +581,24 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         let _ = intern_static_func(fid);
     }
 
+    // 3b. Attach reachable inherent class methods to their `StaticClassDesc::methods`
+    //     so `ClassObject::methods` exposes them for reflection and grafted scion
+    //     `DependencyItemKind::ClassMethod` / `ClassMethodEntry` resolution.
+    for (&tid, &ci) in &class_idx {
+        let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl else {
+            continue;
+        };
+        let cls_desc = &mut classes[ci as usize];
+        for (mname, mfid) in &cls.methods {
+            if cls_desc.methods.iter().any(|(n, _)| n == mname.as_str()) {
+                continue;
+            }
+            if let Some(func_idx) = intern_static_func(*mfid) {
+                cls_desc.methods.push((mname.as_str().to_owned(), func_idx));
+            }
+        }
+    }
+
     // 4. Interfaces and ImplRules.
     let mut interface_idx: FxHashMap<TypeDefId, u32> = FxHashMap::default();
     let mut iface_tids: Vec<TypeDefId> = Vec::new();
@@ -624,10 +640,17 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
             .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
 
-        let rule_indices = reach.interface_rules.get(&tid).into_iter().flatten();
+        let mut rule_indices: Vec<usize> = reach
+            .interface_rules
+            .get(&tid)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        rule_indices.sort_unstable();
         let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::new();
 
-        for &rule_idx in rule_indices {
+        for rule_idx in rule_indices {
             let (owner_pkg_idx, rule) = &program.impl_rules[rule_idx];
             let generic_count = if let TyTemplate::Class(cid, _) = &rule.for_ty_pattern
                 && let LocalTypeDecl::Class(cls) = &program.type_def(*cid).1.decl

@@ -182,6 +182,8 @@ pub enum LangPackage {
     Vercel,
     /// See [`Self::Openai`].
     ClaudeCode,
+    /// See [`Self::Openai`].
+    Codex,
 }
 
 /// An entry of a package's edge table on the heap: a package, or a class or

@@ -328,8 +328,17 @@ pub unsafe fn graft_scion(
                 unsafe { slot.as_ptr().cast::<u32>().write_unaligned(gslot) };
             }
             FixupValue::ForeignGlobal(target) => {
-                let gslot = resolve_target_global(&resolved_deps, &contents.texts, target)?;
+                let gslot = resolve_target_global(&bases, &resolved_deps, &contents.texts, target)?;
                 unsafe { slot.as_ptr().cast::<u32>().write_unaligned(gslot) };
+            }
+            FixupValue::OwnTypeIndex(ty_id) => {
+                let tidx = type_base
+                    .checked_add(ty_id.0)
+                    .ok_or(GraftError::InvalidExtents)?;
+                unsafe { slot.as_ptr().cast::<u32>().write_unaligned(tidx) };
+            }
+            FixupValue::OwnPackageId => {
+                unsafe { slot.as_ptr().cast::<u32>().write_unaligned(package_id) };
             }
             FixupValue::String(_) | FixupValue::Template(_) | FixupValue::Realized(_) => {}
         }
@@ -399,7 +408,9 @@ pub unsafe fn graft_scion(
             | FixupValue::OwnTag { .. }
             | FixupValue::ForeignTag(_)
             | FixupValue::OwnGlobal { .. }
-            | FixupValue::ForeignGlobal(_) => {}
+            | FixupValue::ForeignGlobal(_)
+            | FixupValue::OwnTypeIndex(_)
+            | FixupValue::OwnPackageId => {}
         }
     }
 
@@ -633,12 +644,25 @@ fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
 }
 
 fn resolve_host_symbol(
+    bases: &SectionBases,
     resolved_deps: &[ThinPtr<Object>],
     texts: &[String],
     sym: HostSymbol,
 ) -> Result<ResolvedItem, GraftError> {
     match sym {
         HostSymbol::Runtime(rt) => Ok(ResolvedItem::Address(runtime_symbol_address(rt) as u64)),
+        HostSymbol::WasmTableEntry(slot) => {
+            let slot_u64 = u64::from(slot);
+            if slot_u64 >= bases.text_len {
+                return Err(GraftError::FixupOutOfBounds {
+                    section: ImageSection::Text,
+                    offset: slot_u64,
+                    size: 1,
+                    len: bases.text_len,
+                });
+            }
+            Ok(ResolvedItem::Address(bases.text.wrapping_add(slot_u64)))
+        }
         HostSymbol::Dependency(dep_id) => {
             let obj = *resolved_deps.get(dep_id.0 as usize).ok_or(
                 GraftError::InvalidDependencyIndex {
@@ -773,6 +797,84 @@ fn resolve_host_symbol(
                         Ok(ResolvedItem::Address(entry))
                     }
                 }
+                DependencyItemKind::InterfaceDefault
+                | DependencyItemKind::InterfaceDefaultEntry => {
+                    let mname = member_name.ok_or_else(missing)?;
+                    let iface = unsafe { pkg.interfaces.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| matches_local(key, ns, item_name))
+                        .map(|MapEntry { value, .. }| *value)
+                        .ok_or_else(missing)?;
+                    let iface_ref = unsafe { iface.as_ref() };
+                    let func = iface_ref
+                        .methods()
+                        .iter()
+                        .find(|m| &*m.name == mname)
+                        .and_then(|m| m.default_fn)
+                        .ok_or_else(missing)?;
+                    if kind == DependencyItemKind::InterfaceDefault {
+                        Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
+                    } else {
+                        let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;
+                        Ok(ResolvedItem::Address(entry))
+                    }
+                }
+                DependencyItemKind::ImplMethod {
+                    iface_dep,
+                    rule_index,
+                }
+                | DependencyItemKind::ImplMethodEntry {
+                    iface_dep,
+                    rule_index,
+                } => {
+                    let mname = member_name.ok_or_else(missing)?;
+                    let iface_pkg_obj = resolved_deps
+                        .get(usize::try_from(iface_dep.0).unwrap_or(usize::MAX))
+                        .copied()
+                        .ok_or(GraftError::InvalidDependencyIndex {
+                            index: iface_dep.0,
+                            len: resolved_deps.len(),
+                        })?;
+                    let iface_pkg = unsafe { iface_pkg_obj.cast::<PackageObject>().as_ref() };
+                    let iface_ptr = unsafe { iface_pkg.interfaces.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| matches_local(key, ns, item_name))
+                        .map(|MapEntry { value, .. }| *value)
+                        .ok_or_else(missing)?;
+                    let iface_ref = unsafe { iface_ptr.as_ref() };
+                    let mi = iface_ref
+                        .methods()
+                        .iter()
+                        .position(|m| &*m.name == mname)
+                        .ok_or_else(missing)?;
+                    let owner_pkg_ptr = unsafe { dep_obj.cast::<PackageObject>() };
+                    let rule_idx = usize::try_from(rule_index).unwrap_or(usize::MAX);
+                    let rule_ref = unsafe { pkg.impl_rules.as_slice_unchecked() }
+                        .iter()
+                        .find(|MapEntry { key, .. }| *key == iface_ptr)
+                        .and_then(|MapEntry { value: rules, .. }| {
+                            unsafe { rules.as_slice_unchecked() }.get(rule_idx)
+                        })
+                        .or_else(|| {
+                            unsafe { iface_ref.static_rules().as_slice_unchecked() }
+                                .iter()
+                                .filter(|r| r.owner == owner_pkg_ptr)
+                                .nth(rule_idx)
+                        })
+                        .ok_or_else(missing)?;
+                    let methods = unsafe { rule_ref.methods.as_slice_unchecked() };
+                    let func = methods
+                        .get(mi)
+                        .and_then(|m| m.as_option())
+                        .map(|m| m.function)
+                        .ok_or_else(missing)?;
+                    if matches!(kind, DependencyItemKind::ImplMethod { .. }) {
+                        Ok(ResolvedItem::Address(func.addr().as_ptr().addr() as u64))
+                    } else {
+                        let entry = unsafe { func.as_ref() }.entry.as_ptr().as_ptr().addr() as u64;
+                        Ok(ResolvedItem::Address(entry))
+                    }
+                }
                 DependencyItemKind::GlobalSlot => {
                     let slot = unsafe { pkg.global_slots.as_slice_unchecked() }
                         .iter()
@@ -794,7 +896,7 @@ fn resolve_target_address(
 ) -> Result<u64, GraftError> {
     match target {
         ImageTarget::Image(addr) => resolve_image_address(bases, addr),
-        ImageTarget::Outside(sym) => match resolve_host_symbol(resolved_deps, texts, sym)? {
+        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
             ResolvedItem::Address(addr) => Ok(addr),
             ResolvedItem::TypeTag(_) | ResolvedItem::GlobalSlot(_) => {
                 Err(GraftError::InvalidTypeHead(target))
@@ -810,7 +912,7 @@ fn resolve_target_tag(
     target: ImageTarget<HostSymbol>,
 ) -> Result<TypeTag, GraftError> {
     match target {
-        ImageTarget::Outside(sym) => match resolve_host_symbol(resolved_deps, texts, sym)? {
+        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
             ResolvedItem::TypeTag(tag) => Ok(tag),
             ResolvedItem::Address(addr) => read_declaration_tag(addr, target),
             ResolvedItem::GlobalSlot(_) => Err(GraftError::InvalidTypeHead(target)),
@@ -823,12 +925,13 @@ fn resolve_target_tag(
 }
 
 fn resolve_target_global(
+    bases: &SectionBases,
     resolved_deps: &[ThinPtr<Object>],
     texts: &[String],
     target: ImageTarget<HostSymbol>,
 ) -> Result<u32, GraftError> {
     match target {
-        ImageTarget::Outside(sym) => match resolve_host_symbol(resolved_deps, texts, sym)? {
+        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
             ResolvedItem::GlobalSlot(slot) => Ok(slot),
             ResolvedItem::Address(_) | ResolvedItem::TypeTag(_) => {
                 Err(GraftError::InvalidTypeHead(target))
