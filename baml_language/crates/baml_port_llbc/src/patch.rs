@@ -863,7 +863,7 @@ impl Patcher<'_> {
                         let mut twins = vec![];
                         for it in &mut imp.items {
                             match it {
-                                syn::ImplItem::Fn(f) => match forwarder(f) {
+                                syn::ImplItem::Fn(f) => match forwarder(f, &self.cfg, test) {
                                     Some(twin) => {
                                         let name = f.sig.ident.unraw();
                                         self.sources.forwarded.insert(format!("{path}::{name}"));
@@ -998,8 +998,9 @@ impl Patcher<'_> {
 /// it, for code outside the crate to call. The method keeps its visibility:
 /// where it is private, a call `x.f()` elsewhere is one of a trait's method
 /// of that name, and would be one of `f` if it were public. `None` for one
-/// that takes any number of arguments, which nothing can pass on.
-fn forwarder(f: &syn::ImplItemFn) -> Option<syn::ImplItemFn> {
+/// that takes any number of arguments, which nothing can pass on. It has
+/// the parameters that `cfg` has `f` compiled with.
+fn forwarder(f: &syn::ImplItemFn, cfg: &Cfg, test: bool) -> Option<syn::ImplItemFn> {
     let mut sig = f.sig.clone();
     if sig.variadic.is_some() {
         return None;
@@ -1007,15 +1008,21 @@ fn forwarder(f: &syn::ImplItemFn) -> Option<syn::ImplItemFn> {
     let name = &f.sig.ident;
     sig.ident = quote::format_ident!("{ALIAS}{}", name.unraw());
     let mut args: Vec<proc_macro2::TokenStream> = vec![];
-    for (i, arg) in sig.inputs.iter_mut().enumerate() {
-        match arg {
+    let params = std::mem::take(&mut sig.inputs);
+    for (i, mut arg) in params.into_iter().enumerate() {
+        match &mut arg {
             syn::FnArg::Receiver(_) => args.push(quote::quote!(self)),
             syn::FnArg::Typed(arg) => {
+                if !cfg.enabled(&arg.attrs, test) {
+                    continue;
+                }
+                arg.attrs.clear();
                 let passed = quote::format_ident!("__p{i}");
                 *arg.pat = syn::parse_quote!(#passed);
                 args.push(quote::quote!(#passed));
             }
         }
+        sig.inputs.push(arg);
     }
     // rustc can't infer one the arguments and the result don't name.
     let own = sig.generics.params.iter().filter_map(|p| match p {
@@ -1321,7 +1328,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.path().join("a.rs"),
-            "pub(crate) struct S;\nimpl S { fn m(&self) {} }\n#[cfg(test)]\nfn only() {}\n",
+            "pub(crate) struct S;\nimpl S { fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
@@ -1337,6 +1344,10 @@ mod tests {
         assert!(lib.contains("pub fn f()"));
         assert!(a.contains("pub struct S;"));
         // A method keeps its visibility, and has a public twin that calls it.
+        assert!(
+            a.contains("pub fn __baml_port_n(&self, __p1: u8) {\n        Self::n(self, __p1)"),
+            "{a}"
+        );
         assert!(a.contains("\n    fn m(&self)"), "{a}");
         assert!(
             a.contains("pub fn __baml_port_m(&self) {\n        Self::m(self)"),
