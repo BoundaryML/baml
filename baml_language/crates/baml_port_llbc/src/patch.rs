@@ -915,7 +915,7 @@ impl Patcher<'_> {
                     let twin = match f.vis {
                         syn::Visibility::Public(_) => None,
                         _ if harness => None,
-                        _ => forwarder(&f.attrs, &f.sig, quote::quote!(#name), &self.cfg, test),
+                        _ => forwarder(&f.attrs, &f.sig, &quote::quote!(#name), &self.cfg, test),
                     };
                     match twin {
                         Some(twin) => {
@@ -956,7 +956,7 @@ impl Patcher<'_> {
                                             .insert(format!("{path}::::{}", name.unraw()));
                                     }
                                     let callee = quote::quote!(Self::#name);
-                                    match forwarder(&f.attrs, &f.sig, callee, &self.cfg, test) {
+                                    match forwarder(&f.attrs, &f.sig, &callee, &self.cfg, test) {
                                         Some(twin) => {
                                             let name = name.unraw();
                                             self.sources
@@ -1117,7 +1117,7 @@ impl Patcher<'_> {
 fn forwarder(
     attrs: &[syn::Attribute],
     sig: &syn::Signature,
-    callee: proc_macro2::TokenStream,
+    callee: &proc_macro2::TokenStream,
     cfg: &Cfg,
     test: bool,
 ) -> Option<proc_macro2::TokenStream> {
