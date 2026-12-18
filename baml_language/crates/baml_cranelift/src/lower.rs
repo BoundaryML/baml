@@ -4284,7 +4284,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 // implementors (essential for `baml.io.Read`/`baml.io.Write`
                 // on `File`/`TcpStream` so async I/O parks with zero Rust frames
                 // on `task.stack` and builtin impl methods dispatch directly).
-                let mut nominal_cases: Vec<(TypeDefId, FuncId)> = Vec::new();
+                // Each case: the class, the method, and whether the method is
+                // the interface's default body, compiled over the frame `[Self]`.
+                let mut nominal_cases: Vec<(TypeDefId, FuncId, bool)> = Vec::new();
                 if *self_arg == 0
                     && eval_type_args.is_empty()
                     && let Some(rule_indices) = self.reach.interface_rules.get(&iface.name)
@@ -4312,7 +4314,8 @@ impl<'a> FuncLowerer<'a, '_> {
                             // 2. There is at most one matching impl rule for
                             //    `(iface, iface.generics, cid)` in `rule_indices`, and
                             // 3. The target method requires zero runtime type arguments
-                            //    (`type_arity == 0`).
+                            //    (`type_arity == 0`), or is the interface's default
+                            //    body over `[Self]` (see `self_frame` below).
                             // Generic/specialized impls fall back to `baml_rt_virtual_call`.
                             let is_nongeneric_class = matches!(
                                 &self.program.type_def(*cid).1.decl,
@@ -4333,32 +4336,42 @@ impl<'a> FuncLowerer<'a, '_> {
                             if !is_nongeneric_class || !has_unique_class_rule {
                                 continue;
                             }
-                            let target_fid = rule
+                            let provided = rule
                                 .methods
                                 .iter()
                                 .find(|(n, _)| n.as_str() == method.as_str())
-                                .map(|&(_, fid)| fid)
-                                .or(default_fid);
+                                .map(|&(_, fid)| fid);
+                            let target_fid = provided.or(default_fid);
                             if let Some(tfid) = target_fid
-                                && !nominal_cases.iter().any(|(c, _)| c == cid)
+                                && !nominal_cases.iter().any(|(c, _, _)| c == cid)
                             {
-                                let target_has_zero_type_arity = {
+                                let target_type_arity = {
                                     let (_, lf) = self.program.func(tfid);
                                     match &lf.body.kind {
                                         MirFunctionKind::Bytecode(_) => {
-                                            self.reach.compiled_func_id(tfid).is_some_and(|cfid| {
-                                                self.reach.funcs[cfid.as_usize()].type_arity == 0
+                                            self.reach.compiled_func_id(tfid).map(|cfid| {
+                                                self.reach.funcs[cfid.as_usize()].type_arity
                                             })
                                         }
-                                        MirFunctionKind::Builtin { .. } => lf
-                                            .body
-                                            .signature
-                                            .as_ref()
-                                            .is_none_or(|s| s.type_param_names.is_empty()),
+                                        MirFunctionKind::Builtin { .. } => Some(
+                                            lf.body
+                                                .signature
+                                                .as_ref()
+                                                .map_or(0, |s| s.type_param_names.len()),
+                                        ),
                                     }
                                 };
-                                if target_has_zero_type_arity {
-                                    nominal_cases.push((*cid, tfid));
+                                // A default body adopted by a non-generic class
+                                // of a non-generic interface runs over `[Self]`,
+                                // the frame `fill_default_method_frame_args`
+                                // builds: the class's own type.
+                                let self_frame = provided.is_none() && iface.generics.is_empty();
+                                match target_type_arity {
+                                    Some(0) => nominal_cases.push((*cid, tfid, false)),
+                                    Some(1) if self_frame => {
+                                        nominal_cases.push((*cid, tfid, true));
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -4386,7 +4399,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     });
 
-                    for &(cid, tfid) in &nominal_cases {
+                    for &(cid, tfid, self_frame) in &nominal_cases {
                         let target_cls = self.load_meta_ptr(MetaTable::Class, cid);
                         let matched = self.builder.ins().icmp(IntCC::Equal, inst_cls, target_cls);
                         let hit_bb = self.builder.create_block();
@@ -4394,9 +4407,15 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.builder.ins().brif(matched, hit_bb, &[], next_bb, &[]);
 
                         self.builder.switch_to_block(hit_bb);
+                        let frame = if self_frame {
+                            let ty = self.load_type_ptr(&TypeKey::Class(cid, Vec::new()));
+                            vec![self.ptr_val(TAG_OBJ_TYPE.raw(), ty)]
+                        } else {
+                            Vec::new()
+                        };
                         let Some(LoweredVal::Boxed(hit_val)) = self.lower_direct_call(
                             tfid,
-                            &[],
+                            &frame,
                             DirectArgs::Boxed(&eval_args),
                             eff_unwind,
                             None,
