@@ -641,8 +641,36 @@ fn listed(e: Expr) -> Expr {
     }
 }
 
-/// A temporary to fold into its use, with how many statements came before it.
-type Pending = (LocalId, Expr, usize);
+/// A temporary to fold into its use.
+struct Pending {
+    local: LocalId,
+    value: Expr,
+    /// How many statements came before it.
+    after: usize,
+    /// The locals `value` reads, and whether it [`is_movable`]: every
+    /// statement up to the use asks, and the value can be large.
+    reads: BTreeSet<LocalId>,
+    movable: bool,
+}
+
+impl Pending {
+    fn new(local: LocalId, value: Expr, after: usize) -> Pending {
+        let mut reads = BTreeSet::new();
+        value.visit(&mut |x| {
+            if let Expr::Local(r) = x {
+                reads.insert(*r);
+            }
+        });
+        let movable = is_movable(&value);
+        Pending {
+            local,
+            value,
+            after,
+            reads,
+            movable,
+        }
+    }
+}
 
 /// Writes to `out` the temporaries that `s` could interfere with, or that it
 /// uses in a nested block.
@@ -661,29 +689,25 @@ fn flush(locals: &[Local], s: &Stmt, pending: &mut Vec<Pending>, out: &mut Block
     }
     let mut impure = s.has_blocks() || matches!(s, Stmt::Assign(a, _) if is_cell_value(a));
     s.header_exprs(&mut |e| impure |= !is_pure(e));
-    let mut keep = vec![];
     // A loop and the statement that makes its iterator stay together.
     let mut iterator = match s {
         Stmt::Loop(_) => out.len().checked_sub(1),
         _ => None,
     };
     let before = out.len();
-    for (l, e, after) in std::mem::take(pending) {
-        let mut reads_written = false;
-        e.visit(&mut |x| reads_written |= matches!(x, Expr::Local(r) if w.contains(r)));
-        if reads_written || (impure && !is_movable(&e)) || nested.contains(&l) {
-            match &mut iterator {
-                Some(at) if after < before => {
-                    out.insert(*at, Stmt::Set(l, e));
-                    *at += 1;
-                }
-                _ => out.push(Stmt::Set(l, e)),
+    let interferes = |p: &mut Pending| {
+        !p.reads.is_disjoint(&w) || (impure && !p.movable) || nested.contains(&p.local)
+    };
+    for p in pending.extract_if(.., interferes) {
+        let set = Stmt::Set(p.local, p.value);
+        match &mut iterator {
+            Some(at) if p.after < before => {
+                out.insert(*at, set);
+                *at += 1;
             }
-        } else {
-            keep.push((l, e, after));
+            _ => out.push(set),
         }
     }
-    *pending = keep;
 }
 
 fn inline_block(
@@ -692,9 +716,10 @@ fn inline_block(
     cands: &BTreeSet<LocalId>,
     dead: &BTreeSet<LocalId>,
 ) {
-    let mut out: Block = vec![];
+    let stmts = std::mem::take(b);
+    let mut out: Block = Vec::with_capacity(stmts.len());
     let mut pending: Vec<Pending> = vec![];
-    for mut s in std::mem::take(b) {
+    for mut s in stmts {
         for inner in s.blocks_mut() {
             inline_block(locals, inner, cands, dead);
         }
@@ -703,10 +728,10 @@ fn inline_block(
             let mut narrowed = None;
             e.rewrite(&mut |x| {
                 if let Expr::Local(l) = x
-                    && let Some(i) = pending.iter().position(|(p, ..)| p == l)
+                    && let Some(i) = pending.iter().position(|p| p.local == *l)
                 {
                     let t = &locals[*l].ty;
-                    *x = pending.remove(i).1;
+                    *x = pending.remove(i).value;
                     narrowed = is_narrower_list(t, x).then(|| t.clone());
                 } else if let Expr::Method(list, m, _) = x
                     && m == "iter"
@@ -722,7 +747,7 @@ fn inline_block(
             flush(locals, &s, &mut pending, &mut out);
         }
         match s {
-            Stmt::Set(l, e) if cands.contains(&l) => pending.push((l, e, out.len())),
+            Stmt::Set(l, e) if cands.contains(&l) => pending.push(Pending::new(l, e, out.len())),
             Stmt::Set(l, e) if dead.contains(&l) => {
                 if !is_pure(&e) {
                     out.push(Stmt::Expr(e));
@@ -731,7 +756,7 @@ fn inline_block(
             s => out.push(s),
         }
     }
-    out.extend(pending.into_iter().map(|(l, e, _)| Stmt::Set(l, e)));
+    out.extend(pending.into_iter().map(|p| Stmt::Set(p.local, p.value)));
     *b = out;
 }
 

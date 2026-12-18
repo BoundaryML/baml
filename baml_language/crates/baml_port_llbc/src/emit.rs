@@ -16,6 +16,7 @@ use charon_lib::ast::{
     GenericParams, IndexVec, LocalId, PathElem, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
     TypeSource,
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// BAML names for a body's locals: the Rust name where there is one, made unique.
@@ -508,8 +509,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         }
         let in_out = cx.in_out(d.def_id);
         l.in_out = in_out.iter().map(|i| i + 1).collect();
-        let mut stmts = l.lower_fn(body, Some(d.def_id));
-        crate::passes::restructure(&mut l.locals, &mut stmts);
+        let stmts = l.lower_fn(body, Some(d.def_id));
         fns.push(FnIr {
             id: Some(d.def_id),
             name: cx.fn_ref(d.def_id),
@@ -546,6 +546,9 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 .any(|a| matches!(a, Attribute::Builtin(AttributeKind::ShouldPanic { .. }))),
         });
     }
+    // These passes read one body and nothing else, so many run at a time.
+    fns.par_iter_mut()
+        .for_each(|f| crate::passes::restructure(&mut f.locals, &mut f.body));
     fns.append(&mut cx.drop_fns.borrow_mut().fns);
     if crate::results::apply(&mut fns, &rust_throws(cx, boundary)) {
         cx.need(Support::Std);
@@ -553,9 +556,8 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
     crate::debug::drop_unused(cx, &mut fns);
     let mut tests = vec![];
     let explicit = cx.explicit_construct.borrow().clone();
-    for f in &mut fns {
-        crate::passes::finish(&mut f.locals, &mut f.body);
-    }
+    fns.par_iter_mut()
+        .for_each(|f| crate::passes::finish(&mut f.locals, &mut f.body));
     crate::views::apply(&mut fns);
     for mut f in fns {
         if f.should_panic {

@@ -107,6 +107,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
     // Distinct Rust types can share a BAML type (`[u8]` and `Vec<u8>`); the
     // first impl wins, and calls that resolve statically still reach each.
     let mut seen = std::collections::BTreeSet::new();
+    let blanket_uses = std::cell::OnceCell::new();
     for imp in by_claim(cx) {
         if imp.item_meta.is_local
             && cx.item_key(imp.impl_trait.id) == "core::fmt::Display"
@@ -126,7 +127,8 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         };
         let blanket = matches!(self_ty.kind(), TyKind::TypeVar(_));
         let implementors = if blanket {
-            implementors(cx, boundary, imp)
+            let uses = blanket_uses.get_or_init(|| blanket_uses_of(cx));
+            implementors(cx, boundary, imp, uses)
         } else if forwards(cx, self_ty) {
             vec![]
         } else {
@@ -324,10 +326,40 @@ fn callable(cx: &Cx, boundary: &Boundary, id: FunDeclId) -> bool {
     found == cx.method_in_out(id)
 }
 
+/// For each `impl<T> Trait for T`, the types the functions of the program
+/// use it for, each with the function, in the order they are found.
+type BlanketUses = std::collections::BTreeMap<TraitImplId, Vec<(FunDeclId, Ty)>>;
+
+/// One pass over the program for every such impl, not one for each.
+fn blanket_uses_of(cx: &Cx) -> BlanketUses {
+    let is_blanket = |i: &TraitImplId| {
+        let imp = cx.k.trait_impls.get(*i);
+        let self_ty = imp.and_then(|imp| imp.impl_trait.generics.types.get(TypeVarId::new(0)));
+        self_ty.is_some_and(|t| matches!(t.kind(), TyKind::TypeVar(_)))
+    };
+    let mut uses = BlanketUses::new();
+    for d in &cx.k.fun_decls {
+        d.visit_once(|t: &TraitRefKind| {
+            if let TraitRefKind::TraitImpl(i) = t
+                && is_blanket(&i.id)
+                && let Some(t) = i.generics.types.iter().next()
+            {
+                uses.entry(i.id).or_default().push((d.def_id, t.clone()));
+            }
+        });
+    }
+    uses
+}
+
 /// What implements the trait of `imp`, an `impl<T: Bound> Trait for T`: BAML
 /// has no such impls, so each type that implements the bound and that the
 /// program uses as a `Trait` gets one of its own.
-fn implementors(cx: &Cx, boundary: &Boundary, imp: &TraitImpl) -> Vec<(Vec<b::TypeParam>, B)> {
+fn implementors(
+    cx: &Cx,
+    boundary: &Boundary,
+    imp: &TraitImpl,
+    uses: &BlanketUses,
+) -> Vec<(Vec<b::TypeParam>, B)> {
     // What BAML has no interface for says nothing about who implements it.
     let bounds = imp.generics.trait_clauses.iter();
     let bounds = bounds.map(|c| c.trait_.skip_binder.id);
@@ -336,15 +368,8 @@ fn implementors(cx: &Cx, boundary: &Boundary, imp: &TraitImpl) -> Vec<(Vec<b::Ty
         return vec![];
     };
     let mut used = std::collections::BTreeSet::new();
-    for d in &cx.k.fun_decls {
-        d.visit_once(|t: &TraitRefKind| {
-            if let TraitRefKind::TraitImpl(i) = t
-                && i.id == imp.def_id
-                && let Some(t) = i.generics.types.iter().next()
-            {
-                used.insert(head(&cx.quiet(|| cx.ty(t, &d.generics))));
-            }
-        });
+    for (f, t) in uses.get(&imp.def_id).into_iter().flatten() {
+        used.insert(head(&cx.quiet(|| cx.ty(t, &cx.k.fun_decls[*f].generics))));
     }
     let mut out = vec![];
     for (class, needs) in cx.io_trait(bound).map_or(&[][..], |t| t.classes) {
