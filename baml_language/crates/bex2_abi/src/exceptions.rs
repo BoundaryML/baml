@@ -113,11 +113,22 @@ pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
     Some((name, offset))
 }
 
-/// Installs a process-wide PC symbol fallback resolver (called once by
-/// `bex2_runtime` on native Unix targets). Passing a function pointer here is
-/// lock-free and idempotent.
+/// Installs a process-wide PC symbol fallback resolver, unconditionally
+/// overriding any previously registered resolver.
 pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
     SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
+
+/// Installs a default process-wide PC symbol fallback resolver only when the
+/// host has not already registered one (never overrides host-configured naming
+/// or redaction policies).
+pub fn register_default_symbol_resolver(resolver: SymbolResolverFn) {
+    let _ = SYMBOL_RESOLVER.compare_exchange(
+        ptr::null_mut(),
+        resolver as *mut (),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

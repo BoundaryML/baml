@@ -248,12 +248,6 @@ pub unsafe fn run_packed_cli(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
-    // Register only the process-wide symbol resolver (never hijack the host's
-    // signal dispositions from the embeddable `run_packed_cli` API; only
-    // `baml_rt_main` installs BAML's fatal signal handlers).
-    #[cfg(unix)]
-    crash_signal_handler::register_symbol_resolver_once();
-
     if export_table.is_null() || pack_dispatch.is_null() {
         let _ = writeln!(stderr, "error: missing export or pack dispatch table");
         return 2;
@@ -268,6 +262,12 @@ pub unsafe fn run_packed_cli(
         );
         return 2;
     }
+
+    // Register a default fallback symbol resolver only after validating inputs
+    // and only if the host hasn't already installed its own policy (never hijack
+    // host signal dispositions from the embeddable `run_packed_cli` API).
+    #[cfg(unix)]
+    crash_signal_handler::register_symbol_resolver_once();
 
     let maps = unsafe { StackMaps::decode(stack_maps) };
     let worker = OSWorker::new_standalone(global_count, maps, unwind_table);
@@ -1744,12 +1744,13 @@ mod crash_signal_handler {
         resolved
     }
 
-    /// Registers the cached `dladdr` symbol resolver for `baml.errors.StackTrace`
-    /// without altering any OS signal dispositions (safe for embeddable `run_packed_cli`).
+    /// Registers the cached `dladdr` fallback symbol resolver for
+    /// `baml.errors.StackTrace` without overriding a host-provided resolver or
+    /// altering any OS signal dispositions (safe for embeddable `run_packed_cli`).
     pub(super) fn register_symbol_resolver_once() {
         static REGISTERED: Once = Once::new();
         REGISTERED.call_once(|| {
-            bex2_abi::register_symbol_resolver(resolve_pc_cached);
+            bex2_abi::register_default_symbol_resolver(resolve_pc_cached);
         });
     }
 
