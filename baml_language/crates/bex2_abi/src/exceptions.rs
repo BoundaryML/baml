@@ -6,14 +6,221 @@
 //! which guarantees a typed `InstanceObject` (with `IS_PANIC` set automatically
 //! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
 
+use std::{
+    ptr,
+    sync::{
+        Mutex,
+        atomic::{AtomicPtr, Ordering},
+    },
+};
+
 use baml_type::RealizedTy;
+#[cfg(not(target_arch = "wasm32"))]
+use bex2_heap::{AnchorSegment, WORD_SIZE};
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
 
 use crate::{
-    abi::{instance_slots_ptr, value_as_raw_ptr, value_layout},
+    abi::{CompiledFnSymbol, TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
     static_meta::WellKnownClass,
     worker::OSWorker,
 };
+
+/// Process-global PC-to-symbol fallback resolver (e.g. `dladdr` outside signal
+/// context) for non-BAML frames when populating `baml.errors.StackTrace`.
+pub type SymbolResolverFn = fn(usize) -> Option<String>;
+
+static SYMBOL_RESOLVER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+/// Immutable, `start_pc`-sorted table of compiled BAML function ranges published
+/// once via a single `AtomicPtr` swap so readers (including fatal signal handlers)
+/// perform zero allocations, zero locks, and zero dynamic-loader calls.
+struct FnSymbolTable {
+    ptr: *const CompiledFnSymbol,
+    len: usize,
+}
+
+static FN_SYMBOL_TABLE: AtomicPtr<FnSymbolTable> = AtomicPtr::new(ptr::null_mut());
+static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Registers static `.rodata` [`CompiledFnSymbol`] entries (called at startup from
+/// `baml_rt_register_fn_symbols`, outside signal context). Entries are copied,
+/// merged with any previously registered entries, sorted by `start_pc`, and
+/// published atomically for lock-free binary search during crashes and panics.
+///
+/// Re-registering an identical or already-present set of symbols is a no-op and
+/// skips allocating/leaking a new table snapshot.
+///
+/// # Safety
+///
+/// For every entry in `entries` with `start_pc != 0`, `code_size != 0`,
+/// `name_len != 0`, and `!name_ptr.is_null()`, `entry.name_ptr` must point to
+/// `entry.name_len` valid UTF-8 bytes that remain valid for the entire lifetime
+/// of the process (`'static`, e.g., static `.rodata` emitted by `baml_cranelift`).
+pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
+    if entries.is_empty() {
+        return;
+    }
+    let Ok(_guard) = FN_SYMBOL_REG_LOCK.lock() else {
+        return;
+    };
+
+    let prev = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+    let prev_slice: &[CompiledFnSymbol] = if prev.is_null() {
+        &[]
+    } else {
+        // SAFETY: previously published tables are leaked for the process lifetime.
+        unsafe { std::slice::from_raw_parts((*prev).ptr, (*prev).len) }
+    };
+
+    let mut merged: Vec<CompiledFnSymbol> = Vec::with_capacity(prev_slice.len() + entries.len());
+    merged.extend_from_slice(prev_slice);
+
+    for &entry in entries {
+        if entry.start_pc.get() != 0
+            && entry.code_size != 0
+            && entry.name_len != 0
+            && !entry.name_ptr.is_null()
+        {
+            merged.push(entry);
+        }
+    }
+    if merged.is_empty() {
+        return;
+    }
+
+    // Use stable sort so existing `prev_slice` entries win ties deterministically.
+    merged.sort_by_key(|e| (e.start_pc.get(), std::cmp::Reverse(e.code_size)));
+    merged.dedup_by_key(|e| e.start_pc.get());
+
+    // Skip leaking/publishing a duplicate snapshot when registration adds no
+    // new or changed records (e.g. repeated embedded `run_packed_cli` sessions).
+    let unchanged = !prev.is_null()
+        && merged.len() == prev_slice.len()
+        && merged.iter().zip(prev_slice.iter()).all(|(a, b)| {
+            a.start_pc.get() == b.start_pc.get()
+                && a.code_size == b.code_size
+                && a.name_len == b.name_len
+                && a.name_ptr.get() == b.name_ptr.get()
+        });
+    if unchanged {
+        return;
+    }
+
+    // Leak the sorted table for the lifetime of the process so lock-free readers
+    // (including async signal handlers) can dereference it without hazard pointers.
+    let leaked: &'static [CompiledFnSymbol] = Box::leak(merged.into_boxed_slice());
+    let header = Box::into_raw(Box::new(FnSymbolTable {
+        ptr: leaked.as_ptr(),
+        len: leaked.len(),
+    }));
+    FN_SYMBOL_TABLE.store(header, Ordering::Release);
+}
+
+/// Lock-free, zero-allocation, async-signal-safe lookup of `pc` in the registered
+/// compiled BAML function symbol table. Returns `(utf8_name_bytes, offset_from_start)`.
+#[inline]
+pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
+    let header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+    if header.is_null() {
+        return None;
+    }
+    // SAFETY: `header` and its backing slice are leaked `'static` and immutable.
+    let entries = unsafe { std::slice::from_raw_parts((*header).ptr, (*header).len) };
+    let idx = entries.partition_point(|e| e.start_pc.get() <= pc);
+    if idx == 0 {
+        return None;
+    }
+    let entry = &entries[idx - 1];
+    let start = entry.start_pc.get();
+    let offset = pc.checked_sub(start)?;
+    if offset >= entry.code_size as usize {
+        return None;
+    }
+    // SAFETY: `entry.name_ptr` points to `'static` `.rodata` UTF-8 bytes of `name_len`.
+    let name = unsafe { std::slice::from_raw_parts(entry.name_ptr.get(), entry.name_len as usize) };
+    Some((name, offset))
+}
+
+/// Installs a process-wide PC symbol fallback resolver, unconditionally
+/// overriding any previously registered resolver.
+pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
+    SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
+
+/// Installs a default process-wide PC symbol fallback resolver only when the
+/// host has not already registered one (never overrides host-configured naming
+/// or redaction policies).
+pub fn register_default_symbol_resolver(resolver: SymbolResolverFn) {
+    let _ = SYMBOL_RESOLVER.compare_exchange(
+        ptr::null_mut(),
+        resolver as *mut (),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn resolve_symbol(pc: usize) -> Option<String> {
+    // 1. Prefer the lock-free compiled BAML symbol table (works on macOS,
+    //    Linux gnu/musl including stripped binaries, and Windows).
+    let lookup_pc = pc.saturating_sub(1);
+    if let Some((name_bytes, offset)) = lookup_compiled_fn_symbol(lookup_pc) {
+        let name = String::from_utf8_lossy(name_bytes);
+        return Some(format!("{name} + 0x{offset:x}"));
+    }
+    // 2. Fallback to optional runtime symbol resolver (e.g. `dladdr` on Unix)
+    //    for non-BAML frames.
+    let raw = SYMBOL_RESOLVER.load(Ordering::Acquire);
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `SYMBOL_RESOLVER` is only populated via `register_symbol_resolver`.
+    let f: SymbolResolverFn = unsafe { std::mem::transmute(raw) };
+    f(pc)
+}
+
+/// Walks the active compiled `AnchorSegment` chain (the same frame-pointer chain
+/// used by Stop-The-World GC root scanning) to collect up to `max_frames` return
+/// PCs ordered from innermost (throwing frame) to outermost caller.
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: usize) -> Vec<usize> {
+    const MAX_FRAME_STEP: usize = 16 * 1024 * 1024;
+    let mut pcs = Vec::new();
+    let mut seg = anchor_head;
+    let mut seg_guard = 0usize;
+    while !seg.is_null() && pcs.len() < max_frames && seg_guard < 64 {
+        seg_guard += 1;
+        // SAFETY: `anchor_head` links live stack-allocated `AnchorSegment` frames
+        // owned by the active `OSWorker` on the current thread.
+        let (stop_fp, mut pc, mut fp, prev) = unsafe {
+            (
+                (*seg).stop_fp.get(),
+                (*seg).anchor_pc.get(),
+                (*seg).anchor_fp.get(),
+                (*seg).prev.get().cast_const(),
+            )
+        };
+        while fp != 0 && fp != stop_fp && pcs.len() < max_frames {
+            if (fp & (WORD_SIZE - 1)) != 0 || fp < 0x10000 {
+                break;
+            }
+            if pc != 0 {
+                pcs.push(pc);
+            }
+            // SAFETY: compiled BAML frames preserve frame pointers (`[saved_fp, saved_lr]`).
+            let next_fp = unsafe { *(fp as *const usize) };
+            let next_pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+            if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
+                break;
+            }
+            fp = next_fp;
+            pc = next_pc;
+        }
+        seg = prev;
+    }
+    pcs
+}
 
 /// Typed runtime panic variants matching the 15 `baml.panics.*` stdlib classes.
 #[derive(Debug, Clone, Copy)]
@@ -263,22 +470,75 @@ impl OSWorker {
         }
     }
 
-    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames: [] }, cause }`.
+    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
+    /// capturing live compiled BAML stack frames from `self.header.anchor_head`
+    /// whenever a native symbol resolver is registered.
     pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
+        // Walk the live frame-pointer chain BEFORE allocating any GC objects so
+        // no collection can occur while reading `AnchorSegment` slots.
+        #[cfg(not(target_arch = "wasm32"))]
+        let captured_names: Vec<String> = {
+            let anchor_head = self.header.anchor_head.get().cast_const();
+            let has_symbols = !FN_SYMBOL_TABLE.load(Ordering::Acquire).is_null()
+                || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
+            if !anchor_head.is_null() && has_symbols {
+                let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
+                // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
+                pcs.reverse();
+                pcs.into_iter()
+                    .map(|pc| resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}")))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let captured_names: Vec<String> = Vec::new();
+
         let mark = self.root_mark();
         let r_err = self.push_root(error);
         let r_cause = self.push_root(cause);
-        let frame_ty = if let Some(cls) = self
-            .ext
-            .runtime
-            .well_known_class(WellKnownClass::StackFrame)
-        {
-            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-            self.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+
+        let frames = if captured_names.is_empty() {
+            let frame_ty = if let Some(cls) = self
+                .ext
+                .runtime
+                .well_known_class(WellKnownClass::StackFrame)
+            {
+                let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+                self.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+            } else {
+                self.sentinels().unknown_type
+            };
+            self.alloc_array_val(0, frame_ty)
         } else {
-            self.sentinels().unknown_type
+            let cls = self
+                .ext
+                .runtime
+                .resolve_or_synth_well_known(WellKnownClass::StackFrame);
+            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            // `alloc_type` returns an interned immortal `TypeObject` (never moved or collected),
+            // and `alloc_array` roots all inputs across its own allocations.
+            let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
+
+            let empty_file = self.alloc_string_val("");
+            let r_empty_file = self.push_root(empty_file);
+            let mut frame_roots = Vec::with_capacity(captured_names.len());
+            for func_name in &captured_names {
+                let fn_val = self.alloc_string_val(func_name);
+                let live_file = self.get_root(r_empty_file);
+                let frame_obj = self.alloc_well_known_with_fields(
+                    WellKnownClass::StackFrame,
+                    &[live_file, Value::int(0), fn_val],
+                );
+                frame_roots.push(self.push_root(frame_obj));
+            }
+            let live_frames: Vec<Value> =
+                frame_roots.into_iter().map(|r| self.get_root(r)).collect();
+            let arr = self.alloc_array(frame_ty, &live_frames);
+            unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
         };
-        let frames = self.alloc_array_val(0, frame_ty);
+
         let st = self.alloc_well_known_with_fields(WellKnownClass::StackTrace, &[frames]);
         let live_err = self.get_root(r_err);
         let live_cause = self.get_root(r_cause);
@@ -387,5 +647,40 @@ impl OSWorker {
             self.ext.transfer_target = dst;
             self.ext.transfer_ctx = handling;
         }
+    }
+}
+
+#[cfg(test)]
+mod fn_symtab_tests {
+    use bex2_heap_types::{AbiPtr, AbiUsize};
+
+    use super::*;
+
+    #[test]
+    fn duplicate_registration_skips_republication() {
+        static NAME: &[u8] = b"test_pkg::idempotent_fn";
+        let entry = CompiledFnSymbol {
+            start_pc: AbiUsize::new(0x7000_0000_1000),
+            code_size: 64,
+            #[allow(clippy::cast_possible_truncation)]
+            name_len: NAME.len() as u32,
+            name_ptr: AbiPtr::new(NAME.as_ptr()),
+        };
+
+        // SAFETY: `NAME` is `'static` UTF-8 bytes.
+        unsafe { register_compiled_fn_symbols(&[entry]) };
+        let first_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+        assert!(!first_header.is_null());
+
+        // Re-registering the exact same entry must not publish a new leaked snapshot.
+        // SAFETY: `NAME` is `'static` UTF-8 bytes.
+        unsafe { register_compiled_fn_symbols(&[entry]) };
+        let second_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+        assert_eq!(first_header, second_header);
+
+        assert_eq!(
+            lookup_compiled_fn_symbol(0x7000_0000_1010),
+            Some((NAME, 0x10))
+        );
     }
 }

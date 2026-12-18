@@ -7,14 +7,20 @@ use std::mem::{offset_of, size_of};
 
 use baml_bcu::{FuncId, LocalTypeDecl};
 use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::reach::{
+    CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg,
+};
 pub(crate) use baml_native_plan::static_meta::{
     RuntimeTable, instance_value_header, nominal_type_tag, prepare_static_metadata,
     prepare_static_metadata_with_surfaces,
 };
 use bex2_abi::{
-    EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch, ExportedFunc, ExportedGlobal,
-    ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
-    PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, StaticRuntimeTables, UnwindTable,
+    COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, COMPILED_FN_SYMBOL_NAME_LEN_OFFSET,
+    COMPILED_FN_SYMBOL_NAME_PTR_OFFSET, COMPILED_FN_SYMBOL_SIZE,
+    COMPILED_FN_SYMBOL_START_PC_OFFSET, EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch,
+    ExportedFunc, ExportedGlobal, ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET,
+    PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget,
+    StaticRuntimeTables, UnwindTable,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -216,6 +222,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     pack: Option<&PackMode>,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
+    fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
 ) -> EmitResult<()> {
     let mut raw_bytes = RawBytesPool::new();
 
@@ -223,6 +230,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     emit_raw_byte_blobs(module, reach, symbols)?;
     emit_static_metadata_blob(module, symbols)?;
     emit_static_fn_ptrs(module, symbols)?;
+    emit_fn_symtab(module, program, reach, symbols, fn_code_sizes)?;
     emit_bss_pointer_tables(module, symbols)?;
 
     let (exported_funcs, export_patches) =
@@ -338,6 +346,69 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
         w.write_func_ptr(i * 8, cl_id);
     }
     w.define(module, did, 8)
+}
+
+/// Emits `__baml_fn_symtab` (`[CompiledFnSymbol; N]`) and one packed UTF-8 name
+/// blob `__baml_fn_symtab_names` for lock-free, async-signal-safe crash backtrace
+/// symbolication and cross-platform live `StackTrace` capture.
+fn emit_fn_symtab<M: Module>(
+    module: &mut M,
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    fn_code_sizes: &FxHashMap<CraneliftFuncId, u32>,
+) -> EmitResult<()> {
+    let Some(symtab_did) = symbols.fn_symtab_data else {
+        return Ok(());
+    };
+    let mut name_blob: Vec<u8> = Vec::new();
+    let mut spans: Vec<(CraneliftFuncId, u32, usize, u32)> = Vec::with_capacity(reach.funcs.len());
+    for spec in &reach.funcs {
+        let cl_id = symbols.internal_func_id(spec.id);
+        let code_size = fn_code_sizes.get(&cl_id).copied().unwrap_or(0);
+        let root_fid = match &spec.key {
+            CompiledFuncKey::TopLevel(fid)
+            | CompiledFuncKey::RustValue(fid)
+            | CompiledFuncKey::Lambda { root: fid, .. } => *fid,
+        };
+        let (pkg_idx, lf) = program.func(root_fid);
+        let pkg_name = program.package(*pkg_idx).display_name.as_str();
+        let qualified = format_baml_fn_qualified_name(
+            pkg_name,
+            &spec.display_name,
+            func_display_name_includes_pkg(&lf.key),
+        );
+        let offset = name_blob.len();
+        name_blob.extend_from_slice(qualified.as_bytes());
+        let name_len = u32::try_from(qualified.len()).unwrap_or(u32::MAX);
+        spans.push((cl_id, code_size, offset, name_len));
+    }
+
+    let names_did = if name_blob.is_empty() {
+        None
+    } else {
+        let did = module.declare_data("__baml_fn_symtab_names", Linkage::Local, false, false)?;
+        define_bytes(module, did, name_blob.into_boxed_slice())?;
+        Some(did)
+    };
+
+    let mut w = StructWriter::new(spans.len() * COMPILED_FN_SYMBOL_SIZE);
+    for (i, &(cl_id, code_size, name_off, name_len)) in spans.iter().enumerate() {
+        let base = i * COMPILED_FN_SYMBOL_SIZE;
+        w.write_func_ptr(base + COMPILED_FN_SYMBOL_START_PC_OFFSET, cl_id);
+        w.write_u32(base + COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET, code_size);
+        w.write_u32(base + COMPILED_FN_SYMBOL_NAME_LEN_OFFSET, name_len);
+        if let Some(did) = names_did
+            && name_len > 0
+        {
+            w.write_data_ptr_offset(
+                base + COMPILED_FN_SYMBOL_NAME_PTR_OFFSET,
+                did,
+                i64::try_from(name_off).expect("name offset fits i64"),
+            );
+        }
+    }
+    w.define(module, symtab_did, 8)
 }
 
 /// Zero-initializes all writable `.bss` pointer tables populated at startup by

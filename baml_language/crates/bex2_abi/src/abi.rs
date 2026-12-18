@@ -702,6 +702,45 @@ pub struct UnwindTable {
 // SAFETY: unwind tables live in read-only static memory.
 unsafe impl Sync for UnwindTable {}
 
+/// Single compiled BAML function range entry in the static `.rodata` symbol table
+/// emitted by `baml_cranelift` and registered at startup via `baml_rt_register_fn_symbols`.
+///
+/// Used for lock-free, async-signal-safe crash backtrace symbolication (zero `dladdr` /
+/// dynamic-loader calls in signal context) and cross-platform live `StackTrace` capture
+/// across macOS, Linux (including stripped/musl ELF), and Windows.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompiledFnSymbol {
+    /// Relocated start address of the compiled function body.
+    pub start_pc: AbiUsize,
+    /// Machine code length of the compiled function in bytes.
+    pub code_size: u32,
+    /// Byte length of the UTF-8 display name at `name_ptr`.
+    pub name_len: u32,
+    /// Pointer to read-only static UTF-8 name bytes (`'static`, valid for process lifetime).
+    pub name_ptr: AbiPtr<u8>,
+}
+
+// SAFETY: `CompiledFnSymbol` entries live in read-only static memory and reference
+// static `.rodata` UTF-8 byte slices.
+unsafe impl Sync for CompiledFnSymbol {}
+unsafe impl Send for CompiledFnSymbol {}
+
+pub const COMPILED_FN_SYMBOL_START_PC_OFFSET: usize = offset_of!(CompiledFnSymbol, start_pc);
+pub const COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET: usize = offset_of!(CompiledFnSymbol, code_size);
+pub const COMPILED_FN_SYMBOL_NAME_LEN_OFFSET: usize = offset_of!(CompiledFnSymbol, name_len);
+pub const COMPILED_FN_SYMBOL_NAME_PTR_OFFSET: usize = offset_of!(CompiledFnSymbol, name_ptr);
+pub const COMPILED_FN_SYMBOL_SIZE: usize = size_of::<CompiledFnSymbol>();
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(COMPILED_FN_SYMBOL_START_PC_OFFSET == 0);
+    assert!(COMPILED_FN_SYMBOL_CODE_SIZE_OFFSET == 8);
+    assert!(COMPILED_FN_SYMBOL_NAME_LEN_OFFSET == 12);
+    assert!(COMPILED_FN_SYMBOL_NAME_PTR_OFFSET == 16);
+    assert!(COMPILED_FN_SYMBOL_SIZE == 24);
+};
+
 pub const EXPORTED_PARAM_NAME_PTR_OFFSET: usize = offset_of!(ExportedParam, name_ptr);
 pub const EXPORTED_PARAM_NAME_LEN_OFFSET: usize = offset_of!(ExportedParam, name_len);
 pub const EXPORTED_PARAM_TY_OFFSET: usize = offset_of!(ExportedParam, ty);

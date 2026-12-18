@@ -2089,26 +2089,48 @@ impl<'a> ReachState<'a> {
             .enumerate()
             .map(
                 |(idx, (((key, (func, body)), (param_abis, ret_abi)), can_throw))| {
-                    let display = |fid: FuncId| {
+                    let display_and_pkg = |fid: FuncId| {
                         let (pkg_idx, lf) = program.func(fid);
-                        format_func_display_name(program, *pkg_idx, &lf.key)
+                        let pkg = program.package(*pkg_idx).display_name.as_str();
+                        (
+                            pkg,
+                            format_func_display_name(program, *pkg_idx, &lf.key),
+                            func_display_name_includes_pkg(&lf.key),
+                        )
                     };
                     let (symbol_name, display_name) = match &key {
                         CompiledFuncKey::TopLevel(fid) => {
-                            (format!("__baml_fn_{}", fid.raw()), display(*fid))
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym =
+                                format_baml_fn_symbol(fid.raw(), "", pkg, &disp, already_qualified);
+                            (sym, disp)
                         }
                         CompiledFuncKey::RustValue(fid) => {
-                            (format!("__baml_fn_{}_value", fid.raw()), display(*fid))
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym = format_baml_fn_symbol(
+                                fid.raw(),
+                                "_value",
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, disp)
                         }
                         CompiledFuncKey::Lambda { root, path } => {
+                            let (pkg, disp, already_qualified) = display_and_pkg(*root);
                             let suffix = path.iter().fold(String::new(), |mut s, p| {
                                 let _ = write!(s, "_{p}");
                                 s
                             });
-                            (
-                                format!("__baml_fn_{}_lam{suffix}", root.raw()),
-                                format!("{}#lambda{suffix}", display(*root)),
-                            )
+                            let tag = format!("_lam{suffix}");
+                            let sym = format_baml_fn_symbol(
+                                root.raw(),
+                                &tag,
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
+                            (sym, format!("{disp}#lambda{suffix}"))
                         }
                     };
                     let (type_arity, required_incoming_type_args, body_required_type_args) =
@@ -2602,6 +2624,86 @@ pub fn format_func_display_name(
     }
 }
 
+/// Returns `true` iff [`format_func_display_name`] already prefixes the
+/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// initializer keys). User functions in a namespace whose leading segment
+/// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
+/// package `app`) return `false` so their package prefix is preserved.
+#[inline]
+pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
+    matches!(
+        key,
+        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
+    )
+}
+
+/// Formats the human-readable package-qualified BAML function name
+/// (e.g. `app::apple`, `app::$init`, `app::app::foo`, `baml_mir_linker::MirLinker::link`).
+pub fn format_baml_fn_qualified_name(
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    let qualified = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+    qualified.replace('.', "::")
+}
+
+/// Formats a readable, linker-safe Cranelift symbol name for a compiled BAML
+/// function (`__baml_fn_<id>[tag]__<sanitized_pkg_and_name>`), keeping the
+/// unique `<id>` prefix for collision-free linkage while enabling `dladdr`,
+/// `sample`, Instruments, and `lldb` to display real BAML function names.
+pub fn format_baml_fn_symbol(
+    fid_raw: u32,
+    tag: &str,
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
+    const MAX_SUFFIX_LEN: usize = 80;
+    let qualified: String = if !pkg_name.is_empty() && !already_qualified {
+        format!("{pkg_name}.{display_name}")
+    } else {
+        display_name.to_string()
+    };
+
+    let bytes = qualified.as_bytes();
+    let mut suffix = String::with_capacity(bytes.len().min(MAX_SUFFIX_LEN));
+    let mut trailing_underscores = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() && suffix.len() < MAX_SUFFIX_LEN {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() {
+            suffix.push(b as char);
+            trailing_underscores = 0;
+            i += 1;
+        } else if b == b'.' || (b == b':' && i + 1 < bytes.len() && bytes[i + 1] == b':') {
+            if !suffix.is_empty() {
+                while trailing_underscores < 2 && suffix.len() < MAX_SUFFIX_LEN {
+                    suffix.push('_');
+                    trailing_underscores += 1;
+                }
+            }
+            i += if b == b':' { 2 } else { 1 };
+        } else {
+            if !suffix.is_empty() && trailing_underscores < 1 {
+                suffix.push('_');
+                trailing_underscores += 1;
+            }
+            i += 1;
+        }
+    }
+    let trimmed = suffix.trim_end_matches('_');
+    if trimmed.is_empty() {
+        format!("__baml_fn_{fid_raw}{tag}")
+    } else {
+        format!("__baml_fn_{fid_raw}{tag}__{trimmed}")
+    }
+}
+
 /// Resolves the BEP-092 C symbol name and calling convention of a `rust
 /// function` with a C symbol; `None` when its key has no C symbol.
 fn resolve_bep092_rust_fn_spec(
@@ -3079,6 +3181,43 @@ mod tests {
                 catch_unwind: true,
             },
             "user sync scalar rust fn must use unwind-safe BareScalar"
+        );
+    }
+
+    #[test]
+    fn format_baml_fn_symbol_respects_package_boundary() {
+        assert_eq!(
+            format_baml_fn_symbol(1, "", "app", "apple", false),
+            "__baml_fn_1__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(2, "", "app", "app.$init", true),
+            "__baml_fn_2__app__init"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(3, "_value", "app", "apple", false),
+            "__baml_fn_3_value__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(4, "_lam_0", "app", "apple", false),
+            "__baml_fn_4_lam_0__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(5, "", "app", "app", false),
+            "__baml_fn_5__app__app"
+        );
+        // Relative namespace matching package name must keep package prefix.
+        assert_eq!(
+            format_baml_fn_symbol(6, "", "app", "app.foo", false),
+            "__baml_fn_6__app__app__foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.foo", false),
+            "app::app::foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.$init", true),
+            "app::$init"
         );
     }
 }

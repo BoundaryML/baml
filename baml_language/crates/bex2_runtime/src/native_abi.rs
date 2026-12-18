@@ -13,9 +13,10 @@ use std::{
 
 use baml_type::{CallLayout, Freshness, Literal, RealizedTy};
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE,
-    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
-    rust_instance_to_value, value_as_raw_ptr,
+    CompiledFnSymbol, FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables,
+    TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
+    register_async_op_root_visitor, register_compiled_fn_symbols, rust_instance_to_value,
+    value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
@@ -128,6 +129,23 @@ pub unsafe extern "C" fn baml_rt_init_static_metadata(
     if let Ok(mut programs) = MATERIALIZED_PROGRAMS.lock() {
         programs.push(AnchoredProgram(program));
     }
+}
+
+/// Registers the static `.rodata` [`CompiledFnSymbol`] table emitted by
+/// `baml_cranelift` for lock-free, async-signal-safe crash backtrace
+/// symbolication and cross-platform `baml.errors.StackTrace` capture.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_fn_symbols(
+    entries: *const CompiledFnSymbol,
+    count: usize,
+) {
+    if entries.is_null() || count == 0 {
+        return;
+    }
+    // SAFETY: `entries` points to `count` static `.rodata` `CompiledFnSymbol`
+    // records whose `name_ptr` slices live in static `.rodata` for `'static`.
+    let slice = unsafe { std::slice::from_raw_parts(entries, count) };
+    unsafe { register_compiled_fn_symbols(slice) };
 }
 
 // ============================================================================
