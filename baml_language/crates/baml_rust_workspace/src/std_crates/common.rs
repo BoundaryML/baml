@@ -335,6 +335,19 @@ fn type_def(path: &TypePath, def: &TypeDef) -> TokenStream {
             quote! {
                 pub mod #module {
                     pub struct Instance;
+
+                    unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for Instance {
+                        #[inline]
+                        unsafe fn marker_baml_type(
+                            ctx: *mut ::baml_native_rt::BamlCtx,
+                        ) -> ::baml_native_rt::__glue::RawVal {
+                            unsafe extern "C" {
+                                static #symbol: *const u8;
+                            }
+                            unsafe { ::baml_native_rt::__glue::type_class(ctx, #symbol) }
+                        }
+                    }
+
                     #owned
 
                     #[inline]
@@ -603,6 +616,18 @@ fn baml_enum(path: &TypePath, symbol: &str, name: &str, variants: &[String]) -> 
             }
         }
 
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for #ident {
+            #[inline]
+            unsafe fn marker_baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static #symbol: *const u8;
+                }
+                unsafe { ::baml_native_rt::__glue::type_enum(ctx, #symbol) }
+            }
+        }
+
         #throw
         #async_throw
     }
@@ -655,6 +680,15 @@ fn literals_enum(path: &TypePath, variants: &[(String, String)]) -> TokenStream 
                 match self {
                     #(Self::#variants => unsafe { <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw(#literals, ctx) },)*
                 }
+            }
+        }
+
+        unsafe impl ::baml_native_rt::__glue::__BamlMarkerType for #ident {
+            #[inline]
+            unsafe fn marker_baml_type(
+                _ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                ::baml_native_rt::__glue::RawVal::NULL
             }
         }
 

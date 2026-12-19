@@ -2452,8 +2452,32 @@ function test_yaml_typed_containers() -> string throws never {
     `${seq_is}|${seq_ty}|${nested_seq_is}|${map_is}|${map_ty}|${nested_ok}`
 }
 
+function test_sys_and_csv_typed_containers() -> string throws never {
+    let args_u: unknown = baml.sys.argv();
+    let argv_is = args_u is string[];
+    let argv_ty = reflect.Type.of_value(args_u) == reflect.Type.of<string[]>();
+
+    let reader = baml.csv.reader("a,b\n1,2\n") catch (_) {
+        baml.csv.Error => baml.sys.panic("csv reader init"),
+    };
+    let skipped_u: unknown = reader.skipped();
+    let skipped_is = skipped_u is baml.csv.Error[];
+    let skipped_ty = reflect.Type.of_value(skipped_u) == reflect.Type.of<baml.csv.Error[]>();
+
+    let row_map_ok = match (reader.next() catch (_) { _ => baml.iter.Done {} }) {
+        let rec: baml.csv.Record => {
+            let m_u: unknown = rec.to_map() catch (_) { baml.csv.Error => map {} };
+            (m_u is map<string, string>)
+                && (reflect.Type.of_value(m_u) == reflect.Type.of<map<string, string>>())
+        },
+        _ => false,
+    };
+
+    `${argv_is}|${argv_ty}|${skipped_is}|${skipped_ty}|${row_map_ok}`
+}
+
 function main_test() -> string throws never {
-    `${test_toml_typed_containers()}\n${test_yaml_typed_containers()}`
+    `${test_toml_typed_containers()}\n${test_yaml_typed_containers()}\n${test_sys_and_csv_typed_containers()}`
 }
 "##;
 
@@ -2464,7 +2488,7 @@ function main_test() -> string throws never {
         &O2_CHECKED,
     );
     let bin = link_executable(tmp.path(), "stdlib_toml_yaml_typed_containers", &obj);
-    let out = run_binary(&bin, &[], &[]);
+    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "stdlib_toml_yaml_typed_containers failed:\nstdout: {}\nstderr: {}",
@@ -2473,9 +2497,10 @@ function main_test() -> string throws never {
     );
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 2, "expected 2 lines, got:\n{stdout}");
+    assert_eq!(lines.len(), 3, "expected 3 lines, got:\n{stdout}");
     assert_eq!(lines[0], "true|true|true|true|1|true");
     assert_eq!(lines[1], "true|true|true|true|true|true");
+    assert_eq!(lines[2], "true|true|true|true|true");
 }
 
 // ============================================================================
