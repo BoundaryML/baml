@@ -656,7 +656,10 @@ jobs:
   bridge-cffi-release:
     name: "Release bridge_cffi artifacts"
     needs: determine_changes
-    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
+    # Temporarily disabled in PR/canary CI: the Cranelift/bex2 runtime does not
+    # use the legacy VM or bridge_cffi cdylibs. Restore the condition below
+    # (and re-add to ci-failure-alert / dispatch-release needs) to re-enable.
+    if: false # ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
     permissions:
       contents: read
     uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
@@ -708,7 +711,10 @@ jobs:
   wasm-pack-tests:
     name: "WASM Pack Tests"
     needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
+    # Temporarily disabled: `bridge_wasm` embeds the legacy VM (`bex_project` /
+    # `bex_heap`). The new WASM backend is tested in `cargo-tests` via
+    # `wasm-backend-libs` and `wasm-backend-e2e`.
+    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     uses: ./.github/workflows/wasm-pack-tests.reusable.yaml
     secrets: inherit
 
@@ -1111,11 +1117,11 @@ jobs:
     needs:
       - prek
       - release-metadata
-      - bridge-cffi-release
+      # - bridge-cffi-release  # Disabled: legacy VM/bridge_cffi not used by Cranelift/bex2 runtime
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      - wasm-pack-tests
+      # - wasm-pack-tests  # Disabled: bridge_wasm uses legacy VM; new WASM backend runs in cargo-tests
       - webview-tests
       - grammar-tests
       - linguist-compile-gate
@@ -1140,11 +1146,11 @@ jobs:
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
           echo "| prek | ${{ needs.prek.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| release-metadata | ${{ needs.release-metadata.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| bridge-cffi-release | ${{ needs.bridge-cffi-release.result }} |" >> $GITHUB_STEP_SUMMARY
+          # echo "| bridge-cffi-release | ${{ needs.bridge-cffi-release.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| cargo-tests | ${{ needs.cargo-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| wrapper-tests | ${{ needs.wrapper-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| documentation-snippets | ${{ needs.documentation-snippets.result }} |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| wasm-pack-tests | ${{ needs.wasm-pack-tests.result }} |" >> $GITHUB_STEP_SUMMARY
+          # echo "| wasm-pack-tests | ${{ needs.wasm-pack-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| webview-tests | ${{ needs.webview-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| grammar-tests | ${{ needs.grammar-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| linguist-compile-gate | ${{ needs.linguist-compile-gate.result }} |" >> $GITHUB_STEP_SUMMARY
@@ -1179,11 +1185,11 @@ jobs:
     needs:
       - prek
       - release-metadata
-      - bridge-cffi-release
+      # - bridge-cffi-release  # Disabled: legacy VM/bridge_cffi not used by Cranelift/bex2 runtime
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      - wasm-pack-tests
+      # - wasm-pack-tests  # Disabled: bridge_wasm uses legacy VM; new WASM backend runs in cargo-tests
       - webview-tests
       - grammar-tests
       - linguist-compile-gate
