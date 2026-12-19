@@ -128,9 +128,17 @@ fn build_isa(
         OptLevel::Zero => "none",
         OptLevel::One | OptLevel::Two => "speed",
     };
+    // Keep Cranelift's CLIF IR verifier enabled in debug/test builds (or when
+    // `BAML_VERIFY_IR` is set), and skip it in release builds to avoid ~15%
+    // codegen overhead once CLIF lowering is verified by tests.
+    let enable_verifier = cfg!(debug_assertions) || std::env::var_os("BAML_VERIFY_IR").is_some();
     let mut flag_builder = settings::builder();
     for (name, value) in [
         ("opt_level", opt_str),
+        (
+            "enable_verifier",
+            if enable_verifier { "true" } else { "false" },
+        ),
         ("is_pic", if is_pic { "true" } else { "false" }),
         ("preserve_frame_pointers", "true"),
         ("enable_probestack", "true"),

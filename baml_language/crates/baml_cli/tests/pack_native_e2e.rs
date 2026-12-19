@@ -1466,3 +1466,157 @@ test "specialized generic structural hooks fire when nested and stay safe for no
         "expected specialized generic ToString test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_switches_virtual_dispatch_cap_and_nested_closures_under_gc_stress() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function dense_switch(x: int) -> int {
+    match (x) {
+        10 => 100,
+        11 => 110,
+        12 => 120,
+        13 => 130,
+        14 => 140,
+        15 => 150,
+        16 => 160,
+        17 => 170,
+        _ => -1,
+    }
+}
+
+function sparse_switch(x: int) -> int {
+    match (x) {
+        1 => 10,
+        100 => 20,
+        1000 => 30,
+        5000 => 40,
+        10000 => 50,
+        25000 => 60,
+        50000 => 70,
+        100000 => 80,
+        _ => -1,
+    }
+}
+
+interface Score {
+    function score(self) -> int throws never
+}
+
+class S0 { v: int }
+class S1 { v: int }
+class S2 { v: int }
+class S3 { v: int }
+class S4 { v: int }
+class S5 { v: int }
+class S6 { v: int }
+class S7 { v: int }
+class S8 { v: int }
+class S9 { v: int }
+
+implements Score for S0 { function score(self) -> int { self.v + 0 } }
+implements Score for S1 { function score(self) -> int { self.v + 1 } }
+implements Score for S2 { function score(self) -> int { self.v + 2 } }
+implements Score for S3 { function score(self) -> int { self.v + 3 } }
+implements Score for S4 { function score(self) -> int { self.v + 4 } }
+implements Score for S5 { function score(self) -> int { self.v + 5 } }
+implements Score for S6 { function score(self) -> int { self.v + 6 } }
+implements Score for S7 { function score(self) -> int { self.v + 7 } }
+implements Score for S8 { function score(self) -> int { self.v + 8 } }
+implements Score for S9 { function score(self) -> int { self.v + 9 } }
+
+function total_score(items: Score[]) -> int {
+    let acc = 0;
+    for (let it in items) {
+        acc += it.score();
+    }
+    acc
+}
+
+function nested_closures_stress(rounds: int) -> int {
+    let total = 0;
+    let r = 0;
+    while (r < rounds) {
+        let seen: map<int, bool> = {};
+        let out: int[] = [];
+        let c1 = (x: int) -> int {
+            seen.set(x, true);
+            out.push(x);
+            x + 1
+        };
+        let c2 = (x: int) -> int { c1(x) + c1(x + 1) };
+        let c3 = (x: int) -> int { c2(x) + out.length() };
+        let c4 = (x: int) -> int {
+            let s = `round_${r}_${x}`;
+            c3(x) + s.length()
+        };
+        let c5 = (x: int) -> int { c4(x) + (if (seen.has(x)) { 1 } else { 0 }) };
+        let c6 = (x: int) -> int { c5(x) + c1(x + 10) };
+        let c7 = (x: int) -> int { c6(x) + out.length() };
+        let c8 = (x: int) -> int { c7(x) + seen.length() };
+        total += c8(r);
+        r += 1;
+    }
+    total
+}
+
+test "dense br_table, sparse bsearch, capped virtual dispatch, and nested closures under GC stress" {
+    assert.equal(dense_switch(9), -1);
+    assert.equal(dense_switch(10), 100);
+    assert.equal(dense_switch(14), 140);
+    assert.equal(dense_switch(17), 170);
+    assert.equal(dense_switch(18), -1);
+
+    assert.equal(sparse_switch(0), -1);
+    assert.equal(sparse_switch(1), 10);
+    assert.equal(sparse_switch(5000), 40);
+    assert.equal(sparse_switch(100000), 80);
+    assert.equal(sparse_switch(99999), -1);
+
+    // 10 implementors (> MAX_INLINE_NOMINAL_CASES = 8) exercises runtime fallback cleanly.
+    let items: Score[] = [
+        S0 { v: 10 },
+        S1 { v: 10 },
+        S2 { v: 10 },
+        S3 { v: 10 },
+        S4 { v: 10 },
+        S5 { v: 10 },
+        S6 { v: 10 },
+        S7 { v: 10 },
+        S8 { v: 10 },
+        S9 { v: 10 },
+    ];
+    assert.equal(total_score(items), 145);
+
+    // 8 nested mutable-capturing closures inside a loop with allocations under GC stress.
+    assert.is_true(nested_closures_stress(60) > 0)
+}
+"#,
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "30s",
+        ],
+    )
+    .env("BAML_GC_STRESS", "1")
+    .output()
+    .expect("run baml test --native under BAML_GC_STRESS=1");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected switch + capped virtual dispatch + nested closures GC stress test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
