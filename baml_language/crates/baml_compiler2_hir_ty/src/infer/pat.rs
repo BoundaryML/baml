@@ -158,10 +158,7 @@ impl<'db> InferenceContext<'db> {
             }
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_diverge = all_diverge.and(self.diverges());
-            let arm_flow = std::mem::replace(&mut self.flow, entry_flow.clone());
-            if self.diverges() == super::Diverges::Maybe {
-                arm_flows.push(arm_flow);
-            }
+            arm_flows.extend(self.end_branch(entry_flow.clone()));
             arm_tys.push(arm_ty);
             // A later arm runs after this guard, whether or not it passed:
             // the facts about what it writes do not reach that arm. Where it
@@ -322,18 +319,31 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
-    /// `if let PAT = scrutinee` / `while let PAT = scrutinee`: types the
-    /// scrutinee and the pattern, and returns what the match proves.
+    /// A pattern test of `scrutinee` (`is`, `if let`, `while let`): types
+    /// both and returns what the match proves. A pattern provably disjoint
+    /// from the scrutinee is the dead-pattern error a match arm gets, unless
+    /// `silent`.
     pub(super) fn infer_pattern_test(
         &mut self,
         body: &ExprBody,
         scrutinee: ExprId,
         pattern: PatId,
+        silent: bool,
     ) -> CondFacts {
         let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
-        let scrut = self.scrutinee_demand(&scrut_ty);
-        let outcome = self.lower_pattern(body, pattern, &scrut);
         let binding = self.narrowable_binding(body, scrutinee);
+        let scrut = match binding {
+            Some(binding) => self.binding_flow_ty(binding),
+            None => scrut_ty,
+        };
+        let scrut = self.scrutinee_demand(&scrut);
+        let outcome = if silent {
+            self.with_suppressed(Suppress::SilentTest, |this| {
+                this.lower_pattern(body, pattern, &scrut)
+            })
+        } else {
+            self.lower_pattern(body, pattern, &scrut)
+        };
         self.pattern_facts(binding, &scrut, &outcome)
     }
 
@@ -349,27 +359,14 @@ impl<'db> InferenceContext<'db> {
         pattern: PatId,
         position: TestPosition,
     ) -> (Ty, CondFacts) {
-        let scrut_ty = self.infer_expr(body, scrutinee, &Expectation::None);
-        let binding = self.narrowable_binding(body, scrutinee);
-        let scrut = match binding {
-            Some(binding) => self.binding_flow_ty(binding),
-            None => scrut_ty,
-        };
-        let scrut = self.scrutinee_demand(&scrut);
         // `is` is a runtime TYPE TEST: a pattern provably disjoint from
         // the scrutinee is a legal test that answers `false` (the corpus
-        // pins `42 is string`), not the dead-pattern error a match arm
-        // gets - probe silently. A branch condition on a narrowable local
+        // pins `42 is string`). A branch condition on a narrowable local
         // is the exception: there the test is dead code, and it reports.
-        let silent = binding.is_none() || position == TestPosition::Value;
-        let outcome = if silent {
-            self.with_suppressed(Suppress::SilentTest, |this| {
-                this.lower_pattern(body, pattern, &scrut)
-            })
-        } else {
-            self.lower_pattern(body, pattern, &scrut)
-        };
-        (Ty::bool(), self.pattern_facts(binding, &scrut, &outcome))
+        let silent =
+            position == TestPosition::Value || self.narrowable_binding(body, scrutinee).is_none();
+        let facts = self.infer_pattern_test(body, scrutinee, pattern, silent);
+        (Ty::bool(), facts)
     }
 
     /// Destructuring `let`: the initializer synthesizes (widened at the

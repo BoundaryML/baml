@@ -3247,8 +3247,7 @@ impl<'db> InferenceContext<'db> {
             None => self.infer_lone_if(body, expr, then_branch, expected),
         };
         let then_diverges = self.diverges();
-        let then_flow = std::mem::replace(&mut self.flow, base_flow.clone());
-        let then_flow = (then_diverges == Diverges::Maybe).then_some(then_flow);
+        let then_flow = self.end_branch(base_flow.clone());
 
         // The else path (written or implicit fall-through) carries the
         // condition's false facts; the divergence-aware merge makes
@@ -3264,8 +3263,7 @@ impl<'db> InferenceContext<'db> {
         self.set_diverges(Diverges::Maybe);
         let else_ty = self.infer_branch(body, else_branch, &branch_expectation);
         let else_diverges = self.diverges();
-        let else_flow = std::mem::replace(&mut self.flow, base_flow.clone());
-        let else_flow = (else_diverges == Diverges::Maybe).then_some(else_flow);
+        let else_flow = self.end_branch(base_flow.clone());
         self.set_diverges(condition_diverges.or(then_diverges.and(else_diverges)));
         // Both branches diverged: everything after is unreachable; keep entry.
         self.flow = self
@@ -3503,7 +3501,7 @@ impl<'db> InferenceContext<'db> {
                 then_branch,
                 else_branch,
             } => {
-                let facts = self.infer_pattern_test(body, *scrutinee, *pattern);
+                let facts = self.infer_pattern_test(body, *scrutinee, *pattern, false);
                 self.infer_if_branches(body, expr, *then_branch, *else_branch, expected, &facts)
             }
             Expr::QualifiedPath { member, .. } => {
@@ -4177,7 +4175,7 @@ impl<'db> InferenceContext<'db> {
                 let roots = [BodyNode::Expr(*scrutinee), BodyNode::Expr(*loop_body)];
                 self.infer_while(body, stmt, roots, *loop_body, None, |this| {
                     this.set_loop_header(Some(LoopHeaderSlot::WhileLetScrutinee));
-                    let facts = this.infer_pattern_test(body, *scrutinee, *pattern);
+                    let facts = this.infer_pattern_test(body, *scrutinee, *pattern, false);
                     this.set_loop_header(None);
                     (facts, true)
                 });
@@ -4212,7 +4210,6 @@ impl<'db> InferenceContext<'db> {
                         context: crate::diagnostics::IrrefutableContextKind::ForLet,
                     });
                 }
-                let saved = self.diverges();
                 // The exits: zero iterations (the entry flow, where the
                 // collection completes), the end of the last iteration, every
                 // `continue` (the header it returns to may end the loop) and
@@ -4234,15 +4231,9 @@ impl<'db> InferenceContext<'db> {
                     .chain(frame.continues)
                     .chain(frame.breaks)
                     .collect();
-                match self.merge_reaching(exits) {
-                    Some(flow) => {
-                        self.flow = flow;
-                        self.set_diverges(saved);
-                    }
-                    // Only a diverging collection leaves no exit; the code
-                    // after the loop is as unreachable as after it.
-                    None => self.set_diverges(Diverges::Always),
-                }
+                // Only a diverging collection leaves no exit; the code
+                // after the loop is as unreachable as after it.
+                self.continue_from(exits);
             }
             _ => {
                 let mut children = Vec::new();
@@ -4298,13 +4289,7 @@ impl<'db> InferenceContext<'db> {
                 reaching.push(self.flow.clone());
             }
             // Nothing reaching the update slot leaves it dead code.
-            match self.merge_reaching(reaching) {
-                Some(flow) => {
-                    self.flow = flow;
-                    self.set_diverges(Diverges::Maybe);
-                }
-                None => self.set_diverges(Diverges::Always),
-            }
+            self.continue_from(reaching);
             self.set_loop_header(Some(LoopHeaderSlot::ForUpdate));
             self.infer_stmt(body, after);
             self.set_loop_header(None);
@@ -4319,22 +4304,15 @@ impl<'db> InferenceContext<'db> {
         // An exit is reached exactly when the loop is entered (the header is
         // typed under the entry divergence, and a dead body records no edge),
         // so some exit means the entry point was live.
-        match self.merge_reaching(exits) {
-            Some(flow) => {
-                self.flow = flow;
-                self.set_diverges(Diverges::Maybe);
-            }
+        if !self.continue_from(exits) {
             // No exit edge at all: the loop never completes, and everything
             // after it is unreachable - unless the exit the author wrote was
             // rejected, which is report enough.
-            None if frame.has_rejected_jump => {
-                self.flow = header_flow;
+            self.flow = header_flow;
+            if frame.has_rejected_jump {
                 self.set_diverges(Diverges::Maybe);
-            }
-            None => {
+            } else {
                 self.loop_verdicts.diverging_loops.insert(stmt);
-                self.flow = header_flow;
-                self.set_diverges(Diverges::Always);
             }
         }
     }
@@ -13120,10 +13098,7 @@ impl<'db> InferenceContext<'db> {
             self.set_diverges(Diverges::Maybe);
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
             all_arms_diverge = all_arms_diverge.and(self.diverges());
-            let arm_flow = std::mem::replace(&mut self.flow, entry_flow);
-            if self.diverges() == Diverges::Maybe {
-                exit_flows.push(arm_flow);
-            }
+            exit_flows.extend(self.end_branch(entry_flow));
             arm_tys.push(arm_ty);
             // What is left of the facts is the next arm's world and, at
             // the end, the rethrow.

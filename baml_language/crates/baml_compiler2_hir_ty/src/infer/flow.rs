@@ -281,11 +281,9 @@ impl InferenceContext<'_> {
     /// "non-empty string" type to narrow to.
     fn truthiness_facts(&mut self, body: &ExprBody, expr: ExprId) -> CondFacts {
         use crate::infer::truthy::{Truthiness, truthiness};
-        let Some(binding) = self.narrowable_binding(body, expr) else {
+        let Some((binding, scrut)) = self.narrowable_value(body, expr) else {
             return CondFacts::default();
         };
-        let scrut = self.binding_flow_ty(binding);
-        let scrut = self.table.resolve_completely(&scrut);
         if scrut.has_error() || scrut.has_infer() {
             return CondFacts::default();
         }
@@ -302,6 +300,13 @@ impl InferenceContext<'_> {
         }
     }
 
+    /// The narrowable binding `expr` reads, with the type it holds here.
+    fn narrowable_value(&mut self, body: &ExprBody, expr: ExprId) -> Option<(BindingId, Ty)> {
+        let binding = self.narrowable_binding(body, expr)?;
+        let ty = self.binding_flow_ty(binding);
+        Some((binding, self.table.resolve_completely(&ty)))
+    }
+
     /// The facts of an `==` that tests a narrowable `x` for a single value
     /// `S`: those of `x is S`. None about an `x` the other operand assigns.
     fn equality_facts(
@@ -315,10 +320,8 @@ impl InferenceContext<'_> {
             return CondFacts::default();
         };
         let value = if tested == lhs { rhs } else { lhs };
-        match self.narrowable_binding(body, tested) {
-            Some(binding) if !self.assigned_bindings(body, value).contains(&binding) => {
-                let scrut = self.binding_flow_ty(binding);
-                let scrut = self.table.resolve_completely(&scrut);
+        match self.narrowable_value(body, tested) {
+            Some((binding, scrut)) if !self.assigned_bindings(body, value).contains(&binding) => {
                 let value = self.result.type_of_expr[&value].clone();
                 self.type_test_facts(binding, &scrut, &value, true)
             }
@@ -648,6 +651,29 @@ impl InferenceContext<'_> {
     pub(super) fn merge_reaching(&mut self, mut flows: Vec<Flow>) -> Option<Flow> {
         let first = flows.pop()?;
         Some(self.merge_flows(first, flows))
+    }
+
+    /// Ends a branch: puts `restore` back as the flow and returns the
+    /// branch's own, if the branch completes.
+    pub(super) fn end_branch(&mut self, restore: Flow) -> Option<Flow> {
+        let flow = std::mem::replace(&mut self.flow, restore);
+        (self.diverges() == Diverges::Maybe).then_some(flow)
+    }
+
+    /// Goes on from where the paths of `flows` meet: with their merge or,
+    /// where none reaches it, as dead code. Returns whether one did.
+    pub(super) fn continue_from(&mut self, flows: Vec<Flow>) -> bool {
+        match self.merge_reaching(flows) {
+            Some(flow) => {
+                self.flow = flow;
+                self.set_diverges(Diverges::Maybe);
+                true
+            }
+            None => {
+                self.set_diverges(Diverges::Always);
+                false
+            }
+        }
     }
 
     /// Opens the frame of a loop whose header is about to be typed.

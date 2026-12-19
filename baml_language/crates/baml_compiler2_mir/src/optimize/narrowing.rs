@@ -1073,7 +1073,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }))
     }
 
-    /// The `int` that `operand` is, where that is known.
     /// The one literal `operand` is, by its type. Not of a `float`, whose
     /// literals are spellings: two can name one value.
     fn literal_of(&self, known: &Known, operand: &Operand) -> Option<DeclRuntimeTy> {
@@ -1086,6 +1085,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
+    /// The `int` that `operand` is, where that is known.
     fn int_value(&self, known: &Known, operand: &Operand) -> Option<i64> {
         let place = match operand {
             Operand::Constant(Constant::Int(value)) => return Some(*value),
@@ -1100,7 +1100,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// What the boolean or tag `value` computes says of the value it reads.
     /// What `operand` says as a condition: what the test that computed it
     /// says or, for a value no test computed (a `bool` local), its
     /// truthiness.
@@ -1114,6 +1113,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         })
     }
 
+    /// What the boolean or tag `value` computes says of the value it reads.
     fn says(&self, known: &Known, value: &Rvalue) -> Option<Says> {
         match value {
             Rvalue::Use(Operand::Constant(Constant::Bool(value))) => {
@@ -1168,12 +1168,12 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                         |(tested, value)| Some((tested, self.literal_of(known, value)?)),
                     )?;
                     let (holders, possible) = self.operand_value(known, tested);
-                    let [other, same] = self.types.sides_of(&possible, &literal);
-                    return Some(if matches!(op, BinOp::Eq) {
-                        Self::sides(&holders, &other, &same)
-                    } else {
-                        Self::sides(&holders, &same, &other)
-                    });
+                    let mut sides = self.types.sides_of(&possible, &literal);
+                    if matches!(op, BinOp::Ne) {
+                        sides.reverse();
+                    }
+                    let [when_false, when_true] = sides;
+                    return Some(Self::sides(&holders, &when_false, &when_true));
                 };
                 if !matches!(op, BinOp::Eq) {
                     return None;
