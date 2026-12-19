@@ -49,7 +49,9 @@ use baml_bcu::mir::{
 use baml_type::ParamTy;
 
 /// Rewrite every class test the tested local's declared type decides into a
-/// null test. `frame` names the frame's type-argument slots, in slot order.
+/// null test, and strip provably-redundant generic type arguments from class
+/// tests over closed unions so lowering can emit a direct nominal tag compare.
+/// `frame` names the frame's type-argument slots, in slot order.
 /// Returns whether anything changed.
 pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[String]) -> bool {
     let mut changed = false;
@@ -61,16 +63,27 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
             then_block,
             else_block,
         }) = &body.blocks[index].terminator
-            && is_not_null(body, *source, test, frame)
         {
-            let (source, destination, then_block, else_block) =
-                (*source, *destination, *then_block, *else_block);
-            split_narrow_bind(body, index, source, destination, then_block, else_block);
-            changed = true;
+            let source = *source;
+            if is_not_null(body, source, test, frame) {
+                let (destination, then_block, else_block) =
+                    (*destination, *then_block, *else_block);
+                split_narrow_bind(body, index, source, destination, then_block, else_block);
+                changed = true;
+            } else if class_args_implied(body, source, test, frame) {
+                if let Some(Terminator::NarrowBind {
+                    test: TypeTest::Class { args, .. },
+                    ..
+                }) = &mut body.blocks[index].terminator
+                {
+                    args.clear();
+                    changed = true;
+                }
+            }
         }
         let mut statement = 0;
         while statement < body.blocks[index].statements.len() {
-            if let StatementKind::Assign {
+            let action = if let StatementKind::Assign {
                 value:
                     Rvalue::IsType {
                         operand:
@@ -79,13 +92,40 @@ pub(crate) fn decide_by_declared_type(body: &mut MirFunctionBody, frame: &[Strin
                     },
                 ..
             } = &body.blocks[index].statements[statement].kind
-                && is_not_null(body, *source, test, frame)
             {
                 let source = *source;
-                negate_null_test(body, index, statement, source);
-                changed = true;
-                // Past the inserted null test.
-                statement += 1;
+                if is_not_null(body, source, test, frame) {
+                    Some((source, true))
+                } else if class_args_implied(body, source, test, frame) {
+                    Some((source, false))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            match action {
+                Some((source, true)) => {
+                    negate_null_test(body, index, statement, source);
+                    changed = true;
+                    // Past the inserted null test.
+                    statement += 1;
+                }
+                Some((_, false)) => {
+                    if let StatementKind::Assign {
+                        value:
+                            Rvalue::IsType {
+                                test: TypeTest::Class { args, .. },
+                                ..
+                            },
+                        ..
+                    } = &mut body.blocks[index].statements[statement].kind
+                    {
+                        args.clear();
+                        changed = true;
+                    }
+                }
+                None => {}
             }
             statement += 1;
         }
@@ -121,6 +161,84 @@ fn is_not_null(body: &MirFunctionBody, source: Local, test: &TypeTest, frame: &[
     })
 }
 
+/// Whether `source`'s declared type statically proves that any value of class
+/// `class` held by `source` MUST have type arguments equal to `args`.
+///
+/// When true (and `!args.is_empty()`), checking `class`'s nominal tag alone
+/// (`args.clear()`) is sound and equivalent to the full generic class test —
+/// e.g. `TyKind<H, T> = TyClass<H, T> | TyList<T> | ...` tested against
+/// `TyClass<H, T>`.
+///
+/// Fails closed on every opaque member (`Unknown`, `Interface`, `TypeVar`,
+/// `TypeAlias`, `AssociatedTypeProjection`) and whenever the union admits
+/// multiple different instantiations of `class` (e.g. `Box<int> | Box<string>`).
+fn class_args_implied(
+    body: &MirFunctionBody,
+    source: Local,
+    test: &TypeTest,
+    frame: &[String],
+) -> bool {
+    let TypeTest::Class { class, args } = test else {
+        return false;
+    };
+    if args.is_empty() {
+        return false;
+    }
+    let decl = body.local(source);
+    if decl.is_captured || decl.maybe_omitted {
+        return false;
+    }
+    member_implies_class_args(&decl.ty, *class, args, frame)
+}
+
+fn member_implies_class_args(
+    member: &RuntimeTy,
+    class: baml_bcu::TypeDefId,
+    args: &[TyTemplate],
+    frame: &[String],
+) -> bool {
+    match member {
+        RuntimeTy::Union(members) => members
+            .iter()
+            .all(|sub| member_implies_class_args(sub, class, args, frame)),
+        RuntimeTy::Class(head, member_args) => {
+            if *head == class {
+                member_args.len() == args.len()
+                    && member_args
+                        .iter()
+                        .zip(args.iter())
+                        .all(|(declared, tested)| same_type(declared, tested, frame))
+            } else {
+                true
+            }
+        }
+        RuntimeTy::Int
+        | RuntimeTy::Bigint
+        | RuntimeTy::Float
+        | RuntimeTy::String
+        | RuntimeTy::Bool
+        | RuntimeTy::Null
+        | RuntimeTy::Uint8Array
+        | RuntimeTy::Literal(..)
+        | RuntimeTy::Enum(_)
+        | RuntimeTy::EnumVariant(..)
+        | RuntimeTy::List(_)
+        | RuntimeTy::Map { .. }
+        | RuntimeTy::Tuple(_)
+        | RuntimeTy::Function { .. }
+        | RuntimeTy::Future(..)
+        | RuntimeTy::Type
+        | RuntimeTy::Resource
+        | RuntimeTy::PromptAst
+        | RuntimeTy::Never => true,
+        RuntimeTy::Interface(..)
+        | RuntimeTy::TypeAlias(_)
+        | RuntimeTy::TypeVar(_)
+        | RuntimeTy::AssociatedTypeProjection { .. }
+        | RuntimeTy::Unknown => false,
+    }
+}
+
 /// Whether `declared` (a local's type) and `tested` (a test's template) are
 /// the same type in a frame whose slots are named `frame`. `false` when that
 /// cannot be told from their spelling.
@@ -151,6 +269,10 @@ fn same_type(declared: &RuntimeTy, tested: &TyTemplate, frame: &[String]) -> boo
         | (RuntimeTy::Tuple(a), TyTemplate::Tuple(b)) => all(a, b),
         (RuntimeTy::Enum(a), TyTemplate::Enum(b))
         | (RuntimeTy::TypeAlias(a), TyTemplate::TypeAlias(b)) => a == b,
+        (RuntimeTy::EnumVariant(a, av), TyTemplate::EnumVariant(b, bv)) => a == b && av == bv,
+        (RuntimeTy::Future(av, ae), TyTemplate::Future(bv, be)) => {
+            same_type(av, bv, frame) && same_type(ae, be, frame)
+        }
         (RuntimeTy::Literal(a, _), TyTemplate::Literal(b, _)) => a == b,
         (RuntimeTy::Int, TyTemplate::Int)
         | (RuntimeTy::Bigint, TyTemplate::Bigint)
@@ -160,7 +282,8 @@ fn same_type(declared: &RuntimeTy, tested: &TyTemplate, frame: &[String]) -> boo
         | (RuntimeTy::Null, TyTemplate::Null)
         | (RuntimeTy::Uint8Array, TyTemplate::Uint8Array)
         | (RuntimeTy::Type, TyTemplate::Type)
-        | (RuntimeTy::Unknown, TyTemplate::Unknown) => true,
+        | (RuntimeTy::Unknown, TyTemplate::Unknown)
+        | (RuntimeTy::Never, TyTemplate::Never) => true,
         _ => false,
     }
 }
@@ -356,6 +479,100 @@ mod tests {
             RuntimeTy::Union(Box::new([RuntimeTy::Null, type_var(0, "T")])),
             0,
         );
+        assert!(!decide_by_declared_type(&mut body, &frame));
+    }
+
+    #[test]
+    fn strips_implied_class_args_on_closed_unions_and_fails_closed_otherwise() {
+        const OTHER: TypeDefId = TypeDefId::new(1);
+        const IFACE: TypeDefId = TypeDefId::new(2);
+        const ALIAS: TypeDefId = TypeDefId::new(3);
+        let frame = ["T".to_owned(), "U".to_owned()];
+
+        // Closed union `Box<T> | Other<U> | int` tested against `Box<T>`:
+        // not a null test, but any `Box` instance must be `Box<T>`, so `args` clears.
+        let closed = RuntimeTy::Union(Box::new([
+            RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
+            RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),
+            RuntimeTy::Int,
+        ]));
+        let mut body = narrow_bind(closed.clone(), 0);
+        assert!(decide_by_declared_type(&mut body, &frame));
+        assert!(matches!(
+            &body.blocks[0].terminator,
+            Some(Terminator::NarrowBind {
+                test: TypeTest::Class { class, args },
+                ..
+            }) if *class == BOX && args.is_empty()
+        ));
+        // Idempotent once args are empty.
+        assert!(!decide_by_declared_type(&mut body, &frame));
+
+        // Same stripping on `Rvalue::IsType`.
+        let mut is_type_body = MirFunctionBody {
+            blocks: vec![BasicBlock {
+                statements: vec![Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(Local(2)),
+                        value: Rvalue::IsType {
+                            operand: Operand::Copy(Place::Local(Local(1))),
+                            test: TypeTest::Class {
+                                class: BOX,
+                                args: vec![TyTemplate::TypeArgRef(0)],
+                            },
+                        },
+                    },
+                    span: None,
+                }],
+                terminator: Some(Terminator::Return),
+                ..BasicBlock::new(BlockId(0))
+            }],
+            entry: BlockId(0),
+            locals: vec![decl(RuntimeTy::Null), decl(closed), decl(RuntimeTy::Bool)],
+            captures: Vec::new(),
+        };
+        assert!(decide_by_declared_type(&mut is_type_body, &frame));
+        assert!(matches!(
+            &is_type_body.blocks[0].statements[0].kind,
+            StatementKind::Assign {
+                value: Rvalue::IsType {
+                    test: TypeTest::Class { class, args },
+                    ..
+                },
+                ..
+            } if *class == BOX && args.is_empty()
+        ));
+
+        // Soundness rejections:
+        // 1. Multiple instantiations of `Box`: `Box<T> | Box<U>`
+        let multi = RuntimeTy::Union(Box::new([
+            RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
+            RuntimeTy::Class(BOX, Box::new([type_var(1, "U")])),
+        ]));
+        let mut body = narrow_bind(multi, 0);
+        assert!(!decide_by_declared_type(&mut body, &frame));
+
+        // 2. Opaque members (`Unknown`, `Interface`, `TypeVar`, `TypeAlias`)
+        for opaque in [
+            RuntimeTy::Unknown,
+            RuntimeTy::Interface(IFACE, Box::new([]), Box::new([])),
+            type_var(1, "U"),
+            RuntimeTy::TypeAlias(ALIAS),
+        ] {
+            let ty = RuntimeTy::Union(Box::new([
+                RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
+                opaque,
+            ]));
+            let mut body = narrow_bind(ty, 0);
+            assert!(!decide_by_declared_type(&mut body, &frame));
+        }
+
+        // 3. Mismatched type arg slot: `Box<T> | Other<U>` tested against `Box<U>`.
+        let closed_mismatch = RuntimeTy::Union(Box::new([
+            RuntimeTy::Class(BOX, Box::new([type_var(0, "T")])),
+            RuntimeTy::Class(OTHER, Box::new([type_var(1, "U")])),
+        ]));
+        let mut body = narrow_bind(closed_mismatch, 1);
         assert!(!decide_by_declared_type(&mut body, &frame));
     }
 }
