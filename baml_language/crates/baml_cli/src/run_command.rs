@@ -715,6 +715,7 @@ impl RunArgs {
                 let run_opts = crate::wasm_build::TempWasmRunOptions {
                     guest_argv: Some(self.build_argv(&resolved.display_name)),
                     output_format_json: matches!(effective_format, OutputFormat::Json),
+                    opt_level: None,
                 };
                 let runner = crate::wasm_build::compile_temp_wasm_runner(
                     "baml-run-node-wasm-",
@@ -938,6 +939,7 @@ impl RunArgs {
             let run_opts = crate::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
                 output_format_json: matches!(effective_format, OutputFormat::Json),
+                opt_level: None,
             };
             let runner = crate::wasm_build::compile_temp_wasm_runner(
                 "baml-run-wasm-",
@@ -964,6 +966,7 @@ impl RunArgs {
                 roots,
                 pack_mode,
                 &self.native_flags,
+                crate::project_session::CLI_OPT_LEVEL,
                 reporter,
             )?;
             let st = std::process::Command::new(&exe.path)

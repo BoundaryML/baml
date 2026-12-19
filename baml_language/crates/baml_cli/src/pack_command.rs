@@ -98,6 +98,7 @@ impl NativeBuildFlags {
         NativeBuildConfig {
             target_triple,
             profile,
+            opt_level: crate::project_session::CLI_OPT_LEVEL,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
@@ -170,6 +171,7 @@ pub(crate) fn compile_temp_native_exe(
     roots: &baml_cranelift::CompileRoots,
     pack_mode: &baml_cranelift::PackMode,
     native_flags: &NativeBuildFlags,
+    opt_level: baml_bcu::mir::OptLevel,
     reporter: &Reporter,
 ) -> Result<TempNativeExe> {
     let temp_dir = tempfile::Builder::new()
@@ -183,7 +185,8 @@ pub(crate) fn compile_temp_native_exe(
         bin_stem.to_string()
     };
     let exe_path = temp_dir.path().join(bin_name);
-    let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
+    let mut config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
+    config.opt_level = opt_level;
     crate::native_build::build_native_artifact(
         db,
         package,
@@ -952,6 +955,7 @@ impl PackArgs {
                     &basename,
                     self.target.as_deref(),
                     NativeBuildProfile::Release,
+                    None,
                     self.wasm_opt,
                     &self.native_flags,
                     reporter,

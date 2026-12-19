@@ -945,6 +945,41 @@ pub(crate) fn resolve_native_compiler_lib(
     }
 }
 
+/// Directories that [`resolve_std_libs`] searches for native stdlib archives
+/// in precedence order.
+pub(crate) fn std_lib_search_dirs(
+    explicit_dir: Option<&Path>,
+    runtime_lib_dir: Option<&Path>,
+    target_triple: &str,
+) -> Vec<PathBuf> {
+    let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
+    if let Some(dir) = explicit_dir
+        .map(Path::to_path_buf)
+        .or_else(|| env_dir.map(PathBuf::from))
+    {
+        return vec![dir];
+    }
+    let env = ToolchainEnv::from_process();
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(dir) = runtime_lib_dir {
+        push_unique(dir.to_path_buf());
+    }
+    if target_triple == env.host_triple
+        && let Some(dir) = &env.exe_dir
+    {
+        push_unique(dir.clone());
+    }
+    for (_, dir) in env.toolchain_lib_dirs(target_triple, env.include_dev_fallback) {
+        push_unique(dir);
+    }
+    dirs
+}
+
 /// Discover the prebuilt static archives for every required native Rust stdlib
 /// crate in `needed_crates` (`lib<crate>.a` / `<crate>.lib`).
 pub(crate) fn resolve_std_libs<'a>(

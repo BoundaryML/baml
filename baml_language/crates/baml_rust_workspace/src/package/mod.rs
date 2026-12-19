@@ -697,6 +697,7 @@ mod tests {
                 function: head(name),
             },
             linkability: ExternalLinkability::Linkable,
+            effects: baml_bcu::ExportedEffects::default(),
         }
     }
 
