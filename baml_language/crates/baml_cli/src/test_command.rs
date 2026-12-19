@@ -1411,7 +1411,7 @@ impl TestArgs {
 
         // 3. Re-check with synthetic driver and lower to linked MIR.
         reporter.spin("Checking", "BAML sources");
-        let linked = {
+        let mut linked = {
             let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
             let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
                 Ok(world) => world,
@@ -1425,7 +1425,7 @@ impl TestArgs {
                 }
             };
             world
-                .compile_linked_mir(opt_level)
+                .compile_linked_mir(baml_bcu::mir::OptLevel::Zero)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
 
@@ -1439,6 +1439,7 @@ impl TestArgs {
             types: Vec::new(),
             globals: Vec::new(),
         };
+        crate::native_build::optimize_for_roots(&mut linked, &roots, opt_level);
         let pack_mode = baml_cranelift::PackMode::Single {
             func: driver_target.func_id,
             display_name: driver_target.display_name.clone(),

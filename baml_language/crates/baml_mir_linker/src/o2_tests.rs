@@ -1463,3 +1463,98 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         "baml.Array.push before loop must keep local array thread-local via EFFECTS table"
     );
 }
+
+#[test]
+fn prune_inactive_function_bodies_and_optimize_with_active() {
+    let meta = meta("pkg");
+    let mut m = module(&meta, &["main.baml"]);
+
+    // f0: active leaf helper `() -> int { 21 }`
+    let f_helper = body(
+        vec![tmp(RuntimeTy::Int)],
+        vec![block(
+            0,
+            vec![assign(0, Rvalue::Use(int(21)))],
+            Terminator::Return,
+        )],
+    );
+    // f1: active caller `() -> int { helper() + helper() }` -> inlines helper and folds to 42.
+    let f_main = body(
+        vec![
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Int),
+        ],
+        vec![
+            block(0, vec![], call(FuncId::new(0), Vec::new(), 1, 1)),
+            block(1, vec![], call(FuncId::new(0), Vec::new(), 2, 2)),
+            block(
+                2,
+                vec![assign(0, bin(BinOp::Add, copy(1), copy(2)))],
+                Terminator::Return,
+            ),
+        ],
+    );
+    // f2: unreachable dead function `() -> int { 1 + 2 }`
+    let f_dead = body(
+        vec![tmp(RuntimeTy::Int)],
+        vec![block(
+            0,
+            vec![assign(0, bin(BinOp::Add, int(1), int(2)))],
+            Terminator::Return,
+        )],
+    );
+
+    push_free_fns(
+        &mut m,
+        [
+            ("helper", 0, f_helper),
+            ("main", 0, f_main),
+            ("dead", 0, f_dead),
+        ],
+    );
+    let m = m.finish().unwrap();
+    let inputs = [ordinary("pkg", &[], &meta, &m)];
+    let mut program = link(&inputs, PackageIdx::new(0)).expect("link");
+
+    let active = [true, true, false];
+    let pruned = crate::prune_inactive_function_bodies(&mut program, &active);
+    assert_eq!(pruned, 1, "exactly the dead function body should be pruned");
+    assert!(
+        func_body(&program, 2).blocks.is_empty() && func_body(&program, 2).locals.is_empty(),
+        "dead function blocks/locals must be cleared"
+    );
+    assert_eq!(
+        program.funcs.len(),
+        3,
+        "FuncId table indices must stay intact"
+    );
+
+    crate::optimize_with_active(&mut program, OptLevel::Two, false, Some(&active));
+    program.validate().expect("validated after active-only O2");
+
+    // `main` must still inline `helper` and constant-fold `21 + 21` to `42`.
+    let main_body = func_body(&program, 1);
+    assert!(
+        main_body
+            .blocks
+            .iter()
+            .all(|b| !matches!(b.terminator, Some(Terminator::Call { .. }))),
+        "active caller must inline active callee"
+    );
+    assert!(
+        main_body.blocks[0].statements.iter().any(|s| matches!(
+            s.kind,
+            StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(42))),
+            }
+        )),
+        "active caller must fold 21 + 21 to 42, got: {:?}",
+        main_body.blocks
+    );
+    assert!(
+        func_body(&program, 2).blocks.is_empty(),
+        "pruned function remains empty after optimize_with_active"
+    );
+}
