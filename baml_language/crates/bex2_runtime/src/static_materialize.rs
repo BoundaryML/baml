@@ -234,6 +234,10 @@ pub struct MaterializedProgram {
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
     class_hooks: ClassHooksIndex,
+    /// Pre-indexed `(InterfaceObject, method_idx)` for the five structural hooks
+    /// (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`), used for O(1) runtime
+    /// type-aware dispatch of specialized/conditional generic impls.
+    structural_ifaces: [Option<(ThinPtr<InterfaceObject>, usize)>; 5],
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
     interfaces: Vec<ThinPtr<InterfaceObject>>,
@@ -270,6 +274,16 @@ impl MaterializedProgram {
     /// Returns well-known builtin class/enum descriptors found in the `baml` package.
     pub const fn well_known(&self) -> MaterializedWellKnown {
         self.well_known
+    }
+
+    /// O(1) lookup of the well-known `baml` structural `(InterfaceObject, method_idx)`
+    /// backing `kind` (`Eq`, `Hash`, `ToString`, `ToJson`, `FromJson`).
+    #[inline]
+    pub const fn structural_iface(
+        &self,
+        kind: HookKind,
+    ) -> Option<(ThinPtr<InterfaceObject>, usize)> {
+        self.structural_ifaces[kind as usize]
     }
 
     /// Returns the root user [`PackageObject`], if present.
@@ -1907,6 +1921,36 @@ pub(crate) unsafe fn materialize_bound(
 
     let class_hooks = ClassHooksIndex::build(&class_ptrs);
 
+    let mut structural_ifaces: [Option<(ThinPtr<InterfaceObject>, usize)>; 5] = [None; 5];
+    if let Some(baml_pkg) = pkg_ptrs
+        .iter()
+        .copied()
+        .find(|&pkg| unsafe { pkg.as_ref().kind } == PackageKind::Language(LangPackage::Baml))
+    {
+        let baml_pkg_ref = unsafe { baml_pkg.as_ref() };
+        let entries = unsafe { baml_pkg_ref.interfaces.as_slice_unchecked() };
+        let find_iface_method = |ns: &str, iface_name: &str, method_name: &str| {
+            let iface_ptr = entries
+                .iter()
+                .find(|MapEntry { key: local, .. }| {
+                    &*local.namespace == ns && &*local.name == iface_name
+                })
+                .map(|MapEntry { value: iface, .. }| *iface)?;
+            let method_idx = unsafe { iface_ptr.as_ref() }
+                .methods()
+                .iter()
+                .position(|m| &*m.name == method_name)?;
+            Some((iface_ptr, method_idx))
+        };
+        structural_ifaces[HookKind::Eq as usize] = find_iface_method("ops", "Equals", "eq");
+        structural_ifaces[HookKind::Hash as usize] = find_iface_method("ops", "Equals", "hash");
+        structural_ifaces[HookKind::ToString as usize] =
+            find_iface_method("", "ToString", "to_string");
+        structural_ifaces[HookKind::ToJson as usize] = find_iface_method("", "ToJson", "to_json");
+        structural_ifaces[HookKind::FromJson as usize] =
+            find_iface_method("", "FromJson", "from_json");
+    }
+
     let program = MaterializedProgram {
         arena,
         root_package_idx: meta.root_package_idx as usize,
@@ -1914,6 +1958,7 @@ pub(crate) unsafe fn materialize_bound(
         packages: pkg_ptrs,
         classes: class_ptrs,
         class_hooks,
+        structural_ifaces,
         enums: enum_ptrs,
         variants: variant_ptrs,
         interfaces: iface_ptrs,
