@@ -1,6 +1,3 @@
-// Reflection owns traversal, metadata precedence, routing, and validation.
-// Reflected enums and classes are constructed through `let type` +
-// `reflect.Enum.value_of` / `reflect.Class.instantiate`.
 class ChoiceOption {
     key: string,
     description: string?,
@@ -28,8 +25,6 @@ function reject(detail: string) -> ai.errors.InvalidRequest {
     }
 }
 
-// Only finite Choice members are accepted. Reflected (canonical) union order
-// is preserved; a key collision belongs to the first member that offered it.
 function options(ty: reflect.Type) -> ChoiceOption[] {
     if let en: reflect.Enum = ty.as_enum() {
         let type T = ty;
@@ -237,8 +232,6 @@ function plan(input: ai.ModelTurnInput) -> Plan {
             }
         }
     }
-    // JEV accepts text state. Preserve prompt and journal order, including
-    // prior assistant responses; reject media instead of hiding placeholders.
     for (let entry in input.journal.entries()) {
         match (entry) {
             let user: ai.events.UserMessage => {
@@ -301,7 +294,6 @@ function request(
     if (c.long_context) {
         let _ = headers.set("typesafe-danger-zone-long-context", "true");
     }
-    // The caller's headers override everything, authorization included.
     let extra: map<string, string> = {};
     if let items: map<string, string> = c.headers {
         for (let (let name, let entry_value) in items.entries()) {
@@ -405,7 +397,6 @@ function assemble(ty: reflect.Type, path: string[], values: map<string, unknown>
 
 function invoke(c: root.Client, input: ai.ModelTurnInput) -> ai.ModelTurn {
     let p = plan(input);
-    // No streaming here: only the two transport deadlines apply.
     let sent = ai.wire.send_as_with_wire<Response>(
         ai.LlmTimeoutOptions._resolve(c.timeout)._apply(request(c, input, p, false)),
         ai.events.ModelKey {

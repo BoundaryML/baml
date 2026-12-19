@@ -1,7 +1,3 @@
-// Optional-argument matrix through generated opts structs (spec D4).
-// Port of function_calls/customizable/test_optional_args.py. Python's
-// negative runtime cases (unknown kwarg, missing required, duplicate arg)
-// are compile errors in C++ and need no runtime port.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -62,8 +58,6 @@ BAML_TEST(optional_args_opt_box_method_matrix) {
 }
 
 BAML_TEST(optional_args_unset_and_null_differ_in_one_call) {
-  // unset means "omit this argument"; nullopt means "pass an explicit
-  // null". The two must stay distinct within a single call.
   BAML_ASSERT(baml_sdk::optional_args_probe(1, optional_args_probe_opts{}
                                                    .set_opt1(baml::unset)
                                                    .set_opt2(std::nullopt)) ==

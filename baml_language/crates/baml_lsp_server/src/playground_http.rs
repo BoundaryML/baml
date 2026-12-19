@@ -1,8 +1,3 @@
-//! HTTP interceptor that wraps native HTTP and broadcasts fetch logs.
-//!
-//! Every outgoing HTTP request is logged to connected playground UIs via
-//! the broadcast channel, enabling the fetch log panel in the playground.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -22,7 +17,6 @@ use tokio::sync::broadcast;
 
 use crate::{playground_runs::broadcast_run_patch, playground_ws::WsOutMessage};
 
-/// Shared state for the HTTP interceptor.
 pub struct PlaygroundHttpState {
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     run_store: Arc<InMemoryRunStore>,
@@ -44,8 +38,6 @@ impl PlaygroundHttpState {
 
 pub struct PlaygroundHttp(pub Arc<PlaygroundHttpState>);
 
-/// A fetched response's body, which reports its first read to the fetch log
-/// panel and otherwise is the native body it wraps.
 struct PlaygroundBody {
     inner: owned::http::ResponseBody,
     state: Arc<PlaygroundHttpState>,
@@ -54,7 +46,6 @@ struct PlaygroundBody {
 }
 
 impl PlaygroundBody {
-    /// Report that the body was read: `size` bytes, shown as `shown`.
     fn report(&self, size: usize, shown: String) {
         let state = &self.state;
         if let Some(patch) = state.run_store.ingest_fetch_updated(
@@ -118,7 +109,6 @@ impl HttpBodyResource for PlaygroundBody {
     }
 }
 
-/// `response` with its body reporting to the fetch log as `fetch_id`.
 fn logged(
     mut response: owned::http::Response,
     state: &Arc<PlaygroundHttpState>,
@@ -183,7 +173,6 @@ impl io::IoClassHttpResponse for PlaygroundHttp {
     }
 }
 
-// The HTTP server primitives are not available in the playground proxy.
 impl io::IoClassHttpTlsConfig for PlaygroundHttp {
     fn _new(
         &self,
@@ -202,7 +191,6 @@ impl io::IoClassHttpTlsConfig for PlaygroundHttp {
     }
 }
 
-// The HTTP server primitives are not available in the playground proxy.
 impl io::IoClassHttpServer for PlaygroundHttp {
     fn bind(
         &self,
@@ -437,7 +425,6 @@ impl io::IoNamespaceHttp for PlaygroundHttp {
         connect_timeout_nanos: Arc<num_bigint::BigInt>,
         ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::SseStream> {
-        // Delegate to native implementation — playground doesn't need SSE logging yet.
         <sys_native::NativeSysOps as io::IoNamespaceHttp>::_send_sse(
             &sys_native::NativeSysOps::default(),
             heap,

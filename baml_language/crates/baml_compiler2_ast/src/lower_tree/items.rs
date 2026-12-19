@@ -1,12 +1,3 @@
-//! Items: a `SourceFile` → its `Item`s, read off typed fields. The
-//! desugarings — LLM companions, the `implements … for` fold, the
-//! `$init_test` registrar — live in `lower_cst` and run on the lowered
-//! declarations; only what reads a tree lives here.
-//!
-//! An item starts at its keyword (its `///` lines and directives come before
-//! that), and a member ends before the `,`/`;` it owns. Members lower in
-//! source order, each as it is met.
-
 use std::path::Path;
 
 use baml_base::Name;
@@ -48,9 +39,6 @@ use crate::{
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
 
-/// Whether the file declares a top-level `test` or `testset` that lowering
-/// registers: one with a name and a body. A block still being typed has
-/// neither registration nor a registrar global to name.
 pub fn has_top_level_tests(tree: &FileTree) -> bool {
     let v = View::new(tree);
     v.tree
@@ -65,20 +53,12 @@ pub fn has_top_level_tests(tree: &FileTree) -> bool {
         })
 }
 
-/// All interface dispatch methods (used as the conservative default for
-/// non-stdlib `//rust:allow_object_writes` + `//rust:async` functions that omit `//baml:dispatches`).
 static ALL_DISPATCH_METHODS: std::sync::LazyLock<ast::DispatchMethods> =
     std::sync::LazyLock::new(|| {
         ast::DispatchMethods::parse(&ast::DispatchMethods::NAMES.join(" "))
             .expect("DispatchMethods::NAMES are all valid")
     });
 
-/// Lower a source file's items. `file_path` names the `$init_test_<path>`
-/// registrar and, with `test_owner` absent, the tests' owner.
-///
-/// Defaults to non-stdlib rules (`is_stdlib = false`). Use
-/// [`lower_file_with_stdlib`] when lowering stdlib files that enforce explicit
-/// `//baml:effects` and `//baml:dispatches` directives.
 pub fn lower_file(
     tree: &FileTree,
     file_path: Option<&Path>,
@@ -87,9 +67,6 @@ pub fn lower_file(
     lower_file_with_stdlib(tree, file_path, test_owner, false)
 }
 
-/// Lower a source file's items, applying stdlib-strict directive checks when
-/// `is_stdlib` is `true` and conservative defaults for user `rust function`s
-/// when `is_stdlib` is `false`.
 pub fn lower_file_with_stdlib(
     tree: &FileTree,
     file_path: Option<&Path>,
@@ -127,8 +104,6 @@ pub fn lower_file_with_stdlib(
             }
             AnyItem::TypeAlias(id) => out.extend(items.type_alias(id).map(Item::TypeAlias)),
             AnyItem::Let(id) => out.extend(items.top_level_let(id).map(Item::Let)),
-            // `let type` binds a runtime type for the rest of a block, and a
-            // file has no block for it to bind in.
             AnyItem::TypeBinding(id) => items.diags.push(LoweringDiagnostic::TopLevelLetType {
                 span: v.range_of(id),
             }),
@@ -157,27 +132,15 @@ pub fn lower_file_with_stdlib(
     (out, items.diags, items.env_var_refs)
 }
 
-/// A top-level `test`/`testset` declaration that registers: the declarations
-/// the file's `$init_test_<key>` registrar registers, in registration order,
-/// so the `i`-th is the one whose site key is
-/// [`crate::lower_cst::test_site_key`]`(key, i)`. One with no name or no body
-/// (both parse errors) registers nothing and is left out, as in [`lower_file`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TestDecl {
-    /// The whole declaration, keyword to closing brace.
     pub range: TextRange,
-    /// The name expression.
     pub name_range: TextRange,
-    /// The `with` runner clause, if any.
     pub runner_range: Option<TextRange>,
-    /// The body block.
     pub body_range: TextRange,
-    /// A `testset` rather than a `test`.
     pub is_set: bool,
 }
 
-/// The registering top-level `test`/`testset` declarations of `tree`, in
-/// registration order (see [`TestDecl`]).
 pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
     let v = View::new(tree);
     v.tree
@@ -201,7 +164,6 @@ pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
         .collect()
 }
 
-/// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
     is_stdlib: bool,
@@ -209,14 +171,11 @@ struct Items<'t> {
     env_var_refs: Vec<EnvVarRef>,
 }
 
-/// A span from `start`'s start to `end`'s end.
 fn span_from(start: TextRange, end: TextRange) -> TextRange {
     TextRange::new(start.start(), end.end())
 }
 
 impl<'t> Items<'t> {
-    /// A member's span: from its first own token
-    /// (`start`) to the end of its last part before the separator it owns.
     fn member_span(&self, start: TextRange, node: TextRange, sep: Option<TokenIdx>) -> TextRange {
         let end = match sep.and_then(|sep| self.v.tree.tokens().prev_significant(sep)) {
             Some(last) => self.v.token_range(last).end(),
@@ -225,9 +184,6 @@ impl<'t> Items<'t> {
         TextRange::new(start.start(), end)
     }
 
-    /// A type at a declaration site: lowered, checked for `Missing` with
-    /// `missing_context`, for `_` with `wildcard_context` when given, and
-    /// spanning the type as written.
     fn declared_type(
         &mut self,
         ty: AnyType,
@@ -243,10 +199,6 @@ impl<'t> Items<'t> {
         expr.with_span(span)
     }
 
-    // ── Docs, directives, attributes ─────────────────────────────────────────
-
-    /// A function's `//#` title: the header line's text after its `#`s,
-    /// trimmed; `None` when there is no header or the title is empty.
     fn header_title(&self, docs: List<AnyDoc>) -> Option<String> {
         self.v.tree.list(docs).iter().find_map(|doc| {
             let AnyDoc::Header(id) = doc else { return None };
@@ -260,10 +212,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// A declaration's docstring: its `///` lines joined with `\n`, each
-    /// without the `///` and one optional leading space. A plain comment,
-    /// a blank line or a `//#` title between the lines is transparent (as in
-    /// Rust); a directive or a trace hook is not a line of it.
     fn docstring(&self, docs: List<AnyDoc>) -> Option<String> {
         let lines: Vec<String> = self
             .v
@@ -283,9 +231,6 @@ impl<'t> Items<'t> {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// A `rust function` or `builtin function` declared in `block`, which
-    /// takes only functions with bodies, reported. A method there that is
-    /// implemented in Rust has a body that calls a rust function.
     fn reject_bodiless_member(&mut self, id: Id<FunctionDef>, block: &'static str) {
         let Some(modifier) = self.v.node(id).modifier else {
             return;
@@ -302,7 +247,6 @@ impl<'t> Items<'t> {
             });
     }
 
-    /// The `//rust:` directives among a function's docs.
     fn rust_directives(&self, docs: List<AnyDoc>) -> ast::RustDirectives {
         let mut directives = ast::RustDirectives::NONE;
         for doc in self.v.tree.list(docs) {
@@ -321,14 +265,12 @@ impl<'t> Items<'t> {
             };
             directives = directives.with(directive);
         }
-        // The standard library has async functions that never touch an object.
         if directives.has(ast::RustDirective::Async) && !self.is_stdlib {
             directives = directives.with(ast::RustDirective::ObjectWrites);
         }
         directives
     }
 
-    /// The tags of the declaration's `//baml:effects` directive, if any.
     fn effect_tags(&self, docs: List<AnyDoc>) -> Option<ast::EffectTags> {
         self.v.tree.list(docs).iter().find_map(|doc| match doc {
             AnyDoc::Directive(id) => match self.v.node(*id).kind {
@@ -339,7 +281,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// The methods of the declaration's `//baml:dispatches` directive, if any.
     fn dispatch_methods(&self, docs: List<AnyDoc>) -> Option<ast::DispatchMethods> {
         self.v.tree.list(docs).iter().find_map(|doc| match doc {
             AnyDoc::Directive(id) => match self.v.node(*id).kind {
@@ -350,8 +291,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// How many `//baml:effects` and `//baml:dispatches` directives the
-    /// declaration has; the readers above take only the first of each.
     fn payload_directive_counts(&self, docs: List<AnyDoc>) -> [(&'static str, usize); 2] {
         let mut counts = [("effects", 0), ("dispatches", 0)];
         for doc in self.v.tree.list(docs) {
@@ -366,8 +305,6 @@ impl<'t> Items<'t> {
         counts
     }
 
-    /// Each `//rust:` directive among the docs of a function that is not a
-    /// rust function, reported: it applies only to a rust function.
     fn reject_rust_directives(&mut self, docs: List<AnyDoc>) {
         for doc in self.v.tree.list(docs) {
             let AnyDoc::Directive(id) = doc else { continue };
@@ -382,7 +319,6 @@ impl<'t> Items<'t> {
         }
     }
 
-    /// Whether a `//baml:<kind>` directive is among the declaration's docs.
     fn has_directive(&self, docs: List<AnyDoc>, kind: DirectiveKind) -> bool {
         self.v
             .tree
@@ -391,8 +327,6 @@ impl<'t> Items<'t> {
             .any(|doc| matches!(doc, AnyDoc::Directive(id) if self.v.node(*id).kind == kind))
     }
 
-    /// The function's `/// baml:$trace=path` hook. The parser admits one
-    /// per function at most, and only with a hook path.
     fn trace_hook(&self, docs: List<AnyDoc>) -> Option<TraceHookDirective> {
         let mut hooks = self.v.tree.list(docs).iter().filter_map(|doc| match doc {
             AnyDoc::Directive(id) if self.v.node(*id).kind == DirectiveKind::Trace => Some(*id),
@@ -413,14 +347,11 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// One `@@` attribute; none when its name is missing (reported by the
-    /// parser).
     fn block_attribute(&self, id: Id<BlockAttr>) -> Option<RawAttribute> {
         let attr = *self.v.node(id);
         Some(self.raw_attribute(attr.path.ok()?, attr.args, self.v.range_of(id)))
     }
 
-    /// The `@` attributes of a member.
     fn member_attributes(&self, attrs: List<Id<Attribute>>) -> Vec<RawAttribute> {
         self.v
             .tree
@@ -441,7 +372,6 @@ impl<'t> Items<'t> {
     ) -> RawAttribute {
         let path = *self.v.node(path);
         let name = types::dotted_text(self.v, path.head, path.segments);
-        // An argument is kept as its source text.
         let args = args
             .map(|args| {
                 self.v
@@ -473,11 +403,6 @@ impl<'t> Items<'t> {
         }
     }
 
-    // ── Generics, parameters ─────────────────────────────────────────────────
-
-    /// BEP-044 generic bounds: each parameter's name with **every**
-    /// `&`-separated bound it declares (`<T>` → `(T, [])`; `<T extends A & B>`
-    /// → `(T, [A, B])`). The bound list is a conjunction.
     fn generic_params(&mut self, list: Option<Id<GenericParamList>>) -> Vec<GenericParam> {
         let Some(list) = list else {
             return Vec::new();
@@ -531,8 +456,6 @@ impl<'t> Items<'t> {
         ret: Result<Id<baml_syntax::nodes::ReturnType>, Missing>,
         name: &Name,
     ) -> Option<TypeExpr> {
-        // An arrow with no type after it is a type that is missing, not a
-        // function without a declared return type.
         Some(match self.v.node(ret.ok()?).ty {
             Ok(ty) => self.declared_type(
                 ty,
@@ -542,8 +465,6 @@ impl<'t> Items<'t> {
             Err(missing) => TypeExprKind::Missing.at(View::missing_range(missing)),
         })
     }
-
-    // ── Functions ────────────────────────────────────────────────────────────
 
     fn function(
         &mut self,
@@ -555,7 +476,6 @@ impl<'t> Items<'t> {
         let head = func.modifier.map_or(func.kw.idx, |modifier| modifier.idx);
         let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = func.name else {
-            // The parser reported the missing name.
             return None;
         };
         let name = v.name(name_id);
@@ -679,11 +599,6 @@ impl<'t> Items<'t> {
                 });
             }
         }
-        // A native that can call back into BAML code (`//rust:allow_object_writes` + `//rust:async`)
-        // says what it calls back for; `//baml:trust_me_bro` inline-MIR wrappers may
-        // also declare `//baml:dispatches`; no other function has anything to say.
-        // Non-stdlib `rust function`s default conservatively to all dispatch methods
-        // when `//baml:dispatches` is omitted.
         let may_yield = directives.has(ast::RustDirective::ObjectWrites)
             && directives.has(ast::RustDirective::Async);
         if may_yield && dispatches.is_none() {
@@ -741,10 +656,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// An LLM function's declarative body: the `@spec` companion body is
-    /// synthesized while the prompt is in hand, the `client`/`on_event`
-    /// overrides are appended to the parameters, and the function's own body
-    /// becomes the agent run.
     #[expect(
         clippy::too_many_arguments,
         reason = "the pieces of one declaration, built in the order the arenas expect"
@@ -796,13 +707,8 @@ impl<'t> Items<'t> {
         };
         reject_reserved_llm_params(params, name.as_str(), &mut self.diags);
 
-        // A prompt is a string literal: backtick (interpolating) or quoted
-        // (inert). Both become the same tagged template; the parser rejects
-        // every other value shape.
         let prompt = match prompt_value {
             Some(AnyStringLike::Backtick(id)) => Some(Prompt::Backtick(id)),
-            // Jinja prompts are removed: the single-path world renders prompts
-            // as plain backtick templates through the spec.
             Some(AnyStringLike::String(id))
                 if matches!(
                     v.tree.tokens().kind(v.node(id).token.idx),
@@ -830,7 +736,6 @@ impl<'t> Items<'t> {
                     code,
                 }
             }
-            // A quoted prompt is inert: the whole literal is prose.
             Prompt::Quoted(id) => LlmPromptSpans {
                 literal: v.range_of(id),
                 code: Vec::new(),
@@ -839,9 +744,6 @@ impl<'t> Items<'t> {
 
         let client = self.llm_client(name.as_str(), client_value, llm_span);
 
-        // The function's real parameters — the injected `client` and
-        // `on_event` overrides are added below and are never part of the
-        // spec's bound arguments.
         let user_params: Vec<Param> = params
             .iter()
             .filter(|p| !crate::companions::is_injected_llm_param(&p.name))
@@ -889,10 +791,6 @@ impl<'t> Items<'t> {
             llm_body_def.prompt_segments = prompt_segments;
         }
 
-        // Every LLM function runs the ai Agent loop; `client: ai.Client? =
-        // null` is the compiler-injected per-call override. When the spec
-        // could not be synthesized (migration diagnostics fired), the body is
-        // omitted so the missing `<Fn>@spec` reference never cascades.
         append_spec_client_param(params, defaults, llm_span);
         append_spec_on_event_param(params, defaults, llm_span);
         let body = llm_body_def
@@ -913,8 +811,6 @@ impl<'t> Items<'t> {
         (body, Some(DeclarativeMeta::Llm(llm_body_def)))
     }
 
-    /// The `client:` value as a recorded name: a bare
-    /// identifier or a quoted string; nothing for an expression.
     fn client_name(&self, value: AnyExpr) -> Option<Name> {
         match value {
             AnyExpr::Path(id) => {
@@ -932,9 +828,6 @@ impl<'t> Items<'t> {
         }
     }
 
-    /// Classify the `client:` value, reporting the unusable shapes. `None`
-    /// means an authoritative error was emitted (or the parser already
-    /// reported a missing value).
     fn llm_client(
         &mut self,
         function_name: &str,
@@ -963,21 +856,18 @@ impl<'t> Items<'t> {
     fn method_sig(&mut self, id: Id<MethodSig>) -> Option<MethodSigDef> {
         let v = self.v;
         let sig = *v.node(id);
-        // The signature ends before the `;` it owns.
         let span = self.member_span(
             v.token_range(sig.kw.idx),
             v.range_of(id),
             sig.semi.map(|semi| semi.idx),
         );
         let Ok(name_id) = sig.name else {
-            // The parser reported the missing name.
             return None;
         };
         let name = v.name(name_id);
         let name_span = v.name_range(name_id);
         let generic_params = self.generic_params(sig.generics);
         let parameter_context = format!("method signature `{}`", name.as_str());
-        // A signature has no defaults: what it reads is reported, not kept.
         let mut no_env = Vec::new();
         let params = match sig.params {
             Ok(params) => {
@@ -999,11 +889,6 @@ impl<'t> Items<'t> {
             .throws
             .and_then(|throws| v.node(throws).ty.ok())
             .map(|ty| {
-                // A bodyless method signature has nothing to infer an open
-                // `throws … | _` from, and its declared throws is compared
-                // structurally during conformance checking — so reject ANY `_`
-                // here (unlike a function with a body, where a top-level `_` is
-                // the open slot).
                 let te_span = v.range_any(&ty);
                 let mut expr = types::lower_type(v, &mut self.diags, ty);
                 check_wildcard_type(
@@ -1026,17 +911,12 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Classes, enums, interfaces ───────────────────────────────────────────
-
-    /// A class and the `implements` blocks written in its body, which are its
-    /// own items (an in-body block is shorthand for `implements<…> I for C<…>`).
     fn class(&mut self, id: Id<ClassDef>) -> Option<(ast::ClassDef, Vec<ImplementsForDef>)> {
         let v = self.v;
         let class = *v.node(id);
         let head = class.rust.map_or(class.kw.idx, |rust| rust.idx);
         let span = span_from(v.token_range(head), v.range_of(id));
         let Ok(name_id) = class.name else {
-            // The parser reported the missing name.
             return None;
         };
         let generic_params = self.generic_params(class.generics);
@@ -1076,7 +956,6 @@ impl<'t> Items<'t> {
                     implements.extend(self.implements_block(id, &generic_params, &self_type));
                 }
                 AnyClassMember::BlockAttr(id) => attributes.extend(self.block_attribute(id)),
-                // Reported by the parser.
                 AnyClassMember::Bogus(_) => {}
             }
         }
@@ -1105,9 +984,6 @@ impl<'t> Items<'t> {
         Some((class_def, implements))
     }
 
-    /// A class or interface field. A field with no type is already reported
-    /// by the parser, so it recovers with the error sentinel rather than an
-    /// optional type: an absent type is not a kind of type.
     fn field(
         &mut self,
         id: Id<Field>,
@@ -1143,7 +1019,6 @@ impl<'t> Items<'t> {
         let enum_def = *v.node(id);
         let span = span_from(v.token_range(enum_def.kw.idx), v.range_of(id));
         let Ok(name_id) = enum_def.name else {
-            // The parser reported the missing name.
             return None;
         };
         let mut variants = Vec::new();
@@ -1186,7 +1061,6 @@ impl<'t> Items<'t> {
         let iface = *v.node(id);
         let span = span_from(v.token_range(iface.kw.idx), v.range_of(id));
         let Ok(name_id) = iface.name else {
-            // The parser reported the missing name.
             return None;
         };
         let iface_name = v.name(name_id);
@@ -1264,7 +1138,6 @@ impl<'t> Items<'t> {
             decl.sep.map(|sep| sep.idx),
         );
         let Ok(name_id) = decl.name else {
-            // The parser reported the missing name.
             return None;
         };
         let name = v.name(name_id);
@@ -1297,7 +1170,6 @@ impl<'t> Items<'t> {
             def.sep.map(|sep| sep.idx),
         );
         let Ok(name_id) = def.name else {
-            // The parser reported the missing name.
             return None;
         };
         let name = v.name(name_id);
@@ -1313,9 +1185,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Implementations ──────────────────────────────────────────────────────
-
-    /// The last segment of an interface target's path, for diagnostics.
     fn interface_label(target: &TypeExpr) -> String {
         match &target.kind {
             TypeExprKind::Path { path, .. } => path
@@ -1325,8 +1194,6 @@ impl<'t> Items<'t> {
         }
     }
 
-    /// The members an `implements` block or `implements … for` shares: a
-    /// field declared there is reported, the rest lower.
     fn impl_members(
         &mut self,
         members: List<AnyImplMember>,
@@ -1372,8 +1239,6 @@ impl<'t> Items<'t> {
         (field_links, associated_type_bindings, methods)
     }
 
-    /// An in-body `implements I { … }` block as the `implements<…> I for C<…>`
-    /// it is shorthand for: the class's generics, the class as the for-target.
     fn implements_block(
         &mut self,
         id: Id<ImplementsBlock>,
@@ -1445,7 +1310,6 @@ impl<'t> Items<'t> {
             link.sep.map(|sep| sep.idx),
         );
         let Ok(class_field) = link.class_field else {
-            // The parser reported the missing name.
             return None;
         };
         Some(ast::InterfaceFieldLinkDef {
@@ -1457,19 +1321,15 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Aliases and globals ────────────────────────────────────────────
-
     fn type_alias(&mut self, id: Id<TypeAliasDef>) -> Option<ast::TypeAliasDef> {
         let v = self.v;
         let alias = *v.node(id);
         let span = span_from(v.token_range(alias.kw.idx), v.range_of(id));
         let Ok(name_id) = alias.name else {
-            // The parser reported the missing name.
             return None;
         };
         let name = v.name(name_id);
         let generic_params = self.generic_params(alias.generics);
-        // `type A = ;` has a missing type; `type A` has none to lower.
         let type_expr = match (alias.eq, alias.ty) {
             (_, Ok(ty)) => {
                 Some(self.declared_type(ty, format!("type alias `{name}`"), Some("a type alias")))
@@ -1487,27 +1347,14 @@ impl<'t> Items<'t> {
         })
     }
 
-    /// A file-scope `let`/`const`: exactly one name, `const NAME = value;`
-    /// or, in source, `const NAME: Type = value;`. Everything a local `let`
-    /// admits beyond that — a destructure, a wildcard, an alias chain, `let …
-    /// else` — is refused, because a global is addressed by its one name from
-    /// every body in the package and has no scope a refutable pattern could
-    /// fall out of.
     fn top_level_let(&mut self, id: Id<LetItem>) -> Option<LetDef> {
         let v = self.v;
         let item = *v.node(id);
         let stmt = *v.node(item.stmt);
         let span = v.range_of(item.stmt);
 
-        // The binding's pattern and its initializer lower into separate
-        // contexts: the initializer becomes the global's body, and a body that
-        // also held the `NAME: Type` pattern would check that annotation a
-        // second time as if a local declared it.
         let mut pattern_ctx = LoweringContext::new();
         let introducer = v.token_range(stmt.introducer.idx);
-        // A `let` is refused, but the binding still lowers as the global
-        // it was meant to be, so its readers resolve instead of cascading
-        // errors.
         if v.tree.tokens().kind(stmt.introducer.idx) == TokenKind::Let {
             self.diags
                 .push(LoweringDiagnostic::TopLevelLetIntroducer { span: introducer });
@@ -1583,10 +1430,6 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Tests ────────────────────────────────────────────────────────────────
-
-    /// A top-level `test`/`testset` as a registration; one with no name or
-    /// no body (both reported by the parser) registers nothing.
     fn test_registration(&self, id: Id<TestDef>) -> Option<TypedTestRegistration<'t>> {
         let def = *self.v.node(id);
         Some(TypedTestRegistration {
@@ -1598,24 +1441,16 @@ impl<'t> Items<'t> {
         })
     }
 
-    // ── Removed forms ────────────────────────────────────────────────────────
-
-    /// A removed top-level form the parser kept the shape of: the migration
-    /// diagnostic, one per block, no cascade.
     fn removed_item(&mut self, id: Id<RemovedItem>) {
         let v = self.v;
         let item = *v.node(id);
         let span = v.range_of(id);
         let name = item.name.map(|name| v.name(name).to_string());
         match v.tree.tokens().kind(item.kw.idx) {
-            // Legacy `retry_policy` block: retry composes at the client
-            // boundary now (ai.Retry).
             TokenKind::RetryPolicy => self.diags.push(LoweringDiagnostic::RetryPolicyRemoved {
                 name: name.unwrap_or_else(|| "policy".to_string()),
                 span,
             }),
-            // Generators are configured in `baml.toml`; the diagnostic points
-            // at the `generator <name>` header, not the opaque body.
             TokenKind::Generator => {
                 let kw = v.token_range(item.kw.idx);
                 let span = item
@@ -1627,18 +1462,14 @@ impl<'t> Items<'t> {
             TokenKind::TemplateString => self
                 .diags
                 .push(LoweringDiagnostic::TemplateStringRemoved { span }),
-            // The parser's E0098 is the whole report.
             _ => {}
         }
     }
 }
 
-/// The keyword before `function` that leaves a function without a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FunctionModifier {
-    /// `rust function`: implemented in Rust.
     Rust,
-    /// `builtin function`: implemented by the compiler.
     Builtin,
 }
 
@@ -1651,7 +1482,6 @@ impl FunctionModifier {
     }
 }
 
-/// Whether a `throws` clause leaves an open `_` slot to infer.
 fn throws_is_open(throws: &TypeExpr) -> bool {
     match &throws.kind {
         TypeExprKind::Infer => true,
@@ -1662,7 +1492,6 @@ fn throws_is_open(throws: &TypeExpr) -> bool {
     }
 }
 
-/// Every `${…}` interpolation's range in a template, nested ones included.
 fn interpolation_spans(v: View<'_>, parts: List<AnyTemplatePart>, out: &mut Vec<TextRange>) {
     for &part in v.tree.list(parts) {
         match part {
@@ -1683,14 +1512,12 @@ fn interpolation_spans(v: View<'_>, parts: List<AnyTemplatePart>, out: &mut Vec<
     }
 }
 
-/// The prompt literal shapes an LLM function accepts.
 #[derive(Clone, Copy)]
 enum Prompt {
     Backtick(Id<BacktickString>),
     Quoted(Id<StringLit>),
 }
 
-/// The typed tree as a spec source.
 struct TypedLlmSpecSource<'t> {
     v: View<'t>,
     prompt: Prompt,
@@ -1709,9 +1536,6 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
     fn prompt_segments(&self, ctx: &mut LoweringContext) -> Vec<TemplateSegment> {
         match self.prompt {
             Prompt::Backtick(id) => templates::template_segments(ctx, self.v, id),
-            // A quoted prompt is the degenerate template: regular string
-            // literals do not interpolate, so the decoded value is one text
-            // segment.
             Prompt::Quoted(id) => vec![TemplateSegment::Text(strip_string_delimiters(
                 self.v.text(self.v.node(id).token.idx),
             ))],
@@ -1730,10 +1554,7 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
                 let elements = elements
                     .into_iter()
                     .filter_map(|element| {
-                        // A spread operand (`...more_tools`) is an ordinary
-                        // expression that must already produce an `ai.Tool[]`.
                         body::array_element(ctx, self.v, element.value, |ctx, v, value| {
-                            // A bare function reference: normalized through ai.tool().
                             let is_bare_ref = matches!(value, AnyExpr::Path(_));
                             let id = body::expression(ctx, v, value);
                             if is_bare_ref {
@@ -1746,7 +1567,6 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
                     .collect();
                 ctx.alloc_expr(Expr::Array { elements }, span)
             }
-            // A non-list expression must already produce an `ai.Tool[]`.
             tools => body::expression(ctx, self.v, tools),
         })
     }
@@ -1759,7 +1579,6 @@ impl LlmSpecSource for TypedLlmSpecSource<'_> {
     }
 }
 
-/// A top-level `test`/`testset` of the typed tree.
 struct TypedTestRegistration<'t> {
     v: View<'t>,
     is_set: bool,

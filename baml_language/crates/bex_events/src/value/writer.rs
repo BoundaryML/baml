@@ -1,5 +1,3 @@
-//! Minimal `.bamlvalue` append writer.
-
 use std::{
     io,
     sync::{Arc, Mutex},

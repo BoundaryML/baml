@@ -1,26 +1,14 @@
-//! Tests that show the effect of MIR-level optimizations by comparing
-//! bytecode output at `OptLevel::One` (no constant folding) vs `OptLevel::Two` (full optimization).
-//!
-//! Each test compiles the same BAML source twice and snapshots both versions
-//! so the optimization effect is visible at a glance in the source file.
-
 use baml_tests::engine::{OptLevel, compile_source_with_opt, display_user_functions_bound};
 
-/// Compile source at OptLevel::One (no constant folding) and return textual bytecode.
 fn unoptimized(source: &str) -> String {
     let program = compile_source_with_opt(source, OptLevel::One);
     display_user_functions_bound(&program)
 }
 
-/// Compile source at OptLevel::Two (with constant folding) and return textual bytecode.
 fn optimized(source: &str) -> String {
     let program = compile_source_with_opt(source, OptLevel::Two);
     display_user_functions_bound(&program)
 }
-
-// ============================================================================
-// Constant Folding — Binary Ops
-// ============================================================================
 
 #[test]
 fn constant_fold_int_addition() {
@@ -141,8 +129,6 @@ fn constant_fold_int_comparison() {
 
 #[test]
 fn constant_fold_mixed_not_foldable() {
-    // x is a runtime variable — the addition cannot be folded.
-    // Both outputs should be identical.
     let source = r#"
         function main(x: int) -> int {
             x + 1
@@ -165,10 +151,6 @@ fn constant_fold_mixed_not_foldable() {
     }
     ");
 }
-
-// ============================================================================
-// Constant Folding — Unary Ops
-// ============================================================================
 
 #[test]
 fn constant_fold_unary_negation() {
@@ -212,13 +194,8 @@ fn constant_fold_unary_not() {
     ");
 }
 
-// ============================================================================
-// Combined: Constant Folding + Struct Construction
-// ============================================================================
-
 #[test]
 fn combined_constant_fold_and_struct() {
-    // Constant folding (2 + 3 → 5) inside struct field initializer.
     let source = r#"
         class Result {
             value: int

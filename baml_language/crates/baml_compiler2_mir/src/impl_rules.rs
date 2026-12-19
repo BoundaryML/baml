@@ -1,6 +1,3 @@
-//! An `implements` block's rule: what the block provides, lowered directly into
-//! `baml_bcu::mir::ImplRule` (`TypeDefId` / `FuncId` / `TyTemplate`).
-
 use baml_base::{Name, SourceRoot};
 use baml_compiler2_hir::{
     file_package::file_package,
@@ -19,11 +16,8 @@ use crate::{
     BcuLookup, ImplRule, ModuleInterner, RuntimeInterfaceBound, RuntimeLowering, tir2_to_template,
 };
 
-/// Generic-parameter bound sets, keyed by the declared parameter.
 type ImplBoundsMap = rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>;
 
-/// A lowered interface type split into its head plus its args / associated
-/// bindings as `DeclName`-headed templates (generic params → `TypeArgRef`).
 struct IfaceParts {
     head: DeclName,
     wire: TypeName,
@@ -31,7 +25,6 @@ struct IfaceParts {
     assoc: Vec<(Name, baml_type::TyTemplate<DeclName>)>,
 }
 
-/// `None` when `iface_ty` is not an interface type.
 fn split_interface(
     iface_ty: &Ty,
     resolved: &RuntimeLowering<'_>,
@@ -52,9 +45,6 @@ fn split_interface(
     })
 }
 
-/// A bound located from the block's package: the form its conjunction is
-/// ordered by. Its `Debug` rendering is the sort key, so it has the shape of
-/// the wire's spelled bound.
 #[derive(Debug)]
 struct SpelledBound {
     #[expect(dead_code, reason = "read through the derived `Debug` sort key")]
@@ -65,8 +55,6 @@ struct SpelledBound {
     assoc: Vec<(Name, baml_type::TyTemplate<PathName>)>,
 }
 
-/// Canonical sort key for a `DeclName`-headed bound conjunction, located from
-/// `body_root`.
 #[doc(hidden)]
 pub fn bound_sort_key_decl(
     db: &dyn crate::Db,
@@ -89,8 +77,6 @@ pub fn bound_sort_key_decl(
     )
 }
 
-/// The key a bound conjunction is sorted by: the `Debug` rendering of the
-/// bound located from `body_root`.
 #[doc(hidden)]
 pub fn bound_sort_key<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
@@ -113,11 +99,6 @@ pub fn bound_sort_key<'db>(
     bound_sort_key_decl(lookup.db(), body_root, &interface, &args, &assoc)
 }
 
-/// Build the [`ImplRule`] of one `implements` block, interning all type and
-/// function references into `interner`.
-///
-/// `None` drops the rule whole, never a partial one, and every such case is
-/// a diagnosed program that never reaches a runnable artifact.
 pub(crate) fn build_impl_rule<'db>(
     db: &'db dyn crate::Db,
     impl_loc: ImplLoc<'db>,

@@ -4,7 +4,6 @@ use num_bigint::BigInt;
 
 use super::*;
 
-/// A byte array's object, and the handle that reads its bytes back.
 fn bytes(b: &mut Builder, content: &[u8]) -> (SnapshotObject, Uint8ArrayData) {
     let object = b.bytes(content);
     let SnapshotObject::Uint8Array { data } = &object else {
@@ -23,7 +22,6 @@ fn scalar(pool: &SnapshotPool, n: i64) -> Snapshot {
 fn the_budget_charges_captures_until_the_processor_takes_them() {
     let pool = SnapshotPool::new(1, Limits::default());
     assert_eq!(pool.stats().budget_bytes, 1);
-    // One capture is admitted however large it is, and charged what it grew to.
     let mut b = pool.try_acquire().unwrap();
     let started = pool.stats().held_bytes;
     assert!(started > 0);
@@ -33,7 +31,6 @@ fn the_budget_charges_captures_until_the_processor_takes_them() {
     let charged = pool.stats().held_bytes;
     assert!(charged > started + 4096);
     assert!(pool.try_acquire().is_none());
-    // Taken by the processor: the charge is lifted while the storage stays out.
     a.uncharge();
     assert_eq!(pool.stats().held_bytes, 0);
     assert_eq!(pool.stats().in_use, 1);
@@ -42,13 +39,11 @@ fn the_budget_charges_captures_until_the_processor_takes_them() {
     let b = scalar(&pool, 2);
     assert!(pool.stats().held_bytes > 0);
     assert_eq!(pool.stats().in_use, 2);
-    // Going back lifts a charge; an uncharged storage going back changes nothing.
     drop(b);
     assert_eq!(pool.stats().held_bytes, 0);
     drop(a);
     assert_eq!(pool.stats().held_bytes, 0);
     assert_eq!(pool.stats().in_use, 0);
-    // A builder dropped unfinished gives its charge back too.
     drop(pool.try_acquire().unwrap());
     assert_eq!(pool.stats().held_bytes, 0);
 }
@@ -60,7 +55,6 @@ fn storage_beyond_the_budget_is_charged_and_counts_as_overage() {
     assert!(pool.try_acquire().is_none());
     let held = pool.stats().held_bytes;
     assert_eq!(pool.overage_bytes(), held - 1);
-    // The backstop takes storage regardless, and charges it like any other.
     let b = pool
         .acquire_beyond_budget()
         .finish(SnapshotValue::Int(2), &mut Shaper::default());
@@ -74,7 +68,6 @@ fn storage_beyond_the_budget_is_charged_and_counts_as_overage() {
 }
 #[test]
 fn capacity_counts_owners_across_threads_and_reuse_has_no_stale_values() {
-    // A budget of one byte admits one capture at a time.
     let pool = SnapshotPool::new(1, Limits::default());
     for n in 0..100 {
         let snapshot = scalar(&pool, n);
@@ -142,8 +135,6 @@ fn limits_are_explicit_and_what_they_cut_shows_in_the_capture() {
     let (object, range) = bytes(&mut b, b"abcde");
     let id = b.leaves().object(object).unwrap();
     assert!(b.leaves().reserve().is_none());
-    // A list takes the items the value limit allows and records how many
-    // its source had.
     let ty = b.leaves().ty(baml_type::RecordedTy::Int);
     let list = b.list(ty, [1, 2, 3].into_iter(), |_, n| SnapshotValue::Int(n));
     assert!(list.is_cut());
@@ -158,11 +149,9 @@ fn limits_are_explicit_and_what_they_cut_shows_in_the_capture() {
     assert_eq!((stats.copied_bytes, stats.shared_bytes), (5, 0));
     drop(whole);
 
-    // A storage that is used again keeps nothing of the capture before.
     let mut b = pool.try_acquire().unwrap();
     let held = "h".repeat(100);
     let text = b.leaves().string_value(&held.as_str().into());
-    // A cut value anywhere in the capture marks it.
     b.leaves()
         .object(SnapshotObject::Cell(SnapshotValue::Truncated(Limit::Depth)))
         .unwrap();
@@ -189,8 +178,6 @@ fn a_leaf_over_the_leaf_limit_is_cut_and_nothing_else_is() {
     });
     let mut b = pool.try_acquire().unwrap();
     let ty = b.leaves().ty(baml_type::RecordedTy::Int);
-    // Each kind at the limit, then just over it. A bigint is measured as the
-    // blob writes it, in limbs of eight bytes.
     let at = BexStr::from("12345678");
     let over = BexStr::from("123456789");
     let kept = [
@@ -209,19 +196,16 @@ fn a_leaf_over_the_leaf_limit_is_cut_and_nothing_else_is() {
         b.leaves().bigint(&Arc::new(BigInt::from(u64::MAX) + 1)),
     ];
     assert_eq!(cut, [SnapshotValue::Truncated(Limit::Bytes); 2]);
-    // A byte array over the limit keeps its length and none of its content.
     let none = b.bytes(b"abcdefghi");
     assert!(matches!(
         none,
         SnapshotObject::Uint8ArrayTruncated { original_len: 9 }
     ));
-    // Only one leaf's size counts: any number that each fit are all kept.
     let many = b.list(ty, (0..64).map(|_| &at), |leaves, text| {
         leaves.string_value(text)
     });
     assert!(!many.is_cut());
     let many = b.leaves().object(many).unwrap();
-    // Oversized keys truncate like values without dropping their entries.
     let dropped = b.leaves().object(whole).unwrap();
     let entries = [
         (at.clone(), SnapshotValue::Object(many)),
@@ -274,7 +258,6 @@ fn a_sliced_string_is_hashed_once_however_often_it_is_captured() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut b = pool.try_acquire().unwrap();
     let id = b.leaves().string(&part).unwrap();
-    // The caller's handle has the hash now, and so has the capture's.
     assert!(hashed(&part));
     let snapshot = b.finish(SnapshotValue::String(id), &mut Shaper::default());
     assert!(hashed(snapshot.string(id)));
@@ -294,7 +277,6 @@ fn growth_accounts_for_replacement_overlap_and_ignores_idle_budget() {
     let mut b = pool.try_acquire().unwrap();
     let (_, first) = bytes(&mut b, &[7; 512]);
     let (object, second) = bytes(&mut b, &[9; 513]);
-    // Check immediately: later arena allocations can raise the live total.
     let growth_stats = pool.stats();
     assert!(growth_stats.peak_accounted_bytes >= growth_stats.allocated_bytes + 512);
     let id = b.leaves().object(object).unwrap();
@@ -326,7 +308,6 @@ fn idle_budget_is_total_not_per_buffer_and_relocation_preserves_owners() {
     let SnapshotValue::Bigint(root) = b.leaves().bigint(&leaf) else {
         panic!("the bigint is held")
     };
-    // Move initialized Arc owners during arena growth; indices stay valid.
     for _ in 0..256 {
         b.leaves().bigint(&leaf);
     }
@@ -427,8 +408,6 @@ fn root_blob_bytes(snapshot: &Snapshot) -> Vec<u8> {
 fn blobs_ignore_discovery_order_unreachable_objects_and_reused_scratch() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut reused = Shaper::default();
-    // A list of two cells, the second pointing at the first, with its objects
-    // reserved in either order and optionally beside an unreachable object.
     let capture = |reverse: bool, stray: bool, shaper: &mut Shaper| {
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(baml_type::RecordedTy::Int);

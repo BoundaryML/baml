@@ -1,10 +1,3 @@
-"""Rows: the implementations a workload is measured as.
-
-Every chart draws every row of the run, grouped by family, so a missing
-measurement is visible rather than silently absent. Adding an implementation
-(for example a natively compiled BAML backend) is one more Row whose kind the
-runner knows how to build and invoke.
-"""
 
 import functools
 import os
@@ -22,8 +15,8 @@ class Row:
     key: str
     label: str
     family: str
-    kind: str                       # "baml" | "python" | "node" | "bun" | "go"
-    telemetry: str | None = None    # BAML_TELEMETRY for BAML rows
+    kind: str
+    telemetry: str | None = None
 
     @property
     def is_baml(self):
@@ -31,13 +24,10 @@ class Row:
 
     @property
     def is_compiled(self):
-        """Whether the row runs an executable the runner builds per workload."""
         return self.kind in ("baml", "go")
 
     def command(self, workload, artifact, jobs, warmup):
         if self.is_baml:
-            # A packed executable prints its result as text by default; the
-            # harness reads one JSON report line.
             return [str(artifact), "--jobs", str(jobs), "--warmup", str(warmup), "--output-format", "json"]
         if self.kind == "go":
             return [str(artifact), str(jobs), str(warmup)]
@@ -49,8 +39,6 @@ class Row:
         env = dict(base)
         if self.is_baml:
             env["BAML_TELEMETRY"] = self.telemetry
-            # Each trial records into its own home, so recordings can be
-            # counted per trial and never accumulate across the run.
             env["BAML_HOME"] = str(baml_home)
         return env
 
@@ -69,13 +57,6 @@ PRIMARY = "vm-off"
 
 @functools.cache
 def go_env():
-    """Environment that runs the installed Go from any directory, or None without Go.
-
-    A version manager's `go` shim picks a toolchain by working directory, and a
-    build runs in a temporary one; pinning GOROOT and PATH to the toolchain
-    found here keeps the `go` command and its compiler the same version.
-    GOTOOLCHAIN=local builds with that Go and never downloads another.
-    """
     if not shutil.which("go"):
         return None
     r = subprocess.run(["go", "env", "GOROOT"], capture_output=True, text=True,
@@ -88,7 +69,6 @@ def go_env():
 
 
 def toolchain_version(kind):
-    """Version string of a reference toolchain, or None when it is not installed."""
     if kind == "go":
         env = go_env()
         r = subprocess.run(["go", "version"], capture_output=True, text=True, env=env) if env else None
@@ -101,7 +81,6 @@ def toolchain_version(kind):
 
 
 def resolve(keys, telemetry=False):
-    """Rows for ``keys`` (default set when empty), plus every telemetry level when asked."""
     keys = list(keys or DEFAULT)
     if telemetry:
         keys = [r.key for r in ROWS if r.is_baml] + [k for k in keys if not BY_KEY.get(k, ROWS[0]).is_baml]

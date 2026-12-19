@@ -1,5 +1,3 @@
-// copy-native-dts.js - copy napi-generated artifacts into the places used by
-// TypeScript source and the packed dist package.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

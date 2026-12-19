@@ -1,9 +1,3 @@
-//! `BexEngine::hotswap_patch`: installing a new version of a running program
-//! (BEP-087, stage 1).
-//!
-//! Each test starts an engine on `SOURCE`, edits the source, patches, and calls
-//! functions from the host, the way a host or `baml run --hot` would.
-
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
     sync::Arc,
@@ -104,14 +98,11 @@ function collect() -> int {
 }
 "#;
 
-/// An engine running `source` as `main.baml`, with its source recorded.
 fn engine(source: &str) -> Arc<BexEngine> {
     engine_files(&[("main.baml", source)])
 }
 
-/// An engine running `files`, with their source recorded.
 fn engine_files(files: &[(&str, &str)]) -> Arc<BexEngine> {
-    // As `baml run --hot` does before it compiles.
     baml_env::set_hotswap_enabled();
     let program = baml_test_support::compile_multi_file(files);
     let baseline =
@@ -192,7 +183,6 @@ fn rejected(result: Result<Vec<String>, HotswapError>, needle: &str) {
     }
 }
 
-/// `source` with `from` replaced by `to`, which must occur in it.
 fn edit(source: &str, from: &str, to: &str) -> String {
     assert!(source.contains(from), "{from:?} is not in the source");
     source.replacen(from, to, 1)
@@ -202,7 +192,6 @@ fn edit(source: &str, from: &str, to: &str) -> String {
 async fn patch_swaps_changed_bodies_and_leaves_the_rest_alone() {
     let engine = engine(SOURCE);
 
-    // Comments and formatting change nothing.
     let source = edit(
         SOURCE,
         "function helper(x: int) -> int { x + 1 }",
@@ -210,18 +199,14 @@ async fn patch_swaps_changed_bodies_and_leaves_the_rest_alone() {
     );
     assert_eq!(patch(&engine, &source).await.unwrap(), Vec::<String>::new());
 
-    // A body swaps, and a caller that did not change reaches it.
     let source = edit(&source, "    x + 1\n", "    x + 5\n");
     assert_eq!(patch(&engine, &source).await.unwrap(), ["helper"]);
     assert_eq!(int(&engine, "helper", Some(1)).await, 6);
     assert_eq!(int(&engine, "uses_helper", Some(1)).await, 60);
 
-    // A patch reports what changed since the last one, and the same source
-    // again changes nothing: the swap stays installed.
     assert_eq!(patch(&engine, &source).await.unwrap(), Vec::<String>::new());
     assert_eq!(int(&engine, "helper", Some(1)).await, 6);
 
-    // A method, an implementation reached by virtual dispatch, and a generic.
     let source = edit(&source, "{ self.n + x }", "{ self.n * 50 + x }");
     let source = edit(&source, "{ \"old describe\" }", "{ \"new describe\" }");
     let source = edit(&source, "{ \"old \" + reflect", "{ \"new \" + reflect");
@@ -241,7 +226,6 @@ async fn patch_swaps_changed_bodies_and_leaves_the_rest_alone() {
             "new string",
         ),
     ] {
-        // A host call enters the patched generic with its own type arguments.
         let value = engine
             .call_function("label", vec![arg], context(&[("T", ty)]), true)
             .await
@@ -249,12 +233,10 @@ async fn patch_swaps_changed_bodies_and_leaves_the_rest_alone() {
         assert!(matches!(value, BexExternalValue::String(s) if s.to_string() == expected));
     }
 
-    // A patched body builds the running class: its identity did not fork.
     let source = edit(&source, "Counter { n: 7 }", "Counter { n: 8 }");
     assert_eq!(patch(&engine, &source).await.unwrap(), ["make_counter"]);
     assert_eq!(int(&engine, "make_counter", None).await, 401);
 
-    // A function the source leaves as built returns to its own body.
     let source = edit(&source, "{ self.n * 50 + x }", "{ self.n + x }");
     assert_eq!(patch(&engine, &source).await.unwrap(), ["Counter.add"]);
     assert_eq!(int(&engine, "method_call", None).await, 2);
@@ -279,7 +261,6 @@ async fn patch_swaps_changed_bodies_and_leaves_the_rest_alone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn edits_that_need_a_restart_install_nothing() {
     let engine = engine(SOURCE);
-    // A good body edit rides along with each rejected one, and never lands.
     let pending = edit(SOURCE, "{ x + 1 }", "{ x + 9 }");
     for (from, to, needle) in [
         (
@@ -360,26 +341,20 @@ async fn a_call_in_flight_finishes_on_the_body_it_entered() {
     names.sort();
     assert_eq!(names, ["helper", "in_flight"]);
     std::fs::write(&gate, "").unwrap();
-    // The suspended call keeps its body, and a function value it took before
-    // the patch reaches the replacement.
     let value = running.await.unwrap().expect("in_flight");
     assert!(
         matches!(value, BexExternalValue::String(s) if s.to_string() == "old body, value reaches 101")
     );
     assert_eq!(int(&engine, "spawned", None).await, 101);
-    // The replacement's package is reachable only through the redirect.
     assert_eq!(int(&engine, "collect", None).await, 101);
 }
 
-/// How much one call of `name` moves `hook_decide`'s counter.
 async fn hook_runs(engine: &Arc<BexEngine>, name: &str) -> i64 {
     let before = int(engine, "inits", None).await;
     int(engine, name, Some(1)).await;
     int(engine, "inits", None).await - before
 }
 
-/// A swap replaces a function's declared hook along with its body: the call
-/// enters the replacement, and the replacement's own hook runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_swap_replaces_the_declared_trace_hook() {
     let engine = engine(SOURCE);
@@ -387,13 +362,11 @@ async fn a_swap_replaces_the_declared_trace_hook() {
     assert!(per_call > 0);
     assert_eq!(hook_runs(&engine, "helper").await, 0);
 
-    // A body edit keeps the hook it declares.
     let source = edit(SOURCE, "{ x }", "{ x + 1 }");
     assert_eq!(patch(&engine, &source).await.unwrap(), ["hooked"]);
     assert_eq!(int(&engine, "hooked", Some(1)).await, 2);
     assert_eq!(hook_runs(&engine, "hooked").await, per_call);
 
-    // Removing the hook, and adding one to another function.
     let source = edit(&source, "/// baml:$trace=hook_decide\n", "");
     let source = edit(
         &source,
@@ -408,8 +381,6 @@ async fn a_swap_replaces_the_declared_trace_hook() {
     assert_eq!(int(&engine, "hooked", Some(1)).await, 2);
 }
 
-/// A local server speaking enough of the Anthropic API to answer `count`
-/// requests, reporting each request's body.
 fn stub_llm(count: usize) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -444,8 +415,6 @@ fn stub_llm(count: usize) -> (String, std::sync::mpsc::Receiver<String>) {
     (url, bodies)
 }
 
-/// The whole LLM path through a patch, with a return type whose companions
-/// must match the running program's enum.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_patched_prompt_goes_out_on_the_wire() {
     let (url, bodies) = stub_llm(2);
@@ -545,8 +514,6 @@ function ask_wrapped() -> string {{
     assert!(bodies.recv().unwrap().contains("model-two"));
 }
 
-/// A replacement declares exactly the signature as built: a wider or a
-/// narrower one would change the public interface.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_must_keep_the_exact_signature() {
     let source = "function show(x: int | string) -> string { \"x\" }\n";
@@ -564,8 +531,6 @@ async fn a_replacement_must_keep_the_exact_signature() {
     let body = edit(source, "{ \"x\" }", "{ \"y\" }");
     assert_eq!(patch(&engine, &body).await.unwrap(), ["show"]);
 
-    // The runtime widens a thrown literal to `string`, so the declared clause
-    // is what changes.
     let source = "function f(x: int) -> int throws \"old\" { if (x > 0) { throw \"old\" } x }\n";
     let throwing = self::engine(source);
     rejected(
@@ -574,7 +539,6 @@ async fn a_replacement_must_keep_the_exact_signature() {
     );
 }
 
-/// The compiler takes namespaces from directories only.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_named_like_a_namespace_is_not_one() {
     let engine = engine_files(&[("oauth.baml", SOURCE)]);
@@ -586,8 +550,6 @@ async fn a_file_named_like_a_namespace_is_not_one() {
     assert_eq!(int(&engine, "helper", Some(1)).await, 6);
 }
 
-/// A function value from before a swap equals the same function named in a
-/// swapped body: the swap's package names it through its own slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_function_value_stays_equal_to_its_name_across_a_swap() {
     let source = "function helper(x: int) -> int { x }\nconst Fns = [helper];\nfunction check() -> bool { Fns[0] == helper }\n";
@@ -604,8 +566,6 @@ async fn a_function_value_stays_equal_to_its_name_across_a_swap() {
     ));
 }
 
-/// An edit the running program cannot place is rejected, never lost: source
-/// names an implementation by the alias it wrote, the program by the type.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_with_no_running_function_is_rejected() {
     let source = "interface Show { function show(self) -> string throws never; }\ntype Ints = int[];\nimplement Show for Ints { function show(self) -> string throws never { \"old\" } }\nfunction run() -> string { let s: Show = [1]; s.show() }\n";
@@ -635,8 +595,6 @@ async fn an_instance_method_cannot_become_a_static_one() {
     );
 }
 
-/// A client built through a helper is rebuilt too, and a client's name inside
-/// a string is not a use of it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a client is a `const`, and a changed `const` needs a restart until hot swap tells a client from any other value"]
 async fn a_client_change_follows_helpers_and_not_literals() {
@@ -671,9 +629,6 @@ function ask() -> string {{
     assert!(bodies.recv().unwrap().contains("model-two"));
 }
 
-/// A changed client builds once per change: a later save that leaves it alone
-/// reuses it, even while it changes another, and a client back as built is
-/// the running one.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a client is a `const`, and a changed `const` needs a restart until hot swap tells a client from any other value"]
 async fn a_changed_client_builds_once_per_change() {
@@ -708,22 +663,18 @@ function inits() -> int { InitLog.inits }
     let changed = edit(source, "model-one", "model-two");
     assert_eq!(patch(&engine, &changed).await.unwrap(), ["Ask"]);
     assert_eq!(int(&engine, "inits", None).await, 3);
-    // A comment changes no client, so it reuses the one just built.
     let commented = edit(&changed, "function inits", "// note\nfunction inits");
     assert_eq!(
         patch(&engine, &commented).await.unwrap(),
         Vec::<String>::new()
     );
     assert_eq!(int(&engine, "inits", None).await, 3);
-    // Changing another client builds only that one.
     let other = edit(&commented, "other-one", "other-two");
     assert_eq!(patch(&engine, &other).await.unwrap(), ["AskOther"]);
     assert_eq!(int(&engine, "inits", None).await, 4);
-    // A different value is built again.
     let third = edit(&other, "model-two", "model-three");
     assert_eq!(patch(&engine, &third).await.unwrap(), ["Ask"]);
     assert_eq!(int(&engine, "inits", None).await, 5);
-    // As built, the running clients serve, and nothing is built.
     let mut names = patch(&engine, source).await.unwrap();
     names.sort();
     assert_eq!(names, ["Ask", "AskOther"]);

@@ -1,14 +1,3 @@
-//! Exception-path telemetry: raises, unwind ends, landing notes and future
-//! links. Everything here runs only while unwinding or failing an await. The
-//! successful call, return and await paths never reach it, and it builds
-//! nothing unless a recording asked for it.
-//!
-//! Identity rules: every unwind gets a fresh raise ID. A raise that passes an
-//! earlier error along names that error's origin only through a landing note
-//! (rethrow) or a future link (await). Equal values alone never link two
-//! raises. An `UnknownError` conversion never establishes a proven link:
-//! the VM does not record where the converted value came from.
-
 use bex_vm_types::{
     Function, Object,
     bytecode::OpCode,
@@ -26,35 +15,24 @@ use btel_types::{
 use super::{BexVm, Frame};
 use crate::telemetry::LandingMatch;
 
-/// How unwinding was entered, when the faulting opcode alone cannot say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RaiseEntry {
-    /// From VM execution: the faulting opcode decides the kind.
     Vm,
-    /// The engine injected a sys-op or host failure.
     Host,
 }
 
-/// One recorded unwind while it runs.
 #[derive(Clone, Copy)]
 pub(super) struct UnwindEvidence {
     raise: TelemetryId,
-    /// Also the exit instant of every frame this unwind pops.
     raised_at: ClockInstant,
     origin: OriginEvidence,
     raise_frame: Option<usize>,
-    /// Every bytecode frame was observed, so defining their call paths
-    /// registered their functions.
     on_path: bool,
     may_promote: bool,
     unwound: u32,
-    /// The raise's record, not written yet. Until a retained call completes,
-    /// nothing has to sit between the raise and its end, so both can share
-    /// one record.
     held: Option<HeldRaise>,
 }
 
-/// An `ErrorRaised` whose raise frame was neither a span nor promotable.
 #[derive(Clone, Copy)]
 struct HeldRaise {
     kind: RaiseKind,
@@ -134,8 +112,6 @@ fn from_match(found: LandingMatch, via: OriginVia) -> RaiseOrigin {
     }
 }
 
-/// Whether any instruction of the function stores into frame-local `local`.
-/// Conservative: undecodable code counts as a store.
 fn writes_local(code: &bex_vm_types::bytecode::CompactCode, local: usize) -> bool {
     let operand = |at: usize| -> Option<usize> {
         let bytes = code.code.get(at..at + 4)?;
@@ -170,7 +146,6 @@ fn writes_local(code: &bex_vm_types::bytecode::CompactCode, local: usize) -> boo
 }
 
 impl BexVm {
-    /// The underlying function's telemetry ID, without registering it.
     fn frame_telemetry_function(&self, frame: usize) -> Option<FunctionId> {
         let ptr = self.frame_identity(frame)?;
         match self.get_object(ptr) {
@@ -179,10 +154,8 @@ impl BexVm {
         }
     }
 
-    /// Register and return the frame's function ID before a record names it.
     fn frame_registered_function(&mut self, frame: usize) -> Option<FunctionId> {
         let ptr = self.frame_identity(frame)?;
-        // SAFETY: unwinding holds the heap permit and the frame roots `ptr`.
         unsafe { self.define_telemetry_function(ptr) }
     }
 
@@ -216,10 +189,6 @@ impl BexVm {
         }
     }
 
-    /// The raise a rethrow continues, found by the `baml.errors.Context` it
-    /// carries: the landing whose context slot, in a live frame, still holds
-    /// that object. `None` when the unwinder did not carry a context, which
-    /// makes it a new throw.
     fn rethrow_origin(&self, carried: Option<bex_vm_types::Value>) -> RaiseOrigin {
         let unresolved = RaiseOrigin::Unresolved {
             reason: UnresolvedOrigin::NoLanding,
@@ -246,8 +215,6 @@ impl BexVm {
         )
     }
 
-    /// The failed future's recorded raise. The await leaves its operand on
-    /// top of the stack until the future is ready or unwinding truncates it.
     fn await_origin(&self) -> RaiseOrigin {
         let unresolved = |reason| RaiseOrigin::Unresolved {
             reason,
@@ -276,8 +243,6 @@ impl BexVm {
         }
     }
 
-    /// Live stack, innermost first: the same frames and PCs the unwinder and
-    /// diagnostic traces use. Only for raises without a call path.
     fn error_frames(&mut self, raise_frame: Option<usize>) -> Vec<ErrorFrame> {
         (0..self.frames.len())
             .rev()
@@ -295,7 +260,6 @@ impl BexVm {
                     let function = native.function;
                     ErrorFrame {
                         function: match self.get_object(function) {
-                            // SAFETY: as above; native frames root their function.
                             Object::Function(_) => unsafe {
                                 self.define_telemetry_function(function)
                             },
@@ -316,24 +280,11 @@ impl BexVm {
             .collect()
     }
 
-    /// Whether every bytecode frame on this thread has telemetry, so each one
-    /// is on the active call path: its callers name the whole stack, native
-    /// frames and direct recursion aside. Reads only the frames the unwinder
-    /// just walked; never a function object.
     fn stack_is_observed(&self) -> bool {
         (0..self.frames.len())
             .all(|frame| !self.frame_is_bytecode(frame) || self.frame_receipt(frame).is_some())
     }
 
-    /// Record the start of an unwind. `carried_context` is the
-    /// `baml.errors.Context` the error already carries (a caught error raised
-    /// again, one awaited from another task, or, when `converted`, a
-    /// conversion of the error a handler is handling): its trace becomes
-    /// inherited evidence when the origin cannot be proven. `current` is the
-    /// unwinder's frame and its already loaded function.
-    ///
-    /// A fresh raise with every frame observed emits one fixed-size record
-    /// and allocates nothing: its stack is the active call path.
     #[cold]
     #[inline(never)]
     pub(super) fn begin_error_evidence(
@@ -359,26 +310,18 @@ impl BexVm {
         let raise_frame = self.live_bytecode_frame();
         let raise_function = match (raise_frame, current) {
             (Some(frame), Some((idx, function))) if frame == idx => Some(function),
-            // SAFETY: the bytecode frame roots its function under the permit.
             (Some(frame), _) => unsafe { self.load_function(frame) }.ok(),
             (None, _) => None,
         };
-        // Values and ThrowKind do not distinguish a source throw from a
-        // failing native call, or an await from a rethrow.
         let pc = raise_frame.and_then(|frame| self.frame_pc(frame, raise_frame));
         let kind = Self::raise_kind(entry, raise_function, pc, thrown);
         let origin = match kind {
             RaiseKind::Rethrow | RaiseKind::PanicRethrow => self.rethrow_origin(carried_context),
             RaiseKind::Await => self.await_origin(),
-            // The converted value's source is only known by value. A catch
-            // slot holding an equal value, even a running catch's, does not
-            // show that the conversion read it, so the source's trace is kept
-            // as inherited evidence and no origin is claimed.
             _ if converted => RaiseOrigin::Unresolved {
                 reason: UnresolvedOrigin::SourceNotRecorded,
                 via: OriginVia::Normalization,
             },
-            // A boundary passing along an earlier error has no link to it.
             _ if thrown.throw_kind == ThrowKind::Rethrow => RaiseOrigin::Unresolved {
                 reason: UnresolvedOrigin::NoLanding,
                 via: OriginVia::Rethrow,
@@ -386,8 +329,6 @@ impl BexVm {
             _ => RaiseOrigin::Fresh,
         };
         let raise_telemetry = raise_frame.and_then(|frame| self.frame_receipt(frame));
-        // An observed raise frame owns the active call path, and defining
-        // that path registered its function.
         let on_path = raise_telemetry.is_some() && self.stack_is_observed();
         let (function, frames) = if on_path {
             (
@@ -400,8 +341,6 @@ impl BexVm {
                 self.error_frames(raise_frame),
             )
         };
-        // The trace the error already carries, read from its context only when
-        // this raise inherits it.
         let inherited_trace: Option<Vec<StackFrame>> = match origin {
             RaiseOrigin::Fresh | RaiseOrigin::Proven { .. } => None,
             _ => carried_context.and_then(|context| self.context_trace(context).ok()),
@@ -422,8 +361,6 @@ impl BexVm {
             .unwrap_or_default();
         let inherited_count =
             inherited_trace.map_or(0, |trace| u32::try_from(trace.len()).unwrap_or(u32::MAX));
-        // Completion promotes a timing-only frame only through its function's
-        // policy; without one the marker could never name anything.
         let may_promote = raise_telemetry.is_some_and(|frame| !frame.is_span())
             && raise_function.is_some_and(|function| {
                 function.telemetry_policy_id.load() != TelemetryPolicyId::NONE
@@ -443,8 +380,6 @@ impl BexVm {
             })));
         }
         let raised_at = telemetry.clock().read();
-        // The raise frame is the innermost frame, so when it is a span it is
-        // the thread's active span.
         let raise_call = raise_telemetry
             .filter(|frame| frame.is_span())
             .map(|_| telemetry.active_id());
@@ -460,8 +395,6 @@ impl BexVm {
             call_path,
             frame_count,
         };
-        // A span raise frame completes as a retained call of this raise, and a
-        // promotable one needs its marker: both need the raise written first.
         let held = if raise_call.is_some() || may_promote {
             telemetry.write_error_record(raised(
                 raise_id,
@@ -486,7 +419,6 @@ impl BexVm {
         })
     }
 
-    /// Start an unwind.
     pub(super) fn exception_evidence(
         &mut self,
         thrown: &VmThrown,
@@ -502,8 +434,6 @@ impl BexVm {
         Ok((context, evidence))
     }
 
-    /// Write a held raise before a record that must follow it: a retained
-    /// call this unwind completes.
     #[cold]
     pub(super) fn release_held_raise(&mut self, evidence: &mut UnwindEvidence) {
         if let (Some(held), Some(telemetry)) = (evidence.held.take(), &mut self.telemetry) {
@@ -517,7 +447,6 @@ impl BexVm {
         }
     }
 
-    /// The unwind's end: alone, or with its held raise in one record.
     fn write_unwind_end(
         &mut self,
         evidence: UnwindEvidence,
@@ -553,8 +482,6 @@ impl BexVm {
         telemetry.write_error_record(record);
     }
 
-    /// A bytecode frame was completed and popped by this unwind. Runs once
-    /// per popped frame, so only the marker is out of line.
     #[inline]
     pub(super) fn error_frame_unwound(&mut self, evidence: &mut UnwindEvidence, depth: usize) {
         evidence.unwound = evidence.unwound.saturating_add(1);
@@ -573,9 +500,6 @@ impl BexVm {
         }
     }
 
-    /// Unwinding landed the error in a handler of frame `depth`, whose
-    /// function the unwinder loaded, and stored its context in frame-local
-    /// `context_local` (absolute stack index `context_slot`).
     #[cold]
     pub(super) fn error_caught(
         &mut self,
@@ -616,13 +540,11 @@ impl BexVm {
         );
     }
 
-    /// A hook failure was handled by the VM's transparent decision boundary.
     #[cold]
     pub(super) fn error_hook_fallback(&mut self, evidence: UnwindEvidence) {
         self.write_unwind_end(evidence, UnwindResult::Caught, None, None);
     }
 
-    /// Unwinding stopped without a handler, or failed.
     #[cold]
     pub(super) fn error_not_caught(&mut self, evidence: UnwindEvidence, result: UnwindResult) {
         let Some(telemetry) = &mut self.telemetry else {
@@ -640,9 +562,6 @@ impl BexVm {
         self.write_unwind_end(evidence, result, None, None);
     }
 
-    /// Before a failed spawned thread settles its future, store the raise that
-    /// escaped it, so every await of the future can name its origin. Call
-    /// before any awaiter can observe the settlement.
     pub fn link_escaped_error_to_future(&mut self, future: bex_vm_types::types::FutureId) {
         let Some(telemetry) = &mut self.telemetry else {
             return;
@@ -692,8 +611,6 @@ mod tests {
         ..TelemetryPolicy::NONE
     };
 
-    /// Run `Main` of `SOURCE` at `level`, with `Thrower` promoted on error
-    /// when `promote`, returning the exception-path span records.
     fn run(evidence: bool, promote: bool, level: AutoTelemetryLevel) -> Vec<String> {
         let policies: &[(&str, TelemetryPolicy)] = if promote {
             &[("user.Thrower", PROMOTE_ERRORS)]
@@ -724,7 +641,6 @@ mod tests {
             test_runtime(),
         ));
         for (index, policy) in targets {
-            // SAFETY: the compile-time function is live and never collected.
             let Object::Function(function) = (unsafe { vm.heap.compile_time_ptr(index).get() })
             else {
                 unreachable!()
@@ -810,8 +726,6 @@ mod tests {
 
     #[test]
     fn an_observed_stack_is_named_by_its_call_path_alone() {
-        // No policy can promote the timing-only raise frame, and no retained
-        // call completes: one record for the raise and its end.
         assert_eq!(
             run(true, false, AutoTelemetryLevel::Medium),
             ["raise+end path=true count=2 caught=true frames=1"]
@@ -820,8 +734,6 @@ mod tests {
 
     #[test]
     fn a_retained_call_completes_after_its_raise() {
-        // The raise waits through the timing-only frame, then is written
-        // before the retained call it failed.
         assert_eq!(
             run_source(
                 THROUGH_SPAN,
@@ -839,7 +751,6 @@ mod tests {
 
     #[test]
     fn unobserved_frames_are_listed_explicitly() {
-        // Low telemetry observes neither frame, so no call path covers them.
         assert_eq!(
             run(true, false, AutoTelemetryLevel::Low),
             [
@@ -851,7 +762,6 @@ mod tests {
 
     #[test]
     fn no_raise_evidence_is_built_without_a_recording() {
-        // The shared test runtime has no recording publisher.
         assert_eq!(run(false, true, AutoTelemetryLevel::Medium), ["late"]);
     }
 }

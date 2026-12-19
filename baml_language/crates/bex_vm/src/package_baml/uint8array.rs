@@ -14,7 +14,6 @@ impl BamlClassUint8Array for PackageBamlImpl {
 
     fn slice(uint8array: &[u8], start: i64, end: i64) -> Vec<u8> {
         let start = resolve_slice_bound(start, uint8array.len());
-        // An `end` resolving before `start` yields an empty slice.
         let end = resolve_slice_bound(end, uint8array.len()).max(start);
         uint8array[start..end].to_vec()
     }

@@ -1,9 +1,3 @@
-//! Retained raw clocks for telemetry. Reads do not convert or validate time.
-//!
-//! The normal-operation target is 1 ms, not a host-migration guarantee. Each
-//! run owns an immutable epoch; children share it. Boundary validation can
-//! invalidate an epoch, never rewrite its conversion. An invalid active run
-//! stays invalid until it finishes; future runs use a newly selected domain.
 #![allow(clippy::inline_always, reason = "measured raw producer clock reads")]
 
 use std::{
@@ -36,13 +30,10 @@ fn next_id() -> NonZeroU64 {
     NonZeroU64::new(raw).expect("clock identities start at one")
 }
 
-/// Process-local identity of a source and fixed tick scale. Thresholds are
-/// valid only in it; exported IDs must be scoped by their telemetry session.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockDomainId(NonZeroU64);
 
-/// Process-local identity of one immutable origin/mapping, scoped to a run.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockEpochId(NonZeroU64);
@@ -58,7 +49,6 @@ impl ClockEpochId {
     }
 }
 
-/// OS monotonic nanoseconds, never UTC or raw counter ticks.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct MonotonicNanos(u64);
@@ -68,7 +58,6 @@ impl MonotonicNanos {
     }
 }
 
-/// Wall-clock nanoseconds since Unix epoch. Not used in duration arithmetic.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnixNanos(i128);
@@ -78,7 +67,6 @@ impl UnixNanos {
     }
 }
 
-/// Estimated relative scale uncertainty, in parts per billion.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RateErrorPpb(u64);
@@ -88,15 +76,12 @@ impl RateErrorPpb {
     }
 }
 
-/// An epoch-tagged timestamp for cold-path interpretation. Frames keep just
-/// `ClockInstant`; the surrounding thread/run context supplies their epoch.
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
     epoch: ClockEpochId,
     ticks: ClockInstant,
 }
 
-/// A duration threshold resolved once, outside invocation instrumentation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ClockThreshold {
     domain: ClockDomainId,
@@ -118,7 +103,6 @@ pub enum FallbackReason {
     Discontinuity,
 }
 
-/// Separate wall-clock anchor with its own bracketing uncertainty.
 #[derive(Clone, Copy, Debug)]
 pub struct UtcAnchor {
     pub ticks: ClockInstant,
@@ -126,7 +110,6 @@ pub struct UtcAnchor {
     pub uncertainty: Duration,
 }
 
-/// Immutable mapping attached to a run, not repeated in every frame/record.
 #[derive(Clone, Debug)]
 pub struct EpochMetadata {
     pub epoch: ClockEpochId,
@@ -159,9 +142,6 @@ pub enum TimingError {
     Invalid(TimingStatus),
 }
 
-/// One run's retained clock. `metadata` and `clock` never change. Validity is
-/// separate and can only become invalid, including for already-produced records
-/// from this run. Completed runs are not invalidated by later restore/reset.
 #[derive(Debug)]
 pub struct ClockEpoch {
     clock: Clock,
@@ -233,8 +213,6 @@ impl ClockEpoch {
         })
     }
 
-    /// Raw reading only. No conversion, locks, reference counting, validation,
-    /// calibration, or epoch selection. The backend branch is intentional.
     #[inline(always)]
     pub fn read(&self) -> ClockInstant {
         ClockInstant::from_ticks(self.clock.raw())
@@ -247,11 +225,6 @@ impl ClockEpoch {
         self.metadata.domain
     }
 
-    /// Express a measured duration from another run in this epoch's ticks.
-    /// Owned spans can outlive their creating run, while later work keeps its
-    /// own execution clock. Origins do not matter for durations, but scales do.
-    /// This uses the retained mappings; epoch validity is still reported by
-    /// the recording's clock evidence, as it is for raw timestamps.
     pub fn rescale_duration_from(&self, elapsed: ClockDuration, source: &Self) -> ClockDuration {
         if self.domain() == source.domain() {
             return elapsed;
@@ -265,8 +238,6 @@ impl ClockEpoch {
         )
     }
 
-    /// Attach this run's context to a raw record from this epoch. Do not attach
-    /// another run's raw values: frames deliberately omit per-timestamp IDs.
     pub fn timestamp(&self, ticks: ClockInstant) -> Timestamp {
         Timestamp {
             epoch: self.metadata.epoch,
@@ -274,7 +245,6 @@ impl ClockEpoch {
         }
     }
 
-    /// Checked cold-path interpretation, including backward-delta clamping.
     pub fn duration(&self, start: Timestamp, end: Timestamp) -> Result<Duration, TimingError> {
         if start.epoch != self.metadata.epoch || end.epoch != self.metadata.epoch {
             return Err(TimingError::WrongEpoch);
@@ -307,7 +277,6 @@ impl ClockEpoch {
         }
     }
 
-    /// Thread lifecycle bookkeeping, outside function instrumentation.
     pub fn attach_thread(&self) {
         self.active_threads.fetch_add(1, Ordering::Relaxed);
     }
@@ -317,13 +286,7 @@ impl ClockEpoch {
         }
     }
 
-    /// Cold lifecycle query for recording finality, never called by producers.
-    /// `Some` once every attached thread has finished: children attach while
-    /// their parent is still attached, so a settled run cannot gain threads.
-    /// Restore, mode changes and faults skip settled runs under the same lock,
-    /// so the returned status cannot change afterwards.
     pub fn settled_status(&self) -> Option<TimingStatus> {
-        // Unsettled runs may be validating; never contend with their probes.
         if !self.is_settled() {
             return None;
         }
@@ -360,7 +323,6 @@ impl ClockEpoch {
         let Ok(_guard) = self.validation.try_lock() else {
             return self.status();
         };
-        // A settled run's status was final when `settled_status` read it.
         if self.is_settled() {
             return self.status();
         }
@@ -381,9 +343,6 @@ impl ClockEpoch {
         if sample.reference < self.metadata.reference_time {
             return TimingStatus::Discontinuity;
         }
-        // Small core-to-core skews are within the accuracy target. Individual
-        // backward intervals clamp to zero; do not abandon the fast clock for
-        // one sub-budget boundary observation.
         if sample.ticks < previous
             && scale(
                 sample.ticks.elapsed_until(previous),
@@ -405,16 +364,11 @@ impl ClockEpoch {
         );
         let scale_error =
             narrow(u128::from(elapsed) * u128::from(self.metadata.rate_error.0) / 1_000_000_000);
-        // NTP slews the reference, so an epoch's calibrated rate drifts from
-        // it by a few ppm: both tests allow MAX_DRIFT_PPB of the elapsed time.
         let drift = narrow(u128::from(elapsed) * u128::from(MAX_DRIFT_PPB) / 1_000_000_000);
         let tolerance = DISCONTINUITY_MARGIN_NS
             .saturating_add(sampling)
             .saturating_add(scale_error)
             .saturating_add(drift);
-        // A growing scale-error allowance must not silently accept an origin
-        // error beyond the accuracy target and that drift. Both tests subtract
-        // the measurement uncertainty.
         if discrepancy > tolerance
             || discrepancy
                 > ACCURACY_TARGET_NS
@@ -434,8 +388,6 @@ struct RuntimeState {
     epochs: Vec<Weak<ClockEpoch>>,
 }
 
-/// Engine-owned lifecycle state. Only run creation, reset, and detected faults
-/// acquire this lock. No global Quanta calibration is used.
 pub struct ClockRuntime {
     state: Mutex<RuntimeState>,
 }
@@ -450,8 +402,6 @@ impl ClockRuntime {
         }
     }
 
-    /// Each independent root gets a fresh origin and UTC anchor. Spawned work
-    /// must instead clone its parent's epoch.
     pub fn start_run(&self) -> Arc<ClockEpoch> {
         let mut state = self.state.lock().expect("clock lifecycle poisoned");
         Self::start_run_locked(&mut state)
@@ -464,10 +414,6 @@ impl ClockRuntime {
         epoch
     }
 
-    /// Generic after-restore hook; call before resuming execution. All active
-    /// old runs become invalid even if the counter looks unchanged. Fresh
-    /// Quanta calibration and scale validation bypass its process-global cache.
-    /// Completed records keep their original mapping and validity.
     pub fn reset_after_restore(&self) -> Arc<ClockEpoch> {
         let mut state = self.state.lock().expect("clock lifecycle poisoned");
         Self::invalidate_active(&state, TimingStatus::Restored);
@@ -475,12 +421,7 @@ impl ClockRuntime {
         Self::start_run_locked(&mut state)
     }
 
-    /// Rate-limited execution-boundary check. Force a sample on root completion.
-    /// No background task is created; a busy uninterrupted VM region is checked
-    /// at its next boundary. Transient jumps between samples can escape detection.
     pub fn validate(&self, epoch: &ClockEpoch, force: bool) {
-        // Already-invalid runs keep their old clock; do not keep taking the
-        // lifecycle lock at every subsequent engine handoff.
         if epoch.status() != TimingStatus::Valid {
             return;
         }
@@ -494,15 +435,12 @@ impl ClockRuntime {
         let mut state = self.state.lock().expect("clock lifecycle poisoned");
         if state.calibrated.domain == epoch.domain() {
             Self::invalidate_active(&state, status);
-            // Do not stall a running request for hardware recalibration. Use OS
-            // monotonic until an explicit reset/reselection retries hardware.
             state.calibrated = Calibrated::monotonic(FallbackReason::Discontinuity, None);
         }
     }
 
     fn invalidate_active(state: &RuntimeState, reason: TimingStatus) {
         for epoch in state.epochs.iter().filter_map(Weak::upgrade) {
-            // Decide and invalidate atomically with respect to `settled_status`.
             let _guard = epoch
                 .validation
                 .lock()

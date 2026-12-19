@@ -1,6 +1,3 @@
-// Roundtrip coverage for `Baml.optional` — port of python_pydantic2
-// `roundtrip_tests/test_optional.py`.
-//
 import XCTest
 import Baml
 import BamlBridge

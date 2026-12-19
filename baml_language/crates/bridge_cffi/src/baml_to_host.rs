@@ -1,22 +1,3 @@
-//! Shared `Result<BexExternalValue, RuntimeError>` → `BamlOutboundResult`
-//! translation: encoding the engine's BEV result into the host-facing
-//! `BamlOutboundResult` envelope.
-//!
-//! The whole classify-and-encode lives here, in the bridge — not in bex.
-//! Every adapter (the C ABI, Wasm, PyO3, napi, JNI) calls [`decode_invocation_request`] and
-//! then [`execute_invocation`], so argument decoding, target pinning, the
-//! `catch_unwind` → `SdkPanic` boundary and the error/panic routing are
-//! defined exactly once. Every result — ok value, thrown error, panic, and
-//! pre-call host-boundary failure — leaves the bridge as one envelope; there is
-//! no separate error channel.
-//!
-//! Routing uses the explicit `is_panic` flag on [`EngineError::UnhandledThrow`]
-//! (populated by the VM from `Class.is_panic` — true for any class declaring an
-//! in-body `implements baml.panics.Panic {}`, whether stdlib or user-defined).
-//! Host-originated infra failures that never entered the VM as throws are
-//! *synthesized* into the `baml.errors.*` / `baml.panics.SdkPanic` classes
-//! added in 31d-phase3.
-
 use std::{panic::AssertUnwindSafe, sync::Arc};
 
 use bex_project::{
@@ -45,7 +26,6 @@ const TYPE_MISMATCH_CLASS: &str = "baml.errors.TypeMismatch";
 const SDK_PANIC_CLASS: &str = "baml.panics.SdkPanic";
 const EXIT_CLASS: &str = "baml.panics.Exit";
 
-/// Build a one-field class instance (`class_name { field: value }`).
 fn one_field_instance(class_name: &str, field: &str, value: BexExternalValue) -> BexExternalValue {
     let mut fields = IndexMap::new();
     fields.insert(field.to_string(), value);
@@ -56,8 +36,6 @@ fn one_field_instance(class_name: &str, field: &str, value: BexExternalValue) ->
     }
 }
 
-/// Build a `class_name { message: <message> }` instance — the shape of every
-/// synthesized `baml.errors.*` / `baml.panics.SdkPanic` infra class.
 fn message_instance(class_name: &str, message: String) -> BexExternalValue {
     one_field_instance(
         class_name,
@@ -66,9 +44,6 @@ fn message_instance(class_name: &str, message: String) -> BexExternalValue {
     )
 }
 
-/// Encode a `baml.panics.SdkPanic { message }` panic arm. Total: if even the
-/// `SdkPanic` instance fails to encode, fall back to a value-less panic that
-/// carries the message as a single trace line.
 fn sdk_panic_arm(
     message: String,
     options: &CffiHandleTableOptions,
@@ -90,13 +65,6 @@ fn sdk_panic_arm(
     }
 }
 
-/// Encode a synthesized `baml.errors.*` infra value as the `error` arm
-/// (empty trace — these never entered the VM). Falls back to an `SdkPanic` if
-/// the value somehow fails to encode.
-///
-/// Fed by host-originated failures that never reached the VM as a throw:
-/// [`RuntimeError`] direct arms and pre-call [`BridgeError`]s, each mapped to a
-/// `baml.errors.*` class by its caller.
 fn infra_error_arm(
     value: BexExternalValue,
     options: &CffiHandleTableOptions,
@@ -110,8 +78,6 @@ fn infra_error_arm(
     }
 }
 
-/// Encode an actually-thrown value (from `UnhandledThrow`), routed to the
-/// `error` or `panic` arm by `is_panic`, carrying the pre-rendered `trace`.
 fn thrown_arm(
     value: BexExternalValue,
     trace: Vec<String>,
@@ -133,10 +99,6 @@ fn thrown_arm(
     }
 }
 
-/// Translate the engine's `Result<BexExternalValue, RuntimeError>` into the
-/// `BamlOutboundResult` envelope. Routes throws by `is_panic` and synthesizes
-/// infra classes for host-originated failures that never entered the VM as
-/// throws; value materialization is reused verbatim via [`external_to_outbound`].
 pub fn result_to_outbound(
     result: Result<BexExternalValue, RuntimeError>,
     options: &CffiHandleTableOptions,
@@ -147,9 +109,6 @@ pub fn result_to_outbound(
             Err(e) => sdk_panic_arm(format!("failed to encode return value: {e}"), options),
         },
 
-        // Clean `baml.sys.exit(code)` — the engine pulled the code out before
-        // it could reach `UnhandledThrow`. Synthesize the `baml.panics.Exit`
-        // value and set the exit discriminator so the host exits the process.
         Err(RuntimeError::Engine(EngineError::Exit { code })) => {
             let value = one_field_instance(EXIT_CLASS, "code", BexExternalValue::Int(code));
             match external_to_outbound(&value, options) {
@@ -163,8 +122,6 @@ pub fn result_to_outbound(
             }
         }
 
-        // 🟩 user/stdlib throws and the 🟦 `Cancelled` class-tag — the value is
-        // already a `BexExternalValue`; route by `is_panic`, carry the trace.
         Err(RuntimeError::Engine(EngineError::UnhandledThrow {
             value,
             trace,
@@ -178,22 +135,12 @@ pub fn result_to_outbound(
             thrown_arm(*value, lines, is_panic, options)
         }
 
-        // 🟥 A value/type mismatch at the call boundary is a *caller* type error,
-        // not an SDK panic — route it to a structured `baml.errors.TypeMismatch`
-        // (an `error` arm) so each host SDK can surface it as its native
-        // type-error (Python `TypeError`) rather than an opaque `SdkPanic`. This
-        // covers inbound-generics Gate-A failures (a `TypeVar` with no inference
-        // evidence that must be specified, conflicting variance occurrences) and
-        // ordinary argument-conversion mismatches alike.
         Err(RuntimeError::Engine(EngineError::TypeMismatch { message })) => {
             infra_error_arm(message_instance(TYPE_MISMATCH_CLASS, message), options)
         }
 
-        // Every other 🟥 engine/VM-internal failure → one opaque `SdkPanic`,
-        // its `Display` (incl. any formatted VM trace) carried as `message`.
         Err(RuntimeError::Engine(engine_err)) => sdk_panic_arm(engine_err.to_string(), options),
 
-        // 🟥 `RuntimeError` direct arms → fine-grained `baml.errors.*`.
         Err(RuntimeError::Other(s)) => {
             infra_error_arm(message_instance(GENERIC_SDK_ERROR_CLASS, s), options)
         }
@@ -230,26 +177,13 @@ pub fn unhandled_spawn_error_to_outbound(error: UnhandledSpawnError) -> Vec<u8> 
     .encode_to_vec()
 }
 
-/// Encode a pre-call host-boundary [`BridgeError`] as `BamlOutboundResult`
-/// envelope bytes (32c). These failures never entered the VM, so they carry an
-/// empty trace and ride the *same* decode path as engine errors via
-/// `decode_call_result` — surfacing host-side as a structured
-/// `BamlError(baml.errors.*)`, indistinguishable from an engine failure.
-///
-/// The `Runtime` arm reuses [`result_to_outbound`] verbatim (the fine-grained
-/// `baml.errors.*` / `SdkPanic` mapping from 31d/31e); the remaining pre-call
-/// variants map to `InvalidArgument` (bad function name / arguments) or
-/// `GenericSdkError` (setup / internal), reusing the same synthesis helpers —
-/// no new construction logic.
 pub fn error_to_outbound(err: BridgeError) -> Vec<u8> {
     let options = CffiHandleTableOptions::for_wire();
     let inner = match err {
-        // Reuse the engine-error mapping verbatim for the wrapped RuntimeError.
         BridgeError::Runtime(rt) => result_to_outbound(Err(rt), &options)
             .result
             .expect("result_to_outbound always sets the result oneof"),
 
-        // Bad function name / arguments → InvalidArgument.
         err @ (BridgeError::Ctypes(_)
         | BridgeError::MissingCallTarget
         | BridgeError::FunctionHandleTypeArgs
@@ -262,8 +196,6 @@ pub fn error_to_outbound(err: BridgeError) -> Vec<u8> {
             &options,
         ),
 
-        // Setup / internal host failures (NotInitialized, ProjectNotInitialized,
-        // LockPoisoned, NotImplemented, DuplicateCallId, Internal) → GenericSdkError.
         err => infra_error_arm(
             message_instance(GENERIC_SDK_ERROR_CLASS, err.to_string()),
             &options,
@@ -276,7 +208,6 @@ pub fn error_to_outbound(err: BridgeError) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Render a caught panic payload into a message for `baml.panics.SdkPanic`.
 fn panic_message(panic_info: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = panic_info.downcast_ref::<&str>() {
         format!("Panic: {s}")
@@ -287,13 +218,6 @@ fn panic_message(panic_info: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Encode a caught panic payload as `BamlOutboundResult` envelope bytes.
-///
-/// Used by the C-ABI entry point's *outer* `catch_unwind` (the safety net for a
-/// panic during *encoding*, which must not cross the C boundary): instead of an
-/// opaque string, the panic rides the same `baml.panics.SdkPanic` ⇒
-/// `BamlOutboundPanic` envelope as a call-time panic — uniform with every other
-/// result.
 pub fn panic_to_outbound(panic_info: &(dyn std::any::Any + Send)) -> Vec<u8> {
     let options = CffiHandleTableOptions::for_wire();
     BamlOutboundResult {
@@ -302,15 +226,6 @@ pub fn panic_to_outbound(panic_info: &(dyn std::any::Any + Send)) -> Vec<u8> {
     .encode_to_vec()
 }
 
-/// Adapter input with an owning runtime and a pinned callable target.
-///
-/// This is a request, not the engine's fully bound `PreparedInvocation`.
-///
-/// Every adapter yields to an executor between decoding a call and running
-/// it. The SDK may release the callable's handle-table key in that gap, so a
-/// handle target is resolved to its heap [`Handle`](bex_project::Handle) here,
-/// while the key is known to be live, and the request keeps that pin
-/// until the engine has run it.
 pub struct InvocationRequest {
     runtime: Arc<dyn Bex>,
     _allocation: crate::call_allocation::SubmittedCall,
@@ -320,8 +235,6 @@ pub struct InvocationRequest {
 }
 
 impl InvocationRequest {
-    /// Python's generated streaming entry retains the originating function
-    /// invocation instead of recording its short-lived handle constructor.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn retain_stream(
         &mut self,
@@ -374,8 +287,6 @@ impl InvocationRequest {
         Ok((execution, key.get()))
     }
 
-    /// Identity of the SDK entry, used by adapters to route callbacks to that
-    /// entry's execution environment. The target remains pinned and private.
     pub fn host_call_id(&self) -> u64 {
         self.context.host_call_id.0
     }
@@ -386,25 +297,11 @@ enum InvocationTarget {
     Callable(bex_project::Handle),
 }
 
-/// Decode and retain an SDK request without starting runtime execution.
-///
-/// The engine resolves named targets and finishes argument/type preparation
-/// before constructing its own `PreparedInvocation` and attempting admission.
 pub fn decode_invocation_request(bytes: &[u8]) -> Result<InvocationRequest, BridgeError> {
-    // Identify and consume the allocation before control validation. Every
-    // preparation failure then retires its original runtime through this lease.
     let mut request = CallFunctionArgs::default();
-    // Keep the parsed prefix on failure so a malformed trailing field cannot
-    // strand an identified allocation or already-parsed argument owners.
     let decoded = request
         .merge(bytes)
         .map_err(bridge_ctypes::CtypesError::from);
-    // Input values transfer their wire owners at submission, even if controls
-    // or preparation fail before value decoding: one journal for the request
-    // records every transfer first and releases whatever a refusal leaves.
-    // Borrowed control/target keys are not transfers and are not journaled.
-    // Every part is walked whatever an earlier part's fault, so a refused
-    // request still releases the transfers of the parts after the fault.
     let mut owners = InboundOwners::new(&HANDLE_TABLE);
     let kwargs_collected = owners.collect_entries(&request.kwargs);
     let type_args_collected = owners.collect_type_args(&request.type_args);
@@ -428,8 +325,6 @@ pub fn decode_invocation_request(bytes: &[u8]) -> Result<InvocationRequest, Brid
     if matches!(target, CallTarget::FunctionHandle(_)) && !call.type_args.is_empty() {
         return Err(BridgeError::FunctionHandleTypeArgs);
     }
-    // A runtime declaration a type argument names arrives by the host's row
-    // to it, drained here like any transfer the request carries.
     let type_args = owners.decode_type_args(&call.type_args)?;
     let mut builder = allocation.context_builder().with_type_args(type_args);
     let controls = call.invocation.expect("validated controls");
@@ -567,15 +462,6 @@ pub fn decode_invocation_request(bytes: &[u8]) -> Result<InvocationRequest, Brid
     })
 }
 
-/// Run an [`InvocationRequest`] and encode the result as `BamlOutboundResult` bytes.
-///
-/// The `catch_unwind` boundary wraps the engine call so a Rust panic surfaces
-/// as a `baml.panics.SdkPanic` ⇒ `BamlOutboundPanic` (a catchable `BamlPanic`
-/// in Python), not an opaque ABI panic. A panic during *encoding* (outside the
-/// inner `catch_unwind` but still rare) escapes this function; the C-ABI entry
-/// point keeps its own outer `catch_unwind` for that (encoding via
-/// [`panic_to_outbound`]), and the PyO3 glue lets it become pyo3's
-/// `PanicException`.
 pub async fn execute_invocation(call: InvocationRequest) -> Vec<u8> {
     let options = CffiHandleTableOptions::for_wire();
     let InvocationRequest {

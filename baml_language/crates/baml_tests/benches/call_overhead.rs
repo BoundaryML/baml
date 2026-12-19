@@ -1,5 +1,3 @@
-//! Runtime call and structured logging overhead benchmarks.
-//! Run with: cargo bench --bench call_overhead
 #![allow(clippy::disallowed_methods)]
 
 use std::{path::Path, sync::Arc};
@@ -20,17 +18,10 @@ fn main() {
         return;
     }
     if std::env::var_os("DIVAN_MAX_TIME").is_none() {
-        // SAFETY: single-threaded here at the very top of main, before divan
-        // reads its args/env. No other thread can observe the environment.
         unsafe { std::env::set_var("DIVAN_MAX_TIME", "2") };
     }
     divan::main();
 }
-
-// ============================================================================
-// Helpers — duplicated from runtime_benchmark.rs (bench targets are separate
-// binaries and cannot share modules without moving these into the crate's lib)
-// ============================================================================
 
 #[derive(Clone, Copy)]
 enum BenchMode {
@@ -38,7 +29,6 @@ enum BenchMode {
     LoggingOnly,
 }
 
-/// Compile BAML source into a ready-to-run engine.
 fn compile_source(source: &str) -> (ProjectDatabase, BexEngine) {
     let mut db = ProjectDatabase::new();
     let package = db.workspace(Path::new("."));
@@ -52,10 +42,6 @@ fn compile_source(source: &str) -> (ProjectDatabase, BexEngine) {
     (db, engine)
 }
 
-/// Compile once, then measure only the cost of calling `main()` — identical
-/// harness to `runtime_benchmark::bench_vm_main` so medians divide cleanly.
-/// Workload sources are empty when the speedtest corpus was unavailable at
-/// build time; the bench then skips itself.
 fn bench_vm_main(bencher: Bencher, source: &str, mode: BenchMode) {
     if source.is_empty() {
         eprintln!("speedtest corpus unavailable at build time; skipping");
@@ -81,7 +67,6 @@ fn bench_vm_main(bencher: Bencher, source: &str, mode: BenchMode) {
     });
 }
 
-// Subset sources exported by build.rs from the speedtest corpus.
 include!(concat!(env!("OUT_DIR"), "/speedtest_profiling_sources.rs"));
 
 #[divan::bench]
@@ -89,8 +74,6 @@ fn call_compute_pure_call_1m(bencher: Bencher) {
     bench_vm_main(bencher, PROF_SRC_COMPUTE_PURE_CALL_1M, BenchMode::Off);
 }
 
-// Tracing's ordinary-call regression probes are independent of the optional
-// speedtest corpus. Run each under BAML_TELEMETRY=off, medium, and high.
 #[divan::bench]
 fn ordinary_calls_100k(bencher: Bencher) {
     bench_vm_main(

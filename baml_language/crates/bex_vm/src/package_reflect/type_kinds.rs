@@ -1,5 +1,3 @@
-//! BEP-066 reflection kind views over `Object::Type`.
-
 use std::sync::Arc;
 
 use baml_compiler_diagnostics::{
@@ -49,8 +47,6 @@ pub(super) struct ValidatedClassWitness {
     field_links: Vec<u32>,
 }
 
-/// The witness `value` holds. Only a `reflect.interface.Implementation`
-/// holds one.
 fn witness_state(vm: &BexVm, value: Value) -> Result<InterfaceWitness, String> {
     match vm
         .as_rust_instance(&value)
@@ -76,9 +72,6 @@ pub(super) fn validate_class_witnesses(
     validate_witness_states(vm, class_fields, witnesses, diagnostics)
 }
 
-/// [`validate_class_witnesses`] over witnesses already read out of their
-/// `reflect.interface.Implementation` values; an `Err` is a value that was
-/// not one.
 fn validate_witness_states(
     vm: &BexVm,
     class_fields: &[WitnessField],
@@ -95,11 +88,6 @@ fn validate_witness_states(
         }
     }
 
-    // Shape and field checks happen before allocating the class/type value
-    // (C-12, Fail-Before-Type). Coherence against the rules that already exist
-    // needs the fresh class's identity and the whole proposed batch, so
-    // `prepare_class_witnesses` checks it once the class is allocated and
-    // before anything about it is published.
     let mut unique_witnesses = std::collections::HashSet::new();
     for witness in &witnesses {
         if !unique_witnesses.insert(witness.interface_ty.clone()) {
@@ -213,11 +201,6 @@ fn validate_witness_states(
     validated
 }
 
-/// Turn the validated witnesses of the fresh class `ty` into impl rules and
-/// check coherence for the whole batch against the rules that already exist,
-/// without publishing anything: a witness the static world already covers
-/// (`implements<T extends Gate> Pick for T` plus a `Gate` witness makes a
-/// `Pick` witness an overlap) is rejected here, never silently shadowed.
 pub(super) fn prepare_class_witnesses(
     vm: &BexVm,
     ty: &bex_vm_types::RealizedTy,
@@ -243,13 +226,6 @@ pub(super) fn prepare_class_witnesses(
                 .into_iter()
                 .map(|(name, ty)| (name, bex_vm_types::TyTemplate::from(ty)))
                 .collect(),
-            // A witness supplies fields only, so its method table is EMPTY:
-            // every method is the interface's default body, adopted at
-            // resolution (`ImplResolver::rule_method_impl` falls back to the
-            // interface's bound `default_fn` with the `[Self, iface args..]`
-            // frame). The required-method gate at witness construction (the
-            // "cannot be witnessed structurally" rejection) already excluded
-            // any interface with a bodyless required method.
             methods: IndexMap::new(),
             field_links: witness.field_links.into_boxed_slice(),
         })
@@ -263,15 +239,6 @@ pub(super) fn prepare_class_witnesses(
     Ok(rules)
 }
 
-/// Publish prepared witness rules for `class_ptr`. Each rule becomes an
-/// ordinary heap `Object::ImplRule` — the resolver borrows it exactly like a
-/// package-owned rule and the collector keeps its `interface_head`/
-/// `methods[].fqn` current — held by the class itself, as the witnesses of
-/// its [`Owner::Anonymous`](bex_vm_types::types::Owner::Anonymous): a
-/// declaration with no package holds what a package would hold for it. The
-/// dynamic dispatch table then only *finds* the rules; it holds no strong
-/// reference, and the rules live exactly as long as the class does —
-/// including while only an instance still retains it.
 pub(super) fn register_class_witnesses(
     vm: &mut BexVm,
     class_ptr: bex_vm_types::HeapPtr,
@@ -300,11 +267,8 @@ pub(super) fn register_class_witnesses(
     }
 }
 
-/// One field of a class about to be minted, or the diagnostic that rejects it.
 type FieldRow = (String, Result<ReflectedTypeRow, Diagnostic>);
 
-/// Mint a closed runtime class from its field rows and structural witnesses,
-/// reporting every rejected field and witness together.
 fn mint_class(
     vm: &mut BexVm,
     class_name: &str,
@@ -401,9 +365,6 @@ fn mint_class(
         redact: false,
         is_panic: false,
     })));
-    // The head is built off the declaration that was just allocated, so the
-    // type reaches it directly — there is no table to consult and no name
-    // to re-resolve.
     let ty = bex_vm_types::RealizedTy::Class(
         bex_vm_types::TypeHead::new(class_ptr, type_tag),
         Box::new([]),
@@ -420,9 +381,6 @@ fn mint_class(
     ))
 }
 
-/// Why a structural witness cannot implement `interface`, if it cannot:
-/// `//baml:in_class_only` interfaces are static-declaration-only, and a witness
-/// supplies fields only, so every method needs a default body.
 fn structural_witness_blocker(interface: &InterfaceDef) -> Option<String> {
     if interface.in_class_only {
         return Some(format!(
@@ -441,11 +399,6 @@ fn structural_witness_blocker(interface: &InterfaceDef) -> Option<String> {
     ))
 }
 
-/// `interface` and every interface it requires, transitively, each realized
-/// at the instantiation its requirer names. Base-first: a required interface
-/// precedes the interface that requires it, required interfaces keep their
-/// `requires` order, and an interface reached twice appears once, at its
-/// first position.
 fn required_interface_closure(
     vm: &BexVm,
     interface: bex_vm_types::RealizedTy,
@@ -483,9 +436,6 @@ fn required_interface_closure(
     Ok(closure)
 }
 
-/// Realize a `requires` target of `interface`, instantiated at `args` and
-/// `assoc`. Every associated type of the target must be pinned: a runtime
-/// class has no declaration to infer one from.
 fn realize_required_interface(
     vm: &BexVm,
     required: &bex_vm_types::RuntimeInterface,
@@ -539,28 +489,17 @@ fn realize_required_interface(
     ))
 }
 
-/// What a class implementing every interface of a `requires` closure takes
-/// from those interfaces.
 struct InterfaceMembers {
-    /// Each interface's fields in declaration order; a field two interfaces
-    /// declare at one type appears once.
     rows: Vec<FieldRow>,
-    /// Each inherited field's name, and the interface that declares it first.
     declared_by: IndexMap<String, String>,
-    /// One witness per interface, linking each interface field to the class
-    /// field of its name.
     witnesses: Vec<Result<InterfaceWitness, String>>,
 }
 
-/// Collect the [`InterfaceMembers`] of `closure`. `Err` when an interface
-/// cannot be implemented structurally, one of its field types cannot be
-/// realized, or two interfaces declare one field at different types.
 fn interface_closure_members(
     vm: &BexVm,
     closure: Vec<bex_vm_types::RealizedTy>,
 ) -> Result<InterfaceMembers, String> {
     let mut rows = Vec::new();
-    // Each field taken so far: its type and the interface it came from.
     let mut taken = IndexMap::<baml_type::Name, (bex_vm_types::RealizedTy, String)>::new();
     let mut witnesses = Vec::with_capacity(closure.len());
     for interface_ty in closure {
@@ -722,7 +661,6 @@ impl BamlClassClass for PackageReflectImpl {
             return Err(fail_non_instance(vm));
         };
         let (field_value, class_name) = {
-            // A `rust class` instance holds native state, not fields.
             if let Object::RustInstance(instance) = vm.get_object(instance_ptr) {
                 let Object::Class(class) = vm.get_object(instance.class) else {
                     unreachable!("RustInstance.class must point to Object::Class")
@@ -755,10 +693,6 @@ impl BamlClassClass for PackageReflectImpl {
                 class.name().display_name().to_string(),
             )
         };
-        // The caller's `T`. Erasing a missing one to `unknown` would make the
-        // membership test below vacuously true, admitting a field read at any
-        // type; an absent type argument is a frame-seeding bug, not a value to
-        // stand in for.
         let Some(expected) = vm.current_call_type_args().first().cloned() else {
             return Err(VmRustFnError::InternalError(
                 bex_vm_types::errors::VmInternalError::MissingNativeFunction {
@@ -790,8 +724,6 @@ impl BamlClassClass for PackageReflectImpl {
         vm: &mut BexVm,
         fields: &IndexMap<bex_str::BexStr, Value>,
     ) -> Result<Value, VmRustFnError> {
-        // The caller's `T`, as in `get_field`: a missing one is a
-        // frame-seeding bug.
         let Some(class_ty) = vm.current_call_type_args().first().cloned() else {
             return Err(VmRustFnError::InternalError(
                 bex_vm_types::errors::VmInternalError::MissingNativeFunction {
@@ -810,9 +742,6 @@ impl BamlClassClass for PackageReflectImpl {
         let Object::Class(class) = vm.get_object(class_ptr) else {
             unreachable!("a class type's head points at Object::Class")
         };
-        // Refuse what the compiler refuses for a class literal: a reflection
-        // kind view, whose values only reflection creates, and (below) a
-        // class whose state is the runtime's own.
         if baml_type::type_kind::TypeKind::ALL
             .iter()
             .any(|kind| vm.lang_declaration(kind.class()) == Some(class_ptr))
@@ -824,8 +753,6 @@ impl BamlClassClass for PackageReflectImpl {
                 ),
             ));
         }
-        // A `rust class`, whose instance is its payload, or a
-        // capability whose fields are the runtime's own.
         let Ok(class_fields) = class.buildable_fields() else {
             return Err(invalid_argument(
                 vm,
@@ -844,8 +771,6 @@ impl BamlClassClass for PackageReflectImpl {
                 ),
             ));
         }
-        // Each declared field with its type realized against `T`'s arguments,
-        // and whether a missing value may stand in as `null`.
         let program: &BexVm = vm;
         let declared: Vec<(String, bex_vm_types::RealizedTy, bool)> = class_fields
             .iter()
@@ -857,8 +782,6 @@ impl BamlClassClass for PackageReflectImpl {
                 (field.name.clone(), ty, nullable)
             })
             .collect();
-        // Values are stored exactly as given: the membership test only, never
-        // `call_any`'s int-to-float widening, which would allocate a new value.
         let mut values = Vec::with_capacity(declared.len());
         for (name, ty, nullable) in &declared {
             let value = match fields.get(name.as_str()) {
@@ -1062,8 +985,6 @@ impl BamlClassEnum for PackageReflectImpl {
                 },
             ));
         };
-        // A single variant's type (`Team.Technical`) is a literal type, not an
-        // enum, and is refused here like any other non-enum.
         let bex_vm_types::RealizedTy::Enum(head) = &enum_ty else {
             return Err(invalid_argument(
                 vm,
@@ -1204,8 +1125,6 @@ impl BamlClassInterface for PackageReflectImpl {
                 )],
             )));
         };
-        // The head is the canonical `Object::Interface` pointer, so there is
-        // nothing to look up.
         debug_assert!(interface_head.is_resolved());
         let interface_ptr = interface_head.ptr();
         let Object::Interface(interface) = vm.get_object(interface_ptr) else {
@@ -1358,10 +1277,6 @@ fn reflected_ty(
         .unwrap_or_else(|| unreachable!("view_type_value returns an Object::Type")))
 }
 
-/// Realize an interface field declaration against the exact interface
-/// instantiation captured by a witness. Interface metadata deliberately keeps
-/// generic parameters and `Self.Assoc` projections symbolic; construction is the
-/// point where C-10 requires those positions to become invariant concrete types.
 fn realize_witness_field_type(
     ty: &bex_vm_types::RuntimeTy,
     interface: &InterfaceDef,
@@ -1513,8 +1428,6 @@ fn substitute_witness_field_type(
             )),
             member: member.clone(),
         }),
-        // If the full subtree contains no symbolic positions, preserve it
-        // exactly (including attributes) without rebuilding every realized leaf.
         other => bex_vm_types::RealizedTy::try_from(other.clone())
             .map(RuntimeTy::from)
             .map_err(|_| "depends on an unsupported open type".into()),
@@ -1531,9 +1444,6 @@ pub(super) fn reflected_type_value(vm: &BexVm, value: Value) -> TypeValue {
     (**type_value).clone()
 }
 
-/// Allocate a runtime composite type and wrap it in `kind`'s view: the
-/// composite constructors (`Literal.new`, `Map.new`, `Union.new`) declare the
-/// kind views as their return types.
 fn alloc_runtime_composite(
     vm: &mut BexVm,
     kind: baml_type::type_kind::TypeKind,
@@ -1551,11 +1461,6 @@ pub(super) struct ReflectedTypeRow {
     pub(super) other: IndexMap<String, String>,
 }
 
-/// A `reflect.WithMeta<T>` row read without interpreting its payload.
-///
-/// `T` is `type` for an ordinary field and `reflect.class.PendingType` for a
-/// recursive one, so the payload stays a raw `Value` and each caller decides
-/// what it accepts.
 pub(super) struct WithMetaRow {
     pub(super) payload: Value,
     pub(super) alias: Option<String>,
@@ -1564,7 +1469,6 @@ pub(super) struct WithMetaRow {
     pub(super) other: IndexMap<String, String>,
 }
 
-/// Read `value` as a `reflect.WithMeta` wrapper. `None` when it is not one.
 pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaRow, String>> {
     let instance = vm.get_instance(value.as_object_ptr()?)?;
     let class = instance.class_object();
@@ -1635,8 +1539,6 @@ pub(super) fn reflected_type_row(vm: &BexVm, value: Value) -> Result<ReflectedTy
     })
 }
 
-/// Allocate an instance of `kind`'s view class wrapping `type_value` (an
-/// `Object::Type`) in its `_ty` field.
 pub(crate) fn alloc_kind_view(
     vm: &mut BexVm,
     kind: baml_type::type_kind::TypeKind,
@@ -1655,10 +1557,6 @@ pub(crate) fn alloc_kind_view(
     Value::object(vm.alloc_instance(class.ptr(), vec![type_value]))
 }
 
-/// Enforce a view's kind invariant on its `_ty` value: `_ty` is private by
-/// invariant, so a held type that does not classify as `expected` means user
-/// code overwrote the field — a BAML panic, never an answer computed from a
-/// state the API rules out. Returns `ty_value` (an `Object::Type`) on success.
 pub(crate) fn check_kind_invariant(
     vm: &BexVm,
     ty_value: Value,
@@ -1686,14 +1584,11 @@ pub(crate) fn check_kind_invariant(
     Ok(ty_value)
 }
 
-/// The `Object::Type` value a kind-view instance wraps (`_ty`, its sole
-/// declared field), after enforcing the kind invariant.
 pub(crate) fn view_type_value(
     vm: &BexVm,
     view: Value,
     expected: baml_type::type_kind::TypeKind,
 ) -> Result<Value, VmRustFnError> {
-    // The receiver shape is guaranteed by static dispatch on the view class.
     let ptr = view
         .as_object_ptr()
         .unwrap_or_else(|| unreachable!("kind-view receiver must be an instance"));
@@ -1746,15 +1641,6 @@ fn opt_string(vm: &mut BexVm, value: Option<&str>) -> Value {
     value.map_or(Value::NULL, |s| Value::object(vm.alloc_string(s)))
 }
 
-/// Pair `payload` with schema metadata as a `reflect.WithMeta` row. `payload`
-/// is a `type` value for `reflect.Type.meta` and a pending reference for
-/// `reflect.class.PendingType.meta`.
-///
-/// `WithMeta<T>` is generic, so the row carries its type argument like any
-/// other generic instance: `reflect.Type` or `reflect.class.PendingType`.
-/// The generated `copy::WithMeta::to_value` allocates without type
-/// arguments, and BAML code that tests a row's type (a `match` over
-/// `TypeView | WithMeta<Type>`) reads them.
 pub(super) fn alloc_with_meta(
     vm: &mut BexVm,
     payload: Value,
@@ -1998,8 +1884,6 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                         .map_err(|_| "reflect.Meta.other must be map<string, string>".to_string())
                 })
                 .collect::<Result<IndexMap<_, _>, _>>()?;
-            // A row read back from `values()` keeps its skip flag, so
-            // rebuilding an enum from reflected rows does not unskip a variant.
             let skip = meta.load_value(4).as_bool().unwrap_or(false);
             Ok(EnumVariant {
                 name,
@@ -2023,12 +1907,6 @@ fn invalid_enum_value(vm: &mut BexVm, value: Value) -> VmRustFnError {
     invalid_argument(vm, message)
 }
 
-/// Whether `value` fits the field type `expected` in
-/// `reflect.Class.instantiate`: the membership test `call_any` uses, but
-/// failing CLOSED where `call_any` fails open. A value with no BAML type, such
-/// as an opaque native handle, fits only a field that accepts anything
-/// (`unknown`). The instance outlives the call, so a handle let into a
-/// `string` field would fail later, at a use no `catch` can see.
 fn field_value_fits(vm: &BexVm, value: Value, expected: &bex_vm_types::RealizedTy) -> bool {
     let expected = expected.as_ty();
     crate::type_match::value_is_member(vm, value, expected).unwrap_or_else(|| {
@@ -2076,7 +1954,6 @@ enum ContainerKind {
     Tuple(usize),
 }
 
-/// type aliases not in `within`.
 fn same_kind_containers(
     vm: &BexVm,
     ty: &bex_vm_types::Ty,
@@ -2105,9 +1982,6 @@ fn same_kind_containers(
     }
 }
 
-/// Throw `reflect.errors.InvalidArgument { message }`: how a reflection
-/// native reports an argument or receiver it cannot accept. `reflect` does
-/// not depend on `baml`, so its natives never throw a `baml.errors` value.
 pub(super) fn invalid_argument(
     vm: &mut BexVm,
     message: impl Into<bex_str::BexStr>,
@@ -2116,8 +1990,6 @@ pub(super) fn invalid_argument(
     VmRustFnError::thrown_fresh(copy::errors::InvalidArgument { message }.to_value(vm))
 }
 
-/// A reflected class's fields in declaration order, each paired with its type
-/// realized against the view's type arguments.
 pub(super) fn reflected_class_fields(
     vm: &BexVm,
     view: Value,
@@ -2320,10 +2192,6 @@ mod registration_tests {
 
     use super::*;
 
-    /// BAML observes that a witnessed class keeps working after
-    /// `baml.sys.collect_garbage()`; only Rust can observe *how* — the rule
-    /// is reachable from the class alone, with no root of its own. The blanket
-    /// is real compiler output, not a mock rule.
     fn vm() -> BexVm {
         BexVm::from_program(
             baml_test_support::compile_source(
@@ -2376,14 +2244,12 @@ class Fresh {}
         assert!(matches!(error, VmRustFnError::Panic(_)));
     }
 
-    /// A fresh anonymous class, as `reflect.Class.new` allocates one.
     fn fresh_class(vm: &mut BexVm) -> TypeHead {
         let Object::Class(class) = vm.get_object(head(vm, "Fresh").ptr()) else {
             unreachable!()
         };
         let mut class = (**class).clone();
         class.type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
-        // A minted class belongs to no package, so its name is its path alone.
         class.owner = bex_vm_types::types::Owner::anonymous();
         let tag = class.type_tag;
         TypeHead::new(vm.tlab.alloc(Object::Class(Box::new(class))), tag)
@@ -2415,9 +2281,6 @@ class Fresh {}
         register_class_witnesses(&mut vm, class.ptr(), rules);
         let rule = vm.dynamic_dispatch.rules_for_class(class.ptr())[0];
 
-        // Root only the class, as an instance would. A major collection moves
-        // every survivor, so the rule appears in the forwarding map iff the
-        // class kept it alive.
         let heap = Arc::clone(&vm.heap);
         let mut index = crate::package_load::DynDispatchRoot::new(Arc::clone(&vm.dynamic_dispatch));
         let (_, _, forwarding) = unsafe { heap.collect_garbage(&[class.ptr()]) };
@@ -2435,7 +2298,6 @@ class Fresh {}
             )
         );
 
-        // Nothing reaches the class any more: the rule goes with it.
         drop(vm);
         let (_, _, forwarding) = unsafe { heap.collect_garbage(&[]) };
         index.forward_roots(&mut bex_vm_types::ForwardRoots::new(&forwarding, &*heap));

@@ -1,7 +1,3 @@
-//! Linux `epoll` backend (`epoll_create1(EPOLL_CLOEXEC)`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
-//! `eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)` for lock-free coalesced `wake()`, and `pidfd_open`
-//! for `std_process` child exit).
-
 use std::{
     io,
     os::fd::RawFd,
@@ -19,16 +15,13 @@ pub(crate) struct SysPoller {
 
 impl SysPoller {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: Valid `epoll_create1` flag.
         let epfd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
         if epfd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: Valid `eventfd` flags.
         let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if wake_fd < 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: Close owned `epfd` on init error.
             unsafe { libc::close(epfd) };
             return Err(err);
         }
@@ -37,11 +30,9 @@ impl SysPoller {
             events: (libc::EPOLLIN | libc::EPOLLET) as u32,
             u64: WAKE_TOKEN,
         };
-        // SAFETY: Valid `epfd`, `wake_fd`, and `epoll_event`.
         let rc = unsafe { libc::epoll_ctl(epfd, libc::EPOLL_CTL_ADD, wake_fd, &raw mut ev) };
         if rc < 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: Close owned FDs on init error.
             unsafe {
                 libc::close(wake_fd);
                 libc::close(epfd);
@@ -67,7 +58,6 @@ impl SysPoller {
             events: mask as u32,
             u64: token,
         };
-        // SAFETY: Valid `epfd`, `fd`, and `epoll_event`.
         let rc = unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_ADD, fd, &raw mut ev) };
         if rc < 0 {
             return Err(io::Error::last_os_error());
@@ -76,13 +66,11 @@ impl SysPoller {
     }
 
     pub(crate) fn deregister_fd(&self, fd: RawFd) {
-        // SAFETY: Best-effort removal (`close(fd)` also removes from epoll).
         let _ =
             unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
     }
 
     pub(crate) fn register_proc_exit(&self, pid: u32, token: u64) -> io::Result<ProcRegOutcome> {
-        // SAFETY: `SYS_pidfd_open(pid, 0)` returns a pollable FD or -1 (ESRCH if exited).
         let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0u32) };
         if raw_fd < 0 {
             let err = io::Error::last_os_error();
@@ -94,7 +82,6 @@ impl SysPoller {
         #[allow(clippy::cast_possible_truncation)]
         let pidfd = raw_fd as RawFd;
         if let Err(err) = self.register_fd(pidfd, token, Interest::ReadOnly) {
-            // SAFETY: Close `pidfd` on registration failure.
             unsafe { libc::close(pidfd) };
             return Err(err);
         }
@@ -110,7 +97,6 @@ impl SysPoller {
             return;
         }
         let one: u64 = 1;
-        // SAFETY: Writing 8 bytes to non-blocking `eventfd`.
         let _ = unsafe { libc::write(self.wake_fd, (&raw const one).cast(), size_of::<u64>()) };
     }
 
@@ -124,12 +110,10 @@ impl SysPoller {
         } else if timeout_ns == 0 {
             0
         } else {
-            // Round up sub-millisecond positive timeouts to 1 ms to avoid busy-spinning.
             let ms = timeout_ns.div_ceil(1_000_000);
             ms.min(libc::c_int::MAX as u64) as libc::c_int
         };
 
-        // SAFETY: Valid `epfd` and `raw[..cap]`.
         let rc = unsafe {
             libc::epoll_wait(self.epfd, raw.as_mut_ptr(), cap as libc::c_int, timeout_ms)
         };
@@ -147,8 +131,6 @@ impl SysPoller {
             let token = ev.u64;
             if token == WAKE_TOKEN {
                 let mut sink: u64 = 0;
-                // Drain eventfd counter BEFORE clearing `wake_pending` so no wake is lost.
-                // SAFETY: Reading 8 bytes from non-blocking `eventfd`.
                 let _ =
                     unsafe { libc::read(self.wake_fd, (&raw mut sink).cast(), size_of::<u64>()) };
                 self.wake_pending.store(false, Ordering::SeqCst);
@@ -174,7 +156,6 @@ impl SysPoller {
 
 impl Drop for SysPoller {
     fn drop(&mut self) {
-        // SAFETY: Owned FDs closed once on drop.
         unsafe {
             libc::close(self.wake_fd);
             libc::close(self.epfd);

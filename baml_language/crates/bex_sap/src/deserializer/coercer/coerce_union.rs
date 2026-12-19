@@ -30,8 +30,6 @@ where
             return Err(ctx.error_uninhabited());
         }
 
-        // A union is partial when its matching member is; members without a partial parse
-        // yield `None` below and drop out.
         let mut add_flags = Vec::new();
         if value.completion_state() == &CompletionState::Incomplete {
             add_flags.push(Flag::Incomplete);
@@ -51,7 +49,6 @@ where
             if let Ok(Some(val)) = &mut parsed
                 && val.score() == 0
             {
-                // Add UnionMatch flag so subsequent array elements can use this hint
                 val.add_flag(Flag::UnionMatch(i, vec![]));
             }
             parsed
@@ -103,8 +100,6 @@ where
         let selected = select_member(ctx.db, &members, &order, |i| {
             let mut cast_result = TyResolvedRef::try_cast(ctx, variants[i], value);
             if let Some(val) = &mut cast_result {
-                // Add the flag with the CORRECT original index before storing.
-                // This prevents pick_best from adding a flag with wrong (filtered list) index.
                 val.add_flag(Flag::UnionMatch(i, vec![]));
             }
             Ok(cast_result)
@@ -121,10 +116,8 @@ where
             0 => None,
             1 => {
                 let v = filtered_options.remove(0);
-                // Flag already added above with correct index
                 Some(v.with_flags(flags.flags))
             }
-            // pick_best will see the existing UnionMatch flag and won't add a duplicate
             _ => array_helper::pick_best(
                 ctx,
                 TyResolvedRef::Union(target),

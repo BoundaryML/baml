@@ -1,7 +1,3 @@
-//! Upload bodies. A body is a `btel.upload.v1.UploadEnvelope`, whose framing `btel-core` writes
-//! (`btel_core::upload::envelope`); a blob's bytes go into it once, and a long string's content
-//! not at all: it is sent from the memory that already holds it. The bytes are exactly those of
-//! encoding the whole message.
 use std::sync::Arc;
 
 use btel_core::{
@@ -14,12 +10,8 @@ use sha2::{Digest, Sha256};
 
 use crate::delivery::{Candidate, DeliveryError, Source};
 
-/// A string at least this long is sent from where it is held. A shorter one
-/// is copied beside its framing, which costs less than a chunk of its own.
 pub(crate) const SHARED_CONTENT_BYTES: usize = 2 * 1024;
 
-/// How much of a blob's `encoded_len` bytes a body holds in a buffer of its
-/// own: all of them, except the content of a string sent from where it is.
 pub(crate) fn buffered_len(leaf: Option<&Leaf>, encoded_len: u64) -> u64 {
     match leaf {
         Some(leaf) if leaf.content().byte_len() >= SHARED_CONTENT_BYTES => {
@@ -29,7 +21,6 @@ pub(crate) fn buffered_len(leaf: Option<&Leaf>, encoded_len: u64) -> u64 {
     }
 }
 
-/// The bytes of one upload, in the order they are sent.
 pub(crate) struct Body {
     chunks: Vec<Bytes>,
     len: usize,
@@ -38,14 +29,11 @@ impl Body {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
-    /// The chunks for one attempt. They share what the body holds: nothing
-    /// is copied for a retry.
     pub(crate) fn chunks(&self) -> Vec<Bytes> {
         self.chunks.clone()
     }
 }
 
-/// A string blob's content, held for as long as the chunk that sends it.
 struct Content(Leaf);
 impl AsRef<[u8]> for Content {
     fn as_ref(&self) -> &[u8] {
@@ -53,18 +41,13 @@ impl AsRef<[u8]> for Content {
     }
 }
 
-/// What an upload body starts with.
 pub(crate) struct Head<'a> {
     pub(crate) plan_id: &'a str,
     pub(crate) upload_id: &'a str,
     pub(crate) recording_file: Option<&'a [u8]>,
-    /// The most the whole body may be.
     pub(crate) limit: usize,
 }
 
-/// One blob's field of a body, and the lengths of what is written for it in order: buffered
-/// before the blob's content, the content when buffered or when sent from where it is held, and
-/// what follows it.
 struct Piece {
     frame: BlobFrame,
     blob_len: usize,
@@ -110,14 +93,11 @@ impl Piece {
         })
     }
 
-    /// The length of the whole field.
     fn total(&self) -> usize {
         self.frame.encoded_len()
     }
 }
 
-/// What is buffered in one piece of memory from the start of `pieces`: up to
-/// the first content sent from where it is held, or to the end.
 fn run(pieces: &[Piece]) -> usize {
     let mut len = 0;
     for piece in pieces {
@@ -130,8 +110,6 @@ fn run(pieces: &[Piece]) -> usize {
     len
 }
 
-/// A buffer for exactly `len` bytes. A length that cannot be had is an
-/// error, not an abort.
 fn buffer(len: usize) -> Result<Vec<u8>, DeliveryError> {
     let mut buffer = Vec::new();
     buffer
@@ -140,9 +118,6 @@ fn buffer(len: usize) -> Result<Vec<u8>, DeliveryError> {
     Ok(buffer)
 }
 
-/// Write one body: `head`, then each of `blobs` in a frame of its own. Every
-/// length is known before anything is written, so a body over its limit is
-/// refused first, and each stretch of buffered bytes is allocated once.
 pub(crate) fn build(
     head: &Head<'_>,
     blobs: Vec<Candidate>,
@@ -179,8 +154,6 @@ pub(crate) fn build(
                 if piece.shared == 0 {
                     buffered.extend_from_slice(leaf.content().as_bytes());
                 } else {
-                    // The string goes out from the memory that holds it,
-                    // and is let go when the upload is over.
                     debug_assert_eq!(buffered.len(), buffered.capacity());
                     chunks.push(Bytes::from(buffered));
                     chunks.push(Bytes::from_owner(Content(leaf)));
@@ -200,7 +173,6 @@ pub(crate) fn build(
                 Sha256::digest(&buffered[start..])
             }
         };
-        // The digest follows the blob, as it does in the message.
         infallible(piece.frame.encode_after(&digest.into(), &mut buffered));
     }
     debug_assert_eq!(buffered.len(), buffered.capacity());
@@ -221,8 +193,6 @@ mod tests {
 
     use super::*;
 
-    /// A list of these strings, each long enough to be a blob of its own,
-    /// with some bytes stored alone beside them.
     fn capture(pool: &SnapshotPool, texts: &[BexStr]) -> Snapshot {
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(btel_snapshot::OwnedType::unknown());
@@ -242,7 +212,6 @@ mod tests {
         b.finish(SnapshotValue::Object(list), &mut shaper)
     }
 
-    /// The same envelope, encoded whole from copies of every blob.
     fn encoded_whole(snapshot: &Snapshot, recording_file: Option<&[u8]>) -> Vec<u8> {
         let mut scratch = BlobScratch::default();
         let blobs = snapshot
@@ -308,7 +277,6 @@ mod tests {
 
     fn texts() -> Vec<BexStr> {
         vec![
-            // Sent from where it is held, copied, and sent again.
             BexStr::from("a".repeat(SHARED_CONTENT_BYTES)),
             BexStr::from("b".repeat(SHARED_CONTENT_BYTES - 1)),
             BexStr::from("c".repeat(10_000)),
@@ -339,15 +307,12 @@ mod tests {
                     Some(14_443)
                 ]
             );
-            // Framing, the first string, framing with the short string
-            // copied into it, the third string, and the rest.
             let chunks = body.chunks();
             assert_eq!(chunks.len(), 5);
             for (chunk, text) in [(&chunks[1], &texts[0]), (&chunks[3], &texts[2])] {
                 assert_eq!(chunk.as_ptr(), text.as_bytes().as_ptr());
                 assert_eq!(chunk.len(), text.byte_len());
             }
-            // A second attempt sends the same memory.
             assert_eq!(body.chunks()[3].as_ptr(), texts[2].as_bytes().as_ptr());
         }
         assert_eq!(pool.stats().in_use, 0);
@@ -381,8 +346,6 @@ mod tests {
             .collect();
         let body = body_of(capture(&pool, &texts), None, usize::MAX).unwrap();
         drop(texts);
-        // The capture is free once the body is written; the long strings
-        // are not, and the short one was copied.
         assert_eq!(pool.stats().in_use, 0);
         let alive = |backing: &[std::sync::Weak<_>]| -> Vec<bool> {
             backing.iter().map(|b| b.upgrade().is_some()).collect()
@@ -405,7 +368,6 @@ mod tests {
             body_of(capture(&pool, &texts), None, whole - 1),
             Err(DeliveryError::Capacity)
         ));
-        // The recording alone can be too long.
         let head = Head {
             plan_id: "plan",
             upload_id: "upload",

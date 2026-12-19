@@ -1,10 +1,3 @@
-//! Await, spawn, and exact upfront per-function may-suspend analysis.
-//!
-//! Scans `Place::Index` upfront (so map indexing that calls user `hash`/`eq`
-//! hooks is detected on the first pass — eliminating v1's whole-module retry
-//! loop!) and inspects exact `RtImport` effects for `Rvalue::Heap`,
-//! `Terminator::HeapCall`, and `MirFunctionKind::Builtin`.
-
 use baml_bcu::{
     LocalTypeDecl,
     mir::{
@@ -36,8 +29,6 @@ pub(crate) struct SuspendAnalysis {
     pub(crate) recursive_scc: Vec<u32>,
 }
 
-/// Checks whether a place (or nested base/index) indexes into a container that
-/// may invoke a BAML hook (Map `hash`/`eq`, which runs via `resumable_op`).
 fn place_may_suspend(place: &Place) -> bool {
     match place {
         Place::Index { base, kind, .. } => {
@@ -58,8 +49,6 @@ fn op_may_suspend(op: &MOp) -> bool {
 fn rvalue_may_suspend(rv: &Rvalue) -> bool {
     match rv {
         Rvalue::Map(_, _, entries) => {
-            // Map construction runs `map_set_start` (resumable hook for key hash/eq)
-            // whenever non-empty.
             !entries.is_empty()
                 || entries
                     .iter()
@@ -206,8 +195,6 @@ fn body_has_map_place_index(body: &MirFunctionBody) -> bool {
     false
 }
 
-/// Computes exact per-function `may_suspend` and recursive call-graph SCCs in a
-/// single pass (zero whole-module retry loop).
 pub(crate) fn analyze_may_suspend(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -396,7 +383,6 @@ fn recursive_components(succ: &[Vec<usize>]) -> Vec<u32> {
 }
 
 impl FnCx<'_, '_> {
-    /// `await future`: inline read of a ready future, else `baml_rt_await_slow`.
     pub(crate) fn lower_await(
         &mut self,
         bb: usize,
@@ -436,7 +422,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// `spawn plan` through `baml_rt_spawn_plan_direct`.
     pub(crate) fn lower_spawn(
         &mut self,
         bb: usize,
@@ -455,7 +440,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// Modifier-free `spawn { body }` through `baml_rt_spawn_closure_typed`.
     pub(crate) fn lower_plain_spawn(
         &mut self,
         bb: usize,

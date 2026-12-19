@@ -1,8 +1,3 @@
-//! Snapshot tests for `baml_compiler2_mir`.
-//!
-//! Each test creates a minimal DB, adds a `.baml` file, lowers all functions
-//! to MIR, and snapshots the pretty-printed output.
-
 mod escape;
 
 use std::fmt::Write;
@@ -25,7 +20,6 @@ fn make_db() -> ProjectDatabase {
     db
 }
 
-/// The rendered MIR of the user function `name`, out of [`render_mir`]'s output.
 fn function_mir<'a>(output: &'a str, name: &str) -> &'a str {
     output
         .split(&format!("fn user.{name}("))
@@ -34,9 +28,6 @@ fn function_mir<'a>(output: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no MIR for `user.{name}`:\n{output}"))
 }
 
-/// Whether a line of MIR is a structural type test against a list or map type:
-/// an `is_type` (which renders the type, `int[]`) or a `narrow_bind` (which
-/// renders the type test, `List(Int)`).
 fn is_structural_container_test(line: &str) -> bool {
     (line.contains("is_type(") || line.contains("narrow_bind"))
         && ["[]", "map<", "List(", "Map {"]
@@ -44,10 +35,7 @@ fn is_structural_container_test(line: &str) -> bool {
             .any(|spelling| line.contains(spelling))
 }
 
-/// Lower all functions in a file to MIR and pretty-print them.
 fn render_mir(db: &ProjectDatabase, file: baml_base::SourceFile) -> String {
-    // Dump in source order (by declaration span) — intrinsic and
-    // salsa-enumeration-independent, matching the generated `test_04_5_mir`.
     let root = file.source_root(db);
     let module = lower_package(db, root, OptLevel::Two)
         .as_ref()
@@ -152,19 +140,6 @@ function generic<T>(value: T) -> map<string, T> {
     }
 }
 
-/// A spread copies its operand from ONE state of it: the operand is read by
-/// a single native call that takes the container's lock, never by two reads
-/// another task could change it between.
-///
-/// The interleaving itself cannot be made deterministic in a test (it needs
-/// a task switch between two instructions), so this pins the structure that
-/// rules it out. A map operand is read by `Map._entries` alone: `keys()`
-/// followed by `values()` would let a map that changed between the calls
-/// pair a key with another key's value. A list operand is read by `splice`
-/// alone, which takes the whole list at once: its length is never read
-/// separately from its elements. The only length either lowering reads is
-/// that of a list no other task can reach (the literal under construction,
-/// the snapshot).
 #[test]
 fn a_spread_reads_its_operand_in_one_native_call() {
     let mut db = make_db();
@@ -181,8 +156,6 @@ function append(source: int[]) -> int[] {
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    // A statement or terminator that names the parameter `source`, local `_1`
-    // (and not `_10`, `_11`, ...). Its declaration is not a use.
     let mentions_source = |line: &str| {
         !line.trim_start().starts_with("let ")
             && line.match_indices("_1").any(|(at, _)| {
@@ -205,7 +178,6 @@ function append(source: int[]) -> int[] {
     ] {
         assert!(!merge.contains(other_read), "{other_read} in:\n{merge}");
     }
-    // `source` (`_1`) is an operand of that one call and of nothing else.
     let reads_of_source = merge.lines().filter(|line| mentions_source(line)).count();
     assert_eq!(reads_of_source, 1, "{merge}");
 
@@ -297,9 +269,6 @@ function mixed(v: int | string) -> string { v.to_string() }
     let mir = function_mir(&output, "generic");
     assert!(!mir.contains("_to_string_primitive"), "{mir}");
     assert!(mir.contains("to_string as baml.ToString"), "{mir}");
-    // A class has one run-time type, and the orphan rule keeps every impl of
-    // `baml.ToString` for it in its own package: the default is decided here.
-    // A union of the two renderings is one such decision per member.
     for (name, calls) in [("structural", 1), ("mixed", 2)] {
         let mir = function_mir(&output, name);
         assert!(!mir.contains("_to_string_primitive"), "{mir}");
@@ -349,8 +318,6 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
             function_mir(&output, name)
         );
     }
-    // Every `+` of the chain is gone; the right operand of `grouped` is not
-    // on the chain and stays a two-operand `string_concat`.
     for name in ["template", "plus", "structural"] {
         assert!(
             !function_mir(&output, name).contains("string_concat "),
@@ -364,7 +331,6 @@ function ints(a: int, b: int, c: int) -> int { a + b + c }
         1,
         "{output}"
     );
-    // `"x" + "y"` folds to one constant, so `folded` joins two parts.
     assert!(
         function_mir(&output, "folded").contains("string_concat const \"xy\", "),
         "{output}"
@@ -387,8 +353,6 @@ function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
 "#,
     );
     assert_no_diagnostic_errors(&db);
-    // Rendering verifies each function: a `next` written into a return place
-    // or a named local declared `unknown` is the program's `unknown`.
     let output = render_mir(&db, file);
     for (name, destination) in [("tail", "_0"), ("returned", "_0"), ("bound", "_2")] {
         let mir = function_mir(&output, name);
@@ -397,7 +361,6 @@ function widened(it: baml.iter.Iterator<Item = int>) -> unknown { it.next() }
             "{name}:\n{mir}"
         );
     }
-    // An `int` element is held as what `next` returns, then widened.
     let widened = function_mir(&output, "widened");
     assert!(
         widened.contains("let _2: int | baml.iter.Done"),
@@ -425,7 +388,6 @@ function aliased(rows: Rows) -> int throws never {
 }
 "#,
     );
-    // No member's `iter` or `next` throws, so neither loop does.
     assert_no_diagnostic_errors(&db);
 }
 
@@ -443,9 +405,6 @@ function through_a_value() -> int throws string {
 "#,
     );
     assert_no_diagnostic_errors(&db);
-    // The value's type says `int`; the function called returns `never`.
-    // Rendering verifies the direct call made of it, which the inliner then
-    // replaces with the body: nothing follows the throw.
     let mir = render_mir(&db, file);
     let mir = function_mir(&mir, "through_a_value");
     assert!(mir.contains("throw const \"x\";"), "{mir}");
@@ -466,7 +425,6 @@ function through_a_lambda(x: never) -> int {
 "#,
     );
     assert_no_diagnostic_errors(&db);
-    // No call passes a value of `never`, so neither body reads one.
     let mir = render_mir(&db, file);
     for function in ["probe", "through_a_lambda"] {
         let mir = function_mir(&mir, function);
@@ -523,8 +481,6 @@ function reassigned(x: unknown, y: unknown, c: bool) -> unknown[] {
 "#,
     );
     assert_no_diagnostic_errors(&db);
-    // Rendering verifies each function: the slot that replaces `value` is
-    // declared `unknown` because `Box<unknown>` declares it so.
     let output = render_mir(&db, file);
     for name in ["either", "reassigned"] {
         let mir = function_mir(&output, name);
@@ -547,8 +503,6 @@ function roundtrip(value: int) -> bool {
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    // An `int` renders through the primitive formatter rather than the
-    // structural renderer (no package can override how it renders).
     for native in [
         "_to_json_default",
         "_from_json_structural_default",
@@ -636,8 +590,6 @@ function map_key(value: map<Record, int>) -> string { value.to_string() }
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    // The orphan rule keeps every impl of a structural interface for these
-    // types in the package that declares them, so no later load adds one.
     assert!(!output.contains("virtual_call"), "{output}");
     assert!(!output.contains("make_virtual_function"), "{output}");
     for native in [
@@ -672,8 +624,6 @@ function untrusted_spawn<T, E>(plan: baml.spawn.Plan<T, E>) -> baml.future.Futur
         .flat_map(|namespace| namespace.values_mut())
         .find(|function| function.name.as_str() == "untrusted_spawn")
         .expect("exported spawn builtin");
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // The builtin marker must still not grant compiler-owned lowering trust.
     exported.linkability = ExternalLinkability::Linkable;
 
     let mut db = make_db();
@@ -736,10 +686,6 @@ builtin function forged_type_of<T>() -> reflect.Type
     );
     assert_no_diagnostic_errors(&dependency);
     let mut interface = export_interface(&dependency, dependency.dependency_named("dependency"));
-    // Model a hostile/corrupt mounted blob that widens its own linkability.
-    // (A row that also claimed a lang address — `log.info`, `reflect.Type.of`
-    // — cannot mount at all: import refuses a target other than the row's
-    // own key; see `hir_ty_package_interface`.)
     let mut configured = 0;
     for exported in interface
         .rows
@@ -808,8 +754,6 @@ function main() -> reflect.Type {
         "forged intrinsic metadata selected compiler-owned lowering: {}",
         display_function(&resolver, &main_callee, mir)
     );
-    // The consumer links against the rows' addresses in the mounted package;
-    // the intrinsic markers select no compiler-owned symbol.
     let rendered = display_function(&resolver, &main_callee, mir);
     assert!(
         rendered.contains("dependency.forged_log")
@@ -844,8 +788,6 @@ function f(result: Ok | Warn | Err) -> string {
     );
     assert_no_diagnostic_errors(&db);
     let output = render_mir(&db, file);
-    // Canonical rendering spells every package, the unnamed root under its
-    // stand-in label.
     assert!(output.contains(".value#0 as user.HasValue"), "{output}");
 }
 
@@ -855,12 +797,6 @@ macro_rules! mir_snapshot {
     };
 }
 
-/// The link-key `where` suffix is the rendered constraint set of the impl —
-/// the third leg of `ImplCoherenceKey`. Pins: bounds render at frame indices
-/// and canonically SORTED (the written `B & A` order must not fork the key),
-/// an unbounded impl gets no suffix (its key stays exactly its display
-/// spelling), and an interface default body — interface-owned, no constraint
-/// set — gets none either.
 #[test]
 fn interface_body_link_bounds_suffix_is_sorted_and_scoped_to_bounded_impls() {
     let mut db = make_db();
@@ -898,14 +834,11 @@ implements SfxConv for int {
     assert_eq!(
         suffixes,
         vec![
-            // The interface's own default body: no impl owner, no suffix.
             ("dflt".to_string(), None),
-            // The bounded impl: written `SfxB & SfxA`, rendered sorted.
             (
                 "conv".to_string(),
                 Some(" where #0: user.SfxA + user.SfxB".to_string()),
             ),
-            // The unbounded impl: key = display spelling.
             ("conv".to_string(), None),
         ],
     );
@@ -1030,8 +963,6 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
         "#,
     );
     let output = render_mir(&db, file);
-    // The destructured field's local carries the field type at the
-    // instantiation the pattern names, `int`, not the declaration's `T`.
     let f_body = function_mir(&output, "f");
     assert!(
         f_body
@@ -1041,10 +972,6 @@ fn generic_class_destructure_field_projection_uses_instantiated_type() {
     );
 }
 
-/// `json[]` and `map<string, json>` are a `json` scrutinee's only list and map
-/// members, so arms of exactly those types test only the runtime tag, also
-/// when they bind the value (a narrowing arm tests a snapshot of the
-/// scrutinee).
 #[test]
 fn json_container_arms_test_only_the_runtime_tag() {
     let mut db = make_db();
@@ -1072,13 +999,9 @@ fn json_container_arms_test_only_the_runtime_tag() {
     );
 }
 
-/// An element-specific arm stays element-precise on a `json` scrutinee: its
-/// list member is `json[]`, so the `LIST` tag alone cannot prove `int[]`.
 #[test]
 fn element_specific_list_arms_stay_structural() {
     let mut db = make_db();
-    // An `unknown` scrutinee may hold a list of any element type, so only an
-    // element-precise test tells an `int[]` from a `string[]`.
     let file = db.file(
         "test.baml",
         r#"
@@ -1151,7 +1074,6 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
         .nth(1)
         .and_then(|tail| tail.split("\nfn ").next())
         .unwrap_or(&output);
-    // The method is small enough that its call is replaced by its body.
     assert!(
         f_body.contains("[inlined user.Shadow.iter]"),
         "shadowed source parameter should dispatch to the local class method:\n{output}"
@@ -1162,9 +1084,6 @@ fn source_param_interface_dispatch_respects_shadowed_local_binding() {
     );
 }
 
-// ─── Phase 4: reflect.Type.of concrete types ─────────────────────────────────
-
-/// `reflect.Type.of<int[]>()` — concrete array type.
 #[test]
 fn reflect_type_of_array() {
     let mut db = make_db();
@@ -1179,10 +1098,6 @@ fn reflect_type_of_array() {
     mir_snapshot!("reflect_type_of_array", render_mir(&db, file));
 }
 
-// ─── Phase 5: reflect.Type.of with generic type params ───────────────────────
-
-/// `reflect.Type.of<T[]>()` — composite array wrapping a type-var.
-/// Should lower to `_N = load_type(Array(TypeArgRef(0)))`.
 #[test]
 fn reflect_type_of_array_of_typevar() {
     let mut db = make_db();
@@ -1197,9 +1112,6 @@ fn reflect_type_of_array_of_typevar() {
     mir_snapshot!("reflect_type_of_array_of_typevar", render_mir(&db, file));
 }
 
-/// A scoped runtime type is consumed from hir_ty's durable plan: bind the
-/// lexical slot once from the operand, then read the slot for the `let x: T`
-/// downcast, the generic call's type argument, and `is T`.
 #[test]
 fn runtime_type_plan_operations_are_explicit() {
     let mut db = make_db();
@@ -1224,13 +1136,6 @@ function f(t: reflect.Type, value: unknown) -> bool {
     );
 }
 
-/// A `let type` binding stores its operand in the binding's slot, and every
-/// later mention of the name reads that slot, including nested under a
-/// constructor (`Bound?`). Each `extends` bound is then checked against the
-/// type now in the slot, in written order, by `satisfies_bound`: the bound
-/// travels as an interface constraint (only the associated types it pins),
-/// never as a type. A miss of any bound branches into the `else` block, which
-/// a bounded binding must have.
 #[test]
 fn bounded_type_binding_checks_its_bounds_after_binding_the_slot() {
     let mut db = make_db();
@@ -1261,9 +1166,6 @@ function guarded(t: reflect.Type) -> bool {
     );
 }
 
-/// A source-less callable keeps its symbolic package target all the way into
-/// MIR while runtime generic operands still come exclusively from the solved
-/// call plan.
 #[test]
 fn mounted_loc_free_runtime_call_target_is_explicit() {
     let mut library = make_db();
@@ -1301,13 +1203,6 @@ function f(t: reflect.Type, value: unknown) -> unknown {
     );
 }
 
-// ============================================================================
-// Array rest-pattern bindings (B-531)
-// ============================================================================
-
-/// `[let a, ..let r, let z]` projects the middle as
-/// `baml.Array.slice(xs, prefix_len, len - suffix_len)` behind a `len >= 2`
-/// guard.
 #[test]
 fn array_rest_binding_with_suffix_slices_middle() {
     let mut db = make_db();
@@ -1328,7 +1223,6 @@ fn array_rest_binding_with_suffix_slices_middle() {
     );
 }
 
-/// With no suffix the slice end is the array length directly; no subtraction.
 #[test]
 fn array_rest_binding_no_suffix_slices_to_len() {
     let mut db = make_db();
@@ -1349,9 +1243,6 @@ fn array_rest_binding_no_suffix_slices_to_len() {
     );
 }
 
-/// `.._` binds nothing, so it must lower exactly like bare `..`: no
-/// `baml.Array.slice` call, no copied middle. This is a requirement on the
-/// ungated implementation, not a snapshot of current behavior.
 #[test]
 fn array_rest_wildcard_skips_slice_projection() {
     let mut db = make_db();
@@ -1373,7 +1264,6 @@ fn array_rest_wildcard_skips_slice_projection() {
     );
 }
 
-/// The O2 bytecode of the user function declared as `name`.
 fn o2_instructions(db: &ProjectDatabase, name: &str) -> Vec<bex_vm_types::Instruction> {
     let program = baml_db::CheckedWorld::collect(db, db.workspace_root().unwrap())
         .expect("the world checks")
@@ -1411,8 +1301,6 @@ function rotation_probe(n: int) -> int {
     );
     assert_no_diagnostic_errors(&db);
     let instructions = o2_instructions(&db, "rotation_probe");
-    // One test guards entry and one closes the loop; no iteration pays for an
-    // unconditional jump back to a test at the top.
     let conditional = instructions
         .iter()
         .filter(|instruction| {
@@ -1456,7 +1344,6 @@ function reuse_probe(x: int) -> int {
         .filter(|instruction| matches!(instruction, Instruction::ModInt))
         .count();
     assert_eq!(remainders, 1, "{instructions:?}");
-    // Every arm returns where it would have jumped to a shared return.
     assert!(
         !instructions
             .iter()

@@ -1,4 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.enums` — enums + EnumVariant-as-type."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.enums import (
@@ -26,8 +25,6 @@ def test_enums_round_trip_sentiment():
 
 
 def test_enums_round_trip_sentiment_positive():
-    # EnumVariant-as-type: the variant tag is dropped during TIR→codegen,
-    # so the Python type is just `Sentiment`.
     assert round_trip_sentiment_positive_sync(s=Sentiment.Positive) == Sentiment.Positive
 
 

@@ -1,38 +1,3 @@
-//! cargo-stow: Workspace linting and structure validation for Rust monorepos.
-//!
-//! A cargo subcommand that validates workspace structure, enforces naming conventions,
-//! and keeps dependencies organized.
-//!
-//! ## Features
-//! - **Dependency sorting**: Keep deps organized (internal first, then external)
-//! - **Structure validation**: Enforce flat crate layout, naming conventions
-//! - **Dependency rules**: Control who can depend on what
-//! - **Dependency graph**: Visualize workspace structure as SVG
-//! - **Auto-fix**: Automatically fix sortable issues
-//!
-//! ## Rules
-//! 1. No nested crates (flat structure only)
-//! 2. Crate names must match folder names
-//! 3. Crate names must be `<namespace>_<word>` or `<namespace>_<approved_prefix>_<word>`
-//!    - Auto-allowed suffixes: `_types`, `_test`, `_tests` (no prefix needed)
-//! 4. Crates ending in `_test` or `_tests` must have a corresponding prefix crate
-//! 5. All dependencies must use `{ workspace = true }` format
-//! 6. Dependency restrictions (configurable whitelist/blacklist per dependency)
-//!    - Global rules apply to all namespaces
-//!    - Per-namespace rules apply only to crates in that namespace
-//!    - `_types` dependencies are auto-allowed (can be depended on by any crate)
-//! 7. Dependencies must be sorted: internal deps first (sorted), then external deps (sorted)
-//! 8. Internal deps must be grouped together (not interleaved with external deps)
-//!
-//! ## Usage
-//! ```bash
-//! cargo stow              # Validate (default)
-//! cargo stow --fix        # Auto-fix sortable issues
-//! cargo stow --graph out.svg  # Generate dependency graph
-//! cargo stow init         # Generate config file
-//! ```
-
-// CLI tool - print statements and exit are expected
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -55,96 +20,58 @@ use graphviz_rust::{
 use serde::Deserialize;
 use toml_edit::{DocumentMut, Formatted, InlineTable, Item, Table, Value};
 
-// =============================================================================
-// CONFIGURATION
-// =============================================================================
-
-/// A namespace defines a crate prefix (e.g., "baml" or "bex") and its rules
 #[derive(Debug, Clone, Deserialize)]
 pub struct Namespace {
-    /// The namespace name (e.g., "baml" for baml_* crates)
     pub name: String,
-    /// Approved multi-word prefixes (e.g., "compiler" for `baml_compiler`_*)
     #[serde(default)]
     pub approved_prefixes: Vec<String>,
-    /// Approved full suffixes accepted verbatim (everything after the namespace
-    /// prefix), e.g. "`python_pydantic2`" for `sdkgen_python_pydantic2`. Use this
-    /// when the whole multi-word tail is meaningful and shouldn't be validated
-    /// part-by-part via `approved_prefixes`.
     #[serde(default)]
     pub approved_suffixes: Vec<String>,
-    /// Test crates exempt from "must have prefix crate" rule
     #[serde(default)]
     pub test_crate_exceptions: Vec<String>,
-    /// Dependency rules that only apply to crates in this namespace
     #[serde(default)]
     pub dependency_rules: Vec<DependencyRule>,
-    /// Name exceptions: allows a crate folder to have a different package name
-    /// Key is folder name, value is allowed package name
-    /// Example: { "`tools_stow`" = "cargo-stow" }
     #[serde(default)]
     pub name_exceptions: HashMap<String, String>,
-    /// Link crates: commonly-depended-on crates that get proxy nodes in consuming
-    /// namespaces to reduce cross-namespace edge clutter in the dependency graph.
     #[serde(default)]
     pub link_crates: Vec<String>,
-    /// Embed crates: crates from other namespaces that are visually placed inside
-    /// this namespace's cluster (with dashed border to indicate they're guests).
-    /// Useful for crates that primarily interact with this namespace.
     #[serde(default)]
     pub embed_crates: Vec<String>,
 }
 
-/// Graph visualization settings
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct GraphConfig {
-    /// External dependencies to include in the dependency graph
     pub external_deps: Vec<String>,
-    /// Implied dependencies: when a crate depends on both the key and a value,
-    /// the edge to the value is hidden (it's visually implied by the key).
     pub implied_deps: HashMap<String, Vec<String>>,
 }
 
-/// Stow configuration - can be loaded from stow.toml or [workspace.metadata.stow]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 #[derive(Default)]
 pub struct Config {
-    /// Crate namespaces (e.g., baml, bex)
     pub namespaces: Vec<Namespace>,
-    /// Global dependency rules that apply to all namespaces
     #[serde(default)]
     pub dependency_rules: Vec<DependencyRule>,
-    /// Crate name patterns to ignore entirely (e.g., `sdk_test_*`)
     #[serde(default)]
     pub ignore_crates: Vec<String>,
-    /// Graph visualization settings
     #[serde(default)]
     pub graph: GraphConfig,
 
-    // Legacy fields for backward compatibility (converted to single namespace)
     #[serde(default)]
     approved_prefixes: Vec<String>,
     #[serde(default)]
     test_crate_exceptions: Vec<String>,
 }
 
-/// Error type for configuration loading
 #[derive(Debug)]
 pub enum ConfigError {
-    /// No configuration file found
     NotFound,
-    /// Configuration file exists but failed to parse
     ParseError(String),
 }
 
 impl Config {
-    /// Load config from stow.toml or [workspace.metadata.stow] in Cargo.toml
-    /// Priority: stow.toml > Cargo.toml metadata
-    /// Returns an error if no configuration is found.
     pub fn load(workspace_root: &Path) -> Result<Self, ConfigError> {
-        // Try stow.toml first
         let stow_toml = workspace_root.join("stow.toml");
         if stow_toml.exists() {
             let content = std::fs::read_to_string(&stow_toml)
@@ -156,7 +83,6 @@ impl Config {
             return Ok(config.normalize());
         }
 
-        // Try [workspace.metadata.stow] in Cargo.toml
         let cargo_toml = workspace_root.join("Cargo.toml");
         if cargo_toml.exists() {
             if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
@@ -182,18 +108,14 @@ impl Config {
             }
         }
 
-        // No configuration found
         Err(ConfigError::NotFound)
     }
 
-    /// Check if a stow.toml file already exists
     pub fn config_exists(workspace_root: &Path) -> bool {
         workspace_root.join("stow.toml").exists()
     }
 
-    /// Normalize config by converting legacy flat format to namespace format
     fn normalize(mut self) -> Self {
-        // If legacy fields are set and namespaces is empty, convert to namespace format
         if self.namespaces.is_empty() && !self.approved_prefixes.is_empty() {
             self.namespaces = vec![Namespace {
                 name: "baml".into(),
@@ -206,40 +128,30 @@ impl Config {
                 embed_crates: vec![],
             }];
         }
-        // Sort namespaces by name length descending so more-specific prefixes
-        // are matched first (e.g., "baml_lsp" before "baml")
         self.namespaces
             .sort_by_key(|b| std::cmp::Reverse(b.name.len()));
         self
     }
 
-    /// Get the namespace for a given crate name (by prefix match)
     pub fn get_namespace(&self, crate_name: &str) -> Option<&Namespace> {
         self.namespaces
             .iter()
             .find(|ns| crate_name.starts_with(&format!("{}_", ns.name)))
     }
 
-    /// Get the namespace for a crate, considering `name_exceptions`
-    /// This checks both the standard prefix match AND if the crate name
-    /// is listed as an exception in any namespace
     pub fn get_namespace_for_crate(&self, crate_name: &str) -> Option<&Namespace> {
-        // First try standard prefix match
         if let Some(ns) = self.get_namespace(crate_name) {
             return Some(ns);
         }
-        // Then check if it's a name exception in any namespace
         self.namespaces
             .iter()
             .find(|ns| ns.name_exceptions.values().any(|v| v == crate_name))
     }
 
-    /// Check if a crate name belongs to any known namespace
     pub fn is_internal_crate(&self, crate_name: &str) -> bool {
         self.get_namespace_for_crate(crate_name).is_some()
     }
 
-    /// Check if a crate should be ignored based on config patterns
     pub fn is_ignored_crate(&self, crate_name: &str) -> bool {
         self.ignore_crates
             .iter()
@@ -247,13 +159,10 @@ impl Config {
     }
 }
 
-/// Pattern for matching dependencies - can be a simple string or select/exclude
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum Pattern {
-    /// Simple glob pattern (e.g., "bex_*")
     Simple(String),
-    /// Pattern with exclusions
     WithExclusions {
         select: String,
         #[serde(default)]
@@ -266,11 +175,9 @@ impl Pattern {
         match self {
             Pattern::Simple(pattern) => glob_match(pattern, dep_name),
             Pattern::WithExclusions { select, exclude } => {
-                // First check if it matches the select pattern
                 if !glob_match(select, dep_name) {
                     return false;
                 }
-                // Then check if it's excluded
                 for excl in exclude {
                     if glob_match(excl, dep_name) {
                         return false;
@@ -282,21 +189,15 @@ impl Pattern {
     }
 }
 
-/// Dependency rules configuration
 #[derive(Debug, Clone, Deserialize)]
 pub struct DependencyRule {
-    /// Dependency name pattern (supports glob-style wildcards)
     pub pattern: Pattern,
-    /// Allowed crate prefixes (e.g., "compiler" allows `baml_compiler`_*)
     #[serde(default)]
     pub allowed_prefixes: Vec<String>,
-    /// Allowed crate names or patterns
     #[serde(default)]
     pub allowed_crates: Vec<String>,
-    /// If true, rule only applies to regular dependencies (not dev/build)
     #[serde(default)]
     pub regular_deps_only: bool,
-    /// Reason for the restriction
     #[serde(default)]
     pub reason: String,
 }
@@ -307,12 +208,10 @@ impl DependencyRule {
     }
 
     fn is_allowed(&self, crate_name: &str, config: &Config) -> bool {
-        // _test and _tests crates are allowed to depend on anything
         if crate_name.ends_with("_test") || crate_name.ends_with("_tests") {
             return true;
         }
 
-        // Check allowed prefixes (relative to any namespace)
         for prefix in &self.allowed_prefixes {
             for ns in &config.namespaces {
                 let prefix_pattern = format!("{}_{prefix}_", ns.name);
@@ -323,21 +222,15 @@ impl DependencyRule {
             }
         }
 
-        // Check allowed crates patterns
         for pattern in &self.allowed_crates {
             if glob_match(pattern, crate_name) {
                 return true;
             }
         }
 
-        // If no allowed patterns matched, deny by default
         false
     }
 }
-
-// =============================================================================
-// CLI
-// =============================================================================
 
 #[derive(Parser)]
 #[command(name = "cargo")]
@@ -356,44 +249,32 @@ enum Cargo {
 )]
 #[allow(clippy::struct_excessive_bools)]
 struct Args {
-    /// Subcommand to run
     #[command(subcommand)]
     command: Option<Command>,
 
-    /// Check for validation errors (default if no subcommand)
     #[arg(long, conflicts_with = "fix")]
     check: bool,
 
-    /// Automatically fix issues
     #[arg(long, conflicts_with = "check")]
     fix: bool,
 
-    /// Show verbose output
     #[arg(short, long)]
     verbose: bool,
 
-    /// Generate dependency graph SVG at the specified path
     #[arg(long, value_name = "FILE")]
     graph: Option<PathBuf>,
 
-    /// Include test crates (*_test, *_tests) in the dependency graph
     #[arg(long)]
     include_tests: bool,
 }
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Initialize a new stow.toml configuration file
     Init {
-        /// Generate a minimal configuration instead of a fully commented template
         #[arg(long)]
         minimal: bool,
     },
 }
-
-// =============================================================================
-// VALIDATION ERROR
-// =============================================================================
 
 #[derive(Debug)]
 struct ValidationError {
@@ -409,19 +290,7 @@ impl std::fmt::Display for ValidationError {
     }
 }
 
-// =============================================================================
-// HELPER FUNCTIONS
-// =============================================================================
-
-/// Glob matching with support for wildcards at any position.
-/// Supports:
-/// - `*` matches everything
-/// - `prefix*` matches strings starting with prefix
-/// - `*suffix` matches strings ending with suffix
-/// - `*middle*` matches strings containing middle
-/// - `pre*suf` matches strings starting with pre and ending with suf
 fn glob_match(pattern: &str, text: &str) -> bool {
-    // Fast path: exact match or match-all
     if pattern == "*" {
         return true;
     }
@@ -429,11 +298,9 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         return pattern == text;
     }
 
-    // Split on wildcards and match segments
     let parts: Vec<&str> = pattern.split('*').collect();
 
     match parts.as_slice() {
-        // Single wildcard cases (most common)
         [prefix, ""] => text.starts_with(prefix),
         ["", suffix] => text.ends_with(suffix),
         ["", middle, ""] => text.contains(middle),
@@ -442,12 +309,10 @@ fn glob_match(pattern: &str, text: &str) -> bool {
                 && text.ends_with(suffix)
                 && text.len() >= prefix.len() + suffix.len()
         }
-        // Multiple wildcards - use recursive matching
         _ => glob_match_recursive(text, &parts, 0),
     }
 }
 
-/// Recursive glob matching for complex patterns with multiple wildcards.
 fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
     if part_idx >= parts.len() {
         return text.is_empty();
@@ -458,16 +323,13 @@ fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
     let is_first = part_idx == 0;
 
     if part.is_empty() {
-        // Empty part means wildcard - skip to next part
         if is_last {
-            return true; // Trailing wildcard matches everything
+            return true;
         }
-        // Find next part anywhere in remaining text
         let next_part = parts[part_idx + 1];
         if next_part.is_empty() {
             return glob_match_recursive(text, parts, part_idx + 1);
         }
-        // Try matching next_part at every position
         for i in 0..=text.len().saturating_sub(next_part.len()) {
             if text[i..].starts_with(next_part)
                 && glob_match_recursive(&text[i + next_part.len()..], parts, part_idx + 2)
@@ -477,13 +339,10 @@ fn glob_match_recursive(text: &str, parts: &[&str], part_idx: usize) -> bool {
         }
         false
     } else if is_first {
-        // First part must match at start
         text.starts_with(part) && glob_match_recursive(&text[part.len()..], parts, part_idx + 1)
     } else if is_last {
-        // Last part must match at end
         text.ends_with(part)
     } else {
-        // Middle part - find it and continue
         if let Some(pos) = text.find(part) {
             glob_match_recursive(&text[pos + part.len()..], parts, part_idx + 1)
         } else {
@@ -496,8 +355,6 @@ fn is_internal_dep(name: &str, config: &Config) -> bool {
     config.is_internal_crate(name)
 }
 
-/// Extract crate name from a parsed Cargo.toml document.
-/// Falls back to `folder_name` if `[package.name]` is not found.
 #[inline]
 fn extract_crate_name<'a>(doc: &'a DocumentMut, folder_name: &'a str) -> &'a str {
     doc.get("package")
@@ -507,7 +364,6 @@ fn extract_crate_name<'a>(doc: &'a DocumentMut, folder_name: &'a str) -> &'a str
         .unwrap_or(folder_name)
 }
 
-/// Parsed crate data for validation.
 struct CrateInfo {
     cargo_path: PathBuf,
     folder_name: String,
@@ -516,7 +372,6 @@ struct CrateInfo {
 }
 
 impl CrateInfo {
-    /// Load crate info from a directory containing Cargo.toml.
     fn load(crate_dir: &Path) -> Option<Self> {
         let cargo_path = crate_dir.join("Cargo.toml");
         let folder_name = crate_dir.file_name()?.to_string_lossy().into_owned();
@@ -533,7 +388,6 @@ impl CrateInfo {
         })
     }
 
-    /// Reload the document from disk (after fixes).
     fn reload(&mut self) -> std::io::Result<()> {
         let content = std::fs::read_to_string(&self.cargo_path)?;
         self.doc = content.parse().map_err(|e| {
@@ -694,17 +548,14 @@ fn workspace_crate_dirs(metadata: &cargo_metadata::Metadata, fallback_root: &Pat
     dirs
 }
 
-/// Workspace dependency info including features
 #[derive(Debug, Clone, Default)]
 struct WorkspaceDep {
     features: HashSet<String>,
 }
 
-/// Extract features from a dependency value (inline table or table)
 fn extract_features_from_dep(item: &Item) -> HashSet<String> {
     let mut features = HashSet::new();
 
-    // Try inline table first: { workspace = true, features = ["a", "b"] }
     if let Some(table) = item.as_inline_table() {
         if let Some(feat_val) = table.get("features") {
             if let Some(arr) = feat_val.as_array() {
@@ -716,7 +567,6 @@ fn extract_features_from_dep(item: &Item) -> HashSet<String> {
             }
         }
     }
-    // Try regular table: [dependencies.foo]\nfeatures = ["a", "b"]
     else if let Some(table) = item.as_table_like() {
         if let Some(feat_item) = table.get("features") {
             if let Some(arr) = feat_item.as_array() {
@@ -748,7 +598,6 @@ fn get_workspace_dependencies(workspace_cargo: &Path) -> HashMap<String, Workspa
     deps
 }
 
-/// Get all dependencies from a crate with their features
 fn get_crate_dependencies(doc: &DocumentMut) -> HashMap<String, HashSet<String>> {
     let mut deps = HashMap::new();
     let dep_sections = ["dependencies", "dev-dependencies", "build-dependencies"];
@@ -757,7 +606,6 @@ fn get_crate_dependencies(doc: &DocumentMut) -> HashMap<String, HashSet<String>>
         if let Some(table) = doc.get(section).and_then(|d| d.as_table_like()) {
             for (dep_name, dep_value) in table.iter() {
                 let features = extract_features_from_dep(dep_value);
-                // Merge features if already present (from another section)
                 deps.entry(dep_name.to_string())
                     .or_insert_with(HashSet::new)
                     .extend(features);
@@ -765,7 +613,6 @@ fn get_crate_dependencies(doc: &DocumentMut) -> HashMap<String, HashSet<String>>
         }
     }
 
-    // Also check target-specific dependencies
     if let Some(target) = doc.get("target").and_then(|t| t.as_table_like()) {
         for (_, target_data) in target.iter() {
             if let Some(target_table) = target_data.as_table_like() {
@@ -815,10 +662,6 @@ fn collect_dep_names(doc: &DocumentMut) -> HashSet<String> {
     deps
 }
 
-// =============================================================================
-// VALIDATION RULES
-// =============================================================================
-
 fn check_no_nested_crates(
     crate_dir: &Path,
     workspace_root: &Path,
@@ -862,7 +705,6 @@ fn check_crate_name_matches_folder(
     if let Some(package) = doc.get("package").and_then(|p| p.as_table()) {
         if let Some(name) = package.get("name").and_then(|n| n.as_str()) {
             if name != folder_name {
-                // Check if there's a name exception for this folder
                 let has_exception = config.namespaces.iter().any(|ns| {
                     ns.name_exceptions
                         .get(folder_name)
@@ -884,7 +726,6 @@ fn check_crate_name_matches_folder(
     errors
 }
 
-/// Auto-allowed suffixes for crate naming (no prefix needed)
 const AUTO_ALLOWED_SUFFIXES: &[&str] = &["types", "test", "tests"];
 
 fn check_crate_naming_convention(
@@ -901,8 +742,6 @@ fn check_crate_naming_convention(
         .and_then(|n| n.as_str())
         .unwrap_or(folder_name);
 
-    // Check if this folder has a name exception - if so, skip naming convention check
-    // (the folder name determines the namespace, not the crate name)
     let has_name_exception = config.namespaces.iter().any(|ns| {
         ns.name_exceptions
             .get(folder_name)
@@ -912,7 +751,6 @@ fn check_crate_naming_convention(
         return errors;
     }
 
-    // Find which namespace this crate belongs to
     let Some(namespace) = config.get_namespace(crate_name) else {
         let ns_names: Vec<_> = config.namespaces.iter().map(|ns| &ns.name).collect();
         errors.push(ValidationError {
@@ -925,11 +763,8 @@ fn check_crate_naming_convention(
         return errors;
     };
 
-    // Remove the namespace prefix (e.g., "baml_" or "bex_")
     let suffix = &crate_name[namespace.name.len() + 1..];
 
-    // Accept the whole tail verbatim if it's an approved suffix
-    // (e.g. sdkgen_python_pydantic2 -> "python_pydantic2").
     if namespace.approved_suffixes.iter().any(|s| s == suffix) {
         return errors;
     }
@@ -938,7 +773,6 @@ fn check_crate_naming_convention(
 
     match parts.len() {
         1 => {
-            // namespace_word (e.g., baml_cli, baml_builtins2)
             let word = parts[0];
             let simple_lowercase = word.chars().all(|c| c.is_ascii_lowercase());
             let approved_prefix = namespace.approved_prefixes.iter().any(|p| *p == word);
@@ -953,15 +787,10 @@ fn check_crate_naming_convention(
             }
         }
         2 => {
-            // namespace_prefix_word (e.g., baml_compiler_emit)
-            // OR namespace_word_suffix (e.g., bex_vm_types - auto-allowed)
             let (first, second) = (parts[0], parts[1]);
 
-            // Check if it's an auto-allowed suffix pattern (e.g., bex_vm_types)
             if AUTO_ALLOWED_SUFFIXES.contains(&second) {
-                // Auto-allowed - no prefix validation needed
             } else {
-                // Check if first part is an approved prefix
                 let prefix_approved = namespace.approved_prefixes.iter().any(|p| p == first);
                 if !prefix_approved {
                     errors.push(ValidationError {
@@ -976,10 +805,8 @@ fn check_crate_naming_convention(
             }
         }
         3 => {
-            // namespace_prefix_word_suffix (e.g., lsp_actions_foo_tests)
             let (prefix, _, last) = (parts[0], parts[1], parts[2]);
 
-            // Must have an approved prefix AND end with auto-allowed suffix
             let prefix_approved = namespace.approved_prefixes.iter().any(|p| p == prefix);
             let suffix_allowed = AUTO_ALLOWED_SUFFIXES.contains(&last);
 
@@ -1016,7 +843,6 @@ fn check_test_crate_has_prefix(
 ) -> Vec<ValidationError> {
     let mut errors = Vec::new();
 
-    // Check namespace-specific exceptions first
     if let Some(namespace) = config.get_namespace(crate_name) {
         if namespace
             .test_crate_exceptions
@@ -1079,7 +905,6 @@ fn check_workspace_dependencies(
         }
     }
 
-    // Check target-specific dependencies
     if let Some(target) = doc.get("target").and_then(|t| t.as_table_like()) {
         for (target_name, target_data) in target.iter() {
             if let Some(target_table) = target_data.as_table_like() {
@@ -1124,17 +949,14 @@ fn check_dependency_restrictions(
         }
     }
 
-    // Collect all applicable rules: global rules + namespace-specific rules
     let mut applicable_rules: Vec<&DependencyRule> = config.dependency_rules.iter().collect();
 
-    // Add namespace-specific rules if crate belongs to a namespace
     if let Some(namespace) = config.get_namespace(crate_name) {
         applicable_rules.extend(namespace.dependency_rules.iter());
     }
 
     for (dep_name, section) in all_deps {
         for rule in &applicable_rules {
-            // Skip if rule only applies to regular deps and this is dev/build deps
             if rule.regular_deps_only && section != "dependencies" {
                 continue;
             }
@@ -1171,7 +993,6 @@ fn check_dependencies_sorted(
                 continue;
             }
 
-            // Separate internal and external deps
             let mut internal: Vec<&str> = dep_names
                 .iter()
                 .copied()
@@ -1183,13 +1004,11 @@ fn check_dependencies_sorted(
                 .filter(|n| !is_internal_dep(n, config))
                 .collect();
 
-            // Get expected order: internal first (sorted), then external (sorted)
             internal.sort_by_key(|s| s.to_lowercase());
             external.sort_by_key(|s| s.to_lowercase());
             let expected: Vec<&str> = internal.into_iter().chain(external).collect();
 
             if dep_names != expected {
-                // Check for grouping issue
                 let mut seen_external = false;
                 let mut has_grouping_issue = false;
                 for name in &dep_names {
@@ -1227,17 +1046,11 @@ fn check_dependencies_sorted(
     errors
 }
 
-// =============================================================================
-// FIX FUNCTIONS
-// =============================================================================
-
 fn sort_dependencies_table(table: &mut Table, config: &Config) {
-    // Collect all entries with normalized values
     let entries: Vec<(String, Item)> = table
         .iter()
         .map(|(k, v)| {
             let mut item = v.clone();
-            // Normalize: ensure inline table format
             if let Some(inline) = item.as_inline_table_mut() {
                 inline.decor_mut().clear();
                 inline.set_dotted(false);
@@ -1246,7 +1059,6 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         })
         .collect();
 
-    // Separate internal and external
     let mut internal: Vec<(String, Item)> = entries
         .iter()
         .filter(|(k, _)| is_internal_dep(k, config))
@@ -1258,17 +1070,14 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         .cloned()
         .collect();
 
-    // Sort each group
     internal.sort_by_key(|a| a.0.to_lowercase());
     external.sort_by_key(|a| a.0.to_lowercase());
 
     let has_internal = !internal.is_empty();
     let has_external = !external.is_empty();
 
-    // Clear table
     table.clear();
 
-    // Re-add in sorted order (let taplo handle comments and formatting)
     for (key, value) in internal {
         table.insert(&key, value);
     }
@@ -1277,15 +1086,13 @@ fn sort_dependencies_table(table: &mut Table, config: &Config) {
         table.insert(&key, value);
     }
 
-    // Mark the table as sorted (taplo will add proper formatting)
-    let _ = (has_internal, has_external); // suppress unused warnings
+    let _ = (has_internal, has_external);
 }
 
 fn convert_to_workspace_dep(item: &Item) -> Item {
     let mut new_table = InlineTable::new();
     new_table.insert("workspace", Value::Boolean(Formatted::new(true)));
 
-    // Preserve features if present
     if let Some(table) = item.as_inline_table() {
         if let Some(features) = table.get("features") {
             new_table.insert("features", features.clone());
@@ -1320,7 +1127,6 @@ fn fix_cargo_toml(
                 continue;
             }
 
-            // Convert non-workspace deps
             let keys: Vec<String> = deps.iter().map(|(k, _)| k.to_string()).collect();
             for key in keys {
                 if let Some(item) = deps.get(&key) {
@@ -1331,14 +1137,12 @@ fn fix_cargo_toml(
                 }
             }
 
-            // Sort dependencies - always mark as modified since we may reorder
             sort_dependencies_table(deps, config);
             modified = true;
         }
     }
 
     if modified {
-        // Write and sync to ensure data is flushed to disk before re-reading
         use std::io::Write;
         let file = std::fs::File::create(cargo_path)?;
         let mut writer = std::io::BufWriter::new(file);
@@ -1371,7 +1175,7 @@ fn format_toml_file(path: &Path) -> std::io::Result<bool> {
             indent_entries: false,
             indent_string: "  ".to_string(),
             trailing_newline: true,
-            reorder_keys: false, // We handle ordering ourselves
+            reorder_keys: false,
             reorder_arrays: false,
             allowed_blank_lines: 1,
             crlf: false,
@@ -1379,7 +1183,6 @@ fn format_toml_file(path: &Path) -> std::io::Result<bool> {
     );
 
     if formatted != content {
-        // Write and sync to ensure data is flushed to disk
         use std::io::Write;
         let file = std::fs::File::create(path)?;
         let mut writer = std::io::BufWriter::new(file);
@@ -1414,17 +1217,10 @@ fn format_all_cargo_tomls(
     Ok(count)
 }
 
-// =============================================================================
-// DEPENDENCY GRAPH GENERATION
-// =============================================================================
-
-/// Post-process SVG to add arrow markers along dashed edges (-->--->-->)
-/// Adds a small arrow at the midpoint of each line segment
 fn post_process_dashed_edges(svg: &str) -> String {
     let mut result = svg.to_string();
     let mut arrows_to_add: Vec<String> = Vec::new();
 
-    // Find dashed paths and extract their coordinates to add arrows
     for (start, _) in svg.match_indices("<path") {
         let Some(path_end_offset) = svg[start..].find("/>") else {
             continue;
@@ -1432,12 +1228,10 @@ fn post_process_dashed_edges(svg: &str) -> String {
         let path_end = start + path_end_offset + 2;
         let path_content = &svg[start..path_end];
 
-        // Check if this is a dashed edge
         if !path_content.contains("stroke-dasharray") {
             continue;
         }
 
-        // Extract the stroke color
         let stroke_color = path_content
             .find("stroke=\"")
             .and_then(|s| {
@@ -1448,7 +1242,6 @@ fn post_process_dashed_edges(svg: &str) -> String {
             })
             .unwrap_or("#999999");
 
-        // Extract the d= attribute
         let Some(d_start) = path_content.find(" d=\"") else {
             continue;
         };
@@ -1458,14 +1251,12 @@ fn post_process_dashed_edges(svg: &str) -> String {
         };
         let path_data = &path_content[d_start..d_start + d_end];
 
-        // Parse path to get line segments and add arrow at midpoint of each
         let points = parse_path_points(path_data);
         for arrow in generate_midpoint_arrows(&points, stroke_color) {
             arrows_to_add.push(arrow);
         }
     }
 
-    // Insert arrows before the closing </g> of the graph
     if !arrows_to_add.is_empty() {
         let arrows_svg = arrows_to_add.join("\n");
         if let Some(pos) = result.rfind("</g>\n</svg>") {
@@ -1476,7 +1267,6 @@ fn post_process_dashed_edges(svg: &str) -> String {
     result
 }
 
-/// Parse SVG path data to extract coordinate points (handles M and C commands)
 fn parse_path_points(path_data: &str) -> Vec<(f64, f64)> {
     let mut points = Vec::new();
     let mut nums: Vec<f64> = Vec::new();
@@ -1485,7 +1275,6 @@ fn parse_path_points(path_data: &str) -> Vec<(f64, f64)> {
     for c in path_data.chars() {
         match c {
             'M' => {
-                // Move command - flush and prepare for new point
                 flush_num(&mut num_buf, &mut nums);
                 if nums.len() >= 2 {
                     points.push((nums[nums.len() - 2], nums[nums.len() - 1]));
@@ -1493,9 +1282,7 @@ fn parse_path_points(path_data: &str) -> Vec<(f64, f64)> {
                 nums.clear();
             }
             'C' => {
-                // Cubic curve - flush, take last point, then take endpoints of curves
                 flush_num(&mut num_buf, &mut nums);
-                // First point from M command
                 if nums.len() >= 2 && points.is_empty() {
                     points.push((nums[0], nums[1]));
                 }
@@ -1513,7 +1300,6 @@ fn parse_path_points(path_data: &str) -> Vec<(f64, f64)> {
             }
             ' ' | ',' => {
                 flush_num(&mut num_buf, &mut nums);
-                // Every 6 numbers in a C command = one curve segment, take the endpoint
                 if nums.len() >= 6 && nums.len() % 6 == 0 {
                     points.push((nums[nums.len() - 2], nums[nums.len() - 1]));
                 }
@@ -1523,7 +1309,6 @@ fn parse_path_points(path_data: &str) -> Vec<(f64, f64)> {
     }
 
     flush_num(&mut num_buf, &mut nums);
-    // Handle final point
     if nums.len() >= 2 {
         let last = (nums[nums.len() - 2], nums[nums.len() - 1]);
         if points.last() != Some(&last) {
@@ -1543,10 +1328,6 @@ fn flush_num(buf: &mut String, nums: &mut Vec<f64>) {
     }
 }
 
-/// Generate arrows along line segments
-/// - Short segments (< 80px): no mid arrow
-/// - Medium segments: arrow at midpoint
-/// - Long segments (> 200px): arrow near source + midpoint
 fn generate_midpoint_arrows(points: &[(f64, f64)], color: &str) -> Vec<String> {
     let mut arrows = Vec::new();
 
@@ -1558,15 +1339,12 @@ fn generate_midpoint_arrows(points: &[(f64, f64)], color: &str) -> Vec<String> {
         let dy = y2 - y1;
         let length = (dx * dx + dy * dy).sqrt();
 
-        // Skip short segments
         if length < 80.0 {
             continue;
         }
 
-        // Direction angle
         let angle = dy.atan2(dx);
 
-        // For long segments, add arrow near the source (at 20% along the line)
         if length > 200.0 {
             let t = 0.2;
             let ax = x1 + dx * t;
@@ -1574,7 +1352,6 @@ fn generate_midpoint_arrows(points: &[(f64, f64)], color: &str) -> Vec<String> {
             arrows.push(make_chevron_arrow(ax, ay, angle, color));
         }
 
-        // Midpoint arrow
         let mx = (x1 + x2) / 2.0;
         let my = (y1 + y2) / 2.0;
         arrows.push(make_chevron_arrow(mx, my, angle, color));
@@ -1583,14 +1360,10 @@ fn generate_midpoint_arrows(points: &[(f64, f64)], color: &str) -> Vec<String> {
     arrows
 }
 
-/// Create a small filled triangle arrow at the given position pointing in the given direction
-/// Sized to match the graphviz arrowheads (~5px)
 fn make_chevron_arrow(x: f64, y: f64, angle: f64, color: &str) -> String {
-    // Match graphviz arrowhead size (about 5px wide, 7px long)
     let length = 5.0;
     let width = 3.5;
 
-    // Triangle points: tip at (x,y), base perpendicular to direction
     let tip_x = x + length * 0.5 * angle.cos();
     let tip_y = y + length * 0.5 * angle.sin();
     let base_x = x - length * 0.5 * angle.cos();
@@ -1607,22 +1380,11 @@ fn make_chevron_arrow(x: f64, y: f64, angle: f64, color: &str) -> String {
     )
 }
 
-/// Feature additions for an external dependency
 #[derive(Debug, Clone, Default)]
 struct ExternalDepFeatures {
-    /// Additional features added by crates (`crate_name` -> `added_features`)
     crate_additions: HashMap<String, HashSet<String>>,
 }
 
-/// Generate a dependency graph SVG using graphviz-rust with cluster support.
-///
-/// This function:
-/// 1. Identifies starting crates from stow.toml config (namespaces - ignored crates)
-/// 2. BFS through dependencies
-/// 3. Filters nodes: local crates (in namespace, not ignored) OR in `graph_external_deps`
-/// 4. Filters edges: only if both source and target pass the node filter
-/// 5. Renders to SVG with clusters for namespaces
-/// 6. Shows feature additions for external dependencies
 fn generate_dependency_graph_svg(
     metadata: &cargo_metadata::Metadata,
     config: &Config,
@@ -1631,11 +1393,9 @@ fn generate_dependency_graph_svg(
     workspace_deps: &HashMap<String, WorkspaceDep>,
     crate_features: &HashMap<String, HashMap<String, HashSet<String>>>,
 ) -> std::io::Result<()> {
-    // Build a lookup map from PackageId to Package
     let packages_by_id: HashMap<&PackageId, &cargo_metadata::Package> =
         metadata.packages.iter().map(|p| (&p.id, p)).collect();
 
-    // Build external deps lookup set
     let graph_external_deps: HashSet<&str> = config
         .graph
         .external_deps
@@ -1643,7 +1403,6 @@ fn generate_dependency_graph_svg(
         .map(std::string::String::as_str)
         .collect();
 
-    // Helper to check if a crate should be included in the graph
     let should_include_crate = |name: &str| -> bool {
         if config.get_namespace_for_crate(name).is_some() && !config.is_ignored_crate(name) {
             return true;
@@ -1651,7 +1410,6 @@ fn generate_dependency_graph_svg(
         graph_external_deps.contains(name)
     };
 
-    // Find starting crates
     let starting_crates: Vec<&PackageId> = metadata
         .workspace_members
         .iter()
@@ -1665,7 +1423,6 @@ fn generate_dependency_graph_svg(
         })
         .collect();
 
-    // Get the resolve graph
     let resolve = metadata
         .resolve
         .as_ref()
@@ -1674,7 +1431,6 @@ fn generate_dependency_graph_svg(
     let nodes_by_id: HashMap<&PackageId, &cargo_metadata::Node> =
         resolve.nodes.iter().map(|n| (&n.id, n)).collect();
 
-    // BFS through dependencies
     let mut visited: HashSet<&PackageId> = HashSet::new();
     let mut queue: VecDeque<&PackageId> = VecDeque::new();
     let mut included_crates: HashSet<&str> = HashSet::new();
@@ -1722,7 +1478,6 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Transitive reduction
     let edges = {
         let nodes: Vec<&str> = included_crates.iter().copied().collect();
         let node_index: HashMap<&str, usize> =
@@ -1758,11 +1513,6 @@ fn generate_dependency_graph_svg(
             dfs(i, i, &adjacency, &mut reachable);
         }
 
-        // Also compute same-namespace reachability: only follow edges where both
-        // endpoints are in the same namespace. This prevents cross-namespace paths
-        // from incorrectly making intra-namespace edges appear redundant.
-        // (e.g., sys_native -> bex_resource_types should NOT be reduced just because
-        //  sys_types can reach bex_resource_types via bex_vm_types)
         let mut same_ns_adjacency: Vec<Vec<usize>> = vec![vec![]; n];
         for (from, to) in &edges {
             if let (Some(&src), Some(&dst)) = (node_index.get(from), node_index.get(to)) {
@@ -1796,15 +1546,12 @@ fn generate_dependency_graph_svg(
             let source_namespace = config.get_namespace_for_crate(from);
             let target_namespace = config.get_namespace_for_crate(to);
 
-            // Get features for this crate's dependency on the external target
             let source_features: Option<&HashSet<String>> = if is_external_target {
                 crate_features.get(*from).and_then(|deps| deps.get(*to))
             } else {
                 None
             };
 
-            // Cross-namespace edges to internal crates are always shown --
-            // they represent important architectural boundaries.
             let is_cross_ns_internal = !is_external_target
                 && match (source_namespace, target_namespace) {
                     (Some(s), Some(t)) => s.name != t.name,
@@ -1815,13 +1562,6 @@ fn generate_dependency_graph_svg(
                 continue;
             }
 
-            // Transitive reduction rules:
-            // - For same-namespace internal targets: reduce if intermediate is in
-            //   the same namespace AND can reach the target through same-namespace
-            //   nodes only.
-            // - For external targets: reduce if intermediate is in same namespace
-            //   as SOURCE. This keeps one edge per namespace to external deps.
-            //   (e.g., baml_compiler_hir -> salsa reduced when baml_base -> salsa exists)
             let is_redundant = adjacency[src].iter().any(|&intermediate| {
                 if intermediate == dst {
                     return false;
@@ -1829,7 +1569,6 @@ fn generate_dependency_graph_svg(
                 let intermediate_name = nodes[intermediate];
                 let intermediate_namespace = config.get_namespace_for_crate(intermediate_name);
 
-                // Check namespace based on whether target is external or internal
                 let reference_namespace = if is_external_target {
                     source_namespace
                 } else {
@@ -1844,12 +1583,9 @@ fn generate_dependency_graph_svg(
                 }
 
                 if is_external_target {
-                    // For external targets, use full reachability (cross-namespace
-                    // paths are fine since the target is external anyway)
                     if !reachable[intermediate][dst] {
                         return false;
                     }
-                    // Also check if features are the same
                     let intermediate_features = crate_features
                         .get(intermediate_name)
                         .and_then(|deps| deps.get(*to));
@@ -1859,10 +1595,6 @@ fn generate_dependency_graph_svg(
                         _ => false,
                     }
                 } else {
-                    // For internal targets, only reduce if the intermediate can
-                    // reach the target through same-namespace nodes. This prevents
-                    // paths like sys_types -> bex_vm_types -> bex_resource_types
-                    // from making sys_native -> bex_resource_types appear redundant.
                     same_ns_reachable[intermediate][dst]
                 }
             });
@@ -1874,7 +1606,6 @@ fn generate_dependency_graph_svg(
         reduced_edges
     };
 
-    // Filter test crates if needed
     let is_test_crate = |name: &str| name.ends_with("_test") || name.ends_with("_tests");
 
     let included_crates: HashSet<&str> = if include_tests {
@@ -1895,12 +1626,9 @@ fn generate_dependency_graph_svg(
             .collect()
     };
 
-    // Filter implied deps: if a crate depends on both X and Y where Y is implied
-    // by X (per graph_implied_deps config), hide the edge to Y.
     let edges = if config.graph.implied_deps.is_empty() {
         edges
     } else {
-        // Build a reverse lookup: implied_dep -> set of crates that imply it
         let mut implied_by: HashMap<&str, HashSet<&str>> = HashMap::new();
         for (primary, implied_list) in &config.graph.implied_deps {
             for implied in implied_list {
@@ -1911,7 +1639,6 @@ fn generate_dependency_graph_svg(
             }
         }
 
-        // Build adjacency: for each source crate, the set of its targets
         let mut deps_of: HashMap<&str, HashSet<&str>> = HashMap::new();
         for &(from, to) in &edges {
             deps_of.entry(from).or_default().insert(to);
@@ -1920,10 +1647,8 @@ fn generate_dependency_graph_svg(
         edges
             .into_iter()
             .filter(|(from, to)| {
-                // Keep the edge unless `to` is implied by some other dep that `from` also has
                 if let Some(primaries) = implied_by.get(to) {
                     if let Some(from_deps) = deps_of.get(from) {
-                        // If `from` depends on any primary that implies `to`, hide this edge
                         if primaries.iter().any(|p| from_deps.contains(p)) {
                             return false;
                         }
@@ -1934,14 +1659,11 @@ fn generate_dependency_graph_svg(
             .collect()
     };
 
-    // Sort for deterministic output
     let mut sorted_crates: Vec<&str> = included_crates.iter().copied().collect();
     sorted_crates.sort_unstable();
     let mut sorted_edges = edges.clone();
     sorted_edges.sort_unstable();
 
-    // Compute feature additions for external deps
-    // For each external dep, collect features added by each crate beyond workspace defaults
     let mut external_dep_features: HashMap<&str, ExternalDepFeatures> = HashMap::new();
 
     for ext_dep in &config.graph.external_deps {
@@ -1952,10 +1674,8 @@ fn generate_dependency_graph_svg(
 
         let mut crate_additions: HashMap<String, HashSet<String>> = HashMap::new();
 
-        // Check each crate that uses this external dep
         for (crate_name, deps) in crate_features {
             if let Some(crate_features_for_dep) = deps.get(ext_dep) {
-                // Find features added by this crate (not in workspace)
                 let added: HashSet<String> = crate_features_for_dep
                     .difference(&ws_features)
                     .cloned()
@@ -1971,16 +1691,13 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Extract namespace and tag from crate name
     let get_crate_parts = |name: &str| -> (String, Option<String>) {
-        // Check name_exceptions across all namespaces first, before prefix matching
         for ns in &config.namespaces {
             if ns.name_exceptions.values().any(|v| v == name) {
                 return (ns.name.clone(), None);
             }
         }
         for ns in &config.namespaces {
-            // Standard prefix match
             if let Some(suffix) = name.strip_prefix(&format!("{}_", ns.name)) {
                 let parts: Vec<&str> = suffix.split('_').collect();
                 if parts.len() >= 2 {
@@ -1998,7 +1715,6 @@ fn generate_dependency_graph_svg(
         ("external".to_string(), None)
     };
 
-    // Deterministic color generation using HSL
     #[allow(
         clippy::items_after_statements,
         clippy::many_single_char_names,
@@ -2034,7 +1750,6 @@ fn generate_dependency_graph_svg(
         (hash % 360) as f32
     }
 
-    // Collect unique local namespaces (excluding "external") - sorted for consistency
     let mut local_namespaces: Vec<String> = included_crates
         .iter()
         .map(|name| get_crate_parts(name).0)
@@ -2044,24 +1759,21 @@ fn generate_dependency_graph_svg(
         .collect();
     local_namespaces.sort();
 
-    // Generate deterministic namespace colors (evenly spaced hues)
     #[allow(clippy::cast_precision_loss)]
     let namespace_colors: HashMap<String, (String, String)> = local_namespaces
         .iter()
         .enumerate()
         .map(|(i, ns)| {
             let hue = (i as f32 * 360.0 / local_namespaces.len().max(1) as f32) % 360.0;
-            let border = hsl_to_hex(hue, 0.7, 0.35); // Dark, saturated
-            let default_fill = hsl_to_hex(hue, 0.3, 0.85); // Light, desaturated
+            let border = hsl_to_hex(hue, 0.7, 0.35);
+            let default_fill = hsl_to_hex(hue, 0.3, 0.85);
             (ns.clone(), (border, default_fill))
         })
         .collect();
 
-    // External crates get a distinct gray style
     let external_border = "#606060".to_string();
     let external_fill = "#d0d0d0".to_string();
 
-    // Build embed_crates mapping: crate_name -> host namespace
     let embed_map: HashMap<&str, &str> = config
         .namespaces
         .iter()
@@ -2072,8 +1784,6 @@ fn generate_dependency_graph_svg(
         })
         .collect();
 
-    // Group local crates by namespace (excluding external).
-    // Crates stay in their real namespace; embed_crates creates proxy nodes separately.
     let mut local_crates_by_namespace: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut external_crates: Vec<&str> = Vec::new();
     for crate_name in &sorted_crates {
@@ -2088,15 +1798,12 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Build a map of external deps with their features per crate
-    // Key: (namespace, external_dep, features_key) -> list of crates using it
-    // This allows separate nodes for different feature sets within the same namespace
     #[allow(clippy::items_after_statements)]
     #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
     struct ExternalDepKey {
         namespace: String,
         dep_name: String,
-        features: Vec<String>, // sorted for deterministic hashing
+        features: Vec<String>,
     }
 
     let mut external_dep_nodes: BTreeMap<ExternalDepKey, Vec<String>> = BTreeMap::new();
@@ -2105,9 +1812,7 @@ fn generate_dependency_graph_svg(
         let (from_ns, _) = get_crate_parts(from);
         let (to_ns, _) = get_crate_parts(to);
 
-        // If a local crate depends on an external crate
         if from_ns != "external" && to_ns == "external" {
-            // Get features this crate adds for this dep
             let features: Vec<String> = if let Some(feat_info) = external_dep_features.get(to) {
                 feat_info
                     .crate_additions
@@ -2135,16 +1840,13 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Helper to create a valid graphviz node ID
     let node_id = |name: &str| -> String { name.replace('-', "_") };
 
-    // Helper to create external dep node ID (includes namespace and feature hash for uniqueness)
     let ext_node_id = |key: &ExternalDepKey| -> String {
         let safe_name = key.dep_name.replace('-', "_");
         if key.features.is_empty() {
             format!("{}_{}", key.namespace, safe_name)
         } else {
-            // Include a hash of features for uniqueness
             let feat_hash: u32 = key.features.iter().fold(0u32, |acc, f| {
                 acc.wrapping_mul(31).wrapping_add(
                     f.bytes()
@@ -2155,9 +1857,6 @@ fn generate_dependency_graph_svg(
         }
     };
 
-    // Build per-namespace link_crate mapping: namespace -> set of link_crates it declared.
-    // link_crates are per-namespace: declaring bex_vm_types as a link_crate in `sys`
-    // only creates a proxy in the `sys` cluster, not in every consuming namespace.
     let ns_link_crates_config: HashMap<&str, HashSet<&str>> = config
         .namespaces
         .iter()
@@ -2169,13 +1868,11 @@ fn generate_dependency_graph_svg(
         })
         .collect();
 
-    // For each link crate -> set of consuming namespaces that declared it as a link_crate
     let mut link_crate_consumers: HashMap<&str, HashSet<String>> = HashMap::new();
     for (from, to) in &sorted_edges {
         let (from_ns, _) = get_crate_parts(from);
         let (to_ns, _) = get_crate_parts(to);
         if from_ns != to_ns && from_ns != "external" {
-            // Only register if `from_ns` declared `to` as a link_crate
             let is_link_for_from_ns = ns_link_crates_config
                 .get(from_ns.as_str())
                 .is_some_and(|lcs| lcs.contains(to));
@@ -2185,10 +1882,6 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Remove embedded crate namespaces from link_crate_consumers when the host
-    // namespace also consumes the same link_crate. The embed proxy routes those
-    // edges through the host namespace's proxy, making a separate proxy in the
-    // embedded crate's namespace unnecessary.
     for (&embedded_crate, &host_ns) in &embed_map {
         let (origin_ns, _) = get_crate_parts(embedded_crate);
         for (link_crate, consumers) in &mut link_crate_consumers {
@@ -2204,36 +1897,27 @@ fn generate_dependency_graph_svg(
         format!("proxy_{}_{}", ns, crate_name.replace('-', "_"))
     };
 
-    // Build DOT format string directly
     let mut dot = String::new();
     dot.push_str("digraph dependencies {\n");
 
-    // Graph-level attributes
     dot.push_str("    rankdir=TB;\n");
     dot.push_str("    bgcolor=\"#f8f9fa\";\n");
     dot.push_str("    splines=ortho;\n");
     dot.push_str("    nodesep=0.8;\n");
     dot.push_str("    ranksep=0.8;\n");
     dot.push_str("    compound=true;\n");
-    // NOTE: concentrate=true is incompatible with link_crates proxy nodes inside clusters
-    // (graphviz fails with "contain_nodes clust ... missing node"). The link_crates feature
-    // already reduces cross-namespace edge clutter, making concentrate unnecessary.
     dot.push_str("    newrank=true;\n");
 
-    // Default node attributes
     dot.push_str("    node [shape=box, style=filled, fontname=\"Helvetica\", fontsize=11];\n");
 
-    // Default edge attributes
     dot.push_str("    edge [arrowsize=0.7, color=\"#444444\"];\n\n");
 
-    // Create subgraphs (clusters) for each local namespace
     for (namespace, crates) in &local_crates_by_namespace {
         let (cluster_border, cluster_fill) = namespace_colors
             .get(namespace)
             .cloned()
             .unwrap_or_else(|| (external_border.clone(), external_fill.clone()));
 
-        // Cluster name must start with "cluster_" for graphviz to recognize it
         let _ = writeln!(dot, "    subgraph cluster_{namespace} {{");
         let _ = writeln!(dot, "        label=\"{namespace}\";");
         dot.push_str("        style=\"filled,rounded\";\n");
@@ -2243,7 +1927,6 @@ fn generate_dependency_graph_svg(
         dot.push_str("        fontname=\"Helvetica Bold\";\n");
         dot.push_str("        fontsize=14;\n\n");
 
-        // Add local crate nodes to cluster
         for crate_name in crates {
             let (_, tag) = get_crate_parts(crate_name);
 
@@ -2269,8 +1952,6 @@ fn generate_dependency_graph_svg(
             );
         }
 
-        // Add proxy nodes for link crates consumed by this namespace (sorted for deterministic output)
-        // Proxy nodes use the colors of the link crate's *original* namespace, not the consuming one
         let mut ns_link_crates: Vec<&&str> = link_crate_consumers
             .keys()
             .filter(|lc| link_crate_consumers[*lc].contains(namespace))
@@ -2289,7 +1970,6 @@ fn generate_dependency_graph_svg(
             );
         }
 
-        // Add proxy nodes for embedded crates assigned to this namespace
         let mut ns_embed_crates: Vec<(&str, &str)> = embed_map
             .iter()
             .filter(|(&crate_name, &host)| {
@@ -2311,7 +1991,6 @@ fn generate_dependency_graph_svg(
             );
         }
 
-        // Add external deps used by this namespace (one node per unique feature set)
         for key in external_dep_nodes.keys() {
             if key.namespace != *namespace {
                 continue;
@@ -2334,8 +2013,6 @@ fn generate_dependency_graph_svg(
         dot.push_str("    }\n\n");
     }
 
-    // Add edges (outside of clusters) - arrows point from dependent to dependency
-    // Track which embed proxies need a real->proxy edge (deduplicated)
     let mut embed_proxy_edges_needed: HashSet<(&str, &str)> = HashSet::new();
 
     for (from, to) in &sorted_edges {
@@ -2346,11 +2023,8 @@ fn generate_dependency_graph_svg(
 
         let from_id = node_id(from);
 
-        // Check if this edge should be redirected through an embed proxy.
-        // An embedded crate's edges to its host namespace go through a proxy.
         if let Some(&host_ns) = embed_map.get(from) {
             if !to_is_external && to_ns == host_ns {
-                // Redirect: proxy -> to (colored edge matching the embedded crate's namespace)
                 let pid = proxy_node_id(host_ns, from);
                 let to_id = node_id(to);
                 let edge_color = namespace_colors
@@ -2361,14 +2035,11 @@ fn generate_dependency_graph_svg(
                     dot,
                     "    {pid} -> {to_id} [style=dashed, color=\"{edge_color}\", penwidth=1.5, weight=1];"
                 );
-                // Mark that we need the real -> proxy dashed edge
                 embed_proxy_edges_needed.insert((*from, host_ns));
                 continue;
             }
         }
 
-        // Check if this edge should be redirected to a link_crate proxy node.
-        // link_crates are per-namespace: only redirect if from_ns declared `to` as a link_crate.
         let is_link_crate_cross_ns = from_ns != to_ns
             && from_ns != "external"
             && link_crate_consumers
@@ -2376,15 +2047,11 @@ fn generate_dependency_graph_svg(
                 .is_some_and(|c| c.contains(&from_ns));
 
         if is_link_crate_cross_ns {
-            // If the from crate is an embedded crate and the link_crate proxy is in
-            // the host namespace, redirect from the embed proxy instead
             if let Some(&host_ns) = embed_map.get(from) {
                 if link_crate_consumers
                     .get(to)
                     .is_some_and(|c| c.contains(&host_ns.to_string()))
                 {
-                    // The link_crate proxy exists in the host namespace;
-                    // route embed_proxy -> link_proxy (colored edge matching origin ns)
                     let embed_pid = proxy_node_id(host_ns, from);
                     let link_pid = proxy_node_id(host_ns, to);
                     let edge_color = namespace_colors
@@ -2400,7 +2067,6 @@ fn generate_dependency_graph_svg(
                 }
             }
 
-            // Standard link_crate redirect: from -> proxy in from's namespace
             let pid = proxy_node_id(&from_ns, to);
             let edge_color = namespace_colors
                 .get(&from_ns)
@@ -2414,7 +2080,6 @@ fn generate_dependency_graph_svg(
         }
 
         let to_id = if to_is_external {
-            // External dep - find the matching node with the right features
             let features: Vec<String> = if let Some(feat_info) = external_dep_features.get(to) {
                 feat_info
                     .crate_additions
@@ -2439,7 +2104,6 @@ fn generate_dependency_graph_svg(
             node_id(to)
         };
 
-        // Edges crossing namespace boundaries should be dashed
         let crosses_boundary = from_ns != to_ns && !to_is_external;
         if crosses_boundary {
             let edge_color = namespace_colors
@@ -2455,7 +2119,6 @@ fn generate_dependency_graph_svg(
         }
     }
 
-    // Emit real -> embed_proxy dashed edges (one per embedded crate per host namespace)
     let mut sorted_embed_proxy_edges: Vec<_> = embed_proxy_edges_needed.into_iter().collect();
     sorted_embed_proxy_edges.sort_unstable();
     for (embedded_crate, host_ns) in &sorted_embed_proxy_edges {
@@ -2472,7 +2135,6 @@ fn generate_dependency_graph_svg(
         );
     }
 
-    // Emit proxy-to-real dashed edges for link crates (sorted for deterministic output)
     let mut proxy_edges: Vec<(&str, &str)> = Vec::new();
     for (link_crate, consumers) in &link_crate_consumers {
         for ns in consumers {
@@ -2495,15 +2157,12 @@ fn generate_dependency_graph_svg(
 
     dot.push_str("}\n");
 
-    // Render to SVG using graphviz
     let svg_content = exec_dot(dot, vec![CommandArg::Format(Format::Svg)])
         .map_err(|e| std::io::Error::other(format!("graphviz error: {e}")))?;
 
-    // Post-process SVG to add arrow markers along dashed edges
     let svg_content = String::from_utf8_lossy(&svg_content);
     let svg_content = post_process_dashed_edges(&svg_content);
 
-    // Write to file
     std::fs::write(output_path, svg_content.as_bytes())?;
 
     println!(
@@ -2515,11 +2174,6 @@ fn generate_dependency_graph_svg(
     Ok(())
 }
 
-// =============================================================================
-// MAIN
-// =============================================================================
-
-/// Load all crate info from the provided crate directories.
 fn load_crates(crate_dirs: &[PathBuf], config: &Config) -> Vec<CrateInfo> {
     crate_dirs
         .iter()
@@ -2533,10 +2187,8 @@ fn load_crates(crate_dirs: &[PathBuf], config: &Config) -> Vec<CrateInfo> {
         .collect()
 }
 
-/// Embedded template for stow.toml
 const STOW_TEMPLATE: &str = include_str!("stow_template.toml");
 
-/// Embedded minimal template for stow.toml
 const STOW_TEMPLATE_MINIMAL: &str = r#"# cargo-stow configuration
 # See https://github.com/boundaryml/baml/tree/main/baml_language/crates/tools_stow for documentation
 
@@ -2586,13 +2238,11 @@ fn main() {
     let metadata = load_metadata(&workspace_cargo);
     let workspace_root = PathBuf::from(metadata.workspace_root.as_str());
 
-    // Handle init subcommand first (doesn't require config to exist)
     if let Some(Command::Init { minimal }) = args.command {
         run_init(&workspace_root, minimal);
         return;
     }
 
-    // Load configuration (required for all other operations)
     let config = match Config::load(&workspace_root) {
         Ok(config) => config,
         Err(ConfigError::NotFound) => {
@@ -2609,14 +2259,11 @@ fn main() {
         }
     };
 
-    // Load workspace dependencies with features (needed for both graph and validation)
     let workspace_deps = get_workspace_dependencies(&workspace_cargo);
 
-    // Handle graph generation mode
     if let Some(graph_path) = &args.graph {
         println!("Generating dependency graph...");
 
-        // Load crate feature info for external deps visualization
         let crate_dirs = workspace_crate_dirs(&metadata, &workspace_root);
         let crates = load_crates(&crate_dirs, &config);
         let crate_features: HashMap<String, HashMap<String, HashSet<String>>> = crates
@@ -2666,17 +2313,14 @@ fn main() {
         vec![workspace_root.clone()]
     };
 
-    // Load all crate data
     let mut crates = load_crates(&discovered_crate_dirs, &config);
     let crate_dirs: Vec<PathBuf> = crates
         .iter()
         .filter_map(|info| info.cargo_path.parent().map(PathBuf::from))
         .collect();
 
-    // Collect all crate names for cross-crate validation
     let all_crate_names: HashSet<String> = crates.iter().map(|c| c.crate_name.clone()).collect();
 
-    // Run fix mode first if requested
     if args.fix {
         println!("🔧 Fixing crates...\n");
         let mut total_fixed = 0;
@@ -2697,7 +2341,6 @@ fn main() {
         if total_fixed > 0 {
             println!("\n✅ Fixed {total_fixed} file(s)");
 
-            // Format all TOML files
             println!("\nFormatting TOML files...");
             match format_all_cargo_tomls(&crate_dirs, &workspace_cargo) {
                 Ok(formatted) => {
@@ -2712,7 +2355,6 @@ fn main() {
 
             println!("\nRe-running validation...\n");
 
-            // Reload crate data after fixes
             for crate_info in &mut crates {
                 if let Err(e) = crate_info.reload() {
                     eprintln!("Warning: Failed to reload {}: {e}", crate_info.crate_name);
@@ -2723,10 +2365,8 @@ fn main() {
         }
     }
 
-    // Run validation
     let mut all_errors: Vec<ValidationError> = Vec::new();
 
-    // Check for nested crates
     for crate_dir in &crate_dirs {
         all_errors.extend(check_no_nested_crates(
             crate_dir,
@@ -2735,7 +2375,6 @@ fn main() {
         ));
     }
 
-    // Per-crate validation
     for crate_info in &crates {
         if args.verbose {
             println!("Checking crate: {}", crate_info.crate_name);
@@ -2778,7 +2417,6 @@ fn main() {
         ));
     }
 
-    // Check for unused workspace dependencies (not referenced by any crate)
     let mut used_workspace_deps: HashSet<String> = HashSet::new();
     for crate_info in &crates {
         used_workspace_deps.extend(collect_dep_names(&crate_info.doc));
@@ -2803,7 +2441,6 @@ fn main() {
 
     println!("❌ Found {} validation error(s):\n", all_errors.len());
 
-    // Group errors by crate
     let mut errors_by_crate: BTreeMap<String, Vec<&ValidationError>> = BTreeMap::new();
     for error in &all_errors {
         errors_by_crate

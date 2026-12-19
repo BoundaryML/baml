@@ -1,7 +1,3 @@
-//! Phase 8 tests: catch/throw/throws + match parity in compiler2 TIR.
-
-// Native exceptions, lambdas, and defer suites cover successful panic
-// field access, inferred throwing lambdas, and throwing defer bodies.
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
 
@@ -248,7 +244,6 @@ function f(e: TimeoutError | OtherError) -> int {
     );
 }
 
-/// Ensures impossible typed bindings report a mismatch without bogus reachability errors.
 #[test]
 fn impossible_typed_match_binding_reports_mismatch() {
     let mut db = make_db();
@@ -301,9 +296,6 @@ fn impossible_array_chain_match_arm_is_unreachable() {
     );
 }
 
-// `[]: int` ascribes a non-array type to an array pattern. The pattern's
-// natural shape is "an array", so the ascription must itself be an array
-// type — otherwise the pattern can never match any value of any scrut.
 #[test]
 fn array_pattern_with_non_array_ascription_is_rejected() {
     let mut db = make_db();
@@ -439,8 +431,6 @@ function f(which: int) -> int {
     );
 
     let output = render_tir(&db, file);
-    // Multi-variant union bindings require instanceof narrowing before field
-    // access, so `e.code` should produce a "has no member" error.
     assert!(
         output.contains("has no member"),
         "mixed union catch bindings should require further narrowing before field access, got:\n{output}"
@@ -488,9 +478,6 @@ function f() -> int throws never {
     );
 
     let output = render_tir(&db, file);
-    // The inline lambda's effective throws (`string`) binds the callee's
-    // effect param, so the checker reports the precise violation — not the
-    // older "may throw through callback" fallback that couldn't name the type.
     assert_declared_throws_violation(
         &output,
         "never",
@@ -696,9 +683,6 @@ fn omitted_lambda_throws_inherits_builtin_map_callback_context() {
     );
 
     let output = render_tir(&db, file);
-    // The lambda's EFFECTIVE throws (`string`, from its body) feeds `map`'s
-    // throws generic, so the violation names the concrete type rather than a
-    // symbolic `E` or a collapsed `unknown`.
     assert_declared_throws_violation(
         &output,
         "never",
@@ -749,20 +733,11 @@ function calls(value: int) -> int throws never {
 }"#,
     );
 
-    // `defines` never invokes `risky`, so `boom` is the lambda's effect and not
-    // its definer's. The distinction is carried by walking the body structurally
-    // and stopping at `Expr::Lambda`; a flat scan of the expression arena would
-    // see the `throw` as though `defines` wrote it, give `defines` a
-    // package-level throw set of `string`, and propagate that to every caller.
     let output = render_tir(&db, file);
     assert!(
         !output.contains("declared throws"),
         "neither the definer nor its caller may violate `throws never`, got:\n{output}"
     );
-    // The effect is not lost, just attributed to the right place: the lambda's
-    // own inferred type carries it. FLIPPED to literal grain: the spec's
-    // callback_effect_param_flows_through fixture pins inferred surfaces
-    // keeping the thrown literal's type (TIR widened here).
     assert!(
         output.contains("(n: int) -> int throws \"boom\""),
         "the throw must land on the lambda's inferred type, got:\n{output}"
@@ -915,10 +890,6 @@ function f() -> int {
 
     let output = render_tir(&db, file);
     let unreachable_count = output.matches("unreachable arm").count();
-    // hir_ty keeps LITERAL grain on cross-function throw surfaces (the
-    // ratified S13 rule; TIR widened facts at the call boundary), so the
-    // one fact here is `42`: the literal arm handles it completely and
-    // BOTH later arms are provably unreachable.
     assert_eq!(
         unreachable_count, 2,
         "under literal-grain facts the typed and wildcard arms are dead, got:
@@ -954,20 +925,11 @@ function f() -> int {
 
     let output = render_tir(&db, file);
     let unreachable_count = output.matches("unreachable arm").count();
-    // Only the trailing wildcard should be unreachable. The `Status` arm
-    // must stay reachable since Status.Active doesn't cover all variants.
     assert!(
         unreachable_count <= 1,
         "typed Status arm after Status.Active arm should NOT be unreachable, got:\n{output}"
     );
 }
-
-// -- `spawn ... with` modifier diagnostics -----------------------------------
-// A `with` operand must be a `baml.spawn.Modifier` value. The sugar desugars
-// to `Plan.new(..).with(m)`, so the operand is an ordinary argument checked
-// against the interface existential `Plan.with` declares. The operands that
-// are NOT modifiers report at the operand; their diagnostics are pinned by
-// `projects/diagnostic_errors/spawn_modifier_operands`.
 
 #[test]
 fn spawn_with_modifier_typechecks() {
@@ -981,8 +943,6 @@ fn spawn_with_modifier_typechecks() {
 }"#,
     );
     let output = render_tir(&db, file);
-    // `!!` marks a diagnostic; `!error` is only an error-TYPED expression, so
-    // checking for it alone passes a mismatch that leaves the types intact.
     assert!(
         !output.contains("!!"),
         "a Limit modifier must typecheck cleanly, got:\n{output}"
@@ -1016,7 +976,6 @@ function f() -> string {
         !output.contains("!!"),
         "a type-changing modifier must typecheck cleanly, got:\n{output}"
     );
-    // The body yields `int`: only the modifier's `Output` makes it `string`.
     assert!(
         output.contains(".with(s)) : baml.future.Future<string, never>"),
         "a modifier's `Output` must reach the future's value type, got:\n{output}"
@@ -1042,15 +1001,10 @@ function f() -> int throws never {
 }"#,
     );
     let output = render_tir(&db, file);
-    // `f` declares `throws never`, so the apply error surfacing in its throws
-    // is exactly this diagnostic. (The fixture spells `string` itself, so its
-    // mere presence in the output proves nothing.)
     assert!(
         output.contains("declared throws is `never`, but this function may also throw `string`"),
         "a modifier's `ApplyError` must reach the spawner's throws surface, got:\n{output}"
     );
-    // It is the SPAWNER's error, thrown before the task exists: the task's own
-    // error channel is untouched.
     assert!(
         output.contains(".with(r)) : baml.future.Future<int, never>"),
         "`ApplyError` must not leak into the task's error type, got:\n{output}"

@@ -66,11 +66,6 @@ extension BamlSlots {
     private static func nativeTuple<each Item>(
         _ items: repeat BamlSlot<each Item>
     ) -> BamlSlot<(repeat each Item)> {
-        // Swift 6.1's IRGen crashes copying a value whose type names a pack
-        // element (here `BamlSlot<each Item>`, captured or passed on). So
-        // only the untyped node leaves the pack, the codec's closures hold
-        // one erased codec per element, and only the pack-generic helpers
-        // below touch the tuple's elements.
         var nodes: [BamlSlotNode] = []
         for item in repeat each items {
             nodes.append(item.node)
@@ -109,7 +104,6 @@ extension BamlSlots {
     }
 }
 
-/// The slot of `Value` at `node`, with its value type erased.
 private func erasedSlot<Value>(_ node: BamlSlotNode, as _: Value.Type) -> BamlSlotCodec {
     let slot = BamlSlot<Value>(node)
     return BamlSlotCodec(
@@ -119,7 +113,6 @@ private func erasedSlot<Value>(_ node: BamlSlotNode, as _: Value.Type) -> BamlSl
     )
 }
 
-/// The elements of `value`, a native tuple of the given type, in order.
 private func tupleParts<each Item>(_ value: Any, as _: (repeat each Item).Type) -> [Any] {
     let value = value as! (repeat each Item)
     var parts: [Any] = []
@@ -129,8 +122,6 @@ private func tupleParts<each Item>(_ value: Any, as _: (repeat each Item).Type) 
     return parts
 }
 
-/// The native tuple whose elements are `parts`, which holds exactly one
-/// value of each element type, in order.
 private func tupleBuild<each Item>(_ parts: [Any], as _: (repeat each Item).Type) -> (repeat each Item) {
     var index = 0
     func next<Part>(_: Part.Type) -> Part {

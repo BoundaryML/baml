@@ -18,12 +18,6 @@ public interface IBamlGeneratedCodec<T>
     T Decode(BamlGeneratedCodecContext context, BamlGeneratedValue value);
 }
 
-/// <summary>
-/// What one encode may spend. How deep a value may nest is the wire's to say,
-/// and the encoder measures it exactly once the value is built; this budget
-/// only keeps the codecs' own recursion on the stack, refuses a cyclic graph
-/// and bounds the node count.
-/// </summary>
 internal sealed class BamlGeneratedEncodeBudget
 {
     private readonly HashSet<object> activeReferences =
@@ -33,8 +27,6 @@ internal sealed class BamlGeneratedEncodeBudget
     internal IDisposable Enter<T>(T value, Type declaredType)
     {
         ArgumentNullException.ThrowIfNull(declaredType);
-        // A codec level costs several frames; a graph too deep for the stack
-        // that is left is far deeper than the wire carries.
         if (!System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
         {
             throw Limit(declaredType, "the stack available to encode it");
@@ -393,10 +385,6 @@ public sealed class BamlGeneratedRegistry
     private readonly IReadOnlyDictionary<Type, TypeDeclaration> genericBindings;
     private readonly IReadOnlyDictionary<Type, GenericTypeFactoryDeclaration> genericTypeFactories;
     private readonly ConcurrentDictionary<Type, IResolvedGeneratedType> dynamicTypes = [];
-    // Slot-built tuple types, keyed by CLR type and declared tuple type:
-    // tuples whose slots erase in C# share a CLR type (`(T, "a")` and
-    // `(T, string)` are both `(T, string)`), so these never enter
-    // `dynamicTypes`.
     private readonly ConcurrentDictionary<(Type, string), IResolvedGeneratedType> slotTupleTypes = [];
     private readonly ConcurrentDictionary<int, IResolvedGeneratedType> slotTupleTypesById = [];
     private BamlGeneratedProgram? program;
@@ -472,16 +460,6 @@ public sealed class BamlGeneratedRegistry
         return new BamlGeneratedType<T>(owner, typed);
     }
 
-    /// <summary>
-    /// The type of a tuple in a generic signature, stated as the tuple of
-    /// <paramref name="slots"/> (each bound by the call): a native
-    /// <c>ValueTuple</c> over the slots. It crosses as the declared tuple
-    /// type, so the engine checks each slot, including one whose BAML type
-    /// erases in C# (a literal is a <c>string</c>, yet its slot token states
-    /// the literal). <paramref name="encode"/> and
-    /// <paramref name="decode"/> convert between <typeparamref name="T"/> and
-    /// one carrier per slot, in slot order.
-    /// </summary>
     public BamlGeneratedType<T> ResolveTupleType<T>(
         string position,
         BamlGeneratedTypeArgument[] slots,

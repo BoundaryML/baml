@@ -1,6 +1,3 @@
-//! The layout: package-major in set order — each package's buckets, then
-//! its tail — and, separately, the order the tails' `$init`s execute in.
-
 use baml_base::Name;
 use baml_linker_types::InitTail;
 
@@ -11,11 +8,8 @@ use super::{
     space::{Resolved, global_operand},
 };
 
-/// The order everything is laid out in, and the order init parts run in.
 pub(super) struct LayoutOrder {
-    /// The packages, in set order: the placement order.
     members: Vec<LinkPackageId>,
-    /// The packages with an init part, in initialization order.
     init: Vec<LinkPackageId>,
 }
 
@@ -47,9 +41,6 @@ impl LayoutOrder {
                 "package `{name}` has a malformed init tail"
             )));
         }
-        // A tail is placed only when its `$init` names it. Objects nothing
-        // names would go unplaced while operands still reached for them, so
-        // the linker refuses it outright.
         if tail.init.is_none() && !(tail.objects.is_empty() && tail.slot_objects.is_empty()) {
             return Err(LinkError::invalid(format!(
                 "package `{name}` has objects in its tail with no `$init` to run them"
@@ -58,38 +49,19 @@ impl LayoutOrder {
         Ok(())
     }
 
-    /// The placement order.
     pub(super) fn members(&self) -> &[LinkPackageId] {
         &self.members
     }
 
-    /// The order the tails' `$init`s execute in.
     pub(super) fn init_order(&self) -> &[LinkPackageId] {
         &self.init
     }
 
-    /// Whether `id` has a tail to place: one its `$init` names.
     pub(super) fn has_tail(set: &LinkSet<'_>, id: LinkPackageId) -> bool {
         set.package(id).tail.is_some_and(|tail| tail.init.is_some())
     }
 }
 
-/// Package initialization order: a package with `let`s initializes after
-/// every package with `let`s it reaches over the set's edges — directly, or
-/// through packages that have none — and among the packages free to
-/// initialize, the one placed first in the set goes first, so one set has
-/// one order. A package's label takes no part: renaming a package does not
-/// reorder its initialization. (The set's placement is the program's, which
-/// orders a package's dependencies by EDGE name, so renaming an edge may.)
-///
-/// Reach is taken over every edge rather than between the members alone:
-/// the packages without `let`s between two members still carry the
-/// dependency. The language packages reach one another, so the graph over
-/// all packages is not acyclic; only two MEMBERS that reach each other are an
-/// error ([`LinkError::InitCycle`]). Reach is transitive, so with no such
-/// pair the order it induces on the members is a strict partial order, and
-/// every member is placed. The rule is [`baml_base::package_order::init_order`],
-/// which every consumer that orders initialization shares.
 fn init_order(
     set: &LinkSet<'_>,
     members: &[LinkPackageId],
@@ -114,7 +86,6 @@ fn init_order(
         })
 }
 
-/// Every unit's and tail's slot layout.
 pub(super) struct Slots {
     pub(super) units: PerPackage<SlotLayout>,
     pub(super) tails: PerPackage<TailSlots>,
@@ -146,10 +117,8 @@ impl Slots {
     }
 }
 
-/// Every unit's and tail's object layout.
 pub(super) struct Objects {
     pub(super) units: PerPackage<UnitObjects>,
-    /// Each tail object's place, in tail order.
     pub(super) tails: PerPackage<Vec<Placed>>,
     pub(super) total: usize,
 }
@@ -223,8 +192,6 @@ impl Objects {
     }
 }
 
-/// The tail of a package the layout order placed — it has one by
-/// construction.
 pub(super) fn tail_of<'a>(set: &LinkSet<'a>, id: LinkPackageId) -> &'a InitTail {
     set.package(id)
         .tail

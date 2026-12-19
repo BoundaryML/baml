@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bash reads script files incrementally. Running pnpm install from this script can
-# mutate the mounted workspace in CI/Docker, so execute from a temp copy first.
 if [[ "${VERCEL_BUILD_SCRIPT_FROM_TMP:-}" != "1" ]]; then
   export VERCEL_BUILD_SCRIPT_DIR
   VERCEL_BUILD_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,16 +14,13 @@ if [[ "${VERCEL_BUILD_SCRIPT_FROM_TMP:-}" != "1" ]]; then
 fi
 trap 'rm -f "${BASH_SOURCE[0]}"' EXIT
 
-# Belt-and-suspenders for non-interactive CI. Most tools auto-detect "no TTY"
-# and act non-interactively, but a few (notably corepack) prompt anyway.
-exec </dev/null                              # any read() of stdin gets EOF immediately
-export CI=1                                  # most tools switch to non-interactive
-export COREPACK_ENABLE_DOWNLOAD_PROMPT=0     # corepack-specific override
-export DEBIAN_FRONTEND=noninteractive        # in case anything shells out to apt
+exec </dev/null
+export CI=1
+export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+export DEBIAN_FRONTEND=noninteractive
 export NEXT_TELEMETRY_DISABLED=1
 export NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=6144"
 
-# Vercel runs this from typescript2/app-website/ (the project Root Directory).
 cd "${VERCEL_BUILD_SCRIPT_DIR}/.."
 
 proto_dir="../pkg-proto/src/generated"
@@ -36,12 +31,6 @@ proto_cache_key="$(
     | awk '{print $1 "-" $2}'
 )"
 
-# Must match the generated modules pkg-proto/src imports. The proto layout has
-# churned (baml_events.proto was deleted, baml_handle.proto was added), and a
-# stale entry here lets an old cache restore satisfy the check and skip
-# generation, leaving a newly-imported module (e.g. baml_handle.ts) absent and
-# breaking the Next build. Keep this in sync with the `./generated/...` imports
-# under pkg-proto/src.
 check_proto_exists() {
   [[ -s "${proto_dir}/baml_bridge/cffi/v1/baml_handle.ts" ]] &&
     [[ -s "${proto_dir}/baml_bridge/cffi/v1/baml_inbound.ts" ]] &&

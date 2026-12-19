@@ -1,25 +1,7 @@
-/// One Gemini safety filter setting, in the API's own spelling — pass a list
-/// of these as a client's `safety_settings`:
-///
-///     google.GeminiClient.new(
-///         model = "gemini-2.5-flash",
-///         safety_settings = [
-///             google.SafetySetting.new("HARM_CATEGORY_DANGEROUS_CONTENT", "BLOCK_ONLY_HIGH"),
-///         ],
-///     )
-///
-/// Categories are `HARM_CATEGORY_HARASSMENT`, `HARM_CATEGORY_HATE_SPEECH`,
-/// `HARM_CATEGORY_SEXUALLY_EXPLICIT`, `HARM_CATEGORY_DANGEROUS_CONTENT` and
-/// `HARM_CATEGORY_CIVIC_INTEGRITY`; thresholds are `BLOCK_NONE`,
-/// `BLOCK_ONLY_HIGH`, `BLOCK_MEDIUM_AND_ABOVE`, `BLOCK_LOW_AND_ABOVE` and
-/// `OFF`. The strings go on the wire verbatim, so a category this build has
-/// never heard of still works.
 class SafetySetting {
     category: string,
     threshold: string,
 
-    /// Creates a safety setting pairing a harm `category` with a blocking
-    /// `threshold`. Both strings go on the wire verbatim.
     function new(category: string, threshold: string) -> SafetySetting {
         SafetySetting {
             category: category,
@@ -28,62 +10,27 @@ class SafetySetting {
     }
 }
 
-/// The Gemini Developer API client (`generativelanguage.googleapis.com`).
-///
-/// This client always talks to the Developer API. There is no environment
-/// switch that re-points it at Vertex AI — the `GOOGLE_GENAI_USE_ENTERPRISE` /
-/// `GOOGLE_GENAI_USE_VERTEXAI` flags of the google-genai SDK are deliberately
-/// NOT honored here, because a credential-bearing client that changes endpoint,
-/// auth scheme and billing account behind an ambient env var is a footgun. Use
-/// the enterprise backend by naming it: `google.VertexClient.new(...)`, or the
-/// `"vertex/<model>"` client shorthand.
 class GeminiClient {
     model: string,
-    // A literal string, `env.NAME` (a late-bound `baml.env.Ref` read at request
-    // time), or null to resolve GOOGLE_API_KEY at request time. Construction
-    // never touches env, so declaring/constructing a client is always safe.
     api_key: ai.Credential?,
     base_url: ai.Credential?,
 
-    // ── passthrough (PLAN P0.3) ──────────────────────────────────────────
-    // Deep-merged into the serialized request as the LAST step, so it can
-    // reach anything the typed fields below do not model (thinkingConfig,
-    // responseSchema, cachedContent, …). A null value DELETES that key.
     request_body: baml.json.json?,
-    // Extra request headers, applied over the provider defaults and BEFORE
-    // the credential header, which always wins.
     headers: map<string, string>?,
-    // Extra URL query parameters, appended after `alt=sse` on the streaming
-    // endpoint.
     query_params: map<string, string>?,
 
-    // ── typed generationConfig ───────────────────────────────────────────
-    // Each is sent only when non-null; `generationConfig` itself is omitted
-    // when they all are.
     temperature: float?,
     max_output_tokens: int?,
     top_p: float?,
     top_k: int?,
     stop_sequences: string[]?,
-    // e.g. ["TEXT", "IMAGE"] for the image-out models.
     response_modalities: string[]?,
 
-    // Sent as `safetySettings`.
     safety_settings: SafetySetting[]?,
 
-    // Record request/response bodies (and raw SSE events) on the ModelCall wire
-    // records delivered through on_event. Status, headers, and timing are
-    // always recorded; this flag only gates the bodies.
     capture_wire: bool,
-    // The deadlines of one request attempt: a Duration is the end-to-end
-    // total; ai.LlmTimeoutOptions also sets the connect, first-token and
-    // stream-token limits. Null is the default: 5 minutes total, 10 seconds
-    // to connect. Browser/Wasm does not enforce the transport limits.
     timeout: baml.time.Duration | ai.LlmTimeoutOptions | null,
 
-    /// Creates a client. Construction reads no environment variable, so
-    /// declaring one is always safe; credentials and endpoints resolve when a
-    /// request is built.
     function new(
         model: string = "gemini-2.5-flash",
         api_key: ai.Credential? = null,
@@ -120,11 +67,6 @@ class GeminiClient {
         }
     }
 
-    /// The request-time credential: an explicit value, else the provider's
-    /// canonical one. A missing key is a CATCHABLE configuration error, not a
-    /// panic: `baml.env.get_or_panic` unwinds past the `catch_all` +
-    /// `ai.errors.normalize` wrapper below, so an unset variable would take the
-    /// process down instead of surfacing as an `ai.errors.Failure`.
     function resolved_api_key(self) -> string {
         if let k: string = ai.wire.resolve_credential(self.api_key, "GOOGLE_API_KEY") {
             return k;
@@ -137,7 +79,6 @@ class GeminiClient {
         };
     }
 
-    /// The request-time base URL, or null for the provider default.
     function resolved_base_url(self) -> string? {
         ai.wire.resolve_credential(self.base_url, null)
     }

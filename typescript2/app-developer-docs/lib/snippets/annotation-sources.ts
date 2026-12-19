@@ -26,7 +26,6 @@ export async function loadAnnotationSources(): Promise<AnnotationSource[]> {
   ];
   const sources: AnnotationSource[] = [];
   for (const id of Object.keys(annotationSpecs)) {
-    // SAFETY: Object.keys enumerates only the keys in the static annotation catalog.
     const annotationId = id as CodeAnnotationId;
     const example = examples.find((match) => match[2] === id);
     if (example) {

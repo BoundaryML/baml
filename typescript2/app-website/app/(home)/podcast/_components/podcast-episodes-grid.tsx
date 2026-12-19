@@ -8,10 +8,6 @@ import type { PodcastEpisode } from '../podcast-data';
 import { formatViews } from '../youtube-views';
 import { EpisodeArt } from './episode-art';
 
-// Every episode, the way YouTube lists videos: the thumbnail, the title, then its number, views and
-// age. Sorted newest first, or by views; the most-watched order is the one that shows the show
-// lands, the newest is what regulars come for.
-
 type Sort = 'latest' | 'popular';
 
 const SORTS: { key: Sort; label: string }[] = [
@@ -19,7 +15,6 @@ const SORTS: { key: Sort; label: string }[] = [
   { key: 'popular', label: 'Most watched' },
 ];
 
-/** One episode: its thumbnail, title, and the line under it. */
 export function EpisodeCard({
   episode,
   large,
@@ -78,7 +73,6 @@ function Dot() {
   return <span aria-hidden className="size-[3px] rounded-full bg-rule" />;
 }
 
-/** Every episode, newest first or most watched first. */
 export function PodcastEpisodesGrid({
   episodes,
 }: {

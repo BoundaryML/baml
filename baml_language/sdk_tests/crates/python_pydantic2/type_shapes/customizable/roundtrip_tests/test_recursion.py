@@ -1,8 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.recursion` — recursive classes / SCCs.
-
-All recursive child fields are optional, so finite values are built by
-terminating recursion with `None`.
-"""
 
 import pytest
 
@@ -71,11 +66,6 @@ def _left_chain(nodes: int) -> IntBinaryTree:
 
 
 def test_recursion_int_binary_tree_deeper_than_the_wire_is_refused():
-    # A class level costs the wire three of the 100 nested messages it
-    # carries (the class, its field's entry, the field's value), and an
-    # argument sits two messages below the call: a chain of 32 trees crosses,
-    # and 33 is refused before anything is sent, with the error an argument
-    # that cannot be encoded raises, never a panic.
     at_the_limit = _left_chain(32)
     assert round_trip_int_binary_tree_sync(t=at_the_limit) == at_the_limit
     for nodes in (33, 1000):

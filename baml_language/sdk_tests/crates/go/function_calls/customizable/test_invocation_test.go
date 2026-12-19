@@ -144,8 +144,6 @@ func Test_invocation_lifecycle(t *testing.T) {
 			t.Fatalf("pre-cancel: calls=%d err=%v", calls, err)
 		}
 	})
-	// The engine takes the token's clone for each call; the token Go holds
-	// stays live and controls the next call too.
 	t.Run("a_token_outlives_the_calls_it_controls", func(t *testing.T) {
 		token, err := baml.SpawnCancelTokenNew(ctx)
 		if err != nil {
@@ -440,7 +438,6 @@ func Test_invocation_inheritance(t *testing.T) {
 	})
 }
 
-// SDK_PARITY_LINT(skip): Go cancellation controls remain usable with a canceled context
 func Test_cancel_controls_with_cancelled_context_go_only(t *testing.T) {
 	token, err := baml.SpawnCancelTokenNew(context.Background())
 	if err != nil {

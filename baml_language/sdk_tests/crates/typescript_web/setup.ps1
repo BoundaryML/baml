@@ -1,14 +1,9 @@
-# Web/Wasm bridge and generated fixture setup for sdk_test_typescript_web.
-
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
 $WorkspaceRoot = (Resolve-Path '..\..\..').Path
 $BridgeTypescriptWeb = Join-Path $WorkspaceRoot 'sdks\typescript\bridge_typescript_web'
 
-# Generate each fixture's trees first: nothing else produces them, and the
-# per-fixture `pnpm install` loop below silently skips any fixture whose
-# generated/ is missing.
 Write-Output "==> sdk_test_codegen typescript_web (generate fixture SDKs)"
 Push-Location $WorkspaceRoot
 try {

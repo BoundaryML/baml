@@ -1,16 +1,5 @@
 name: BAML SDK Release - Publish Node.js npm
 
-# Reusable publisher for the Node.js SDK. Downloads the per-platform sub-packages
-# assembled by build2-nodejs-sdk.reusable.yaml, wires the umbrella package's
-# optionalDependencies, and publishes the umbrella + sub-packages to npm.
-# Called by release-baml-language.yml (real releases), which owns the needs/if
-# gating and passes the frozen release plan.
-#
-# npm OIDC trusted publishing matches the *calling* (entry-point) workflow's
-# filename, not this reusable file, so the npm trusted-publisher config on each
-# package must name release-baml-language.yml (org/repo casing is exact, no
-# environment). See https://docs.npmjs.com/trusted-publishers.
-
 on:
   workflow_call:
     inputs:
@@ -46,24 +35,15 @@ jobs:
       - name: Download per-platform npm packages
         uses: actions/download-artifact@v8
         with:
-          # Each build matrix job uploaded a single npm/<platform>/ sub-package
-          # (stamped package.json + baml_node.<platform>.node); merge-multiple
-          # reconstructs the full npm/ tree under the bridge dir.
           pattern: nodejs-sdk-*
           path: baml_language/sdks/typescript/bridge_typescript/npm
           merge-multiple: true
       - name: Download umbrella dist
         uses: actions/download-artifact@v8
         with:
-          # The umbrella ships `files: ["dist"]`; the build job assembled this
-          # platform-agnostic dist/ once (on the linux-gnu target). Restore it here
-          # so `npm publish` of the umbrella includes the built JS/types.
           name: nodejs-umbrella-dist
           path: baml_language/sdks/typescript/bridge_typescript/dist
       - name: Setup Node.js
-        # The publisher only uses npm. Avoid the repository composite here because
-        # it always enables pnpm caching, whose post-job save fails when this job
-        # intentionally does not install a pnpm store.
         uses: actions/setup-node@v7
         with:
           node-version: "26.13.0"

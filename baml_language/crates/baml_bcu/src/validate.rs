@@ -1,6 +1,3 @@
-//! Structural validation of MIR and its declarations, over any id space: a
-//! [`crate::BcuModule`]'s local-or-import tables or a linked program's global ones.
-
 use std::{fmt::Write as _, ops::ControlFlow};
 
 use baml_type::wire::DepSlot;
@@ -15,8 +12,6 @@ use crate::{
     module::FuncKey,
 };
 
-/// Structural invariant violation detected by [`crate::BcuModuleTables::validate`] or a
-/// linked program's validation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BcuValidationError {
     #[error("{context}: dependency slot {slot} is out of bounds (dependencies len = {len})")]
@@ -139,8 +134,6 @@ pub enum BcuValidationError {
     },
 }
 
-/// The extent of one id table: ids below `local` are defined by the space
-/// itself, ids below `len` exist.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds {
     pub local: usize,
@@ -148,19 +141,16 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    /// A table whose every entry is defined by the space itself.
     pub const fn all_local(len: usize) -> Self {
         Self { local: len, len }
     }
 }
 
-/// The id tables MIR in a space refers to.
 pub trait IdSpace {
     fn type_defs(&self) -> Bounds;
     fn globals(&self) -> Bounds;
     fn funcs(&self) -> Bounds;
     fn files(&self) -> usize;
-    /// The key of an in-bounds function.
     fn func_key(&self, id: FuncId) -> &FuncKey;
 }
 
@@ -201,21 +191,18 @@ impl IdSpace for crate::BcuModuleTables {
 
 type Flow = ControlFlow<BcuValidationError>;
 
-/// Whether an id must be one the space defines itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Locality {
     Any,
     Local,
 }
 
-/// Counts of the function whose body is being checked.
 #[derive(Clone, Copy, Default)]
 struct FunctionScope {
     lambdas: usize,
     inline_scopes: usize,
 }
 
-/// Counts of the body being checked.
 #[derive(Clone, Copy, Default)]
 struct BodyScope {
     blocks: usize,
@@ -223,19 +210,12 @@ struct BodyScope {
     captures: usize,
 }
 
-/// Checks that every id, span, local, capture, block, lambda and inline scope
-/// a declaration or MIR body refers to is in bounds for its space, that inline
-/// scopes are acyclic, and function constants name functions of the right
-/// kind; with `check_heap_arity`, also that heap ops have their arity.
 struct Validator<'s, S: ?Sized> {
     space: &'s S,
-    /// Only a linked program's heap ops are checked for their arity; a
-    /// module's are not.
     check_heap_arity: bool,
     context: String,
     function: FunctionScope,
     body: BodyScope,
-    /// Per enclosing function, the index the next lambda visited has.
     lambda_path: Vec<usize>,
 }
 
@@ -251,7 +231,6 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         }
     }
 
-    /// Run `walk`, naming the declaration it checks `context` in errors.
     fn check(
         &mut self,
         context: impl Into<String>,
@@ -366,7 +345,6 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         }
     }
 
-    /// Parent ids of `func`'s inline scopes never lead back to the scope.
     fn inline_scopes_acyclic(&self, func: &MirFunction) -> Flow {
         let len = func.inline_scopes.len();
         for (idx, scope) in func.inline_scopes.iter().enumerate() {
@@ -581,13 +559,6 @@ impl<'m, S: IdSpace + ?Sized> MirVisitor<'m, BcuValidationError> for Validator<'
 }
 
 impl crate::BcuModuleTables {
-    /// Verify all internal table bounds, span ranges, CFG references, and
-    /// local/import invariants.
-    ///
-    /// Pass `allow_self_imports = false` for compiled packages (rejects
-    /// imported entries carrying [`DepSlot::SELF`]), and
-    /// `allow_self_imports = true` for `Session.eval` submissions (which
-    /// import declarations from earlier submissions at [`DepSlot::SELF`]).
     pub fn validate(&self, allow_self_imports: bool) -> Result<(), BcuValidationError> {
         if self.file_line_starts.len() != self.files.len() {
             return Err(BcuValidationError::FileLineStartsLenMismatch {
@@ -623,7 +594,6 @@ impl crate::BcuModuleTables {
             }
             Ok(())
         };
-        // An imported key naming a local declaration is only legal in sessions.
         let foreign = |is_local: bool, context: &str| -> Result<(), BcuValidationError> {
             if is_local && !allow_self_imports {
                 return Err(BcuValidationError::SelfImportNotAllowed {
@@ -723,9 +693,6 @@ impl crate::BcuModuleTables {
     }
 }
 
-/// Check every local declaration and MIR body of a whole space whose tables
-/// are all local, as a linked program's are, and that its heap ops have
-/// their arity.
 pub fn validate_local_tables<'m, S: IdSpace + ?Sized>(
     space: &S,
     type_defs: impl IntoIterator<Item = &'m crate::LocalTypeDef>,

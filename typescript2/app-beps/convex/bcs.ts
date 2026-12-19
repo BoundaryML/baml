@@ -1,14 +1,3 @@
-// BCS design proposals: team-only system design docs with versions. Each version has a main page
-// and optional sub-pages (a tree, like BEP pages), each Markdown with raw HTML allowed or a whole
-// HTML page; the site renders them in a sandboxed frame.
-//
-// Every function takes `secret`, which must equal the deployment's BCS_CONVEX_SECRET. Only this
-// app's server holds it, and it calls these functions after it has checked that the viewer is on
-// the team (src/lib/bcs-auth.ts), so the browser can neither read nor write these tables.
-//
-// Errors meant for people are ConvexErrors carrying a `BcsFailure`: production Convex replaces the
-// message of any other error with "Server Error", so a stale save would otherwise reach the editor
-// as a crash.
 import { ConvexError, v } from "convex/values";
 import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -17,15 +6,9 @@ import { internal } from "./_generated/api";
 import { bcsPageFormat, bcsPageOutline, bepStatus } from "./schema";
 import { requireServerSecret } from "./serverSecret";
 
-/**
- * Why a BCS call was refused. `not_configured`: the deployments' BCS_CONVEX_SECRET is missing or
- * differs from the server's. `stale`: someone saved since the editor started. `missing`: no such
- * proposal. `invalid`: the request itself is wrong (empty page, no title, too large).
- */
 export type BcsFailure = {
   kind: "not_configured" | "stale" | "missing" | "invalid";
   message: string;
-  // For `stale`: the version someone else saved, which the editor can compare and save over.
   currentVersion?: number;
 };
 
@@ -33,26 +16,18 @@ export function fail(kind: BcsFailure["kind"], message: string, currentVersion?:
   throw new ConvexError<BcsFailure>({ kind, message, currentVersion });
 }
 
-/** The longest page a version may hold, under Convex's 1 MiB document limit. */
 export const MAX_PAGE_BYTES = 900_000;
-/** The most pages a proposal may have, main page included. */
 export const MAX_PAGES = 50;
-/**
- * The most a version's pages may weigh together, as the JSON `bep bcs` sends and receives in one
- * request: Vercel refuses bodies over 4.5 MB, and escaping can make JSON several times its text.
- */
 export const MAX_VERSION_JSON_BYTES = 4_000_000;
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** Refuses a call without the server secret. */
 function guard(secret: string) {
   requireServerSecret(secret);
 }
 
 type PageFormat = typeof bcsPageFormat.type;
 type Outline = typeof bcsPageOutline.type;
-/** A page as an editor sends it: its title comes from its content. */
 type PageInput = { slug: string; parentSlug?: string; format: PageFormat; content: string };
 type Page = Outline & { content: string };
 
@@ -67,10 +42,6 @@ function bytes(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
-/**
- * A sub-page's title: its first Markdown `# ` heading, or an HTML page's <title> or first <h1>,
- * else its slug. The main page's title is the proposal's.
- */
 export function pageTitle(page: PageInput): string {
   const fromMarkdown = page.content.match(/^#[ \t]+(.+?)[ \t#]*$/m)?.[1];
   const fromHtml =
@@ -80,10 +51,6 @@ export function pageTitle(page: PageInput): string {
   return found ? found.slice(0, 200) : page.slug;
 }
 
-/**
- * Checks a version's pages and returns them with titles: one main page (slug ""), sub-page slugs
- * unique and URL-safe, each parent another sub-page, no cycles, nothing empty or too large.
- */
 function checkPages(inputs: PageInput[], title: string): Page[] {
   if (inputs.length > MAX_PAGES) fail("invalid", `A proposal can have at most ${MAX_PAGES} pages.`);
   const mains = inputs.filter((page) => page.slug === "");
@@ -110,7 +77,6 @@ function checkPages(inputs: PageInput[], title: string): Page[] {
     if (page.parentSlug === "" || !slugs.has(page.parentSlug)) {
       fail("invalid", `Page "${page.slug}" names a parent page "${page.parentSlug}" that does not exist.`);
     }
-    // Walk up: a parent chain that comes back to this page is a cycle.
     const seen = new Set([page.slug]);
     for (let up: string | undefined = page.parentSlug; up !== undefined; up = parents.get(up)) {
       if (seen.has(up)) fail("invalid", `Page "${page.slug}" ends up inside itself: its parents loop back to it.`);
@@ -133,10 +99,6 @@ export async function byNumber(ctx: QueryCtx, number: number) {
     .unique();
 }
 
-/**
- * Every proposal, with what the board shows (shepherds, open comments, page count), newest first;
- * and every GitHub login seen across proposals, to suggest when choosing shepherds.
- */
 export const list = query({
   args: { secret: v.string() },
   handler: async (ctx, args) => {
@@ -145,8 +107,6 @@ export const list = query({
     const people = new Set<string>();
     const proposals = [];
     for (const doc of docs) {
-      // The comment mutations keep these on the proposal; only one from before they did is counted
-      // from its comments (until its next comment, which stores them).
       let openComments = doc.openComments;
       let commenters = doc.commenters;
       if (openComments === undefined || commenters === undefined) {
@@ -186,7 +146,6 @@ export const list = query({
 
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
-/** GitHub logins from an editor: trimmed, without a leading @, unique, each a valid login. */
 export function checkLogins(logins: string[], what: string): string[] {
   const result: string[] = [];
   for (const raw of logins) {
@@ -206,12 +165,10 @@ export async function versionRow(ctx: QueryCtx, docId: Id<"bcsDocs">, version: n
     .unique();
 }
 
-/** A version's outline; one saved before sub-pages existed is its HTML main page. */
 export function outlineOf(row: { pages?: Outline[] }, title: string): Outline[] {
   return row.pages ?? [{ slug: "", title, format: "html" }];
 }
 
-/** One page's content and format, read by itself. */
 async function pageContent(ctx: QueryCtx, docId: Id<"bcsDocs">, version: number, slug: string) {
   const row = await ctx.db
     .query("bcsVersionPages")
@@ -219,7 +176,6 @@ async function pageContent(ctx: QueryCtx, docId: Id<"bcsDocs">, version: number,
     .unique();
   if (row) return { format: row.format ?? "html", content: row.content ?? row.html ?? "" };
   if (slug !== "") return null;
-  // A version saved before sub-pages existed: its one row, without a slug, is the main page.
   const legacy = await ctx.db
     .query("bcsVersionPages")
     .withIndex("by_doc_version", (q) => q.eq("docId", docId).eq("version", version))
@@ -229,7 +185,6 @@ async function pageContent(ctx: QueryCtx, docId: Id<"bcsDocs">, version: number,
     : null;
 }
 
-/** Every page of a version with its content, in outline order. */
 async function allPages(ctx: QueryCtx, docId: Id<"bcsDocs">, version: number, title: string) {
   const row = await versionRow(ctx, docId, version);
   if (!row) return null;
@@ -241,10 +196,6 @@ async function allPages(ctx: QueryCtx, docId: Id<"bcsDocs">, version: number, ti
   return pages;
 }
 
-/**
- * A proposal with one page of one version: its current version and main page unless `version`
- * or `page` (a slug) names another. The outline lists every page of that version.
- */
 export const get = query({
   args: {
     secret: v.string(),
@@ -295,7 +246,6 @@ export const get = query({
   },
 });
 
-/** Every page of a proposal's version with its content, for the `bep bcs` CLI. */
 export const getAll = query({
   args: { secret: v.string(), number: v.number(), version: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -317,7 +267,6 @@ export const getAll = query({
   },
 });
 
-/** Stores a new version's outline and pages. */
 async function storeVersion(
   ctx: MutationCtx,
   docId: Id<"bcsDocs">,
@@ -350,7 +299,6 @@ export const create = mutation({
     secret: v.string(),
     title: v.string(),
     status: bepStatus,
-    // The main page and any sub-pages; `html` is the main page alone, from older `bep` scripts.
     pages: v.optional(v.array(pageInput)),
     html: v.optional(v.string()),
     author: v.string(),
@@ -382,7 +330,6 @@ export const create = mutation({
   },
 });
 
-/** The pages a save leaves, from the current ones and what the editor sent. */
 function applyChanges(
   current: Page[],
   change: {
@@ -400,12 +347,10 @@ function applyChanges(
     format,
     content,
   }));
-  // An older `bep` script sends the main page alone as HTML.
   const upsert = change.upsert ?? (change.html !== undefined ? { slug: "", format: "html" as const, content: change.html } : undefined);
   if (upsert) {
     const at = pages.findIndex((page) => page.slug === upsert.slug);
     if (at >= 0) {
-      // The editor sends where the page sits: no parent means the top level.
       pages[at] = { ...upsert, parentSlug: upsert.slug === "" ? undefined : upsert.parentSlug };
     } else {
       pages.push(upsert);
@@ -429,7 +374,6 @@ function applyChanges(
   return pages;
 }
 
-/** Titles of pages that differ between two versions, including added and removed ones. */
 function changedTitles(before: Page[], after: Page[]): string[] {
   const old = new Map(before.map((page) => [page.slug, page]));
   const now = new Map(after.map((page) => [page.slug, page]));
@@ -451,14 +395,6 @@ function changedTitles(before: Page[], after: Page[]): string[] {
   return titles.length === 0 && !sameOrder ? ["page order"] : titles;
 }
 
-/**
- * Saves what an editor changed, in one transaction: a new version when the pages differ from the
- * current ones, and the title or status when given. Pages come as the whole set (`pages`), one
- * page replaced or added with its parent (`upsert`, no parent being the top level), one added that must be new (`add`), one removed (`remove`),
- * or, from older `bep` scripts, the
- * main page as `html`. Refused when `baseVersion`, the version the editor started from, is no
- * longer the current one, so a stale editor cannot hide a newer save.
- */
 export const save = mutation({
   args: {
     secret: v.string(),
@@ -527,7 +463,6 @@ export const save = mutation({
         ...(newStatus ? { status: args.status } : {}),
         ...(newShepherds ? { shepherds } : {}),
         ...(newImplementers ? { implementedBy } : {}),
-        // Writing a version or renaming makes the editor an author; status and shepherds do not.
         ...((newVersion || newTitle) && !doc.authors.includes(args.author)
           ? { authors: [...doc.authors, args.author] }
           : {}),
@@ -549,11 +484,6 @@ export const save = mutation({
   },
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Slack: each proposal gets a thread in the BCS channel (bcsSlack.ts). These are internal, so only
-// this deployment's own functions can call them.
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const slackEvent = v.union(
   v.object({ kind: v.literal("created") }),
   v.object({
@@ -564,7 +494,6 @@ export const slackEvent = v.union(
   }),
   v.object({ kind: v.literal("comment"), commentId: v.id("bcsComments") }),
   v.object({ kind: v.literal("resolved"), commentId: v.id("bcsComments"), resolved: v.boolean() }),
-  // Only the thread's overview changes (an open thread was deleted): no reply.
   v.object({ kind: v.literal("refresh") }),
   v.object({ kind: v.literal("decision"), title: v.string() }),
   v.object({
@@ -585,7 +514,6 @@ export async function tellSlack(
   await ctx.scheduler.runAfter(0, internal.bcsSlack.notify, { docId, event, login, githubId });
 }
 
-/** What a proposal's Slack messages show, and its thread. */
 export const slackView = internalQuery({
   args: {
     docId: v.id("bcsDocs"),
@@ -600,9 +528,7 @@ export const slackView = internalQuery({
       .query("bcsComments")
       .withIndex("by_doc", (q) => q.eq("docId", doc._id))
       .collect();
-    // Shown once a proposal has threads, then kept, so resolving the last one shows 0.
     const threads = comments.filter((each) => !each.parentId);
-    // The stored count once kept (it stays at 0 after the last thread goes), else counted here.
     const openComments =
       doc.openComments ?? (threads.length > 0 ? threads.filter((each) => !each.resolved).length : undefined);
     const comment = args.commentId ? comments.find((each) => each._id === args.commentId) : undefined;
@@ -617,7 +543,6 @@ export const slackView = internalQuery({
             .query("bcsDocVersions")
             .withIndex("by_doc_version", (q) => q.eq("docId", doc._id).eq("version", args.version!))
             .unique();
-    // The member's Slack account, linked when they signed in with a verified BoundaryML email.
     const user = args.githubId
       ? await ctx.db
           .query("users")
@@ -658,10 +583,6 @@ export const slackView = internalQuery({
   },
 });
 
-/**
- * Keeps `ts` as the proposal's thread unless another message got there first, and returns the
- * thread that won, so a notification that lost the race can delete its message and reply there.
- */
 export const storeSlackThread = internalMutation({
   args: { docId: v.id("bcsDocs"), ts: v.string() },
   handler: async (ctx, args) => {

@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/aliases — ported from test_aliases.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
@@ -12,7 +11,6 @@ describe("roundtrip aliases", () => {
   it("aliases_round_trip_string_list", () =>
     expect(round_trip_string_list_sync(["a", "b"])).toEqual(["a", "b"]));
   it("aliases_round_trip_rec_list", () => {
-    // RecList = int | RecList[]
     expect(round_trip_rec_list_sync(1)).toBe(1);
     expect(round_trip_rec_list_sync([1, [2, 3]])).toEqual([1, [2, 3]]);
   });

@@ -1,6 +1,3 @@
-// Roundtrip coverage for baml_sdk/media — ported from test_media.py.
-// Media values can't be hand-built as plain objects, so each value is sourced
-// from the matching return_* function (built engine-side via Image.fromUrl).
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { BamlAudio, BamlImage, BamlPdf, BamlVideo } from "@boundaryml/baml-bridge";
@@ -86,8 +83,6 @@ describe("roundtrip media — encode path (round_trip_*)", () => {
   });
 });
 
-// A union member that is media crosses as a media value, not a class or a
-// scalar: it must come back as its own kind, never as another arm.
 describe("roundtrip media — under a union", () => {
   const MEDIA_KINDS = [BamlImage, BamlAudio, BamlVideo, BamlPdf] as const;
 
@@ -109,8 +104,6 @@ describe("roundtrip media — under a union", () => {
   });
 
   it("media_round_trip_media_or_image_class", () => {
-    // `image | Image`: the media type and a user class whose name collides
-    // with it stay distinct arms.
     const media = round_trip_media_or_image_class_sync(return_image_sync(URL, MIME));
     expect(media).toBeInstanceOf(BamlImage);
     expect(media).not.toBeInstanceOf(Image);

@@ -1,4 +1,3 @@
-// Offline and unchanged between nightly and the local build.
 class Answer {
     value: int,
 }
@@ -49,13 +48,11 @@ function consume(input: string, chunks: string[]) -> void {
             _ => {},
         }
     }
-    // No final() call: EOF must settle the logical operation itself.
 }
 
 function abandon() -> void {
     let stream = Extract@stream("abandoned", client = Scripted { chunks: ["{\"value\":", "42}"] });
     let _ = stream.next();
-    // Drop without EOF. This is neither success nor evidence of cancellation.
 }
 
 function main() -> string {

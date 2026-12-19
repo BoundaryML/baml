@@ -1,6 +1,3 @@
-//! Telemetry-only function registration. Reference lifetime and relocation are
-//! supplied by the runtime; this table never keeps executable objects alive.
-
 use std::sync::{
     RwLock,
     atomic::{AtomicBool, Ordering},
@@ -17,12 +14,8 @@ use rustc_hash::FxHashMap;
 
 use crate::{FunctionId, FunctionIdAllocator, FunctionIdExhausted};
 
-// Separate independently written locks, including on machines with 128-byte
-// cache lines. These are engine-owned; worker exit cannot discard registrations.
 type FunctionShard<R> = Padded<RwLock<FxHashMap<FunctionId, R>>>;
 
-/// Publication state on one function object. Clone preserves it for moving GC;
-/// constructing a new definition must reset it, together with its identity.
 #[derive(Debug, Default)]
 pub struct FunctionRegistration(AtomicBool);
 
@@ -32,8 +25,6 @@ impl Clone for FunctionRegistration {
     }
 }
 
-/// Initial definitions use a dense vector. Observed dynamic definitions use a
-/// sharded weak map, with references repaired or removed by the runtime's GC.
 pub struct FunctionLookup<R> {
     ids: FunctionIdAllocator,
     static_functions: Vec<R>,
@@ -53,8 +44,6 @@ impl<R> Default for FunctionLookup<R> {
 impl<R: Copy> FunctionLookup<R> {
     #[inline]
     fn shard(&self, id: FunctionId) -> &RwLock<FxHashMap<FunctionId, R>> {
-        // Take the HIGH product bits: masking the original ID (or low product
-        // bits) funnels periodically observed functions into the same shard.
         let index = id.get().wrapping_mul(HASH_MULTIPLIER) >> (u64::BITS - SHARD_BITS);
         &self.dynamic[index as usize].0
     }
@@ -63,7 +52,6 @@ impl<R: Copy> FunctionLookup<R> {
         self.ids.allocate()
     }
 
-    /// Called only during initial loading, before allocating any dynamic IDs.
     pub fn register_static(
         &mut self,
         reference: R,
@@ -76,9 +64,6 @@ impl<R: Copy> FunctionLookup<R> {
         Ok(id)
     }
 
-    /// Ensure registration before publishing a telemetry reference. Call only
-    /// when creating a definition, not on an existing call-path cache hit.
-    /// The ID, reference and flag must belong to the same live function object.
     #[inline]
     pub fn register(&self, id: FunctionId, reference: R, registration: &FunctionRegistration) {
         if !registration.0.load(Ordering::Acquire) {
@@ -93,14 +78,11 @@ impl<R: Copy> FunctionLookup<R> {
         if !registration.0.load(Ordering::Relaxed) {
             let previous = dynamic.insert(id, reference);
             assert!(previous.is_none(), "function IDs cannot be reused");
-            // Another worker must not publish a definition until insertion has
-            // completed. The flag travels with the function when GC moves it.
             registration.0.store(true, Ordering::Release);
         }
     }
 
     pub fn get(&self, id: FunctionId) -> Option<R> {
-        // Dynamic IDs can exceed usize on wasm32; never truncate into the vector.
         if let Ok(index) = usize::try_from(id.get() - 1)
             && let Some(reference) = self.static_functions.get(index)
         {
@@ -113,9 +95,6 @@ impl<R: Copy> FunctionLookup<R> {
             .copied()
     }
 
-    /// Copy currently available references, holding only one shard lock at a
-    /// time. Concurrent registration can proceed between shards, so this is
-    /// not an atomic snapshot of all registrations.
     pub fn references(&self) -> Vec<R> {
         let mut references = self.static_functions.clone();
         for shard in &self.dynamic {
@@ -125,9 +104,6 @@ impl<R: Copy> FunctionLookup<R> {
         references
     }
 
-    /// The runtime supplies GC semantics while excluding all mutators/readers.
-    /// Preserve registered live references; removing a live registration would
-    /// invalidate its flag. Collected objects' flags disappear with the objects.
     pub fn retain_dynamic(&self, mut retain: impl FnMut(&mut R) -> bool) {
         for shard in &self.dynamic {
             let mut dynamic = shard.0.write().expect("function lookup poisoned");
@@ -155,8 +131,6 @@ mod tests {
             .unwrap();
         let mut functions = Vec::new();
         for value in 0..1024 {
-            // Only every 64th definition is observed. Low-bit masking would
-            // collapse these registrations into one shard.
             for _ in 0..63 {
                 lookup.allocate_id().unwrap();
             }

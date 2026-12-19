@@ -23,7 +23,6 @@ defaults:
     shell: bash
 
 env:
-  # DO_NOT_TRACK controls PostHog; BCS has separate engine and packed controls.
   DO_NOT_TRACK: '1'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
   BOUNDARY_API_KEY: local
@@ -35,7 +34,6 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  # One native Linux target exercises wrapper behavior without repeating it per OS/ABI.
   tests:
     runs-on: blacksmith-16vcpu-ubuntu-2404
     env:

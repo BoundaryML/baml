@@ -1,36 +1,15 @@
-//! Three-pass flattening pipeline for control flow visualization graphs.
-//!
-//! Ported from `engine/baml-runtime/src/control_flow/flatten/`.
-//!
-//! 1. `remove_implicit_nodes` — prune nodes without header ancestry
-//! 2. `hoist_branch_arms` — reparent arms and fan out edges
-//! 3. `inline_branch_arms_and_scopes` — remove wrapper containers
-
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
 use super::{ControlFlowGraph, Edge, Node, NodeId, NodeType, build_children_map, node_depth};
 
-// ---------------------------------------------------------------------------
-// Public pipeline entry point
-// ---------------------------------------------------------------------------
-
-/// Run the three-pass flattening pipeline.
 pub fn flatten_control_flow_graph(graph: &ControlFlowGraph) -> ControlFlowGraph {
     let pass_one = remove_implicit_nodes(graph);
     let pass_two = hoist_branch_arms(&pass_one);
     inline_branch_arms_and_scopes(&pass_two)
 }
 
-/// Produces a visualization-ready graph by:
-/// 1. Pruning to required nodes — only headers (`//#`), LLM functions/calls,
-///    structure that contains them (an annotated if-branch or loop body pulls
-///    in the whole if / loop), and early returns inside rendered scopes
-/// 2. Hoisting branch arms with labeled fan-out edges (adapted Pass 2)
-/// 3. Renaming `_` branch arm labels to `"default"`
-/// 4. Inlining branch-arm containers so arms are represented as edge labels
-/// 5. Computing `is_container` for each node
 pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) -> ControlFlowGraph {
     struct BranchGroupInfo {
         node_id: NodeId,
@@ -40,13 +19,8 @@ pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) ->
         successors: Vec<NodeId>,
     }
 
-    // ── Step 0: Prune to header/LLM-anchored nodes ─────────────────────
     let keep = compute_required_nodes(graph);
     let mut graph = filter_graph(graph, &keep);
-
-    // ── Step 1: Hoist branch arms with labeled fan-out edges ──────────
-    // Adapted from hoist_branch_arms — same deepest-first BranchGroup
-    // iteration, but fan-out edges carry the arm's label.
 
     let children_map = build_children_map(&graph.nodes);
     let mut groups: Vec<BranchGroupInfo> = Vec::new();
@@ -85,14 +59,11 @@ pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) ->
         });
     }
 
-    // Process deepest groups first (handles nested conditionals)
     groups.sort_by_key(|g| std::cmp::Reverse(g.depth));
 
     for info in &groups {
-        // Remove BranchGroup's outgoing edges
         graph.edges_by_src.shift_remove(&info.node_id);
 
-        // Copy BranchGroup's successors onto each arm (deduplicating)
         for arm_id in &info.branch_children {
             let entry = graph.edges_by_src.entry(*arm_id).or_default();
             let mut existing: std::collections::HashSet<NodeId> =
@@ -108,14 +79,12 @@ pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) ->
             }
         }
 
-        // Reparent each arm to the BranchGroup's parent
         for arm_id in &info.branch_children {
             if let Some(arm_node) = graph.nodes.get_mut(arm_id) {
                 arm_node.parent_node_id = info.parent;
             }
         }
 
-        // Create labeled fan-out edges BranchGroup → BranchArm
         let mut fan_out_edges = Vec::new();
         for arm_id in &info.branch_children {
             let arm_label = graph.nodes.get(arm_id).map(|n| n.label.clone());
@@ -128,7 +97,6 @@ pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) ->
         graph.edges_by_src.insert(info.node_id, fan_out_edges);
     }
 
-    // ── Step 2: Rename "_" to "default" on BranchArm labels and edges ─
     for node in graph.nodes.values_mut() {
         if node.node_type == NodeType::BranchArm && node.label == "_" {
             node.label = "default".to_string();
@@ -142,13 +110,8 @@ pub fn prepare_control_flow_graph_for_visualization(graph: &ControlFlowGraph) ->
         }
     }
 
-    // ── Step 3: Inline branch arms ───────────────────────────────────
     inline_branch_arms_for_visualization(&mut graph);
 
-    // ── Step 4: Compute is_container ─────────────────────────────────
-    // A node is a container if other nodes reference it as parent,
-    // UNLESS it's a BranchGroup (those are diamond dispatch points,
-    // not layout containers).
     let parent_set: std::collections::HashSet<NodeId> = graph
         .nodes
         .values()
@@ -180,25 +143,17 @@ fn inline_branch_arms_for_visualization(graph: &mut ControlFlowGraph) {
             .get(&arm_id)
             .is_some_and(|children| !children.is_empty());
 
-        // Keep empty/synthetic arms as visible leaf nodes (for example the
-        // implicit `else` arm on an `if` without an explicit else block).
         if has_children && inline_node(graph, arm_id, &children_map) {
             children_map = build_children_map(&graph.nodes);
         }
     }
 }
 
-// ===========================================================================
-// Pass 1: Remove implicit nodes
-// ===========================================================================
-
 fn remove_implicit_nodes(graph: &ControlFlowGraph) -> ControlFlowGraph {
     let keep = compute_required_nodes(graph);
     filter_graph(graph, &keep)
 }
 
-/// A node that renders no matter where it appears: header comment nodes
-/// (`//#`) and LLM functions / calls to LLM functions.
 fn is_always_rendered(node: &Node) -> bool {
     matches!(
         node.node_type,
@@ -206,16 +161,6 @@ fn is_always_rendered(node: &Node) -> bool {
     ) || node.llm_client.is_some()
 }
 
-/// Compute the set of nodes that must be rendered:
-/// - the function root,
-/// - header comment nodes and LLM functions / LLM calls (always),
-/// - any structural node (loop, branch group, scope) whose subtree contains
-///   one of the above — a `//#` inside an if-branch or loop body forces the
-///   whole if / loop to render,
-/// - every arm of a rendered branch group (one annotated branch extracts all
-///   branches),
-/// - return nodes whose enclosing rendered scope survives, so early returns
-///   stay visible.
 fn compute_required_nodes(graph: &ControlFlowGraph) -> HashSet<NodeId> {
     let children = build_children_map(&graph.nodes);
     let mut memo: HashMap<NodeId, bool> = HashMap::new();
@@ -232,10 +177,6 @@ fn compute_required_nodes(graph: &ControlFlowGraph) -> HashSet<NodeId> {
         }
     }
 
-    // A `//#` header placed directly above an `if`/`match` annotates the whole
-    // branch: keep any BranchGroup that is a direct child of a kept header so
-    // every arm renders (via the arm loop below), even when no arm contains its
-    // own anchor.
     let mut header_branch_groups: Vec<NodeId> = Vec::new();
     for node in graph.nodes.values() {
         if !matches!(node.node_type, NodeType::BranchGroup) {
@@ -257,7 +198,6 @@ fn compute_required_nodes(graph: &ControlFlowGraph) -> HashSet<NodeId> {
         keep.insert(id);
     }
 
-    // All arms of a kept branch group render, even header-less ones.
     for node in graph.nodes.values() {
         if !matches!(node.node_type, NodeType::BranchArm) {
             continue;
@@ -274,8 +214,6 @@ fn compute_required_nodes(graph: &ControlFlowGraph) -> HashSet<NodeId> {
         }
     }
 
-    // Early returns render whenever their enclosing rendered scope renders.
-    // Keep any wrapper nodes needed to connect the return back to that scope.
     for node in graph.nodes.values() {
         if !matches!(node.node_type, NodeType::Return) {
             continue;
@@ -306,8 +244,6 @@ fn compute_required_nodes(graph: &ControlFlowGraph) -> HashSet<NodeId> {
     keep
 }
 
-/// Whether `node_id` or any of its descendants is an always-rendered node
-/// (header / LLM).
 fn compute_has_anchor(
     node_id: NodeId,
     nodes: &IndexMap<NodeId, Node>,
@@ -337,9 +273,6 @@ fn compute_has_anchor(
     result
 }
 
-/// Drop all nodes outside `keep`, splicing sequential edges through removed
-/// nodes so surviving siblings stay connected (kept → dropped → kept becomes
-/// kept → kept).
 fn filter_graph(graph: &ControlFlowGraph, keep: &HashSet<NodeId>) -> ControlFlowGraph {
     let mut nodes = IndexMap::new();
     for (id, node) in &graph.nodes {
@@ -361,7 +294,6 @@ fn filter_graph(graph: &ControlFlowGraph, keep: &HashSet<NodeId>) -> ControlFlow
                     filtered.push(edge.clone());
                 }
             } else {
-                // Walk through the dropped node(s) to the next kept nodes.
                 for dst in kept_successors_through(edge.dst, graph, keep) {
                     if seen.insert(dst) {
                         filtered.push(Edge {
@@ -384,8 +316,6 @@ fn filter_graph(graph: &ControlFlowGraph, keep: &HashSet<NodeId>) -> ControlFlow
     }
 }
 
-/// Starting from a dropped node, follow outgoing edges through other dropped
-/// nodes and return the kept nodes reachable that way.
 fn kept_successors_through(
     start: NodeId,
     graph: &ControlFlowGraph,
@@ -410,10 +340,6 @@ fn kept_successors_through(
     }
     result
 }
-
-// ===========================================================================
-// Pass 2: Hoist branch arms
-// ===========================================================================
 
 fn hoist_branch_arms(graph: &ControlFlowGraph) -> ControlFlowGraph {
     struct BranchGroupInfo {
@@ -468,11 +394,9 @@ fn hoist_branch_arms(graph: &ControlFlowGraph) -> ControlFlowGraph {
         })
         .collect();
 
-    // Process deepest first
     groups.sort_by_key(|g| std::cmp::Reverse(g.depth));
 
     for info in groups {
-        // Move outgoing edges from branch group onto each arm
         next.edges_by_src.shift_remove(&info.node_id);
         if !info.successors.is_empty() {
             for child in &info.branch_children {
@@ -490,7 +414,6 @@ fn hoist_branch_arms(graph: &ControlFlowGraph) -> ControlFlowGraph {
             }
         }
 
-        // Hoist branch arms and create BranchGroup -> BranchArm edges
         for child in &info.branch_children {
             if let Some(node) = next.nodes.get_mut(child) {
                 node.parent_node_id = info.parent;
@@ -510,10 +433,6 @@ fn hoist_branch_arms(graph: &ControlFlowGraph) -> ControlFlowGraph {
 
     next
 }
-
-// ===========================================================================
-// Pass 3: Inline BranchArm and OtherScope nodes
-// ===========================================================================
 
 fn inline_branch_arms_and_scopes(graph: &ControlFlowGraph) -> ControlFlowGraph {
     let mut next = graph.clone();
@@ -624,10 +543,6 @@ fn collect_exit_nodes_recursive(
     }
 }
 
-/// Whether control flow always leaves the function inside this subtree: the
-/// node is a `return`, or a container all of whose children are terminal.
-/// Terminal subtrees must never fan out to whatever comes after an inlined
-/// container — e.g. a header whose only content is an early return.
 fn is_terminal_subtree(
     node_id: NodeId,
     children_map: &HashMap<NodeId, Vec<NodeId>>,
@@ -696,12 +611,10 @@ fn collect_candidates(
     let mut visited = HashSet::new();
     let mut ordered = Vec::new();
 
-    // DFS from roots first
     for node in nodes.values().filter(|node| node.parent_node_id.is_none()) {
         dfs_candidates(node.id, nodes, children_map, &mut visited, &mut ordered);
     }
 
-    // Then any orphans
     for node in nodes.values() {
         if !visited.contains(&node.id) {
             dfs_candidates(node.id, nodes, children_map, &mut visited, &mut ordered);
@@ -728,7 +641,6 @@ fn dfs_candidates(
         }
     }
 
-    // Post-order: add after children
     if let Some(node) = nodes.get(&node_id) {
         if matches!(node.node_type, NodeType::BranchArm | NodeType::OtherScope)
             && children_map
@@ -740,10 +652,6 @@ fn dfs_candidates(
         }
     }
 }
-
-// ===========================================================================
-// Tests
-// ===========================================================================
 
 #[cfg(test)]
 mod tests {
@@ -777,12 +685,8 @@ mod tests {
             });
     }
 
-    // -- Pass 1 tests --
-
     #[test]
     fn pass1_keeps_branch_group_directly_under_header() {
-        // A `//#` header directly above an if/match annotates the whole branch:
-        // the branch group and all arms survive even with no anchor inside them.
         let mut graph = ControlFlowGraph::default();
         let root = Node::root(NodeId::new(0), "f|root:0", "root");
         let header = make_node(1, Some(0), "header", NodeType::HeaderContextEnter);
@@ -800,8 +704,6 @@ mod tests {
 
     #[test]
     fn pass1_drops_branch_group_without_anchor_outside_header() {
-        // A branch group with no anchor that is NOT directly under a header is
-        // still pruned — only headers / LLM calls force a branch to render.
         let mut graph = ControlFlowGraph::default();
         let root = Node::root(NodeId::new(0), "f|root:0", "root");
         let branch_group = make_node(1, Some(0), "if", NodeType::BranchGroup);
@@ -837,8 +739,6 @@ mod tests {
         assert!(filtered.nodes.contains_key(&NodeId::new(4)));
     }
 
-    // -- Pass 2 tests --
-
     #[test]
     fn pass2_hoists_arms() {
         let mut graph = ControlFlowGraph::default();
@@ -857,7 +757,6 @@ mod tests {
 
         let expanded = hoist_branch_arms(&graph);
 
-        // BranchGroup -> both arms
         let group_edges = expanded
             .edges_by_src
             .get(&NodeId::new(1))
@@ -865,7 +764,6 @@ mod tests {
         let dsts: Vec<_> = group_edges.iter().map(|e| e.dst.raw()).collect();
         assert_eq!(dsts, vec![2, 3]);
 
-        // Arms get successor edges
         assert!(
             expanded
                 .edges_by_src
@@ -883,14 +781,11 @@ mod tests {
                 .any(|e| e.dst == NodeId::new(4))
         );
 
-        // Arms reparented
         assert_eq!(
             expanded.nodes.get(&NodeId::new(2)).unwrap().parent_node_id,
             Some(NodeId::new(0))
         );
     }
-
-    // -- Pipeline test --
 
     #[test]
     fn pipeline_runs_all_passes() {
@@ -901,23 +796,6 @@ mod tests {
         assert_eq!(1, flattened.nodes.len());
     }
 
-    // -- Visualization prep tests --
-
-    /// Builds a graph mimicking `IfElseWithHeaders`:
-    /// ```text
-    /// FunctionRoot (0)
-    ///   └─ Header "Check flag" (1)
-    ///        └─ BranchGroup "if (flag)" (2)
-    ///             ├─ BranchArm "if (flag)" (3)
-    ///             │    └─ Header "True branch" (4)
-    ///             │         └─ OtherScope "yes" (5)
-    ///             └─ BranchArm "else" (6)
-    ///                  └─ Header "False branch" (7)
-    ///                       └─ OtherScope "no" (8)
-    /// ```
-    /// Sequential edges within linear scopes: 1→2 (header's child)
-    /// No edges between branch arms (`BranchGroup` has non-linear children).
-    /// Within each arm: 3→4, 4→5, 6→7, 7→8 (single-child linear chains)
     fn build_if_else_with_headers() -> ControlFlowGraph {
         let mut graph = ControlFlowGraph::default();
 
@@ -945,20 +823,6 @@ mod tests {
             graph.nodes.insert(n.id, n);
         }
 
-        // Sequential edges within linear scopes:
-        // Header "Check flag" has one child: BranchGroup
-        // (no edge needed — it's the first child, so no "prev")
-        // BranchArm "if" → Header "True"
-        // (no edge — single child)
-        // Header "True" → leaf "yes"
-        // (no edge — single child)
-        // Same for else arm.
-
-        // But let's add realistic edges that the AST builder would create
-        // if there were multiple children. For this test, the raw graph
-        // has NO edges — all structure is parent-child. This matches the
-        // actual AST builder output for simple single-child scopes.
-
         graph
     }
 
@@ -967,7 +831,6 @@ mod tests {
         let graph = build_if_else_with_headers();
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // Branch arms are visualization-only edge labels, not rendered boxes.
         assert!(
             result.nodes.get(&NodeId::new(3)).is_none(),
             "BranchArm 'if' should be removed from visualization graph"
@@ -977,7 +840,6 @@ mod tests {
             "BranchArm 'else' should be removed from visualization graph"
         );
 
-        // Branch contents are reparented to the BranchGroup's parent.
         let header_true = result.nodes.get(&NodeId::new(4)).unwrap();
         assert_eq!(
             header_true.parent_node_id,
@@ -991,7 +853,6 @@ mod tests {
             "Header inside else arm should be reparented to Header (id=1)"
         );
 
-        // BranchGroup itself stays under the header
         let bg = result.nodes.get(&NodeId::new(2)).unwrap();
         assert_eq!(
             bg.parent_node_id,
@@ -1005,7 +866,6 @@ mod tests {
         let graph = build_if_else_with_headers();
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // BranchGroup (id=2) should have fan-out edges to arm contents.
         let bg_edges = result
             .edges_by_src
             .get(&NodeId::new(2))
@@ -1013,7 +873,6 @@ mod tests {
 
         assert_eq!(bg_edges.len(), 2, "BranchGroup should have 2 fan-out edges");
 
-        // Check destinations and labels
         let mut edges_sorted: Vec<_> = bg_edges.iter().collect();
         edges_sorted.sort_by_key(|e| e.dst.raw());
 
@@ -1037,26 +896,21 @@ mod tests {
         let graph = build_if_else_with_headers();
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // FunctionRoot (id=0): has children → is_container=true
         assert!(
             result.nodes.get(&NodeId::new(0)).unwrap().is_container,
             "FunctionRoot should be a container"
         );
 
-        // Header "Check flag" (id=1): has children (BranchGroup + reparented arm contents) → true
         assert!(
             result.nodes.get(&NodeId::new(1)).unwrap().is_container,
             "Header 'Check flag' should be a container"
         );
 
-        // BranchGroup (id=2): explicitly excluded → is_container=false
         assert!(
             !result.nodes.get(&NodeId::new(2)).unwrap().is_container,
             "BranchGroup should NOT be a container (diamond dispatch)"
         );
 
-        // Plain leaves "yes" (5) and "no" (8) are not header/LLM anchored →
-        // pruned from the visualization graph.
         assert!(
             result.nodes.get(&NodeId::new(5)).is_none(),
             "Plain leaf 'yes' should be pruned"
@@ -1066,7 +920,6 @@ mod tests {
             "Plain leaf 'no' should be pruned"
         );
 
-        // With their leaves pruned, the branch headers become leaf nodes.
         assert!(
             !result.nodes.get(&NodeId::new(4)).unwrap().is_container,
             "Header 'True branch' should be a leaf after pruning"
@@ -1098,22 +951,6 @@ mod tests {
         }
     }
 
-    /// Test with a more complex graph: sequential headers, then branch inside second header.
-    /// This catches edge propagation issues when `BranchGroup` has successors.
-    ///
-    /// ```text
-    /// FunctionRoot (0)
-    ///   └─ Header "Setup" (1)
-    ///   │    └─ OtherScope "x = 1" (2)      ← pruned (no header/LLM anchor)
-    ///   └─ Header "Process" (3)
-    ///        └─ BranchGroup "if (x)" (4)    ← kept: header inside true arm
-    ///             ├─ BranchArm "true" (5)
-    ///             │    └─ Header "Work" (8)
-    ///             └─ BranchArm "false" (6)  ← kept: sibling arm of annotated arm
-    ///        └─ Header "Done" (7)           ← successor after the if/else
-    /// ```
-    /// Edges: 1→3 (sequential headers), 4→7 (`BranchGroup` to successor)
-    /// Within Header "Process": 4 and 7 are sequential children.
     #[test]
     fn viz_prep_successor_edges_propagated_to_arms() {
         let mut graph = ControlFlowGraph::default();
@@ -1134,20 +971,16 @@ mod tests {
             graph.nodes.insert(n.id, n);
         }
 
-        // Sequential edges:
-        add_edge(&mut graph, 1, 3); // Setup → Process (at FunctionRoot level)
-        add_edge(&mut graph, 4, 7); // BranchGroup → Done (at Header "Process" level)
+        add_edge(&mut graph, 1, 3);
+        add_edge(&mut graph, 4, 7);
 
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // The plain leaf under "Setup" is pruned.
         assert!(
             result.nodes.get(&NodeId::new(2)).is_none(),
             "plain OtherScope leaf should be pruned"
         );
 
-        // The annotated arm is inlined (it has content); the empty false arm
-        // stays visible. Fan-out goes to the arm content / the empty arm.
         let bg_edges = result.edges_by_src.get(&NodeId::new(4));
         let bg_edges: Vec<_> = bg_edges.map(|es| es.iter().collect()).unwrap_or_default();
         let bg_edge_dsts: Vec<u32> = bg_edges.iter().map(|e| e.dst.raw()).collect();
@@ -1199,7 +1032,6 @@ mod tests {
             "false arm should flow to successor 7, got: {arm_false_dsts:?}"
         );
 
-        // Header "Process" should be a container (has BranchGroup + arms + successor)
         assert!(result.nodes.get(&NodeId::new(3)).unwrap().is_container);
     }
 
@@ -1222,18 +1054,16 @@ mod tests {
             graph.nodes.insert(n.id, n);
         }
 
-        add_edge(&mut graph, 2, 7); // BranchGroup → done successor
+        add_edge(&mut graph, 2, 7);
 
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // BranchGroup fans out directly to branch contents, not BranchArm boxes.
         let bg_edges = result.edges_by_src.get(&NodeId::new(2)).unwrap();
         let bg_edge_dsts: Vec<u32> = bg_edges.iter().map(|e| e.dst.raw()).collect();
         let bg_edge_labels: Vec<_> = bg_edges.iter().filter_map(|e| e.label.as_deref()).collect();
         assert_eq!(bg_edge_dsts, vec![4, 6]);
         assert_eq!(bg_edge_labels, vec!["true", "false"]);
 
-        // Each branch content should still flow to successor (7).
         let true_dsts: Vec<u32> = result
             .edges_by_src
             .get(&NodeId::new(4))
@@ -1282,7 +1112,6 @@ mod tests {
 
         let result = prepare_control_flow_graph_for_visualization(&graph);
 
-        // Empty branch-arm nodes remain visible, with wildcard renamed.
         assert_eq!(result.nodes.get(&NodeId::new(3)).unwrap().label, "default");
         let bg_edges = result.edges_by_src.get(&NodeId::new(1)).unwrap();
         assert!(
@@ -1293,12 +1122,8 @@ mod tests {
         );
     }
 
-    // -- Pruning tests (header / LLM anchoring) --
-
     #[test]
     fn viz_prep_prunes_unannotated_structure() {
-        // if/loop/call nodes with no header or LLM call anywhere inside are
-        // dropped; only the root survives.
         let mut graph = ControlFlowGraph::default();
         let root = Node::root(NodeId::new(0), "f|root:0", "func");
         let bg = make_node(1, Some(0), "if (x)", NodeType::BranchGroup);
@@ -1371,8 +1196,6 @@ mod tests {
 
     #[test]
     fn viz_prep_splices_edges_through_pruned_nodes() {
-        // Header → plain call → Header: dropping the call must not disconnect
-        // the headers.
         let mut graph = ControlFlowGraph::default();
         let root = Node::root(NodeId::new(0), "f|root:0", "func");
         let h1 = make_node(1, Some(0), "Step 1", NodeType::HeaderContextEnter);
@@ -1400,11 +1223,6 @@ mod tests {
 
     #[test]
     fn viz_prep_return_in_branch_does_not_reach_successor() {
-        // Header
-        //   └─ BranchGroup "if (x)" ── successor Header "Done"
-        //        ├─ arm "if (x)" └─ Return "return 1"
-        //        └─ arm "else"   └─ Header "Continue"
-        // The returning arm must NOT flow to "Done".
         let mut graph = ControlFlowGraph::default();
         let root = Node::root(NodeId::new(0), "f|root:0", "func");
         let h = make_node(1, Some(0), "Process", NodeType::HeaderContextEnter);
@@ -1417,7 +1235,7 @@ mod tests {
         for n in [root, h, bg, arm_ret, ret, arm_else, h_cont, h_done] {
             graph.nodes.insert(n.id, n);
         }
-        add_edge(&mut graph, 2, 7); // BranchGroup → Done successor
+        add_edge(&mut graph, 2, 7);
 
         let result = prepare_control_flow_graph_for_visualization(&graph);
 

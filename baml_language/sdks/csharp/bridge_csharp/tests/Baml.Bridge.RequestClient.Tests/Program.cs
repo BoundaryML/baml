@@ -198,9 +198,6 @@ internal static class Program
                 new("counter", context.Int(counter)),
             });
 
-    // The canonical serialized `BamlTy`s these carriers state, spelled out
-    // because the wire messages are internal to the runtime: `string` is
-    // `primitive { kind: STRING }`, a class is `class_ty { name }`.
     private static readonly byte[] StringType = [0x0A, 0x02, 0x08, 0x01];
 
     private static byte[] ClassType(string name)

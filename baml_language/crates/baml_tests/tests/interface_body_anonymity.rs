@@ -1,11 +1,3 @@
-//! Interface-machinery bodies are anonymous-but-slotted: impl-block methods
-//! (in-class or free) and interface default-method bodies are pooled and
-//! slotted like any function — direct calls stay `Call(GlobalIndex)` — but
-//! they are not addressable items AT ALL: no name map of the compiled
-//! `Program` carries them (their rendered name is display-only), and every
-//! runtime name surface (the runtime name maps, entry-point resolution,
-//! suffix matching) skips them.
-
 use baml_tests::{
     baml_test,
     engine::{OptLevel, compile_source_with_opt, try_call_by_name},
@@ -46,14 +38,6 @@ function main() -> string throws never {
 }
 "#;
 
-/// The three body shapes this fixture produces, by their display spellings
-/// (rendered from each body's identity under its package's label): the
-/// interface default body, the in-class override, and the free-impl
-/// override. An impl block is anonymous, so overrides spell the synthesized
-/// `<(target as iface)>` segment (the lambda convention), every head of the
-/// body's own package spelled by the owner's label (`user.X`, the label the
-/// name is prefixed with) and a dependency's by edge path, and identical for
-/// the in-class and out-of-body spellings (block syntax is not identity).
 const BODY_SPELLINGS: [&str; 3] = [
     "user.Greeter.greet",
     "user.<(user.Overrides as user.Greeter)>.greet",
@@ -65,9 +49,6 @@ fn interface_bodies_are_pooled_and_slotted_but_in_no_name_map() {
     let program = compile_source_with_opt(SOURCE, OptLevel::One);
 
     for spelling in BODY_SPELLINGS {
-        // The body exists: a pooled, flagged function (found by pool
-        // enumeration — its display name keys nothing) whose global slot
-        // holds it.
         let (object_index, function) = program
             .objects
             .iter()
@@ -92,14 +73,12 @@ fn interface_bodies_are_pooled_and_slotted_but_in_no_name_map() {
             )),
             "`{spelling}`'s function object must own a global slot"
         );
-        // And no rendered view of the package tables names it.
         assert!(
             !program.rendered_callables().contains_key(spelling),
             "`{spelling}` leaked into the rendered callables"
         );
     }
 
-    // Real logical items stay where they were.
     let main = program.rendered_callables()["user.main"];
     assert!(
         matches!(program.globals[main.slot.raw()], bex_vm_types::ConstValue::Object(object) if object == main.object),
@@ -107,10 +86,6 @@ fn interface_bodies_are_pooled_and_slotted_but_in_no_name_map() {
     );
 }
 
-/// MIR's display spelling of an impl-provided body (`definition_display_name`,
-/// what operand metadata and dumps show) and the loaded function's rendered
-/// name are ONE spelling: the package label, then `<(target as iface)>.m`
-/// with every head located from the body's own package by edge path.
 #[test]
 fn an_impl_body_is_spelled_once_by_mir_and_the_runtime() {
     use baml_compiler2_hir::{contributions::Definition, item_data};
@@ -144,8 +119,6 @@ fn an_impl_body_is_spelled_once_by_mir_and_the_runtime() {
 
 #[tokio::test]
 async fn bodies_dispatch_through_every_road_but_resolve_by_no_name() {
-    // All three call forms still reach their bodies: virtual dispatch to the
-    // adopted default, the in-class provided method, and the free-impl one.
     let output = baml_test!(SOURCE);
     match output.result.expect("main should run") {
         BexExternalValue::String(s) => {
@@ -154,8 +127,6 @@ async fn bodies_dispatch_through_every_road_but_resolve_by_no_name() {
         other => panic!("expected String, got {other:?}"),
     }
 
-    // No body spelling is engine-callable — not exactly, and not through the
-    // `user.`-prefix or unambiguous-suffix fallbacks either.
     for name in BODY_SPELLINGS {
         let program = compile_source_with_opt(SOURCE, OptLevel::One);
         let result = try_call_by_name(program, name).await;

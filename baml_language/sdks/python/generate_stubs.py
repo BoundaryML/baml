@@ -1,8 +1,3 @@
-"""Generate .pyi stubs from PyO3 code.
-
-Usage (from sdks/python/):
-    uv run python generate_stubs.py
-"""
 
 import json
 import os
@@ -11,14 +6,12 @@ import sys
 import sysconfig
 from pathlib import Path
 
-# This script lives in sdks/python/.
 PYTHON_DIR = Path(__file__).resolve().parent
 SRC_DIR = PYTHON_DIR / "src"
 WORKSPACE_ROOT = PYTHON_DIR.parent.parent
 
 
 def main() -> int:
-    # Build the stub_gen binary.
     result = subprocess.run(
         ["cargo", "build", "-p", "bridge_python", "--bin", "stub_gen"],
         cwd=WORKSPACE_ROOT,
@@ -26,7 +19,6 @@ def main() -> int:
     if result.returncode != 0:
         return result.returncode
 
-    # Find the built binary.
     meta = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         capture_output=True, text=True, cwd=WORKSPACE_ROOT,
@@ -34,11 +26,9 @@ def main() -> int:
     target_dir = json.loads(meta.stdout)["target_directory"]
     binary = Path(target_dir) / "debug" / "stub_gen"
 
-    # Python info — use base_prefix (actual install, not the venv).
     python_home = sys.base_prefix
     python_libdir = sysconfig.get_config_var("LIBDIR")
 
-    # On macOS, fix broken install_name in the binary if needed.
     if sys.platform == "darwin":
         otool = subprocess.run(
             ["otool", "-L", str(binary)], capture_output=True, text=True
@@ -54,9 +44,6 @@ def main() -> int:
                             ["install_name_tool", "-change", dylib_ref, real_lib, str(binary)]
                         )
 
-    # pyo3-stub-gen reads pyproject.toml from CARGO_MANIFEST_DIR at both
-    # compile time (for module name) and runtime (for output path).
-    # A permanent symlink at rust/bridge_python/pyproject.toml → ../../pyproject.toml.
     crate_dir = PYTHON_DIR / "rust" / "bridge_python"
     env = os.environ.copy()
     env["CARGO_MANIFEST_DIR"] = str(crate_dir)
@@ -68,30 +55,19 @@ def main() -> int:
         print("stub_gen failed", file=sys.stderr)
         return result.returncode
 
-    # pyo3-stub-gen writes relative to CARGO_MANIFEST_DIR + python-source.
-    # Since the symlinked pyproject.toml is at rust/bridge_python/, and
-    # python-source = "src", stubs land at rust/bridge_python/src/baml_bridge/...
-    # Move them to the real src/ location.
     crate_src = PYTHON_DIR / "rust" / "bridge_python" / "src" / "baml_bridge"
     real_src = SRC_DIR / "baml_bridge"
 
-    # pyo3-stub-gen 0.22 generates baml_py/__init__.pyi (package layout),
-    # but baml_py is a single extension module (.so), not a package.
-    # Flatten to baml_py.pyi.
     stub_dir = crate_src / "baml_py"
     stub_flat = real_src / "baml_py.pyi"
 
     if not stub_dir.exists():
-        # Maybe it wrote directly to real src/ (if paths aligned)
         stub_dir = real_src / "baml_py"
     if stub_dir.is_dir() and (stub_dir / "__init__.pyi").exists():
         import shutil
         shutil.move(str(stub_dir / "__init__.pyi"), str(stub_flat))
         shutil.rmtree(str(stub_dir))
 
-    # pyo3-stub-gen sorts classes alphabetically, which puts
-    # BamlCancelledError before BamlError (its base). Reorder so
-    # base classes are defined before subclasses.
     _fix_exception_ordering(stub_flat)
 
     print(f"Generated {stub_flat}")
@@ -99,7 +75,6 @@ def main() -> int:
 
 
 def _fix_exception_ordering(pyi_path: Path) -> None:
-    """Move BamlError(Exception) before its subclasses in the .pyi file."""
     import re
 
     content = pyi_path.read_text()

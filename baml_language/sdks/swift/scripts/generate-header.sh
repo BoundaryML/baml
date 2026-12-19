@@ -1,22 +1,7 @@
 #!/usr/bin/env bash
-# Regenerate the C header the Swift package binds against.
-#
-#   sdks/swift/scripts/generate-header.sh
-#   -> sdks/swift/Sources/CBamlBridge/include/baml_bridge.h
-#
-# cbindgen runs over `crates/bridge_cffi` with its checked-in
-# cbindgen.toml. Two callback typedefs live in dependency crates that
-# cbindgen does not parse (`parse_deps = false`):
-#
-#   HostDispatchFn — crates/sys_native/src/host_dispatch.rs
-#   HostReleaseFn  — crates/bex_resource_types/src/host_value.rs
-#
-# so they are injected below, right before their first use. If either
-# signature changes upstream, the mismatched pointer type will surface
-# as a compile error in BamlBridge — update the heredoc to match.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."  # sdks/swift
+cd "$(dirname "$0")/.."
 WORKSPACE_ROOT="$(cd ../.. && pwd)"
 HEADER="Sources/CBamlBridge/include/baml_bridge.h"
 
@@ -32,8 +17,6 @@ cbindgen \
     --output "$tmp" \
     "$WORKSPACE_ROOT/crates/bridge_cffi"
 
-# Inject the dependency-crate typedefs immediately after the CallbackFn
-# typedef (the first typedef block cbindgen emits).
 awk '
     { print }
     /^typedef void \(\*CallbackFn\)/ && !injected {
@@ -56,7 +39,6 @@ awk '
 ' "$tmp" > "$HEADER"
 rm -f "$tmp"
 
-# Fail loudly if the injection anchor ever disappears.
 grep -q "typedef void (\*HostDispatchFn)" "$HEADER" || {
     echo "error: HostDispatchFn typedef injection failed — CallbackFn anchor missing?" >&2
     exit 1

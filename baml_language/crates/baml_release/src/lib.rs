@@ -2,8 +2,6 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod manifest;
-// The repository contract validates release matrices in tests. Runtime
-// archive consumers also build in containers that mount only the workspace.
 #[cfg(test)]
 pub mod platforms;
 
@@ -18,16 +16,6 @@ use anyhow::Result;
 pub use manifest::{Artifact, Channel, ToolchainManifest, WrapperManifest};
 use sha2::{Digest, Sha256};
 
-/// Resolve the BAML home directory (`~/.baml`), the root under which the
-/// toolchain stores installed releases, config, and other per-user state.
-///
-/// Resolution order:
-///   1. `$BAML_HOME`, if set to a non-empty value.
-///   2. The user's home directory joined with `.baml`.
-///   3. A relative `.baml` as a last resort when no home directory is known.
-///
-/// This is the single source of truth shared by the `baml` wrapper and the
-/// `baml-cli` toolchain binary. The rule lives in `baml_env::baml_home_from`.
 pub fn baml_home() -> PathBuf {
     baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), dirs::home_dir())
 }
@@ -48,8 +36,6 @@ pub const SUPPORTED_RELEASE_TARGETS: &[&str] = &[
     "aarch64-pc-windows-msvc",
 ];
 
-/// Non-host compilation targets whose runtime and stdlib archives are published
-/// under `ToolchainManifest.target_libs` and fetched on demand.
 pub const SUPPORTED_TARGET_LIB_TRIPLES: &[&str] = &["wasm32-unknown-unknown"];
 
 #[derive(Debug, Clone)]
@@ -122,10 +108,6 @@ impl Fetcher {
         }
     }
 
-    /// Resolve the toolchain archive for `spec` through the release manifest
-    /// (`$BAML_MANIFEST_BASE_URL/version/<version>.json`), the same source the
-    /// wrapper installs toolchains from. That archive also carries the pack
-    /// host binary.
     pub fn from_toolchain_manifest(spec: ReleaseSpec) -> Result<Self, FetchError> {
         let url = format!("{}/version/{}.json", manifest_base_url(), spec.version);
         let bytes = download_bytes(&url).map_err(|err| match err {
@@ -172,12 +154,6 @@ impl Fetcher {
         self.artifact.url.clone()
     }
 
-    /// Download the release archive and verify its checksum, *without*
-    /// validating the full product layout. Callers that only need a single
-    /// binary out of the archive (`fetch_binary`) don't care whether the
-    /// archive also ships the vsix or playground assets: extracting one entry
-    /// by name into memory is safe regardless of the surrounding layout, and
-    /// the checksum is what guarantees authenticity.
     fn download_and_verify(&self) -> Result<Vec<u8>, FetchError> {
         let url = self.artifact_url();
         let archive = download_bytes(&url).map_err(|err| match err {
@@ -191,23 +167,12 @@ impl Fetcher {
         Ok(archive)
     }
 
-    /// Pull a single binary out of the release archive. Used by `baml pack`
-    /// (to embed `baml-pack-host`). Deliberately skips archive layout
-    /// validation: requiring the playground assets / vsix here would make
-    /// `baml pack` fail on an archive that has a perfectly good host binary.
-    /// Extraction itself errors with
-    /// `BinaryNotInArchive` if the requested binary is absent.
     pub fn fetch_binary(&self, binary_name: &str) -> Result<Vec<u8>, FetchError> {
         let url = self.artifact_url();
         let archive = self.download_and_verify()?;
         extract_binary_from_archive(&archive, &url, binary_name)
     }
 
-    /// Pull every regular file under `prefix` (a relative directory such as
-    /// `lib/x86_64-unknown-linux-musl`) out of the release archive. Used by
-    /// `--native --target <T>` to fetch the target's runtime and stdlib
-    /// archives. Paths are returned relative to `prefix`; any entry that
-    /// would escape it is rejected.
     pub fn fetch_dir(&self, prefix: &str) -> Result<Vec<(PathBuf, Vec<u8>)>, FetchError> {
         let url = self.artifact_url();
         let archive = self.download_and_verify()?;
@@ -256,9 +221,6 @@ pub fn validate_release_target_triple(target: &str) -> Result<&str> {
     }
 }
 
-/// Validate a target triple eligible for on-demand `lib/<target>/` download
-/// (either a host release target or a target-only library triple such as
-/// `wasm32-unknown-unknown`).
 pub fn validate_target_lib_triple(target: &str) -> Result<&str> {
     if SUPPORTED_RELEASE_TARGETS.contains(&target) || SUPPORTED_TARGET_LIB_TRIPLES.contains(&target)
     {
@@ -345,7 +307,6 @@ pub fn parse_release_checksum(checksum_text: &str, archive_name: &str) -> Result
     anyhow::bail!("Checksum file did not contain an entry for {archive_name}")
 }
 
-/// Accept secure downloads and explicit loopback HTTP development servers.
 pub fn validate_download_url(value: &str) -> Result<()> {
     let url = reqwest::Url::parse(value)?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
@@ -368,7 +329,6 @@ fn validate_redirect_url(next: &reqwest::Url, previous: &[reqwest::Url]) -> Resu
     Ok(())
 }
 
-/// Validate every release redirect and preserve HTTPS transport.
 pub fn release_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > 10 {
@@ -507,9 +467,6 @@ fn extract_binary_from_zip(archive_bytes: &[u8], binary_name: &str) -> Result<Ve
     })
 }
 
-/// Extract every regular file below `prefix` from a toolchain archive, keyed by
-/// its path relative to `prefix`. Errors with `BinaryNotInArchive` when the
-/// archive holds nothing below `prefix`.
 pub fn extract_dir_from_archive(
     archive_bytes: &[u8],
     url: &str,

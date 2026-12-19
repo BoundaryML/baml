@@ -151,7 +151,6 @@ impl Recording {
         (result, recording)
     }
 
-    /// One blob from the recording's CAS, decoded and checked against its ID.
     fn blob(&self, id: btel_snapshot::CasId) -> (Vec<u8>, btel_core::cas::DecodedBlob) {
         let path = btel_core::cas::cas_path(&self.directory.path().join("cas"), id);
         let bytes = std::fs::read(path).unwrap();
@@ -161,8 +160,6 @@ impl Recording {
         (bytes, decoded)
     }
 
-    /// A capture's blobs as the recording's CAS holds them: the root and every
-    /// blob it reaches, each of which must be there.
     fn blobs(&self, root: btel_snapshot::CasId) -> Blobs {
         let mut blobs = HashMap::new();
         let mut pending = vec![root];
@@ -177,8 +174,6 @@ impl Recording {
         Blobs { root, blobs }
     }
 
-    /// A failure captures the `baml.errors.Context` a handler would bind: its
-    /// `error` is the thrown value `expected` holds.
     #[track_caller]
     fn assert_error_capture(&self, actual: Option<&proto::CasId>, expected: Option<&Snapshot>) {
         use btel_core::cas::{DecodedObject, DecodedRoot, DecodedValue};
@@ -212,14 +207,12 @@ impl Recording {
         );
     }
 
-    /// The recording holds every blob of `expected`, byte for byte.
     #[track_caller]
     fn assert_capture(&self, actual: Option<&proto::CasId>, expected: Option<&Snapshot>) {
         match (actual, expected) {
             (None, None) => {}
             (Some(actual), Some(expected)) => {
                 if capture_id(actual) != expected.root_id() {
-                    // Not the value itself: a failure's context around it.
                     return self.assert_error_capture(Some(actual), Some(expected));
                 }
                 let mut scratch = btel_snapshot::BlobScratch::default();
@@ -238,14 +231,12 @@ impl Recording {
     }
 }
 
-/// A capture's blobs by ID.
 struct Blobs {
     root: btel_snapshot::CasId,
     blobs: HashMap<btel_snapshot::CasId, btel_core::cas::DecodedBlob>,
 }
 
 impl Blobs {
-    /// Every blob of a capture this test built.
     fn of(snapshot: &Snapshot) -> Self {
         let mut scratch = btel_snapshot::BlobScratch::default();
         let blobs = snapshot
@@ -273,7 +264,6 @@ impl Blobs {
     }
 }
 
-/// A capture, and the blob of it a value is read in.
 #[derive(Clone, Copy)]
 struct Side<'a> {
     blobs: &'a Blobs,
@@ -281,7 +271,6 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    /// Media content, read from the child blob that stores it there.
     fn content(self, payload: &'a btel_core::cas::MediaPayload) -> &'a str {
         use btel_core::cas::{DecodedRoot, DecodedValue as V, MediaPayload};
         match payload {
@@ -297,8 +286,6 @@ impl<'a> Side<'a> {
         }
     }
 
-    /// What `value` names, and the blob it is read in: a reference into a
-    /// child blob is followed there.
     fn resolve(self, value: &btel_core::cas::DecodedValue) -> (Self, btel_core::cas::DecodedValue) {
         use btel_core::cas::{DecodedRoot, DecodedValue as V};
         match value {
@@ -329,8 +316,6 @@ impl<'a> Side<'a> {
     }
 }
 
-/// Structural equality across two captures: object numbers are local to each
-/// blob, and a reference into a child blob compares as what it names.
 fn same_value(
     a: Side<'_>,
     x: &btel_core::cas::DecodedValue,
@@ -348,13 +333,11 @@ fn same_value(
         (V::Null, V::Null) | (V::OmittedArg, V::OmittedArg) => true,
         (V::Bool(x), V::Bool(y)) => x == y,
         (V::Int(x), V::Int(y)) => x == y,
-        // NaN is its own bits, not equal to itself.
         (V::Float(x), V::Float(y)) => x.to_bits() == y.to_bits(),
         (V::String(x), V::String(y)) => x == y,
         (V::Bigint(x), V::Bigint(y)) => x == y,
         (V::Type(x), V::Type(y)) => x == y,
         (V::Truncated(x), V::Truncated(y)) => x == y,
-        // The same record, not a comparison of what was withheld.
         (V::Redacted(x), V::Redacted(y)) => x == y,
         (V::Object(x), V::Object(y)) => same_object(a, a.blob.object(*x), b, b.blob.object(*y)),
         (
@@ -487,7 +470,6 @@ fn same_object(
         }
         (O::Cell(x), O::Cell(y)) => same_value(a, x, b, y),
         (O::Media(x), O::Media(y)) => same_media(a, x, b, y),
-        // Objects without references compare as they are.
         (O::Uint8Array { .. }, O::Uint8Array { .. })
         | (O::Declaration { .. }, O::Declaration { .. })
         | (O::NonSnapshotable, O::NonSnapshotable)
@@ -510,8 +492,6 @@ fn same_object(
     }
 }
 
-/// Media compares by kind, MIME type, source and content, wherever each side
-/// stores its content.
 fn same_media(
     left: Side<'_>,
     x: &btel_core::cas::DecodedMedia,
@@ -629,8 +609,6 @@ async fn capture_flags(program: &Program) {
                             (inputs == Some(true)).then_some(&args),
                         );
                         if fail {
-                            // A span records the error it ends with unless
-                            // the call declined it with `error = false`.
                             recording.assert_error_capture(
                                 done.value_cas_id.as_ref(),
                                 (error != Some(false)).then_some(&returned),
@@ -658,8 +636,6 @@ async fn capture_flags(program: &Program) {
     }
 }
 
-/// `trace.span`, as a declaration hook and at a call site, records inputs,
-/// output and error; `trace.empty_span` records none of them.
 async fn span_defaults(program: &Program) {
     for empty in [false, true] {
         for fail in [false, true] {
@@ -772,10 +748,6 @@ async fn scalar_values(program: &Program) {
     }
 }
 
-/// The class `program` declares whose display name ends with `name`, beside
-/// the name a loaded instance's declaration answers with. A pooled class
-/// carries only its path; the package tables say which package declares it,
-/// and so what it is called.
 fn class_named<'p>(
     program: &'p Program,
     name: &str,
@@ -799,7 +771,6 @@ fn class_named<'p>(
         .unwrap_or_else(|| panic!("the program declares a class named `{name}`"))
 }
 
-/// [`class_named`], for an enum.
 fn enum_named<'p>(
     program: &'p Program,
     name: &str,
@@ -1140,12 +1111,6 @@ async fn call_structure(program: &Program) {
     }
 }
 
-/// The definition the engine records for the declaration `tag` names in
-/// `program`, which a capture naming it carries: the declaration as the
-/// engine copies it. A field names the declaration itself, as member 0, or
-/// one that does not name it back.
-/// The name a loaded declaration with `tag` answers with: its path under the
-/// package whose tables declare it.
 fn declared_name(
     program: &Program,
     tag: baml_type::typetag::TypeTag,
@@ -1197,7 +1162,6 @@ fn recorded(program: &Program, tag: baml_type::typetag::TypeTag) -> btel_types::
             })
             .unwrap_or_else(|| panic!("no declaration with tag {tag:?}"))
     };
-    // The definitions its fields name, other than its own, made first.
     let mut named: Vec<(baml_type::typetag::TypeTag, btel_types::Definition)> = Vec::new();
     if let Object::Class(class) = declaration(tag) {
         for field in class.declared_fields() {
@@ -1295,9 +1259,6 @@ fn one_field_instance(
     finish(b, args, &roots)
 }
 
-/// The capture of an instance of the `rust class` `name`: its
-/// declaration, with no fields, since its state records nothing a reader
-/// could use.
 fn rust_instance(program: &Program, name: &str, args: bool) -> Snapshot {
     let (class, class_name) = class_named(program, name);
     assert!(matches!(class.body, bex_vm_types::ClassBody::RustType(_)));
@@ -1432,8 +1393,6 @@ async fn exceptional_completion(program: &Program) {
                 outcome,
             );
             let expected = one_field_instance(program, class, &fields["message"], false, &[]);
-            // A panic is recorded unless the call declined it. A cancelled
-            // span records only its outcome.
             let recorded = !cancel && error != Some(false);
             recording.assert_capture(done.value_cas_id.as_ref(), recorded.then_some(&expected));
         }
@@ -1543,8 +1502,6 @@ async fn llm_capture_case(
         .collect();
     assert_eq!(root_spans.len(), 1, "the LLM invocation remains a span");
     let (_, entry, done) = root_spans[0];
-    // AI policy requests capture independently of local options. False and
-    // null add no request, and neither can veto those applicable requests.
     assert!(entry.inputs_cas_id.is_some(), "inputs={inputs:?}");
     assert!(
         done.value_cas_id.is_some(),
@@ -1566,7 +1523,6 @@ async fn llm_capture_case(
     }
 }
 
-// The environment is process-wide, so each mode runs in a separate process.
 #[test]
 fn trace_contract_end_to_end() {
     const CHILD: &str = "BAML_TRACE_CAPTURE_MATRIX_CHILD";

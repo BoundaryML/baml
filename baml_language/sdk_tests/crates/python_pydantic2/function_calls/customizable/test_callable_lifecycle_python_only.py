@@ -1,4 +1,3 @@
-"""Python-only callable lifecycle: asyncio, ContextVars, and thread semantics."""
 
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ from baml_sdk.baml.spawn import CancelToken
 from baml_sdk import host_callable_tests as baml
 
 
-# SDK_PARITY_LINT(skip): Python explicit async closure entry and context capture
 @pytest.mark.asyncio
 async def test_closure_call_async_uses_invoking_loop_and_context_python_only():
     request = contextvars.ContextVar("request", default="missing")
@@ -43,7 +41,6 @@ async def test_closure_call_async_uses_invoking_loop_and_context_python_only():
     assert seen == ["first execution", "second execution"]
 
 
-# SDK_PARITY_LINT(skip): Python returned closure reuse across application loops
 def test_closure_call_async_can_be_reused_after_creation_loop_closes_python_only():
     request = contextvars.ContextVar("request", default="missing")
     seen = []
@@ -69,7 +66,6 @@ def test_closure_call_async_can_be_reused_after_creation_loop_closes_python_only
     assert [label for _, label in seen] == ["first", "second"]
 
 
-# SDK_PARITY_LINT(skip): Python closure async entry argument and error semantics
 @pytest.mark.asyncio
 async def test_closure_call_async_preserves_binding_and_exception_identity_python_only():
     build = baml.make_pair_builder_sync(10)
@@ -95,7 +91,6 @@ async def test_closure_call_async_preserves_binding_and_exception_identity_pytho
     assert await forward(2) == 2
 
 
-# SDK_PARITY_LINT(skip): Python closure async entry cancellation delivery
 @pytest.mark.asyncio
 async def test_closure_call_async_cancels_its_retained_callback_python_only():
     entered, exited = asyncio.Event(), asyncio.Event()
@@ -120,7 +115,6 @@ async def test_closure_call_async_cancels_its_retained_callback_python_only():
         await asyncio.gather(call, return_exceptions=True)
 
 
-# SDK_PARITY_LINT(skip): Python callback cancellation under an explicit controller
 @pytest.mark.asyncio
 async def test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_only():
     controller = CancelToken.new_sync()
@@ -155,7 +149,6 @@ async def test_repeated_abort_does_not_interrupt_async_callback_cleanup_python_o
         await asyncio.gather(call, return_exceptions=True)
 
 
-# SDK_PARITY_LINT(skip): Python cancellation on a bridge-owned callback loop
 def test_sync_entry_cancellation_reaches_async_callback_on_worker_loop_python_only():
     controller = CancelToken.new_sync()
     entered, exited = threading.Event(), threading.Event()
@@ -178,7 +171,6 @@ def test_sync_entry_cancellation_reaches_async_callback_on_worker_loop_python_on
         assert exited.wait(3)
 
 
-# SDK_PARITY_LINT(skip): Python callback suppression of cancellation and late results
 @pytest.mark.asyncio
 async def test_callback_suppresses_task_cancellation_and_returns_late_python_only():
     entered, finished = asyncio.Event(), asyncio.Event()
@@ -206,7 +198,6 @@ async def test_callback_suppresses_task_cancellation_and_returns_late_python_onl
         await asyncio.gather(call, return_exceptions=True)
 
 
-# SDK_PARITY_LINT(skip): asyncio tasks retain callback bodies until actual completion
 @pytest.mark.asyncio
 async def test_suspended_callback_survives_gc_until_cancellation_cleanup_finishes_python_only():
     entered, exited = asyncio.Event(), asyncio.Event()
@@ -232,7 +223,6 @@ async def test_suspended_callback_survives_gc_until_cancellation_cleanup_finishe
         await asyncio.gather(call, return_exceptions=True)
 
 
-# SDK_PARITY_LINT(skip): Python task factory cancellation before callback execution
 @pytest.mark.asyncio
 async def test_callback_task_cancelled_before_first_execution_completes_call_python_only():
     loop = asyncio.get_running_loop()
@@ -260,7 +250,6 @@ async def test_callback_task_cancelled_before_first_execution_completes_call_pyt
     assert calls == [2]
 
 
-# SDK_PARITY_LINT(skip): Python callback task and event loop ownership
 @pytest.mark.asyncio
 async def test_retained_host_callback_uses_later_invocations_application_context_python_only():
     request = contextvars.ContextVar("request", default="missing")
@@ -283,7 +272,6 @@ async def test_retained_host_callback_uses_later_invocations_application_context
     assert seen == ["first invocation", "second invocation"]
 
 
-# SDK_PARITY_LINT(skip): Python callback task and event loop ownership
 @pytest.mark.asyncio
 async def test_cancelling_call_delivers_cancellation_and_allows_callback_cleanup_python_only():
     loop = asyncio.get_running_loop()
@@ -321,7 +309,6 @@ async def test_cancelling_call_delivers_cancellation_and_allows_callback_cleanup
     sys.version_info < (3, 11), reason="TaskGroup requires Python 3.11+"
 )
 @pytest.mark.asyncio
-# SDK_PARITY_LINT(skip): Python callback task and event loop ownership
 async def test_taskgroup_failure_cancels_sibling_baml_call_and_preserves_error_python_only():
     loop = asyncio.get_running_loop()
     entered, exited = asyncio.Event(), asyncio.Event()

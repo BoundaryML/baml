@@ -1,52 +1,3 @@
-//! `//^^^ ty` annotation checks and `check_infer`-style dumps, after
-//! rust-analyzer's `check_types` / `check_infer`
-//! (`crates/hir-ty/src/tests.rs` there), against `baml_compiler2_hir_ty`.
-//! Every fixture checks its annotations; only selected examples render a dump.
-//!
-//! A fixture is a single BAML file. Annotation lines are comments whose first
-//! non-space content after `//` is a caret run; the carets select a byte range
-//! on the nearest preceding non-annotation line, and the rest of the line is
-//! the expected type in canonical render syntax:
-//!
-//! ```text
-//! function f() -> int {
-//!     let x = 1;
-//!      // ^ int
-//!     x
-//! //  ^ int
-//! }
-//! ```
-//!
-//! A caret range matches an expression span or a binding-pattern span. The
-//! check is strict in both directions: an annotation that matches nothing
-//! fails, an annotation whose type differs fails, and a fixture with no
-//! annotations fails. Annotation lines are ordinary comments to the compiler, so ranges
-//! are computed against the exact text that gets compiled. Fixtures must be
-//! ASCII (caret columns are byte offsets).
-//!
-//! hir_ty's ERROR CHANNEL is asserted too (rust-analyzer's
-//! `check_infer_with_mismatches` discipline): the channel is CLEAN BY
-//! DEFAULT - any recorded `type_mismatches` entry, failed or undecided
-//! implements goal, or non-exhaustive match without a matching annotation
-//! fails the fixture - and a fixture typing an intentionally-invalid program
-//! states its errors executable:
-//!
-//! ```text
-//!     f(x)
-//! //  ^^^^ mismatch: expected int, got string
-//!     g(n)
-//! //  ^^^^ implements: int does not implement user.Need
-//! //  ^^^^ non-exhaustive
-//! ```
-//!
-//! Dumps render one line per inferred node, sorted by source range, followed
-//! by the mismatch/non-exhaustiveness channel. The checks run even when dump
-//! rendering is disabled; a snapshot is never the only assertion on a fixture.
-//!
-//! Not yet supported (add when a fixture needs it): multi-file fixtures,
-//! `|` continuation lines, `^file` whole-file annotations, top-level `let`
-//! bodies, and parameter annotations (parameters are not `PatId`-backed).
-
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use baml_compiler2_ast::AstSourceMap;
@@ -61,8 +12,6 @@ use text_size::{TextRange, TextSize};
 
 use crate::engine::TestDbExt;
 
-/// One caret annotation: the source range it selects, the expectation, and
-/// the 1-based line of the annotated code (for error messages).
 struct Annotation {
     range: TextRange,
     kind: AnnotationKind,
@@ -70,35 +19,19 @@ struct Annotation {
     code_line: usize,
 }
 
-/// What a caret asserts. `Ty` checks the inferred type (both engines).
-/// `Mismatch`, `Implements` and `NonExhaustive` assert hir_ty's ERROR CHANNEL
-/// (rust-analyzer's `check_infer_with_mismatches` discipline): the channel
-/// is CLEAN BY DEFAULT - every recorded entry must be annotated, every
-/// annotation must match a recorded entry - so a fixture typing an invalid
-/// program states its expected errors executable, and a spurious mismatch
-/// on a valid program goes red. TIR's error gate stays its diagnostics
-/// (`tir: fails`); these three kinds are hir_ty-only.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnnotationKind {
     Ty,
-    /// `// ^ mismatch: expected <ty>, got <ty>`
     Mismatch,
-    /// `// ^ implements: <verdict>`, one of the renderings of
-    /// [`implements_verdict`]: an implements goal that failed or could not be
-    /// decided, which is a nominal verdict, not a subtyping mismatch.
     Implements,
-    /// `// ^ non-exhaustive`
     NonExhaustive,
 }
 
-/// Annotation-check results plus an optional rendered infer-dump.
 pub(crate) struct FixtureOutcome {
     pub(crate) hir_ty: Result<(), String>,
     pub(crate) dump: String,
 }
 
-/// Infer `fixture` (as `test.baml`) and check every caret/error annotation.
-/// Render the full node dump only for an explicitly selected golden.
 pub(crate) fn run_fixture(fixture: &str, render_dump: bool) -> FixtureOutcome {
     assert!(fixture.is_ascii(), "fixtures must be ASCII");
     let annotations = extract_annotations(fixture);
@@ -130,21 +63,12 @@ pub(crate) fn run_fixture(fixture: &str, render_dump: bool) -> FixtureOutcome {
     }
 }
 
-/// hir_ty's recorded error channel for one file: type mismatches (rendered
-/// `expected X, got Y`, rust-analyzer's wording), implements verdicts, and
-/// non-exhaustive matches, each at its expression's source range.
 pub(crate) struct ErrorChannel {
     pub(crate) mismatches: BTreeMap<(u32, u32), Vec<String>>,
     pub(crate) implements: BTreeMap<(u32, u32), Vec<String>>,
     pub(crate) non_exhaustive: Vec<TextRange>,
 }
 
-/// The rendering of an implements goal that failed or could not be decided,
-/// or `None` for any other diagnostic. These are every report inference makes
-/// from its implements goals (`PendingDiag::{DoesNotImplement,
-/// AmbiguousImplementation, BoundedArgNotConcrete}`), which never pass
-/// through `type_mismatches`; a verdict missing here would go unchecked on
-/// every fixture.
 fn implements_verdict(
     error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
@@ -247,11 +171,6 @@ pub(crate) fn collect_hir_ty_error_channel(
     }
 }
 
-/// The clean-by-default contract, strict in both directions: every
-/// `mismatch:` / `implements:` / `non-exhaustive` annotation must match a
-/// recorded entry at its exact range, and every recorded entry must be
-/// annotated - an UNANNOTATED entry on a supposedly-valid fixture is exactly
-/// the silent disagreement this channel check exists to catch.
 fn check_error_channel(
     channel: &ErrorChannel,
     fixture: &str,
@@ -305,8 +224,6 @@ fn check_error_channel(
     failures
 }
 
-/// One range-keyed channel's half of [`check_error_channel`]: the
-/// annotations of `kind` against the entries of `recorded`, both directions.
 fn check_keyed_channel(
     label: &str,
     recorded: &BTreeMap<(u32, u32), Vec<String>>,
@@ -345,9 +262,6 @@ fn check_keyed_channel(
     }
 }
 
-/// The dump's trailing error-channel section (rust-analyzer's
-/// `check_infer_with_mismatches` shape): one line per recorded entry, so
-/// snapshots show the error channel evolving alongside the types.
 fn render_error_channel(channel: &ErrorChannel, fixture: &str) -> String {
     let mut out = String::new();
     for (&(start, end), rendered) in &channel.mismatches {
@@ -379,8 +293,6 @@ fn render_error_channel(channel: &ErrorChannel, fixture: &str) -> String {
     out
 }
 
-/// Checks `fixture`'s annotations against the hir_ty engine only, panicking
-/// on failure. Inline-test entry point; fixtures use the runner.
 #[track_caller]
 #[allow(dead_code, reason = "inline-test entry point; fixtures use the runner")]
 pub(crate) fn check_types(fixture: &str) {
@@ -397,7 +309,6 @@ fn to_result(failures: Vec<String>) -> Result<(), String> {
     }
 }
 
-/// Checks every annotation against one engine's typed nodes.
 fn check_annotations(
     nodes: &[TypedNode],
     fixture: &str,
@@ -440,9 +351,6 @@ fn check_annotations(
     failures
 }
 
-/// Render inferred nodes as `start..end 'text': ty`.
-/// The name-narrowed binding entries used by caret matching are
-/// excluded: the dump reflects real node spans only.
 fn render_infer(hir_ty: &[TypedNode], fixture: &str) -> String {
     let mut merged: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     for node in hir_ty {
@@ -469,8 +377,6 @@ fn render_infer(hir_ty: &[TypedNode], fixture: &str) -> String {
     out
 }
 
-/// Shortens `text` to at most `max` bytes with a `...` midsection, escaping
-/// newlines so every dump entry stays on one line.
 fn ellipsize(text: &str, max: usize) -> String {
     debug_assert!(max >= 5);
     let flat = text.replace('\n', "\\n");
@@ -486,8 +392,6 @@ fn range_key(range: TextRange) -> (u32, u32) {
     (range.start().into(), range.end().into())
 }
 
-/// Lists the ranges on the annotated line that DO have types, so a
-/// misaligned caret fails with the nearby candidates instead of nothing.
 fn write_candidates_on_line(
     msg: &mut String,
     fixture: &str,
@@ -516,11 +420,8 @@ fn write_candidates_on_line(
     }
 }
 
-/// Extracts caret annotations. Stacked annotation lines all target the same
-/// (nearest preceding non-annotation) line.
 fn extract_annotations(text: &str) -> Vec<Annotation> {
     let mut annotations = Vec::new();
-    // (byte offset, byte length, 1-based line number) of the target line.
     let mut target: Option<(usize, usize, usize)> = None;
     let mut offset = 0usize;
     for (idx, line) in text.split('\n').enumerate() {
@@ -561,9 +462,6 @@ fn extract_annotations(text: &str) -> Vec<Annotation> {
     annotations
 }
 
-/// Parses `  // ^^^ expected` into (caret start column, caret run length,
-/// expected text). Returns `None` for non-annotation lines. Columns are byte
-/// offsets into the whole line so they align with the code line above.
 fn parse_annotation_line(line: &str) -> Option<(usize, usize, &str)> {
     let rest = line.trim_start().strip_prefix("//")?;
     let after = rest.trim_start();
@@ -584,8 +482,6 @@ fn parse_annotation_line(line: &str) -> Option<(usize, usize, &str)> {
 pub(crate) enum NodeKind {
     Expr,
     Pattern,
-    /// A binding re-keyed to just its introduced name (`x`, not `let x`) --
-    /// the natural caret target. Excluded from the dump.
     BindingName,
 }
 
@@ -595,18 +491,12 @@ pub(crate) struct TypedNode {
     pub(crate) ty: String,
 }
 
-/// Per-body-owner hir_ty inference state paired with the maps needed to
-/// resolve arena ids to source ranges.
 struct OwnerInference<'db> {
     body: OwnerBody,
     source_map: AstSourceMap,
     result: InferenceResult<'db>,
 }
 
-/// Runs the hir_ty engine over every body owner in `file` and renders each
-/// inferred expression and binding with its source range.
-/// Compiler-synthesized nodes are skipped: fixtures assert what the user
-/// wrote.
 pub(crate) fn collect_hir_ty_nodes(
     db: &ProjectDatabase,
     file: baml_base::SourceFile,
@@ -615,9 +505,6 @@ pub(crate) fn collect_hir_ty_nodes(
     let vp = baml_compiler2_hir_ty::render::Viewpoint::canonical(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
 
-    // Inference results per body owner, keyed by the owner's scope so
-    // binding lookups (which start from arbitrary child scopes) can find the
-    // arena owner's result.
     let mut owners: BTreeMap<u32, OwnerInference<'_>> = BTreeMap::new();
     for owner in baml_compiler2_hir::body::file_body_owners(db, file) {
         let Some(scope_id) = baml_compiler2_hir::body::body_scope(db, owner) else {
@@ -641,9 +528,6 @@ pub(crate) fn collect_hir_ty_nodes(
     }
 
     let mut nodes = Vec::new();
-    // Each function's inferred EFFECT, keyed at the function NAME range -
-    // the caret target for `throws` pins (S12); differential against
-    // TIR's callable_throws below.
     for owner_id in baml_compiler2_hir::body::file_body_owners(db, file) {
         let baml_compiler2_hir::body::BodyOwnerId::Function(function) = owner_id else {
             continue;
@@ -691,9 +575,6 @@ pub(crate) fn collect_hir_ty_nodes(
         }
     }
 
-    // Bindings again, keyed by just the introduced name, which is the natural
-    // caret target. A binding lives in the scope that declares it (often a
-    // Block), so resolve through the enclosing body owner's result.
     for (idx, bindings) in index.scope_bindings.iter().enumerate() {
         if bindings.bindings.is_empty() {
             continue;
@@ -719,10 +600,6 @@ pub(crate) fn collect_hir_ty_nodes(
     nodes
 }
 
-/// The range of just the introduced identifier. A `let x` / `let x: T` Bind
-/// pattern's `name_range` currently spans the whole pattern including the
-/// keyword and annotation, so narrow to the first word-boundary occurrence of
-/// the name; ranges that already are the bare name pass through unchanged.
 fn binding_name_range(
     fixture: &str,
     binding: &baml_compiler2_hir::semantic_index::LocalBinding,
@@ -750,9 +627,6 @@ fn binding_name_range(
     binding.name_range
 }
 
-/// Walks to the enclosing scope (self included) that belongs to a body owner
-/// (function or top-level let) -- the arena owner for everything nested in
-/// it, lambdas included.
 fn enclosing_owner_scope(
     index: &FileSemanticIndex<'_>,
     mut fsi: FileScopeId,

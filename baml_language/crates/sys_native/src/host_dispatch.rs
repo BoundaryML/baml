@@ -1,29 +1,3 @@
-//! Host-value dispatch infrastructure for the `_call_host_value` sysop.
-//!
-//! This module provides two shared services:
-//!
-//! 1. **Dispatch function pointer** (`HostDispatchFn`) — a process-global
-//!    callback installed by the bridge (via `bridge_cffi`) when the host
-//!    language registers its dispatch function. The `_call_host_value` sysop
-//!    reads it to invoke the host callable.
-//!
-//! 2. **Call table** — a process-global map from `call_id: u32` to
-//!    waiter completion and independently retained execution state. Inserted
-//!    before dispatch; delivery and actual exit retire their respective owners.
-//!
-//! These live in `sys_native` (not `bridge_cffi`) so that the sysop
-//! implementation in `sys_native` can use them without introducing a circular
-//! dependency (`bridge_cffi` already depends on `sys_native`).
-//!
-//! ## Independent waiter and execution lifetimes
-//!
-//! The completion handle belongs to the BAML waiter. Bridges claim a separate
-//! execution lease before handing work to the host. Cancellation retires only
-//! completion and requests cooperative host cancellation; the lease retains
-//! invocation state and argument owners until the adapter reports actual exit.
-//! A late completion is disposed without restoring the waiter. An indefinitely
-//! running host execution intentionally retains its lease until it exits.
-
 use std::{
     collections::HashMap,
     sync::{
@@ -35,23 +9,6 @@ use std::{
 use once_cell::sync::{Lazy, OnceCell};
 use sys_types::{BexExternalValue, CallId, CompletionHandle, OpError, SysOp, VmInternalError};
 
-/// C-compatible dispatch callback installed by the host bridge.
-///
-/// Called by `_call_host_value` when BAML code invokes a `HostValue`. The
-/// bridge decodes `args`, invokes the host callable, and resolves the
-/// in-flight call via `complete_host_call`.
-///
-/// ## Contract (upheld by the bridges)
-///
-/// * **Deliver at most once, report exit once.** The host reports its outcome
-///   on every exit path, including exceptions. Cancellation may already have
-///   retired delivery. Bridges using execution leases must release them only
-///   when host execution actually exits (or queued work is discarded).
-/// * **Dispatch itself is fire-and-return.** A bridge must hand execution to a
-///   host task/goroutine before returning from this C callback. That worker may
-///   re-enter the runtime with a separate BAML call while the original engine
-///   call awaits completion; executing the user's callable inline on this C
-///   callback stack remains unsupported.
 pub type HostDispatchFn =
     extern "C" fn(host_value_key: u64, call_id: u32, args: *const u8, length: usize);
 
@@ -77,15 +34,9 @@ pub fn fire_dispatch_v2(request: &[u8]) -> bool {
     }
 }
 
-/// Install the dispatch callback. First-call-wins; subsequent calls are
-/// silently ignored (consistent with `register_callback` semantics).
 pub fn set_dispatch_fn(f: HostDispatchFn) {
     let _ = HOST_DISPATCH_FN.set(f);
 }
-
-// ============================================================================
-// In-flight call table
-// ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HostExecutionPhase {
@@ -100,8 +51,6 @@ struct InflightCall {
     on_cancel: Option<Box<dyn FnOnce() + Send + Sync>>,
     execution: Option<HostExecutionPhase>,
     abi_execution: bool,
-    // Includes the owning invocation context and original argument/callable
-    // owners. Wire host keys are borrowed and cannot keep those owners alive.
     resources: Option<Box<dyn Send + Sync>>,
     capture: Option<Arc<dyn sys_types::BexRustData>>,
 }
@@ -110,11 +59,6 @@ static TABLE: Lazy<RwLock<HashMap<u32, InflightCall>>> = Lazy::new(|| RwLock::ne
 
 static NEXT_CALL_ID: AtomicU32 = AtomicU32::new(1);
 
-// A host execution that never exits intentionally retains state. Wrapping ID
-// collisions must therefore check the complete live set, including executions
-// whose BAML waiters have already retired.
-
-/// Allocate a nonzero candidate ID. Insertion rejects collisions after wrap.
 pub fn next_call_id() -> u32 {
     allocate_candidate(&NEXT_CALL_ID)
 }
@@ -127,34 +71,16 @@ fn allocate_candidate(counter: &AtomicU32) -> u32 {
         .expect("candidate update always succeeds")
 }
 
-/// Register a completion for a fresh ID. The complete live set includes host
-/// executions that have outlived their waiters, so cancellation cannot permit
-/// an ID to be reused while an old host execution still owns it.
-///
-/// We never silently overwrite an existing entry — doing so would strand the
-/// previous call's `CompletionHandle` (its future would hang forever) and let a
-/// late completion resolve the wrong call. A collision trips a `debug_assert!`
-/// in debug builds; in release builds (where the assert is stripped) it is
-/// caught at runtime by refusing the insert and completing the new call with an
-/// error.
-///
-/// Returns `true` when `completion` was inserted, `false` on collision. On
-/// `false` the caller **must not** fire the host dispatch (the call has already
-/// failed) and **must not** build an [`InflightGuard`] for `call_id` — the live
-/// entry under that id belongs to the *other* call, so a guard drop would evict
-/// it.
 #[must_use]
 pub fn insert(call_id: u32, completion: CompletionHandle) -> bool {
     insert_for_call(call_id, CallId(0), completion)
 }
 
-/// Register the dispatch together with its originating SDK call.
 #[must_use]
 pub fn insert_for_call(call_id: u32, origin: CallId, completion: CompletionHandle) -> bool {
     insert_with_resources(call_id, origin, completion, Box::new(()))
 }
 
-/// Retain invocation context and argument owners before crossing the bridge.
 #[must_use]
 pub fn insert_with_resources(
     call_id: u32,
@@ -176,7 +102,6 @@ pub fn insert_with_capture(
     let mut table = TABLE.write().unwrap();
     let collision = call_id == 0 || table.contains_key(&call_id);
     if collision {
-        // Release builds strip the assert above, so guard at runtime too.
         drop(table);
         tracing::error!(
             "host-call id {call_id} collided with a live in-flight entry; \
@@ -209,8 +134,6 @@ pub fn execution_capture(call_id: u32) -> Option<Arc<dyn sys_types::BexRustData>
     TABLE.read().unwrap().get(&call_id)?.capture.clone()
 }
 
-/// Read the issuing SDK call while a dispatch is still in flight. Bridges use
-/// this to select the call's execution environment, never the callable's.
 pub fn origin_call_id(call_id: u32) -> Option<CallId> {
     TABLE
         .read()
@@ -220,9 +143,6 @@ pub fn origin_call_id(call_id: u32) -> Option<CallId> {
         .map(|call| call.origin)
 }
 
-/// Claim execution ownership before scheduling onto a host queue. Dropping
-/// this guard reports exit. Transfer the guard itself to the host adapter,
-/// which must retain it through actual exit (or discard of queued work).
 pub fn retain_execution(call_id: u32) -> Option<HostExecutionGuard> {
     let mut table = TABLE.write().unwrap();
     let call = table.get_mut(&call_id)?;
@@ -234,8 +154,6 @@ pub fn retain_execution(call_id: u32) -> Option<HostExecutionGuard> {
     Some(HostExecutionGuard(Some(call_id)))
 }
 
-/// C ABI adapters report exit through `complete_host_call`, rather than a
-/// Rust guard. Pin their resources before dispatch even if the waiter retires.
 pub fn retain_abi_execution(call_id: u32) {
     if let Some(call) = TABLE.write().unwrap().get_mut(&call_id) {
         call.execution = Some(HostExecutionPhase::Running);
@@ -264,8 +182,6 @@ impl Drop for HostExecutionGuard {
     }
 }
 
-/// Claim the queued execution exactly once before decoding/calling host code.
-/// Cancellation before this point prevents application execution.
 pub fn start_execution(call_id: u32) -> Option<CallId> {
     let mut table = TABLE.write().unwrap();
     let call = table.get_mut(&call_id)?;
@@ -276,7 +192,6 @@ pub fn start_execution(call_id: u32) -> Option<CallId> {
     Some(call.origin)
 }
 
-/// Ancestry remains available after the BAML waiter has retired.
 pub fn execution_origin(call_id: u32) -> Option<CallId> {
     TABLE
         .read()
@@ -291,8 +206,6 @@ pub fn execution_origin(call_id: u32) -> Option<CallId> {
         .map(|call| call.origin)
 }
 
-/// Report actual host exit, independently of delivering its result. Repeated
-/// reports are rejected. Host owners are always released outside the lock.
 pub fn finish_execution(call_id: u32) -> bool {
     let (resources, hook, removed, abandoned) = {
         let mut table = TABLE.write().unwrap();
@@ -332,10 +245,6 @@ pub fn finish_execution(call_id: u32) -> bool {
     true
 }
 
-/// Attach a cooperative cancellation request to this dispatch.
-/// Returns false if its waiter has already completed or been cancelled.
-/// The hook runs once on guard eviction, outside the table lock; successful
-/// completion removes it without invoking it. No C ABI changes are required.
 pub fn set_cancellation_hook(call_id: u32, hook: impl FnOnce() + Send + Sync + 'static) -> bool {
     let mut hook: Option<Box<dyn FnOnce() + Send + Sync>> = Some(Box::new(hook));
     let installed = {
@@ -350,16 +259,10 @@ pub fn set_cancellation_hook(call_id: u32, hook: impl FnOnce() + Send + Sync + '
             false
         }
     };
-    // Dropping a hook may release host owners. Never do it under the lock.
     drop(hook);
     installed
 }
 
-/// Remove and return the `CompletionHandle` for the given call id, if any.
-///
-/// Returns `None` if no entry is present — the benign case hit by a stale
-/// completion racing a cancellation, or by [`InflightGuard`]'s drop after the
-/// call already completed normally.
 pub fn take(call_id: u32) -> Option<CompletionHandle> {
     let (completion, hook, removed) = {
         let mut table = TABLE.write().unwrap();
@@ -377,15 +280,11 @@ pub fn take(call_id: u32) -> Option<CompletionHandle> {
     completion
 }
 
-/// Waiter ownership held by the sysop's async future. Drop retires result
-/// delivery and requests host cancellation outside the lock. It does not
-/// release a claimed execution lease or prove that host code has exited.
 pub struct InflightGuard {
     call_id: u32,
 }
 
 impl InflightGuard {
-    /// Create a guard for an already-`insert`ed `call_id`.
     pub fn new(call_id: u32) -> Self {
         Self { call_id }
     }
@@ -411,8 +310,6 @@ impl Drop for InflightGuard {
             };
             (completion, hook, removed)
         };
-        // Only the delivery path ends here. A running host execution remains
-        // independently owned until its actual exit, including during cleanup.
         let cancelled = completion.is_some();
         drop((completion, removed));
         if cancelled {
@@ -426,7 +323,6 @@ impl Drop for InflightGuard {
     }
 }
 
-/// Complete an in-flight call with a successful value.
 pub fn complete_with_value(call_id: u32, value: BexExternalValue) {
     if let Some(c) = take(call_id) {
         c.complete(Ok(value));
@@ -436,7 +332,6 @@ pub fn complete_with_value(call_id: u32, value: BexExternalValue) {
     finish_abi_execution(call_id);
 }
 
-/// Complete an in-flight call with an error.
 pub fn complete_with_error(call_id: u32, err: OpError) {
     if let Some(c) = take(call_id) {
         c.complete(Err(err));
@@ -446,11 +341,6 @@ pub fn complete_with_error(call_id: u32, err: OpError) {
     finish_abi_execution(call_id);
 }
 
-/// Complete an in-flight host-callable call with what the host's callable
-/// did: a thrown BAML value or an exception of the host's own, for the engine
-/// to hold to the callable's declared throws type (a miss is a
-/// `baml.panics.HostContractViolation`). Unlike [`complete_with_error`], which
-/// delivers an error of the bridge's or the runtime's own, this is the host's.
 pub fn complete_with_outcome(call_id: u32, outcome: sys_types::HostOutcome) {
     if let Some(c) = take(call_id) {
         c.complete(Err(OpError::host_outcome(
@@ -463,9 +353,6 @@ pub fn complete_with_outcome(call_id: u32, outcome: sys_types::HostOutcome) {
     finish_abi_execution(call_id);
 }
 
-/// Complete an in-flight host-callable call with a decoded completion, as the
-/// C ABI's `complete_host_call` delivers it: the returned value, the host's
-/// outcome, or the error the op fails with.
 pub fn complete_host_call_completion(call_id: u32, completion: sys_types::HostCallCompletion) {
     match OpError::from_completion(sys_types::SysOp::BamlHostCallHostValue, completion) {
         Ok(value) => complete_with_value(call_id, value),
@@ -489,7 +376,6 @@ mod tests {
         assert_eq!(allocate_candidate(&counter), 2);
     }
 
-    /// Test-only presence check that does not remove the entry.
     fn contains(call_id: u32) -> bool {
         TABLE.read().unwrap().contains_key(&call_id)
     }
@@ -502,7 +388,6 @@ mod tests {
 
     impl Drop for ExitProbe {
         fn drop(&mut self) {
-            // Host resource destruction may re-enter dispatch lookup.
             let _ = TABLE.read().unwrap().len();
             self.0.fetch_add(1, Ordering::SeqCst);
         }
@@ -528,7 +413,6 @@ mod tests {
         assert_eq!(origin_call_id(call_id), None);
         assert_eq!(execution_origin(call_id), Some(origin));
         assert_eq!(exits.load(Ordering::SeqCst), 0);
-        // A late value is disposed and cannot recreate completion or end execution.
         complete_with_value(call_id, BexExternalValue::Int(7));
         assert!(take(call_id).is_none());
         assert_eq!(exits.load(Ordering::SeqCst), 0);
@@ -567,7 +451,7 @@ mod tests {
         let call_id = next_call_id();
         assert!(insert(call_id, completion));
         let execution = retain_execution(call_id).unwrap();
-        drop(execution); // A host queue discarded the callback before starting it.
+        drop(execution);
         assert!(!contains(call_id));
         let SysOpResult::Async(result) = result else {
             panic!("expected pending waiter");
@@ -664,7 +548,6 @@ mod tests {
         }
     }
 
-    /// Minted ids are unique, monotonic, and never 0 (reserved sentinel).
     #[test]
     fn next_call_id_is_unique_and_nonzero() {
         let mut seen = HashSet::new();
@@ -743,10 +626,6 @@ mod tests {
         }
     }
 
-    /// Cancellation: the sysop future (carrying the [`InflightGuard`]) is
-    /// dropped before completion → the guard evicts the in-flight entry, so it
-    /// does not leak. Without the guard the entry would linger forever (the
-    /// engine never learns the private `call_id`).
     #[test]
     fn guard_drop_evicts_in_flight_entry_on_cancel() {
         let (result, completion) = SysOpResult::pending(SysOp::BamlHostCallHostValue);
@@ -754,8 +633,6 @@ mod tests {
         assert!(insert(call_id, completion), "fresh id must insert cleanly");
         assert!(contains(call_id), "entry must be present after insert");
 
-        // Model the engine dropping the cancelled sysop future: the future owns
-        // both the awaited oneshot receiver (`result`) and the guard.
         let guard = InflightGuard::new(call_id);
         let fut = async move {
             let _guard = guard;
@@ -769,8 +646,6 @@ mod tests {
         );
     }
 
-    /// Normal completion: `complete_with_value` already `take`s the entry, so a
-    /// later guard drop is a benign no-op (no double-take problem, no panic).
     #[tokio::test]
     async fn guard_drop_after_normal_completion_is_noop() {
         let (result, completion) = SysOpResult::pending(SysOp::BamlHostCallHostValue);
@@ -778,14 +653,12 @@ mod tests {
         assert!(insert(call_id, completion), "fresh id must insert cleanly");
         let guard = InflightGuard::new(call_id);
 
-        // Host completes normally — this takes-and-fires the handle.
         complete_with_value(call_id, BexExternalValue::Int(7));
         assert!(
             !contains(call_id),
             "completion must remove the in-flight entry"
         );
 
-        // The awaited value resolves as expected.
         let value = match result {
             SysOpResult::Async(fut) => fut.await.expect("expected Ok"),
             SysOpResult::Ready(Ok(v)) => v,
@@ -796,19 +669,12 @@ mod tests {
             sys_types::OpValue::External(BexExternalValue::Int(7))
         ));
 
-        // Guard drop now is a no-op: the entry is already gone.
         drop(guard);
         assert!(!contains(call_id));
     }
 
-    /// Minting + inserting a fresh id never collides with a live entry: a fresh
-    /// id is, by construction, not already present, so `insert`'s
-    /// `debug_assert!` does not fire. (With RAII eviction in place, entries do
-    /// not leak, so the live set stays bounded and a real collision is
-    /// impossible.)
     #[test]
     fn fresh_id_insert_does_not_collide_with_live_entry() {
-        // Stand up a batch of live entries.
         let mut live = Vec::new();
         for _ in 0..64 {
             let (_result, completion) = SysOpResult::pending(SysOp::BamlHostCallHostValue);
@@ -817,30 +683,20 @@ mod tests {
             live.push(id);
         }
 
-        // A freshly minted id is not among the live set, so inserting it does
-        // not trip the collision assert.
         let (_result, completion) = SysOpResult::pending(SysOp::BamlHostCallHostValue);
         let fresh = next_call_id();
         assert!(
             !live.contains(&fresh),
             "freshly minted id collided with a live entry"
         );
-        // Would panic via the `debug_assert!` on collision; returns `true`
-        // (inserted) for a fresh id.
         assert!(insert(fresh, completion), "fresh id must insert cleanly");
 
-        // Clean up so the global table does not retain entries across tests.
         for id in live {
             let _ = take(id);
         }
         let _ = take(fresh);
     }
 
-    /// In release builds the `debug_assert!` is stripped, so a (wrapped)
-    /// collision is handled at runtime: `insert` returns `false`, leaves the
-    /// existing live entry untouched, and completes the *new* handle with an
-    /// error so its caller can bail without firing the host dispatch. This path
-    /// is unreachable in debug builds (the assert fires first), hence the gate.
     #[cfg(not(debug_assertions))]
     #[tokio::test]
     async fn collision_insert_returns_false_and_preserves_live_entry() {
@@ -851,15 +707,12 @@ mod tests {
             "first insert must succeed"
         );
 
-        // Second insert for the SAME id (models a u32 wrap onto a live entry).
         let (second_result, second_completion) = SysOpResult::pending(SysOp::BamlHostCallHostValue);
         assert!(
             !insert(call_id, second_completion),
             "collision insert must return false"
         );
 
-        // The original live entry is untouched: completing `call_id` resolves
-        // the FIRST call.
         complete_with_value(call_id, BexExternalValue::Int(1));
         let first = match first_result {
             SysOpResult::Async(fut) => fut.await.expect("first call resolves"),
@@ -868,8 +721,6 @@ mod tests {
         };
         assert!(matches!(first, BexExternalValue::Int(1)));
 
-        // The second (rejected) call was already completed with an error by
-        // `insert` itself.
         let second_err = match second_result {
             SysOpResult::Async(fut) => fut.await.expect_err("second call must error"),
             SysOpResult::Ready(Ok(_)) => panic!("expected an error for the rejected call"),

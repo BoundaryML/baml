@@ -1,5 +1,3 @@
-//! What Cargo prints while it compiles, and what that means for the linker.
-
 use std::{
     collections::HashSet,
     io::{BufRead, BufReader, Read},
@@ -17,10 +15,6 @@ use crate::{
     reporter::Reporter,
 };
 
-// ── Progress ─────────────────────────────────────────────────────────────────
-
-/// Runs Cargo and shows which crates it compiles. It has to be a command with
-/// `--message-format=json-render-diagnostics`.
 pub(super) fn run_with_progress(
     mut command: Command,
     reporter: &Reporter,
@@ -67,13 +61,10 @@ pub(super) fn run_with_progress(
     })
 }
 
-/// Whether Cargo stopped because of a `build.rs`, from what it printed.
 pub(super) fn build_script_failed(stderr: &[u8]) -> bool {
     String::from_utf8_lossy(stderr).contains("failed to run custom build command")
 }
 
-/// Whether Cargo says in `line` that another one uses the same target folder.
-/// For `.baml/rust/target/`, that is one of baml.
 fn is_waiting(line: &str) -> bool {
     line.trim_start()
         .strip_prefix("Blocking waiting for file lock on ")
@@ -95,7 +86,6 @@ fn spinner() -> ProgressBar {
     spinner
 }
 
-/// Gives each line to `each`, and returns everything that was read.
 fn read_lines(source: impl Read, mut each: impl FnMut(&str)) -> Vec<u8> {
     let mut reader = BufReader::new(source);
     let mut all = Vec::new();
@@ -103,7 +93,6 @@ fn read_lines(source: impl Read, mut each: impl FnMut(&str)) -> Vec<u8> {
         let start = all.len();
         match reader.read_until(b'\n', &mut all) {
             Ok(1..) => each(&String::from_utf8_lossy(&all[start..])),
-            // What is missing after an error shows in the exit status.
             Ok(0) | Err(_) => return all,
         }
     }
@@ -111,15 +100,12 @@ fn read_lines(source: impl Read, mut each: impl FnMut(&str)) -> Vec<u8> {
 
 #[derive(Default)]
 struct Progress {
-    /// Crates such as `serde v1.0.228`.
     running: Vec<String>,
     finished: usize,
-    /// What Cargo does before it compiles.
     phase: String,
 }
 
 impl Progress {
-    /// Reads a line such as `   Compiling serde v1.0.228`.
     fn started(&mut self, line: &str) {
         let line = line.trim();
         if let Some(krate) = line.strip_prefix("Compiling ") {
@@ -161,11 +147,7 @@ impl Progress {
     }
 }
 
-/// What Cargo prints before each crate or step, such as `   Compiling serde`,
-/// gets lost between the errors.
 pub(super) fn without_progress(stderr: &str) -> String {
-    // Cargo makes its first word end in column 12. Other text can start with the
-    // same words.
     let is_progress = |line: &&str| {
         line.split_at_checked(12).is_some_and(|(word, rest)| {
             rest.starts_with(' ')
@@ -188,18 +170,12 @@ pub(super) fn without_progress(stderr: &str) -> String {
         .join("\n")
 }
 
-// ── Result ───────────────────────────────────────────────────────────────────
-
-/// The result of a successful build.
 pub(super) struct Compiled {
     pub(super) link: ExtraLinkInputs,
-    /// How many crates were compiled now and not before.
     pub(super) new_crates: usize,
 }
 
 impl Compiled {
-    /// Reads the output of `cargo rustc -- --print=native-static-libs` for the
-    /// static library `program`.
     pub(super) fn read(output: &Output, program: &str) -> Result<Self> {
         let mut link = ExtraLinkInputs::default();
         let mut new_crates = 0;
@@ -226,7 +202,6 @@ impl Compiled {
                         match kind {
                             "framework" => link.framework_dirs.push(folder.into()),
                             "native" | "all" => link.lib_dirs.push(folder.into()),
-                            // `crate` and `dependency` are for Rust libraries.
                             _ => {}
                         }
                     }
@@ -234,7 +209,6 @@ impl Compiled {
                 Message::Other => {}
             }
         }
-        // Cargo repeats this note when there was nothing to compile.
         let stderr = String::from_utf8_lossy(&output.stderr);
         for line in stderr.lines() {
             if let Some((_, libraries)) = line.split_once("native-static-libs:") {
@@ -249,7 +223,6 @@ impl Compiled {
     }
 }
 
-/// A line that Cargo prints with `--message-format=json-render-diagnostics`.
 #[derive(serde::Deserialize)]
 #[serde(tag = "reason")]
 enum Message {
@@ -271,7 +244,6 @@ struct Target {
 }
 
 impl Message {
-    /// `None` for something that a build script or compiler plugin printed.
     fn parse(line: &str) -> Option<Self> {
         serde_json::from_str(line).ok()
     }

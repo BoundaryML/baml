@@ -1,5 +1,3 @@
-//! What can be wrong with the files of a project, and the words for it.
-
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -9,104 +7,77 @@ use baml_project_root::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_so
 
 use super::{APPS_DIR, PACKAGES_DIR, name_for_folder};
 
-/// Something about a project's files that has to change before it can be
-/// loaded, or that looks like a mistake.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// The file or folder to change.
     pub path: PathBuf,
     pub kind: ProblemKind,
 }
 
-/// What is wrong with [`Problem::path`]. `top` is the folder of a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProblemKind {
-    /// It can't be looked in.
     Unreadable { why: String },
-    /// The manifest can't be used at all.
     Manifest { why: String },
-    /// The package has no `baml_src/`.
     NoSourceFolder { root: PathBuf },
-    /// The package has no usable name.
     Name {
         reason: String,
         suggestion: String,
         has_table: bool,
     },
-    /// A folder for a package has no `baml.toml`. `files` are its BAML files.
     NoManifest {
         root: PathBuf,
         files: Vec<PathBuf>,
         has_source_folder: bool,
     },
-    /// A package is where no package of a workspace can be; `outer` is the
-    /// package it is in, if any.
     Misplaced {
         top: PathBuf,
         root: PathBuf,
         outer: Option<PathBuf>,
     },
-    /// A package of a workspace is a link to `target`.
     Linked {
         top: PathBuf,
         root: PathBuf,
         target: PathBuf,
     },
-    /// The workspace has another one inside it, in `inner`.
     NestedWorkspace { top: PathBuf, inner: PathBuf },
-    /// BAML files are in no package.
     InNoPackage { top: PathBuf, files: Vec<PathBuf> },
-    /// The packages at `roots` have the same name.
     SharedName {
         top: PathBuf,
         name: String,
         roots: Vec<PathBuf>,
     },
-    /// BAML files of a package are outside its `baml_src/`.
     OutsideSources {
         top: PathBuf,
         root: PathBuf,
         files: Vec<PathBuf>,
     },
-    /// An ignore file leaves out BAML files of the package at `root`.
     Ignored {
         top: Option<PathBuf>,
         root: PathBuf,
         files: Vec<PathBuf>,
     },
-    /// The entry `key` in `[dependencies]` can't be used.
     Dependency { key: String, fault: Fault },
 }
 
-/// Why an entry in `[dependencies]` can't be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     Reserved,
-    /// It has neither or both of `path` and `workspace = true`.
     NoSource,
-    /// It has `workspace = true`, and the package is in no workspace.
     InNoWorkspace,
-    /// The package with the manifest `used_in` has `workspace = true`, and the
-    /// workspace doesn't share `key`.
     NotShared {
         used_in: PathBuf,
     },
-    /// The workspace shares `key` without a `path`.
     SharedWithoutPath,
-    /// Nothing is there. `instead` is a `path` that leads to a package.
     NotFound {
         written: String,
         resolved: PathBuf,
         instead: Option<String>,
     },
     NotAFolder(PathBuf),
-    /// A folder of the workspace at `top` that can't hold a package.
     NotAPackage {
         top: PathBuf,
         folder: PathBuf,
     },
     App(PathBuf),
-    /// What it leads to has no `baml.toml`.
     NoManifest(Box<Problem>),
     Misplaced(Box<Problem>),
 }
@@ -126,7 +97,6 @@ impl Problem {
         Self::new(path, ProblemKind::Dependency { key, fault })
     }
 
-    /// Whether this is about a package that `known` already says can't be read.
     pub(super) fn is_explained_by(&self, known: &Self) -> bool {
         let ProblemKind::Dependency {
             fault: Fault::NoManifest(missing),
@@ -139,7 +109,6 @@ impl Problem {
     }
 }
 
-/// Every problem found, reported together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problems(pub Vec<Problem>);
 
@@ -339,7 +308,6 @@ fn describe_fault(
     fault: &Fault,
 ) -> fmt::Result {
     let example = format!("`{key} = {{ path = \"{PACKAGES_DIR}/{key}\" }}`");
-    // The manifest with the entry.
     let path = manifest.display();
     match fault {
         Fault::Reserved => write!(f, "dependency name `{key}` in `{path}` is reserved"),
@@ -408,14 +376,12 @@ fn describe_fault(
     }
 }
 
-/// How many files a message names before it only counts the rest.
 const NAMED_FILES: usize = 5;
 
 fn it(files: &[PathBuf]) -> &'static str {
     if files.len() == 1 { "it" } else { "them" }
 }
 
-/// `path` as it reads from the top of the workspace.
 fn from_top(top: &Path, path: &Path) -> String {
     path.strip_prefix(top)
         .unwrap_or(path)
@@ -423,7 +389,6 @@ fn from_top(top: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// `files`, one to a line.
 fn listed(top: &Path, files: &[PathBuf]) -> String {
     let mut lines: Vec<String> = files
         .iter()
@@ -436,7 +401,6 @@ fn listed(top: &Path, files: &[PathBuf]) -> String {
     lines.join("\n")
 }
 
-/// `files` in a sentence: how many, and the first few.
 fn counted(top: &Path, files: &[PathBuf]) -> String {
     let mut names: Vec<String> = files
         .iter()

@@ -1,13 +1,5 @@
-//! Byte-offset ↔ (line, UTF-16 column) mapping over one file's text.
-//!
-//! The playground and editor wire protocols express columns in UTF-16 code
-//! units; this is the minimal converter the symbol listing and the metrics
-//! need. The LSP layer owns the full negotiated-encoding codec.
-
-/// Line start table over a borrowed text.
 pub struct LineIndex<'a> {
     text: &'a str,
-    /// Byte offset of the start of each line; `line_starts[0] == 0`.
     line_starts: Vec<u32>,
 }
 
@@ -21,8 +13,6 @@ impl<'a> LineIndex<'a> {
         Self { text, line_starts }
     }
 
-    /// The zero-based line containing UTF-8 byte `offset`. An offset past the
-    /// end of the text is on the last line.
     pub fn line(&self, offset: u32) -> u32 {
         let line = self
             .line_starts
@@ -31,10 +21,6 @@ impl<'a> LineIndex<'a> {
         u32::try_from(line).unwrap_or(u32::MAX)
     }
 
-    /// Convert a UTF-8 byte offset to a zero-based `(line, utf16_column)`.
-    ///
-    /// Returns `None` if the offset is out of bounds or inside a UTF-8 code
-    /// point.
     pub fn offset_to_position(&self, offset: u32) -> Option<(u32, u32)> {
         let offset_usize = usize::try_from(offset).ok()?;
         if offset_usize > self.text.len() || !self.text.is_char_boundary(offset_usize) {
@@ -64,7 +50,6 @@ mod tests {
         assert_eq!(index.offset_to_position(0), Some((0, 0)));
         assert_eq!(index.offset_to_position(2), Some((0, 2)));
         assert_eq!(index.offset_to_position(3), Some((1, 0)));
-        // 🐑 is 4 UTF-8 bytes and 2 UTF-16 code units.
         assert_eq!(index.offset_to_position(7), Some((1, 2)));
         assert_eq!(index.offset_to_position(4), None, "inside a code point");
         assert_eq!(index.offset_to_position(9), Some((2, 0)));

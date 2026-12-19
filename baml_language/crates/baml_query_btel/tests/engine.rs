@@ -1,4 +1,3 @@
-//! End-to-end: real engine recordings → incremental index → SQL.
 mod support;
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -13,12 +12,9 @@ fn rows(result: &baml_query_btel::QueryResult) -> Vec<Vec<Json>> {
     result.rows.clone()
 }
 
-/// Every completed invocation per function, once the process ended. A
-/// future's own node shares its function's name, so only functions count.
 const STATS_SQL: &str = "SELECT function_name, SUM(invocation_count) AS n FROM profiler
      WHERE node_type = 'function' GROUP BY function_name ORDER BY n DESC";
 
-/// Application spans per name: retained calls and futures, while recording.
 const SPANS_SQL: &str = "SELECT span_name, COUNT(*) AS n FROM spans WHERE span_name != 'baml.gc'
      GROUP BY span_name ORDER BY n DESC";
 
@@ -26,8 +22,6 @@ fn stats(index: &mut baml_query_btel::Index) -> BTreeMap<String, i64> {
     counts_of(&sql(index, STATS_SQL))
 }
 
-/// Query what is already indexed, without applying new files: a test that
-/// counts every applied file must see each refresh's metrics.
 fn indexed_sql(index: &mut baml_query_btel::Index, text: &str) -> baml_query_btel::QueryResult {
     let request = baml_query_btel::QueryRequest {
         sql: text.into(),
@@ -58,8 +52,6 @@ fn expected_stats(mains: i64, crashes: i64) -> BTreeMap<String, i64> {
         ("user.Validate".to_owned(), mains + crashes),
         ("user.Link".to_owned(), mains),
         (".<lambda(main, 0)>".to_owned(), mains),
-        // `spawn` builds its plan through this call, which is recorded like
-        // any other BAML call.
         ("baml.spawn.Plan.new".to_owned(), mains),
     ]);
     if crashes > 0 {
@@ -68,7 +60,6 @@ fn expected_stats(mains: i64, crashes: i64) -> BTreeMap<String, i64> {
     expected
 }
 
-/// Retained calls of the captured functions, and each run's two futures.
 fn expected_spans(mains: i64) -> BTreeMap<String, i64> {
     BTreeMap::from([
         ("user.main".to_owned(), mains),
@@ -141,7 +132,6 @@ async fn population_outcomes_include_timing_only_calls_and_recursive_errors() {
         retained.rows[0][0].as_u64().unwrap() < 6,
         "the profiler includes timing-only calls"
     );
-    // Direct recursion folds into one node: 1 call and 3 re-entries.
     let recursive = sql(
         &mut index,
         "SELECT invocation_count, error_count FROM profiler WHERE function_name = 'user.Recur'",
@@ -219,7 +209,6 @@ async fn acceptance_queries_answer_from_real_recordings() {
         ]
     );
 
-    // Named inputs, enum and int outputs, captured errors, missing paths.
     let typed = sql(
         &mut index,
         "SELECT span_name, input_args['customer']['name'] AS who, input_args['count'] AS count,
@@ -256,7 +245,6 @@ async fn acceptance_queries_answer_from_real_recordings() {
         errors.rows
     );
 
-    // Aliases, a CTE, and a name reused across scopes.
     let cte = sql(
         &mut index,
         "WITH x AS (SELECT c.span_id AS id, c.input_args AS a, c.span_name FROM spans c
@@ -273,7 +261,6 @@ async fn acceptance_queries_answer_from_real_recordings() {
             vec![json!("ann"), json!(2)]
         ]
     );
-    // Comparisons do not coerce: the text '27' is not the int 27.
     let coercion = sql(
         &mut index,
         "SELECT COUNT(*) AS n, SUM(output_value = 27) AS as_int, SUM(output_value = '27') AS as_text
@@ -304,17 +291,12 @@ async fn metadata_queries_read_no_cas_and_repeated_paths_share_hydration() {
     );
     let values = &repeated.outcome.query.values;
     assert_eq!(repeated.rows.len(), 3);
-    // ann's repeated inputs share one blob: each of the two decoded once.
     assert_eq!(values.cas_loads, 2, "each blob decoded once per query");
-    // Every other evaluation (the WHERE path, each projected path and its
-    // kind column) is served from the blob cache or, for an identical
-    // handle, the result cache.
     assert!(values.value_evaluations > 3 * 4);
     assert_eq!(
         values.value_evaluations,
         values.cas_loads + values.cas_cache_hits + values.result_cache_hits
     );
-    // A fresh query starts with an empty cache.
     let again = sql(
         &mut index,
         "SELECT input_args['count'] FROM spans WHERE span_name = 'user.Extract'",
@@ -342,7 +324,6 @@ fn btel_files(project: &Path) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopening_over_unchanged_recordings_decodes_no_files() {
     let project = tempfile::tempdir().unwrap();
-    // Many small files: seal after every processed batch.
     let engine = engine(
         project.path(),
         RecordingConfig {
@@ -408,8 +389,6 @@ async fn live_recording_applies_each_new_file_exactly_once() {
         let before = btel_files(project.path());
         run_main(&engine, round, "live").await;
         wait_for_files(project.path(), before).await;
-        // The deadline flush may publish in more than one file; wait until
-        // this round's spans are all indexed.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let metrics = index.refresh().unwrap();
@@ -433,7 +412,6 @@ async fn live_recording_applies_each_new_file_exactly_once() {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // The process is still running: no profiler yet.
         let running = indexed_sql(
             &mut index,
             "SELECT p.status, (SELECT COUNT(*) FROM profiler) FROM processes p",
@@ -504,8 +482,6 @@ async fn concurrent_first_queries_share_one_index_without_duplicates() {
     assert_eq!(stats(&mut index(&path)), expected_stats(3, 0));
 }
 
-/// Each `ai.Client.invoke` is a span carrying the usage of the calls it made,
-/// and every span above it totals them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_invoke_is_a_span_with_its_own_usage() {
     let project = tempfile::tempdir().unwrap();
@@ -558,8 +534,6 @@ async fn each_invoke_is_a_span_with_its_own_usage() {
     let results = record_program(project.path(), source, &[], &[("main", 0)]).await;
     assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(10))]);
     let mut index = index(project.path());
-    // Each invoke sits under the Summarize operation it ran for; the root
-    // call has no usage of its own but totals both.
     let invokes = sql(
         &mut index,
         "SELECT s.span_name, parent.span_name, s.self_usage[0]['model'],
@@ -584,8 +558,6 @@ async fn each_invoke_is_a_span_with_its_own_usage() {
     assert_eq!(input_tokens(&mut index), json!(1800));
 }
 
-/// A streamed turn's usage lands on its settle span when the stream ends,
-/// cache reads and writes included, as for a non-streamed turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streamed_usage_keeps_the_cache_split() {
     let project = tempfile::tempdir().unwrap();
@@ -702,8 +674,6 @@ async fn streamed_usage_keeps_the_cache_split() {
     assert_eq!(input_tokens(&mut index), json!(900));
 }
 
-/// A streamed LLM function owns one `Summarize` operation through final parsing.
-/// The HTTP evidence is below it; `Summarize@stream` is only a forwarding entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_streamed_llm_function_is_its_own_span() {
     let project = tempfile::tempdir().unwrap();
@@ -796,9 +766,6 @@ async fn a_streamed_llm_function_is_its_own_span() {
     );
 }
 
-/// `OpenAI` chat (a whole body, and a stream with `include_usage`) and a
-/// responses stream, through the stdlib clients: each invoke or settle span
-/// carries the usage its response reported.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_usage_reaches_its_invoke_and_settle_spans() {
     let project = tempfile::tempdir().unwrap();
@@ -885,8 +852,6 @@ async fn openai_usage_reaches_its_invoke_and_settle_spans() {
            s.self_usage[0]['reasoning_tokens']
          FROM spans s WHERE s.self_usage[0] IS NOT NULL ORDER BY s.start_time",
     );
-    // 1000 fresh input, 200 cached, 300 output, 100 of them reasoning, each
-    // under the model the response named.
     let entry = |name: &str, model: &str| {
         vec![
             json!(name),
@@ -910,8 +875,6 @@ async fn openai_usage_reaches_its_invoke_and_settle_spans() {
             entry("ai.stream.TurnStream._settle", "gpt-6-sol-2026-08-01"),
         ]
     );
-    // The root totals all three, the Responses call apart from the two Chat
-    // calls: one model name, two providers.
     let main = sql(
         &mut index,
         "SELECT total_usage[0]['provider'], total_usage[0]['model'], total_usage[0]['calls'],
@@ -933,8 +896,6 @@ async fn openai_usage_reaches_its_invoke_and_settle_spans() {
     );
 }
 
-/// `[self_usage, calls, input_tokens]` of the span named `name`, the last two
-/// from its total's first model.
 fn usage(index: &mut baml_query_btel::Index, name: &str) -> Vec<Json> {
     sql(
         index,
@@ -947,8 +908,6 @@ fn usage(index: &mut baml_query_btel::Index, name: &str) -> Vec<Json> {
     .remove(0)
 }
 
-/// Input tokens summed over every span's own usage (one model each here):
-/// what a whole run used, with nothing counted twice.
 fn input_tokens(index: &mut baml_query_btel::Index) -> Json {
     sql(
         index,
@@ -958,8 +917,6 @@ fn input_tokens(index: &mut baml_query_btel::Index) -> Json {
         .clone()
 }
 
-/// An invoke that is not a span charges its usage to the owned operation
-/// it ran under: the operation totals it, and has none of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
     let project = tempfile::tempdir().unwrap();
@@ -1044,8 +1001,6 @@ async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
     );
 }
 
-/// Panics, future names and sysop time, as the engine records them. A model
-/// client that makes no HTTP request still has its usage on its invoke span.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn panics_names_and_sysop_time_reach_the_tables() {
     let project = tempfile::tempdir().unwrap();
@@ -1165,10 +1120,6 @@ async fn panics_names_and_sysop_time_reach_the_tables() {
     );
 }
 
-/// A future spawned behind a full `Limit` is scheduled when it is spawned and
-/// starts when it is admitted: its span and its profiler node count only the
-/// time it ran. A cancellation is the future's own outcome; a function it
-/// interrupted never finished, so it is missing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn futures_record_when_they_were_scheduled_and_started() {
     let project = tempfile::tempdir().unwrap();
@@ -1233,18 +1184,14 @@ async fn futures_record_when_they_were_scheduled_and_started() {
     );
     let text = |row: &[Json], column: usize| row[column].as_str().unwrap().to_owned();
     let nanos = |row: &[Json]| row[5].as_i64().unwrap();
-    // `second` was scheduled at once and started once `first` was done; its
-    // duration is its own 100 ms run, not the 200 ms wait before it.
     assert!(text(second, 2) < text(second, 3));
     assert!(text(second, 3) >= text(first, 4));
     assert!(nanos(second) >= 100_000_000, "{second:?}");
     assert!(nanos(second) < nanos(first), "{first:?} {second:?}");
-    // `queued` never ran: it starts and ends when it was cancelled.
     assert!(text(queued, 2) <= text(queued, 3));
     assert_eq!(text(queued, 3), text(queued, 4));
     assert_eq!(nanos(queued), 0);
     assert!(text(running, 2) <= text(running, 3));
-    // A function span has no scheduled time.
     let functions = sql(
         &mut index,
         "SELECT count(*) FROM spans WHERE span_type = 'function' AND scheduled_time IS NOT NULL",
@@ -1299,7 +1246,6 @@ async fn futures_record_when_they_were_scheduled_and_started() {
             ],
         ]
     );
-    // The calls the cancellation interrupted never finished.
     let interrupted = sql(
         &mut index,
         "SELECT c.function_name, c.invocation_count, c.return_count, c.future_cancel_count,
@@ -1323,7 +1269,6 @@ async fn futures_record_when_they_were_scheduled_and_started() {
             vec![json!("user.work"), json!(1), json!(0), json!(0), json!(1)],
         ]
     );
-    // Only the run counts: `second`'s node holds its 100 ms, not the wait.
     let times = sql(
         &mut index,
         "SELECT total_time FROM profiler
@@ -1336,7 +1281,6 @@ async fn futures_record_when_they_were_scheduled_and_started() {
         second_ns >= 100_000_000 && second_ns < first_ns,
         "{first_ns} vs {second_ns}"
     );
-    // Every node adds up.
     let unbalanced = sql(
         &mut index,
         "SELECT count(*) FROM profiler
@@ -1348,9 +1292,6 @@ async fn futures_record_when_they_were_scheduled_and_started() {
     assert_eq!(unbalanced.rows, vec![vec![json!(0)]]);
 }
 
-/// COUNT over a value inside a capture counts the rows where it IS NOT NULL,
-/// and COUNT(DISTINCT ...) counts distinct values. COUNT(column) still counts
-/// captured values without reading them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn count_over_a_value_skips_missing_keys() {
     let project = tempfile::tempdir().unwrap();
@@ -1366,7 +1307,6 @@ async fn count_over_a_value_skips_missing_keys() {
         counts.rows,
         vec![vec![json!(3), json!(3), json!(0), json!(0), json!(2)]]
     );
-    // The same rows as IS NOT NULL.
     let not_null = sql(
         &mut index,
         "SELECT COUNT(*) FROM spans
@@ -1418,8 +1358,6 @@ function main(n: int) -> int {
 }
 "#;
 
-/// `value` without the definitions its classes and enums carry
-/// (`type_definitions.rs` covers those).
 fn without_definitions(value: &Json) -> Json {
     match value {
         Json::Object(map) => Json::Object(
@@ -1438,9 +1376,6 @@ fn without_definitions(value: &Json) -> Json {
     }
 }
 
-/// Each generic call's span records its type arguments by type-parameter
-/// name, as each kind of frame holds them. Non-generic calls and futures
-/// record none, and a query that doesn't read the column loads no blob.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generic_calls_record_their_type_args_by_name() {
     let project = tempfile::tempdir().unwrap();
@@ -1469,21 +1404,16 @@ async fn generic_calls_record_their_type_args_by_name() {
         "item": { "type": "class", "name": "user.Resume" },
     } });
     let expected = vec![
-        // A lambda's frame is its enclosing function's.
         vec![
             json!(".<lambda(Wrap, 0)>"),
             json!({"T": ty("string")}),
             ty("string"),
         ],
-        // A method of a generic class: the class's parameter, then its own.
         vec![
             json!("user.Box.map"),
             json!({"T": ty("int"), "U": ty("string")}),
             ty("int"),
         ],
-        // An interface's default method adopted by IntHolder: its Self, the
-        // interface's parameter, then its own. Called directly, then through
-        // virtual dispatch on Through's H.
         vec![
             json!("user.Holder.get_or"),
             json!({"Self": class("IntHolder"), "T": ty("int"), "D": ty("bool")}),
@@ -1524,7 +1454,6 @@ async fn generic_calls_record_their_type_args_by_name() {
             .map(|row| row.iter().map(without_definitions).collect())
             .collect();
         assert_eq!(rows, expected, "{relation}");
-        // A class argument names its definition.
         assert!(
             calls.rows[5][1]["T"]["$type"]["def_id"].is_string(),
             "{relation}"
@@ -1553,8 +1482,6 @@ async fn generic_calls_record_their_type_args_by_name() {
     let inputs = loads(&mut index, "SELECT input_args FROM spans");
     let types = loads(&mut index, "SELECT type_args FROM spans");
     assert!(types > 0);
-    // The columns share only the definition groups both name: Resume's and
-    // IntHolder's, loaded once.
     assert_eq!(
         loads(&mut index, "SELECT input_args, type_args FROM spans"),
         inputs + types - 2,
@@ -1562,8 +1489,6 @@ async fn generic_calls_record_their_type_args_by_name() {
     );
 }
 
-/// `ai.Agent.run<Out>`, which runs an LLM function's call, names its frame's
-/// one slot, so its span would record the output type the call asked for.
 #[test]
 fn the_agent_runner_names_its_output_type() {
     let program = baml_test_support::compile_source(GENERICS);
@@ -1572,7 +1497,6 @@ fn the_agent_runner_names_its_output_type() {
         .0
         .iter()
         .filter_map(|object| match object {
-            // The body `ai.Agent` provides for `ai.Runner.run`.
             bex_vm_types::Object::Function(f)
                 if matches!(
                     &f.identity,
@@ -1590,8 +1514,6 @@ fn the_agent_runner_names_its_output_type() {
     assert_eq!(names, [["Out"]]);
 }
 
-// The contract is the persisted evidence: BAML assertions cannot see BTEL
-// parent IDs, snapshot timing, outcome tags, or population aggregates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_span_lifetime_values_and_population() {
     let project = tempfile::tempdir().unwrap();
@@ -1723,7 +1645,6 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         .call_function("open", vec![BexExternalValue::Int(1)], context(), false)
         .await
         .unwrap();
-    // Holding the span between root calls extends its lifetime, not its await time.
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(
         engine
@@ -1780,8 +1701,6 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         waited < lifetime,
         "holding an inactive span is not counted as await time"
     );
-    // The resumed child uses the new root's execution and clock, while its
-    // manual parent remains associated with the original root.
     assert_eq!(
         sql(
             &mut index,
@@ -1825,7 +1744,6 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
     );
 }
 
-// BAML cannot inspect persisted parent/future IDs or profiler attribution.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
     let project = tempfile::tempdir().unwrap();
@@ -1873,10 +1791,6 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
         vec![Ok(bex_engine::BexExternalValue::Int(1))]
     );
     let mut index = index(project.path());
-    // High telemetry retains real lambda/function frames between the leaf and
-    // its owned operation. Follow identities to the nearest owner, including
-    // the future of work spawned inside that owner, instead of requiring an
-    // immediate parent or a shared execution thread.
     let ancestry = "WITH RECURSIVE owner_of(child, ancestor) AS (
         SELECT span_id, parent_span_id FROM spans
         UNION ALL
@@ -2104,9 +2018,6 @@ async fn concurrent_spec_executions_keep_separate_claims_and_bind_defaults_once(
     assert!(result.outcome.diagnostics.is_empty());
 }
 
-/// BAMLGH-112: with no `$trace` hook and the default telemetry level, an LLM
-/// function whose client is an expression still owns a span named after it,
-/// and as an entry point it names its root future.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn expression_client_llm_function_owns_its_span_and_names_its_entry_future() {
     let project = tempfile::tempdir().unwrap();
@@ -2133,7 +2044,6 @@ async fn expression_client_llm_function_owns_its_span_and_names_its_entry_future
         &source,
         &[],
         vec![
-            // `client` and `on_event` are the compiler-injected overrides.
             ("Plain", vec![int(1), omitted(), omitted()]),
             ("nested", vec![int(2)]),
         ],
@@ -2315,11 +2225,6 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
     }
 }
 
-/// A `for` over an array runs the array's hidden `iter`, which the linker
-/// copies into the function holding the loop, and the iterator's hidden
-/// `next`. Neither has a span, and that function keeps the one its caller gave
-/// it: a hook copied along would act on its frame and hide it. `work` declares
-/// no hook of its own, since nothing is copied into a function that does.
 #[tokio::test]
 async fn a_for_loop_leaves_its_functions_span_alone() {
     use bex_vm_types::bytecode::Instruction;

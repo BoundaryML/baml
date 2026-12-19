@@ -22,7 +22,6 @@ export function registerErrorRenderer(renderer: CustomErrorRenderer) {
   errorRenderers.sort((a, b) => b.priority - a.priority);
 }
 
-// Built-in renderers
 registerErrorRenderer({
   priority: 150,
   test: (msg) =>

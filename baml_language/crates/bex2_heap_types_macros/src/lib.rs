@@ -1,33 +1,8 @@
-//! Procedural macros behind `bex2_heap_types`'s object layouts.
-
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Error, Field, Fields, Result, Type, parse_macro_input};
 
-/// Makes the accessors of a layout that ends in a slice.
-///
-/// A `Ref` or a `Mut` to such a layout is one word, with no length for the
-/// slice, so it cannot deref to the struct. For a struct `S` this makes:
-///
-/// - On `Ref<'h, S>`, one method per field, named as the field is, that
-///   returns a `&'h` to it. The slice is as long as `ObjectTail` says.
-/// - On `Mut<'_, S>`, one method named as the slice is with `_mut` after it,
-///   that returns the slice to write.
-///
-/// A method has the visibility and the documentation of its field. None is
-/// made for `header`: every layout has `Ref::header`.
-///
-/// Only the slice can be written. The fields before it are what the length
-/// of the slice is read from, so writing one could leave the slice longer
-/// than the object.
-///
-/// Nothing else is made public: how a thin pointer becomes one that carries
-/// the length of the slice stays inside what this makes, because the object
-/// is what says how long its slice is, and not whoever reads it.
-///
-/// What this makes names `crate::Ref`, so it is for the crate that defines
-/// the layouts.
 #[proc_macro_derive(ThinAccess)]
 pub fn thin_access(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -69,7 +44,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
 
     let getters = before_tail
         .iter()
-        // Every layout has `Ref::header`.
         .filter(|field| field.ident.as_ref().is_some_and(|ident| ident != "header"))
         .map(|field| {
             let docs: Vec<_> = docs(field).collect();
@@ -78,8 +52,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
                 #(#docs)*
                 #[inline]
                 #vis fn #ident(self) -> &'h #ty {
-                    // SAFETY: this refers to a live object, and the field is
-                    // before its tail.
                     unsafe { &(*with_tail_of(self.addr(), 0)).#ident }
                 }
             }
@@ -91,33 +63,19 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
         .as_ref()
         .map(|ident| format_ident!("{ident}_mut"));
 
-    // In a block, so that the two functions are in reach of the accessors
-    // and of nothing else.
     Ok(quote! {
         const _: () = {
-            /// A pointer to the object at `start`, with `len` elements in
-            /// its tail.
             fn with_tail_of(
                 start: ::core::ptr::NonNull<()>,
                 len: ::core::primitive::usize,
             ) -> *mut #name {
-                // A cast from a slice keeps its length and not the type of
-                // its elements.
                 ::core::ptr::slice_from_raw_parts_mut(
                     start.cast::<crate::TombstoneObject>().as_ptr(),
                     len,
                 ) as *mut #name
             }
 
-            /// A pointer to all of the object at `start`.
-            ///
-            /// # Safety
-            ///
-            /// `start` is a live object of this layout.
             unsafe fn whole(start: ::core::ptr::NonNull<()>) -> *mut #name {
-                // SAFETY: the fields before the tail of a live object can be
-                // read, and whatever says how long its tail is is allocated
-                // for as long as it is.
                 let len = unsafe {
                     <#name as crate::ObjectTail>::tail_len(&*with_tail_of(start, 0))
                 };
@@ -132,8 +90,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
                 #(#tail_docs)*
                 #[inline]
                 #tail_vis fn #tail_ident(self) -> &'h [#tail_elem] {
-                    // SAFETY: this refers to a live object, and the pointer
-                    // is to all of it.
                     unsafe { &(*whole(self.addr())).#tail_ident }
                 }
             }
@@ -142,8 +98,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
                 #(#tail_docs)*
                 #[inline]
                 #tail_vis fn #tail_mut_ident(&mut self) -> &mut [#tail_elem] {
-                    // SAFETY: this has a live object to itself, and the
-                    // pointer is to all of it.
                     unsafe { &mut (*whole(self.addr())).#tail_ident }
                 }
             }
@@ -151,26 +105,6 @@ fn expand(input: &DeriveInput) -> Result<TokenStream2> {
     })
 }
 
-/// Makes the recipe a `repr(C)` struct is baked from, and what bakes it.
-///
-/// For a struct `S` this makes `SRecipe`, with a field for each field of
-/// `S` that holds what `Bake::Recipe` of the field's type says, and
-/// `impl Bake for S` that writes each at the offset of its field. A struct
-/// that ends in a slice has a `Vec` of its elements' recipes for it, and is
-/// `BakeTailed`.
-///
-/// - `#[bake(object_layout = Variant)]` on the struct: it is a heap object, whose
-///   first field is its `header`. The recipe has no field for it; what is
-///   written is the header of an object of that `ObjectLayout`.
-/// - `#[bake(as = Type)]` on a field: it is baked as `Type` is, for a field
-///   whose own type does not say enough about what it holds.
-///
-/// A `repr(C, u8)` enum can be baked too: its recipe is an enum of the same
-/// variants, and what is written is the variant's number and then its
-/// fields, laid out as the language says such an enum is.
-///
-/// What this makes names `crate::Bake`, so it is for the crate that defines
-/// it.
 #[proc_macro_derive(Bake, attributes(bake))]
 pub fn bake(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -246,7 +180,6 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
         ));
     }
 
-    // What each field is baked as: its own type unless it says otherwise.
     let baked_as = fields
         .iter()
         .map(|field| {
@@ -282,8 +215,6 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
         }
     });
 
-    // Where the tail starts: after the field before it, at the alignment of
-    // its elements, as `repr(C)` places it.
     let tail_items = tail.map(|(field, element)| {
         let ident = &field.ident;
         let before = match (idents.last(), fields.last()) {
@@ -359,9 +290,6 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
     })
 }
 
-/// What bakes a `repr(C, u8)` enum: a byte that says which variant, then the
-/// variant's fields as a `repr(C)` struct of them would lie, starting where
-/// the most aligned variant's fields can.
 fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenStream2> {
     let name = &input.ident;
     if !(has_repr(input, "C") && has_repr(input, "u8")) {
@@ -403,8 +331,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
         let ident = &variant.ident;
         let mirror = format_ident!("__{ident}");
         mirror_names.push(mirror.clone());
-        // The fields, as a struct of them: named if the variant's are, and
-        // numbered if not.
         let (members, types): (Vec<syn::Member>, Vec<&Type>) = variant
             .fields
             .iter()
@@ -490,8 +416,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
         const _: () = {
             #(#mirrors)*
 
-            /// Where a variant's fields start: after the byte that says
-            /// which it is, at the alignment of the most aligned variant.
             const FIELDS: usize = {
                 let mut align = 1;
                 #(if ::core::mem::align_of::<#mirror_names>() > align {
@@ -517,8 +441,6 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
     })
 }
 
-/// A `bake` attribute where the derive reads none is an error, and not
-/// something that silently does nothing.
 fn refuse_bake_attribute(attributes: &[syn::Attribute]) -> Result<()> {
     match attributes.iter().find(|a| a.path().is_ident("bake")) {
         Some(attribute) => Err(Error::new_spanned(
@@ -530,7 +452,6 @@ fn refuse_bake_attribute(attributes: &[syn::Attribute]) -> Result<()> {
     }
 }
 
-/// A packed type's fields are not where the bytes are written for.
 fn refuse_packed(input: &DeriveInput) -> Result<()> {
     if has_repr(input, "packed") {
         return Err(Error::new_spanned(
@@ -541,7 +462,6 @@ fn refuse_packed(input: &DeriveInput) -> Result<()> {
     Ok(())
 }
 
-/// Whether a type's `repr` says `what`, among whatever else it says.
 fn has_repr(input: &DeriveInput, what: &str) -> bool {
     input
         .attrs
@@ -549,7 +469,6 @@ fn has_repr(input: &DeriveInput, what: &str) -> bool {
         .filter(|attribute| attribute.path().is_ident("repr"))
         .any(|attribute| {
             let mut found = false;
-            // Whatever else the `repr` says is not looked at.
             let _ = attribute.parse_nested_meta(|meta| {
                 found |= meta.path.is_ident(what);
                 if meta.input.peek(syn::token::Paren) {
@@ -563,7 +482,6 @@ fn has_repr(input: &DeriveInput, what: &str) -> bool {
         })
 }
 
-/// The documentation of a field, for the methods made from it.
 fn docs(field: &Field) -> impl Iterator<Item = &syn::Attribute> {
     field
         .attrs
@@ -571,13 +489,10 @@ fn docs(field: &Field) -> impl Iterator<Item = &syn::Attribute> {
         .filter(|attr| attr.path().is_ident("doc"))
 }
 
-// Rust tests: what a derive writes cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
     use syn::{DeriveInput, parse_quote};
 
-    /// What the derive makes of `input`, with no spaces, or `Err` with what
-    /// it says is wrong.
     fn expand(input: &DeriveInput) -> Result<String, String> {
         super::expand(input)
             .map(|tokens| tokens.to_string().replace(' ', ""))
@@ -589,7 +504,6 @@ mod tests {
             pub struct S {
                 pub header: ObjectHeader,
                 count: u64,
-                /// The tail.
                 pub(crate) tail: [u64],
             }
         }

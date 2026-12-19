@@ -1,7 +1,3 @@
-//! The analysis over the `baml_tests` corpus: hundreds of files that use every
-//! language feature. It must cover the whole corpus (nothing incomplete), be
-//! deterministic, and narrow: a typical test reaches a small part of it.
-
 use std::{
     path::{Path, PathBuf},
     time::Instant,
@@ -30,10 +26,6 @@ fn corpus() -> (PathBuf, Vec<(PathBuf, String)>) {
     (root, files)
 }
 
-/// For each root (by index), the roots `select` adds when that root changes,
-/// by its shared-state rule: the roots that read what it can write,
-/// transitively, then the writers of what any of those read. The root itself
-/// is included.
 fn shared_state_selection(roots: &[baml_test_impact::RootSnapshot]) -> Vec<Vec<usize>> {
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,7 +76,7 @@ fn shared_state_selection(roots: &[baml_test_impact::RootSnapshot]) -> Vec<Vec<u
 }
 
 #[test]
-#[allow(clippy::print_stdout)] // The measurements, for `--no-capture`.
+#[allow(clippy::print_stdout)]
 fn the_corpus_is_analyzed_completely_and_narrowly() {
     let (root, files) = corpus();
     let mut db = ProjectDatabase::new();
@@ -100,8 +92,6 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
     )
     .unwrap();
 
-    // Type-check first: the command compiles the head anyway, so what the
-    // analysis adds is what it costs on top of a checked database.
     let started = Instant::now();
     assert!(baml_db::CheckedWorld::collect(&db, package).is_ok());
     let checked = started.elapsed();
@@ -135,7 +125,6 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
         tests.len(),
         sizes.last().copied().unwrap_or(0),
     );
-    // Test keys are unique, and so are their sites.
     let mut sites: Vec<&str> = tests
         .iter()
         .map(|r| match &r.kind {
@@ -147,33 +136,9 @@ fn the_corpus_is_analyzed_completely_and_narrowly() {
     let count = sites.len();
     sites.dedup();
     assert_eq!(sites.len(), count, "two tests share a site");
-    // Narrow: the median test reaches under a tenth of the corpus.
     assert!(median * 10 < nodes, "median closure {median} of {nodes}");
 }
 
-/// Every user function a corpus test executed is in what selects it: its
-/// closure, the whole package through `current()`, or the closures of the
-/// roots it shares mutable state with.
-///
-/// The check is against what actually ran. It reads `BAML_TEST_IMPACT_EXECUTED`,
-/// a JSON dump of a telemetry recording of the corpus run: for each test
-/// lambda, its source location and the locations of every user function
-/// executed under it, spawned tasks included. To make one, from
-/// `baml_language/`:
-///
-/// ```text
-/// cp -R crates/baml_tests/baml_src "$TMP/corpus"
-/// target/debug/baml-cli test --project-dir "$TMP/corpus"
-/// python3 crates/baml_test_impact/scripts/dump_executed.py \
-///     "$TMP/corpus/.baml/btel/query.sqlite" "$TMP/executed.json"
-/// BAML_TEST_IMPACT_EXECUTED="$TMP/executed.json" cargo nextest run \
-///     -p baml_test_impact --run-ignored only -E 'test(executed_functions)'
-/// ```
-///
-/// A function the recording names but does not define (code compiled at run
-/// time by `reflect.Package.compile`) has no location, and
-/// is counted, not checked: its source is a string inside a declaration the
-/// test reaches.
 #[test]
 #[ignore = "needs BAML_TEST_IMPACT_EXECUTED"]
 #[allow(clippy::print_stdout)]
@@ -200,7 +165,6 @@ fn executed_functions_are_within_static_reach() {
     let graph = ImpactGraph::build(&db, package);
     let snapshot = graph.snapshot();
 
-    // File, to its declarations' spans and keys, sorted by start.
     let mut by_file: HashMap<String, Vec<(u32, u32, String)>> = HashMap::new();
     for (key, span) in graph.spans() {
         let file = key.split("::").next().expect("a file").to_string();
@@ -219,8 +183,6 @@ fn executed_functions_are_within_static_reach() {
         (*start <= offset && offset < *end).then_some(key.as_str())
     };
 
-    // Each test, to the roots whose change selects it through shared state
-    // (itself included), as `select` computes them.
     let mut selected_by: HashMap<&str, Vec<&str>> = HashMap::new();
     for (i, selection) in shared_state_selection(&snapshot.roots)
         .into_iter()
@@ -246,9 +208,7 @@ fn executed_functions_are_within_static_reach() {
         .collect();
     let mut checked = 0usize;
     let mut unowned = 0usize;
-    // Checks an edge decided: the function is in another declaration.
     let mut elsewhere = 0usize;
-    // Of those, the ones only `current()` or shared state account for.
     let mut beyond_closure = 0usize;
     let mut own: HashMap<&str, BTreeSet<String>> = HashMap::new();
     let mut beyond: BTreeMap<String, usize> = BTreeMap::new();
@@ -283,8 +243,6 @@ fn executed_functions_are_within_static_reach() {
             let candidates = executed["at"].as_array().unwrap();
             let mut ok = false;
             let mut located = false;
-            // Lambda names carry no namespace, so one name can have several
-            // locations; the function is accounted for if any of them is.
             let mut nodes: Vec<&str> = Vec::new();
             for at in candidates {
                 let (f, o) = (
@@ -296,8 +254,6 @@ fn executed_functions_are_within_static_reach() {
                 }
                 located = true;
                 match node_at(f, o) {
-                    // Outside every declaration: the file's unowned node,
-                    // which every root reaches.
                     None if ambient_files.contains(f) => {
                         unowned += 1;
                         ok = true;
@@ -362,11 +318,6 @@ fn executed_functions_are_within_static_reach() {
     assert!(violations.is_empty());
 }
 
-/// How many tests an edit to each declaration of the corpus selects, written
-/// as JSON to `BAML_TEST_IMPACT_BLAST`: predicted from the graph for every
-/// declaration, and measured with `select` for a sample, by adding a doc
-/// comment to the declaration (a change the analysis counts) and comparing
-/// snapshots.
 #[test]
 #[ignore = "needs BAML_TEST_IMPACT_BLAST"]
 #[allow(clippy::print_stdout)]
@@ -393,8 +344,6 @@ fn blast_radius() {
     let graph = ImpactGraph::build(&db, package);
     let base = graph.snapshot();
 
-    // Roots connected through shared state, ignoring direction: the clusters
-    // the shared-state rule works within.
     let mut readers: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, r) in base.roots.iter().enumerate() {
         for global in &r.reads_mutable {
@@ -457,8 +406,6 @@ fn blast_radius() {
         }));
     }
 
-    // Each root, to the tests a change to it selects, as a bit set over test
-    // indices; a node's prediction is the union over the roots that reach it.
     let all_keys = graph.keys();
     let test_index: HashMap<usize, usize> = (0..base.roots.len())
         .filter(|&i| is_test(i))
@@ -504,8 +451,6 @@ fn blast_radius() {
         .filter(|r| matches!(r.kind, RootKind::Test { .. }))
         .count();
     let ambient: BTreeSet<String> = graph.ambient().into_iter().collect();
-    // Tests that read external inputs or the project files run on every
-    // source edit, with what they share state with.
     let mut always = vec![0u64; words];
     for (i, r) in base.roots.iter().enumerate() {
         if r.io(&std::collections::BTreeSet::new()).reads_environment
@@ -546,7 +491,6 @@ fn blast_radius() {
         }));
     }
 
-    // Measured: a doc comment on a sample of declarations, one at a time.
     let by_rel: HashMap<String, usize> = files
         .iter()
         .enumerate()
@@ -563,8 +507,6 @@ fn blast_radius() {
         .iter()
         .filter(|k| spans.contains_key(*k) && !k.contains("::test:"))
         .collect();
-    // Deterministic: every Nth declaration (`BAML_TEST_IMPACT_BLAST_STEP`,
-    // 97 by default; 0 measures none).
     let step: usize = std::env::var("BAML_TEST_IMPACT_BLAST_STEP")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -624,10 +566,6 @@ fn blast_radius() {
     .unwrap();
 }
 
-/// The baseline for BEP-91: what each corpus root reads, writes, and whether
-/// it reads the environment. Moving the classification of IO builtins onto
-/// their declarations, and then onto inferred effects, must leave this
-/// unchanged except for listed classification fixes.
 #[test]
 fn root_flags_baseline() {
     let (root, files) = corpus();

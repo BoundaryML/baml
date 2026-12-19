@@ -1,10 +1,3 @@
-//! Roundtrip coverage for `baml_sdk::primitives`.
-//!
-//! Calls each emitted BAML function for the primitive Ty variants from
-//! Rust and asserts the value survives the encode → FFI → decode round
-//! trip. `return_*` functions exercise decode-only; `round_trip_*` exercise
-//! the full encode/decode pair.
-
 use baml_sdk::primitives::{
     Primitives, return_bool_sync, return_float_sync, return_int_sync, return_null_sync,
     return_string_sync, round_trip_bool_sync, round_trip_float_sync, round_trip_int_sync,
@@ -38,8 +31,6 @@ fn test_primitives_return_bool() {
 
 #[test]
 fn test_primitives_return_null() {
-    // `-> null` lowers to `()`; the successful unwrap is the `is None`
-    // assertion.
     return_null_sync().unwrap();
 }
 
@@ -55,23 +46,12 @@ fn test_primitives_round_trip_float() {
 
 #[test]
 fn test_primitives_round_trip_float_accepts_int() {
-    // An integral input to a `-> float` function comes back as a genuine
-    // float. Rust widens at the call site (`f64::from`), so the wire already
-    // carries `7.0`, as Java's and C++'s call sites do.
     let result = round_trip_float_sync(f64::from(7_i32)).unwrap();
     assert_eq!(result.to_bits(), 7.0_f64.to_bits());
 }
 
-// SDK_PARITY_LINT(skip): only the low-level Rust entry point can put an int on the wire where a float is declared
 #[test]
 fn test_primitives_round_trip_float_refuses_an_int_on_the_wire() {
-    // The engine converts nothing at the boundary: what a host means by `7`
-    // where a `float` is declared is the host's to say before the value is
-    // sent. An int that reaches the wire as an int is no float, and the
-    // call is refused.
-    //
-    // The low-level entry point does not load the generated SDK's program;
-    // a generated binding does.
     assert_eq!(
         round_trip_float_sync(2.5).unwrap().to_bits(),
         2.5_f64.to_bits()
@@ -112,8 +92,6 @@ fn test_primitives_round_trip_bool() {
 
 #[test]
 fn test_primitives_round_trip_null() {
-    // Explicit `None` for the `null`-typed param is `()`; the successful
-    // unwrap is the `is None` assertion.
     round_trip_null_sync(()).unwrap();
 }
 
@@ -140,14 +118,6 @@ fn test_primitives_round_trip_primitives() {
 
 #[test]
 fn test_primitives_round_trip_primitives_float_field_accepts_int() {
-    // An int into a float *field* is coerced by pydantic at construction, so
-    // it reaches the wire as a float already — pin that contract alongside
-    // the param-level widening above.
-    //
-    // DIVERGENCE(rust): construction-time coercion is meaningless here — the
-    // struct field is statically `f64` and an integer literal would not
-    // compile. Pin only what is expressible: constructing the struct with a
-    // whole-valued `f64` field and round-tripping it.
     let p = Primitives {
         int_field: 1,
         float_field: 2.0,

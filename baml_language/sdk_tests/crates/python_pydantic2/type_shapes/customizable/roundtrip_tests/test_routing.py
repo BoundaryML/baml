@@ -1,10 +1,3 @@
-"""Roundtrip coverage for the cross-namespace routing-rules suite:
-root (`baml_sdk`), `a`, `a.b`, `lorem`, and `ipsum` leaves.
-
-The `baml.http.Response` arms in `lorem` need an engine-minted handle and
-can't be built host-side; the handle round trip is covered by
-`test_handles.py`.
-"""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk import Foo, make_foo_sync, round_trip_foo_sync
@@ -65,7 +58,5 @@ def test_routing_round_trip_lorem_resume_from_ipsum():
 
 
 def test_routing_round_trip_resume_or_http_response():
-    # Pass the `Resume` arm; the `baml.http.Response` arm isn't
-    # host-constructible.
     r = Resume(name="lovelace", email="a@x.com")
     assert round_trip_resume_or_http_response_sync(u=r) == r

@@ -7,7 +7,6 @@ use btel_types::{
     InvocationMode, RecordingId, TelemetryId, allocate_telemetry_id, context::ContextPatch,
 };
 
-/// The recording key of a span, exposed to BAML only as an opaque handle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct SpanId {
     scope: RecordingId,
@@ -19,7 +18,6 @@ impl SpanId {
         Self { scope, local }
     }
 
-    /// Return the recording-local ID only when it belongs to `scope`.
     pub fn local_in(&self, scope: RecordingId) -> Option<TelemetryId> {
         (self.scope == scope).then_some(self.local)
     }
@@ -51,8 +49,6 @@ pub struct ReservedSpanData {
     pub options: TraceOptionsData,
     pub id: SpanId,
     state: Arc<ReservationState>,
-    // Only the runtime can derive this authority after a successful entry claim.
-    // Raw aliases share state, but never gain this bit by observing attachment.
     forwarded_claim: bool,
 }
 
@@ -81,8 +77,6 @@ impl ReservedSpanData {
             .map_err(|_| ReservationError::AlreadyAttached)
     }
 
-    /// Explicit continuation of a successful claim. Does not mutate the user's
-    /// reservation options and never duplicates attachment/materialization state.
     #[must_use]
     pub fn claimed_view(&self, options: TraceOptionsData) -> Self {
         assert!(
@@ -101,12 +95,10 @@ impl ReservedSpanData {
         self.forwarded_claim
     }
 
-    /// Identity of the shared claim, not merely its externally visible span ID.
     pub fn shares_claim(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.state, &other.state)
     }
 
-    /// Raw aliases still fail attach; only an explicit internal view continues it.
     pub fn enter(&self, scope: RecordingId) -> Result<TelemetryId, ReservationError> {
         if self.forwarded_claim {
             self.id.local_in(scope).ok_or(ReservationError::WrongScope)
@@ -115,8 +107,6 @@ impl ReservedSpanData {
         }
     }
 
-    /// Span creation consumes the existing claim's one creation opportunity,
-    /// independently of the earlier public attachment boundary.
     pub fn materialize(&self, scope: RecordingId) -> Result<TelemetryId, &'static str> {
         let id = self
             .id
@@ -132,7 +122,6 @@ impl ReservedSpanData {
             .map_err(|_| "reservation claim already created a span")
     }
 
-    /// Preparation verifies ownership/liveness without claiming the span.
     pub fn validate(&self, scope: RecordingId) -> Result<(), ReservationError> {
         if self.id.scope != scope {
             return Err(ReservationError::WrongScope);
@@ -145,8 +134,6 @@ impl ReservedSpanData {
 }
 
 impl TraceOptionsData {
-    /// What the options keep alive: a context patch, shared with every span
-    /// that carries it.
     fn measure_into(&self, meter: &mut crate::Meter) {
         if let Some(context) = &self.context {
             meter.shared(context, |meter| {
@@ -309,8 +296,6 @@ mod tests {
     }
 }
 
-/// Lexical definition and wrapper site, independent of request data and object
-/// addresses. Adapters must distinguish explicitly stacked wrapper sites.
 #[derive(Clone, Debug)]
 pub struct HostDefinition {
     pub language: String,
@@ -337,7 +322,6 @@ impl HostDefinition {
     }
 }
 
-/// A native source coordinate, interned independently of display names.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HostCallSite {
     pub source_file: String,

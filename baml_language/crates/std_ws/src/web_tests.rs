@@ -1,6 +1,3 @@
-//! The host-`WebSocket` backend against an in-process fake host. Each test
-//! runs in its own process under nextest, so the installed host is per test.
-
 use std::{
     future::Future,
     pin::pin,
@@ -12,7 +9,6 @@ use baml_native_rt::host::{self, Host, OpId, Status};
 
 use super::*;
 
-/// Records every `ws_*` call; tests complete operations by hand.
 #[derive(Default)]
 struct FakeHost {
     unavailable: bool,
@@ -20,7 +16,6 @@ struct FakeHost {
     cancels: Mutex<Vec<OpId>>,
     recvs: Mutex<Vec<(OpId, u32)>>,
     sends: Mutex<Vec<(u32, bool, Vec<u8>)>>,
-    /// Sockets the host reports as closing or closed to `ws_send`.
     not_open: Mutex<Vec<u32>>,
     closes: Mutex<Vec<(u32, u16, String)>>,
     releases: Mutex<Vec<u32>>,
@@ -146,7 +141,6 @@ fn ready<F: Future>(fut: F) -> F::Output {
     }
 }
 
-/// Opens a socket through the fake host and returns it with its handle.
 fn open(fake: &FakeHost, handle: u32) -> ws::WebSocket {
     let mut fut = pin!(connect(
         "ws://example.test/chat".to_string(),
@@ -197,7 +191,6 @@ fn open_request_encoding() {
         })
     );
 
-    // An explicit Authorization header wins over the URL's userinfo (over wss://).
     let mut fut = pin!(connect(
         "wss://u:p@example.test/".to_string(),
         vec![("Authorization".to_string(), "Bearer t".to_string())],
@@ -214,7 +207,6 @@ fn open_request_encoding() {
         })
     );
 
-    // Plaintext ws:// without credentials is allowed.
     let mut fut = pin!(connect(
         "ws://example.test/public".to_string(),
         vec![("X-Custom".to_string(), "ok".to_string())],
@@ -222,7 +214,6 @@ fn open_request_encoding() {
     ));
     assert!(poll_once(fut.as_mut()).is_pending());
 
-    // Plaintext ws:// with credentials (URL userinfo, Authorization, or Cookie) is rejected.
     assert!(matches!(
         ready(connect(
             "ws://u:p@example.test/".to_string(),
@@ -297,7 +288,6 @@ fn a_host_without_websocket_is_unavailable() {
     });
     let res = ready(connect("ws://example.test/".to_string(), Vec::new(), None));
     assert_eq!(res.err(), Some(WsConnectError::Unavailable));
-    // The operation was never started, so it is not cancelled.
     assert!(fake.cancels.lock().unwrap().is_empty());
     assert_eq!(host::live_op_count(), 0);
 }
@@ -330,7 +320,6 @@ fn connect_errors_and_timeouts() {
         })
     );
 
-    // A handle of the wrong size, or 0, is an error.
     for bad in [&[1u8, 0, 0][..], &[0, 0, 0, 0]] {
         let mut fut = pin!(connect("ws://example.test/".to_string(), Vec::new(), None));
         assert!(poll_once(fut.as_mut()).is_pending());
@@ -349,7 +338,6 @@ fn connect_errors_and_timeouts() {
 #[test]
 fn cancelling_connect_cancels_or_releases_the_socket() {
     let fake = install();
-    // Cancelled while connecting: the host abandons the connection.
     {
         let mut fut = Box::pin(connect("ws://example.test/".to_string(), Vec::new(), None));
         assert!(poll_once(fut.as_mut()).is_pending());
@@ -362,8 +350,6 @@ fn cancelling_connect_cancels_or_releases_the_socket() {
             7u32.to_le_bytes().to_vec()
         ));
     }
-    // Cancelled after the host opened the socket but before the task took
-    // it: the socket is released.
     {
         let mut fut = Box::pin(connect("ws://example.test/".to_string(), Vec::new(), None));
         assert!(poll_once(fut.as_mut()).is_pending());
@@ -397,7 +383,6 @@ fn messages_arrive_in_order() {
     );
     assert_eq!(ready(next), Ok(WsEvent::Binary(vec![0, 1, 2, 255])));
 
-    // An empty text message and an empty binary message stay distinct.
     let mut next = Box::pin(sock.next());
     assert!(poll_once(next.as_mut()).is_pending());
     deliver(fake.last_recv(), Status::End, &text_event(""));
@@ -416,11 +401,9 @@ fn a_dropped_next_does_not_lose_its_event() {
     let mut next = Box::pin(ws.inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
     let op = fake.last_recv();
-    // The host delivers, but the waiting task was cancelled first.
     drop(next);
     deliver(op, Status::End, &text_event("kept"));
     assert!(fake.cancels.lock().unwrap().is_empty());
-    // The next call reads the same receive.
     assert_eq!(
         ready(ws.inner.next()),
         Ok(WsEvent::Text("kept".to_string()))
@@ -439,7 +422,6 @@ fn concurrent_next_calls_share_one_receive() {
     assert_eq!(fake.recv_count(), 1);
     deliver(fake.last_recv(), Status::End, &text_event("one"));
     assert_eq!(ready(a), Ok(WsEvent::Text("one".to_string())));
-    // `b` starts the next receive.
     assert!(poll_once(b.as_mut()).is_pending());
     assert_eq!(fake.recv_count(), 2);
     deliver(fake.last_recv(), Status::End, &text_event("two"));
@@ -457,10 +439,8 @@ fn close_during_a_pending_next() {
         *fake.closes.lock().unwrap(),
         vec![(4, 1000, "bye".to_string())]
     );
-    // A second close does nothing.
     ws.inner.close(4000, "again").unwrap();
     assert_eq!(fake.closes.lock().unwrap().len(), 1);
-    // Sends fail once close was called, without reaching the host.
     assert_eq!(
         ws.inner.send(false, b"late"),
         Err("WebSocket send failed: the connection is closed".to_string())
@@ -473,7 +453,6 @@ fn close_during_a_pending_next() {
         &close_bytes(1000, true, "bye"),
     );
     assert_eq!(ready(next), Ok(close_ev(1000, "bye")));
-    // Every later call returns the same event without asking the host.
     assert_eq!(ready(ws.inner.next()), Ok(close_ev(1000, "bye")));
     assert_eq!(ready(ws.inner.next()), Ok(close_ev(1000, "bye")));
     assert_eq!(fake.recv_count(), 1);
@@ -485,10 +464,8 @@ fn peer_close_codes_pass_through() {
     let ws = open(&fake, 4);
     let mut next = Box::pin(ws.inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
-    // A close frame without a code, as the browser reports it.
     deliver(fake.last_recv(), Status::End, &close_bytes(1005, true, ""));
     assert_eq!(ready(next), Ok(close_ev(1005, "")));
-    // After the peer closed, close does nothing and send fails.
     ws.inner.close(1000, "").unwrap();
     assert!(fake.closes.lock().unwrap().is_empty());
     assert!(ws.inner.send(true, b"x").is_err());
@@ -507,7 +484,6 @@ fn send_reaches_the_host_until_it_reports_the_socket_closed() {
         assert_eq!(sends[1].2.len(), big.len());
         assert!(sends[1].1);
     }
-    // The peer closed: the host refuses the send before `next` saw it.
     fake.not_open.lock().unwrap().push(8);
     assert_eq!(
         ws.inner.send(false, b"x"),
@@ -532,7 +508,6 @@ fn an_abrupt_disconnect_raises_once_then_reports_1006() {
     );
     assert_eq!(ready(ws.inner.next()), Ok(close_ev(1006, "")));
     assert!(ws.inner.send(false, b"x").is_err());
-    // An unclean close with another code is reported as it is.
     let ws = open(&fake, 3);
     let mut next = Box::pin(ws.inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
@@ -575,7 +550,6 @@ fn host_receive_errors_and_garbage_end_the_connection() {
         );
         assert_eq!(ready(ws.inner.next()), Ok(close_ev(1006, "")));
     }
-    // Invalid UTF-8 in a text message is replaced, as `String::from_utf8_lossy` does.
     let ws = open(&fake, 2);
     let mut next = Box::pin(ws.inner.next());
     assert!(poll_once(next.as_mut()).is_pending());
@@ -610,7 +584,6 @@ fn dropping_the_socket_cancels_the_receive_and_releases_it() {
     assert!(!host::complete(op, Status::End as u32, text_event("late")));
     assert_eq!(host::live_op_count(), 0);
 
-    // Without a pending receive, only the release.
     let ws = open(&fake, 7);
     drop(ws);
     assert_eq!(*fake.releases.lock().unwrap(), vec![6, 7]);
@@ -645,8 +618,6 @@ fn close_arguments_are_validated_like_native() {
         ws.inner.close(1000, &"x".repeat(124)),
         Err("WebSocket close reason is 124 bytes; a close frame carries at most 123".to_string())
     );
-    // 123 bytes of multi-byte text is fine; 124 bytes is not, whatever the
-    // character count.
     assert_eq!(
         ws.inner.close(1000, &"é".repeat(62)),
         Err("WebSocket close reason is 124 bytes; a close frame carries at most 123".to_string())
@@ -656,8 +627,6 @@ fn close_arguments_are_validated_like_native() {
     assert_eq!(fake.closes.lock().unwrap()[0].1, 1011);
 }
 
-/// The accepted codes are exactly those tungstenite (the native client)
-/// allows an endpoint to send.
 #[test]
 fn sendable_close_codes_match_tungstenite() {
     use tungstenite::protocol::frame::coding::CloseCode;
@@ -708,7 +677,6 @@ fn connect_errors_redact_url_credentials() {
         Err(other) => panic!("expected Timeout, got {other:?}"),
     }
 
-    // Invalid scheme and parse errors must also not echo credentials.
     let bad_scheme = crate::validate_ws_url("https://bob:topsecret@example.test/ws").unwrap_err();
     assert!(
         !bad_scheme.contains("topsecret") && !bad_scheme.contains("bob"),

@@ -1,7 +1,3 @@
-//! The `POST /v1/builds` request and answer as BCS's `shared/api` names
-//! them. `bcs-sdk` sends the request (`telemetry::register_build`) but
-//! publishes no types for it, so they live here until it does.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -17,8 +13,6 @@ pub struct RegisterBuild {
 #[serde(deny_unknown_fields)]
 pub struct Build {
     pub build_id: String,
-    /// Unix nanoseconds in decimal: a JSON number cannot carry them
-    /// exactly.
     pub timestamp_ns: String,
     pub origin: String,
     pub git: Option<Git>,
@@ -54,8 +48,6 @@ pub struct Program {
     pub static_packages: Vec<String>,
 }
 
-/// The source as it is uploaded: a UTF-8 JSON object of normalized path
-/// to file text.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Source {

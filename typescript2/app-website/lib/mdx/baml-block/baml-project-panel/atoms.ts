@@ -99,7 +99,6 @@ export const diagnosticsAtom = atom((get) => {
   return runtime.diags?.errors() ?? [];
 });
 
-// todo debounce this.
 export const generatedFilesAtom = atom((get) => {
   const project = get(projectAtom);
   if (project === undefined) {
@@ -155,8 +154,6 @@ export const CodeMirrorDiagnosticsAtom = atom((get) => {
 
 export const isPanelVisibleAtom = atom(false);
 
-// SSR fallback: createJSONStorage's getter must return a string storage, not
-// `undefined`, so hand back a no-op when localStorage isn't available.
 const noopStringStorage = {
   getItem: () => null,
   setItem: () => {},

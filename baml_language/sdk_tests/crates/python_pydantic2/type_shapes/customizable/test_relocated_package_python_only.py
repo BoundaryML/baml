@@ -1,12 +1,3 @@
-"""The generated SDK works under any package name and location.
-
-The generator never names its own package, so `package_name = "pkg.sub"`
-(nesting the SDK inside an application package) or a vendored copy under
-another name behaves exactly like the default `baml_sdk`. Each case runs in
-a fresh interpreter: one process holds one BAML program and type map, so
-importing a second copy here would replace the `baml_sdk` that this suite's
-other tests use.
-"""
 
 import importlib.util
 import shutil
@@ -15,8 +6,6 @@ import sys
 import textwrap
 from pathlib import Path
 
-# Imports the SDK named by argv[1] and exercises both type-map directions and
-# the root-only `trace`/`experimental` shortcuts.
 _EXERCISE = textwrap.dedent(
     """
     import importlib
@@ -71,8 +60,6 @@ def _install(destination: Path) -> None:
 
 
 def _exercise(import_root: Path, name: str) -> None:
-    # `-c` puts the working directory first on sys.path, so `import_root` is
-    # the only place the SDK can be found.
     result = subprocess.run(
         [sys.executable, "-c", _EXERCISE, name],
         cwd=import_root,
@@ -84,7 +71,6 @@ def _exercise(import_root: Path, name: str) -> None:
     assert result.stdout.strip() == "ok"
 
 
-# SDK_PARITY_LINT(skip): Python packages nest by import path; other SDKs name their package at generation
 def test_sdk_works_nested_in_an_application_package_python_only(tmp_path):
     application = tmp_path / "pkg"
     application.mkdir()
@@ -96,7 +82,6 @@ def test_sdk_works_nested_in_an_application_package_python_only(tmp_path):
     assert (application / "__init__.py").read_text() == "HAND_WRITTEN = True\n"
 
 
-# SDK_PARITY_LINT(skip): Python packages nest by import path; other SDKs name their package at generation
 def test_sdk_works_when_copied_under_another_name_python_only(tmp_path):
     _install(tmp_path / "vendored_sdk")
 

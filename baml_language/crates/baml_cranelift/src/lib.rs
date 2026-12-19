@@ -1,11 +1,3 @@
-//! Clean-room, Salsa-free Cranelift AOT backend compiling
-//! [`baml_mir_linker::LinkedMirProgram`] to relocatable native `.o` object
-//! bytes in memory (Model B1 parallel Cranelift compilation).
-//!
-//! This crate is compile-only: it never spawns external linkers, never touches
-//! the filesystem, and depends strictly on `baml_base`, `baml_type`, `baml_bcu`,
-//! `baml_mir_linker`, `bex2_heap_types`, and `bex2_abi`.
-
 mod codegen;
 #[cfg(any(debug_assertions, test))]
 mod gc_verify;
@@ -24,18 +16,15 @@ pub use baml_native_plan::{
 };
 pub(crate) use baml_native_plan::{heap_ops, reach};
 
-/// Target triple string (e.g. `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetTriple(pub String);
 
 impl TargetTriple {
-    /// Returns the host machine's target triple.
     pub fn host() -> Self {
         Self(target_lexicon::Triple::host().to_string())
     }
 }
 
-/// Codegen options for [`compile`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CompileOptions {
     pub opt_level: OptLevel,
@@ -44,38 +33,21 @@ pub struct CompileOptions {
     pub emit_disassembly: bool,
 }
 
-/// In-memory relocatable native object file produced by [`compile`].
 #[derive(Debug, Clone)]
 pub struct NativeObject {
-    /// Raw ELF / Mach-O / COFF `.o` bytes.
     pub object: Vec<u8>,
-    /// Exact Borsh-serialized [`bex2_abi::StaticProgramMetadata`] bytes embedded
-    /// into `__baml_static_meta_bytes` inside [`Self::object`].
     pub static_meta_bytes: Vec<u8>,
-    /// Target triple the object was compiled for.
     pub target: TargetTriple,
-    /// Total number of compiled functions emitted (BAML functions + lambdas + stubs).
     pub functions: usize,
-    /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O
-    /// stdlib crate (`std_fs`, `std_net`, `std_process`, `std_http`, or `std_ws`).
     pub needs_io_runtime: bool,
-    /// `true` iff the program can reach `reflect.Package.compile` and therefore
-    /// embeds `PackageInterface` surfaces and requires linking `libbaml_native_compiler.a`.
     pub reaches_runtime_compile: bool,
-    /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
-    /// reachable stdlib `rust function`s.
     pub needed_rust_crates: std::collections::BTreeSet<String>,
-    /// Sorted list of all reachable BEP-092 `rust "<crate>"` targets (stdlib and user)
-    /// carrying package provenance.
     pub needed_rust_crate_targets: Vec<NeededRustCrate>,
-    /// Optional concatenated CLIF IR dump when [`CompileOptions::emit_clif`] is set.
     pub clif: Option<String>,
-    /// Optional concatenated disassembly when [`CompileOptions::emit_disassembly`] is set.
     pub disassembly: Option<String>,
 }
 
 impl NativeObject {
-    /// Returns all reachable non-stdlib (user/dependency) BEP-092 Rust crate targets.
     pub fn needed_user_rust_crates(&self) -> Vec<&NeededRustCrate> {
         self.needed_rust_crate_targets
             .iter()
@@ -84,7 +56,6 @@ impl NativeObject {
     }
 }
 
-/// Errors returned by [`compile`].
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
     #[error("invalid target triple `{triple}`: {detail}")]
@@ -109,8 +80,6 @@ impl From<cranelift_module::ModuleError> for CompileError {
     }
 }
 
-/// Fast reachability query returning all non-stdlib (user/dependency) BEP-092
-/// Rust crate targets reachable from `roots`, without running Cranelift codegen.
 pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -129,8 +98,6 @@ pub fn reachable_user_rust_crates(
         .collect()
 }
 
-/// Pure AOT codegen: compiles a [`LinkedMirProgram`] into in-memory relocatable
-/// `.o` object bytes using Model B1 parallel Cranelift compilation.
 pub fn compile(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
@@ -141,9 +108,6 @@ pub fn compile(
     codegen::compile_program(program, roots, pack, target, *options)
 }
 
-/// Compiles a dynamically-linked single package ([`DynamicPackagePlan`]) into a
-/// relocatable native [`bex2_abi::Scion`] (`ArenaImage` + native machine code +
-/// GC stack maps) ready to be grafted by `bex2_runtime::graft::graft_scion`.
 pub fn compile_dynamic_scion(
     plan: &DynamicPackagePlan<'_>,
     surface_bytes: Vec<u8>,
@@ -189,14 +153,12 @@ mod tests {
 
     use super::*;
 
-    /// Every target the backend ships, with its default ISA flags.
     const SHIPPED_TARGETS: [&str; 3] = [
         "aarch64-apple-darwin",
         "x86_64-unknown-linux-gnu",
         "x86_64-pc-windows-msvc",
     ];
 
-    /// `key` with no source file.
     fn unfiled(key: FuncKey, body: MirFunction) -> LocalFunc {
         LocalFunc {
             key,
@@ -205,7 +167,6 @@ mod tests {
         }
     }
 
-    /// A class field that must be present.
     fn required(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClassField {
         LocalClassField {
             must_exist: true,
@@ -213,9 +174,6 @@ mod tests {
         }
     }
 
-    /// Package `test_pkg` whose one function `answer()` runs `body`, plus
-    /// `type_defs` and `funcs` appended after it but left outside the
-    /// package's ranges.
     fn answer_program_with(
         body: MirFunctionBody,
         type_defs: Vec<LocalTypeDef>,
@@ -235,7 +193,6 @@ mod tests {
         program
     }
 
-    /// `answer() -> int { return_value }`.
     fn minimal_int_program(return_value: i64) -> LinkedMirProgram {
         answer_program_with(
             returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(return_value))),
@@ -244,7 +201,6 @@ mod tests {
         )
     }
 
-    /// `O2`, release profile.
     fn o2(emit_clif: bool, emit_disassembly: bool) -> CompileOptions {
         CompileOptions {
             opt_level: OptLevel::Two,
@@ -254,7 +210,6 @@ mod tests {
         }
     }
 
-    /// Default options plus CLIF text.
     fn with_clif() -> CompileOptions {
         CompileOptions {
             emit_clif: true,
@@ -262,7 +217,6 @@ mod tests {
         }
     }
 
-    /// Compiles the root package of `program` for `triple`.
     fn compile_for(
         program: &LinkedMirProgram,
         triple: &str,
@@ -278,7 +232,6 @@ mod tests {
         )
     }
 
-    /// Compiles the root package of `program` for the host.
     fn compile_host(
         program: &LinkedMirProgram,
         opts: CompileOptions,
@@ -286,17 +239,12 @@ mod tests {
         compile_for(program, &TargetTriple::host().0, opts)
     }
 
-    /// The first BAML (`tail` call conv) function of `clif`, without its
-    /// leading `function `.
     fn tail_fn(clif: &str) -> &str {
         clif.split("function ")
             .find(|chunk| chunk.contains(" tail {"))
             .expect("BAML tail function in CLIF")
     }
 
-    /// The lines of `clif` that store 128 bits atomically. Cranelift prints
-    /// `atomic_store.i128` when the value comes from another block and
-    /// elides `.i128` when it is defined in the same block.
     fn atomic_store_count(clif: &str) -> usize {
         clif.lines()
             .filter(|line| {
@@ -306,7 +254,6 @@ mod tests {
             .count()
     }
 
-    /// The instruction words of an `AArch64` object or code buffer.
     fn arm64_words(bytes: &[u8]) -> Vec<u32> {
         bytes
             .as_chunks::<4>()
@@ -316,30 +263,23 @@ mod tests {
             .collect()
     }
 
-    /// `dmb ish`, `dmb ishst` and `dmb ishld` as encoded `AArch64` words.
     const DMB_ISH: u32 = 0xD503_3BBF;
     const DMB_ISHST: u32 = 0xD503_3ABF;
     const DMB_ISHLD: u32 = 0xD503_39BF;
 
-    /// Whether `word` is a 64-bit signed-offset `ldp rt1, rt2, [rn, #0]`
-    /// (top 17 bits `0xA940_0000`).
     fn is_ldp_zero(word: u32) -> bool {
         (word & 0xFFFF_8000) == 0xA940_0000
     }
 
-    /// Whether `word` is a 64-bit signed-offset `stp rt1, rt2, [rn, #0]`
-    /// (top 17 bits `0xA900_0000`).
     fn is_stp_zero(word: u32) -> bool {
         (word & 0xFFFF_8000) == 0xA900_0000
     }
 
-    /// A bare (non-`sp`) `ldp ... ]` disassembly line.
     fn is_bare_ldp(line: &str) -> bool {
         let t = line.trim();
         t.starts_with("ldp ") && t.ends_with(']') && !t.contains("[sp")
     }
 
-    /// A Cranelift ISA for `triple` with shared `flags` and ISA `isa_flags`.
     fn isa(triple: &str, flags: &[(&str, &str)], isa_flags: &[(&str, &str)]) -> OwnedTargetIsa {
         let mut flag_builder = settings::builder();
         for &(name, value) in flags {
@@ -354,8 +294,6 @@ mod tests {
             .unwrap()
     }
 
-    /// A one-block CLIF function `u0:index` in `isa`'s default call conv
-    /// that returns what `build` returns for its parameters.
     fn clif_fn(
         isa: &dyn TargetIsa,
         index: u32,
@@ -381,7 +319,6 @@ mod tests {
         func
     }
 
-    /// The `VCode` text and machine code of `func` compiled for `isa`.
     fn vcode(isa: &dyn TargetIsa, func: Function) -> (String, Vec<u8>) {
         let mut ctx = Context::for_function(func);
         ctx.set_disasm(true);
@@ -433,7 +370,6 @@ mod tests {
             );
         }
 
-        // Also verify a pack target that is not a compile root is rejected cleanly.
         let bad_pack = PackMode::Single {
             func: FuncId::new(99),
             display_name: "oob".to_string(),
@@ -449,23 +385,11 @@ mod tests {
         assert!(matches!(err, CompileError::Module(_)));
     }
 
-    /// Builds a MIR program exercising ALL shared mutable `Value` slot kinds:
-    /// - class instance field read & write (`Place::Field`)
-    /// - captured cell deref read & write (`Place::Deref`)
-    /// - tuple slot read & write (`Place::Field`)
-    /// - global slot read & write (`StatementKind::StoreGlobal`, `Constant::GlobalItem`)
     fn atomic_slots_program() -> LinkedMirProgram {
         let class_id = TypeDefId::new(0);
         let global_id = GlobalId::new(0);
         let cell = || Place::Deref(CellId::Local(Local(2)));
 
-        // Locals:
-        // _0: int (return value)
-        // _1: Boxed (instance)
-        // _2: int (captured cell)
-        // _3: (int, int) (tuple)
-        // _4: int (tuple index = 1)
-        // _5.._8: int temporaries for reads & sums
         let mut locals = vec![
             tmp(RuntimeTy::Int),
             tmp(class_rt(class_id)),
@@ -475,18 +399,15 @@ mod tests {
         locals.extend((4..=8).map(|_| tmp(RuntimeTy::Int)));
 
         let statements = vec![
-            // 1. Allocate class instance (plain init writes), then atomic write & read field 0.
             assign(1, new_class(class_id, vec![int(10)])),
             assign_to(field(local(1), 0), Rvalue::Use(int(11))),
             assign(5, Rvalue::Use(Operand::Copy(field(local(1), 0)))),
-            // 2. Allocate cell, then atomic write & read via Place::Deref.
             stmt(StatementKind::FreshCell {
                 local: Local(2),
                 carry_value: false,
             }),
             assign_to(cell(), Rvalue::Use(int(22))),
             assign(6, Rvalue::Use(Operand::Copy(cell()))),
-            // 3. Allocate tuple (stack buffer uses plain stores), then atomic slot write & read.
             assign(
                 3,
                 Rvalue::Aggregate {
@@ -498,7 +419,6 @@ mod tests {
             ),
             assign_to(field(local(3), 1), Rvalue::Use(int(33))),
             assign(7, Rvalue::Use(Operand::Copy(field(local(3), 1)))),
-            // 4. Atomic global store & load.
             stmt(StatementKind::StoreGlobal {
                 global: global_id,
                 value: int(44),
@@ -507,7 +427,6 @@ mod tests {
                 8,
                 Rvalue::Use(Operand::Constant(Constant::GlobalItem(global_id))),
             ),
-            // Sum all four reads into return local _0 so none are DCE'd.
             assign(5, bin(BinOp::Add, copy(5), copy(6))),
             assign(7, bin(BinOp::Add, copy(7), copy(8))),
             assign(0, bin(BinOp::Add, copy(5), copy(7))),
@@ -539,8 +458,6 @@ mod tests {
         )
     }
 
-    /// Apple Silicon default: relaxed `FEAT_LSE2` bare `ldp` and
-    /// publication-safe `dmb ishst ; stp`, no `SeqCst` fences, no LL/SC.
     fn darwin_lse2_relaxed(triple: &str, disasm: &str) {
         assert!(
             disasm.contains("dmb ishst ; stp ") && disasm.lines().any(is_bare_ldp),
@@ -555,7 +472,6 @@ mod tests {
         );
     }
 
-    /// NB-73: `x86_64` without AVX uses portable `cmpxchg16b`, never `vmovdqa`.
     fn x64_portable(triple: &str, disasm: &str) {
         assert!(
             disasm.contains("cmpxchg16b") && !disasm.contains("vmovdqa"),
@@ -577,9 +493,6 @@ mod tests {
                 "empty object emitted for {triple}"
             );
 
-            // Inspect emitted CLIF: shared heap fields, cells, tuple slots, and globals
-            // MUST use `atomic_load.i128` / `atomic_store` (128-bit), while stack slots MUST
-            // stay plain non-atomic loads/stores.
             let clif = native.clif.as_deref().expect("CLIF emitted");
             let atomic_loads = clif.matches("atomic_load.i128").count();
             let atomic_stores = atomic_store_count(clif);
@@ -592,9 +505,6 @@ mod tests {
                 "expected >= 4 128-bit `atomic_store` (field, cell, tuple, global) for {triple}, got {atomic_stores}\n{clif}"
             );
 
-            // Verify per-function that stack-slot out/args buffers stay plain non-atomic
-            // loads/stores: no SSA value defined by `stack_addr` is ever passed to
-            // `atomic_load` or `atomic_store`.
             let mut total_stack_addrs = 0usize;
             let mut fn_stack_addrs: Vec<&str> = Vec::new();
             for line in clif.lines() {
@@ -621,7 +531,6 @@ mod tests {
                 "expected stack_addr for runtime out/args buffers in CLIF for {triple}"
             );
 
-            // Also verify target-native 128-bit atomic VCode instructions in disassembly.
             check_disasm(
                 triple,
                 native.disassembly.as_deref().expect("disassembly emitted"),
@@ -629,8 +538,6 @@ mod tests {
         }
     }
 
-    /// `aarch64-apple-darwin`: >= 4 relaxed `FEAT_LSE2` loads and stores in
-    /// both the disassembly and the encoded Mach-O words, no `SeqCst` fence.
     fn darwin_lse2_vcode_and_bytes(native: &NativeObject) {
         let disasm = native.disassembly.as_deref().expect("disassembly emitted");
         let lse2_relaxed_loads = disasm.lines().filter(|l| is_bare_ldp(l)).count();
@@ -687,8 +594,6 @@ mod tests {
         );
     }
 
-    /// `AArch64` without `FEAT_LSE2`: LL/SC `load_acquire_128` /
-    /// `store_release_128` (`ldaxp`/`stxp`), no LSE2 `ldp`/`stp`.
     fn aarch64_llsc(native: &NativeObject) {
         let disasm = native.disassembly.as_deref().expect("disassembly emitted");
         assert!(
@@ -703,8 +608,6 @@ mod tests {
         );
     }
 
-    /// `x86_64` with AVX: relaxed VEX `vmovdqa` loads & stores, encoded in the
-    /// ELF bytes, with zero `mfence`, `cmpxchg16b` or unaligned `vmovdqu`.
     fn x64_avx(native: &NativeObject) {
         let disasm = native.disassembly.as_deref().expect("disassembly emitted");
         let vmovdqa_count = disasm.matches("vmovdqa ").count();
@@ -730,7 +633,6 @@ mod tests {
             !disasm.contains("vmovdqu"),
             "x86_64 +avx 128-bit atomic load/store must use aligned `vmovdqa`, never `vmovdqu`\n{disasm}"
         );
-        // VEX-encoded `vmovdqa` load (opcode 0x6F) and store (opcode 0x7F).
         let has_vex_vmovdqa = |opcode: u8| {
             native
                 .object
@@ -746,7 +648,6 @@ mod tests {
         );
     }
 
-    /// `x86_64` without AVX: portable `cmpxchg16b`, no `vmovdqa`.
     fn x64_cmpxchg16b(native: &NativeObject) {
         x64_portable(
             "x86_64 without AVX",
@@ -754,9 +655,6 @@ mod tests {
         );
     }
 
-    /// NB-73: what each target lowers 128-bit heap-slot atomics to, by
-    /// default (portable regardless of the host CPU) and with explicit ISA
-    /// flags.
     #[test]
     fn i128_atomic_lowering_per_target_and_isa_flags() {
         type Row = (
@@ -823,7 +721,6 @@ mod tests {
     fn verifies_seqcst_i128_atomics_without_relaxed_flag() {
         use cranelift_codegen::ir::{MemFlagsData, types};
 
-        // Verify `MemFlagsData` `"relaxed"` text Display and `set_by_name` round-trip.
         let mut parsed = MemFlagsData::new();
         assert!(!parsed.relaxed());
         assert_eq!(parsed.set_by_name("relaxed"), Ok(true));
@@ -838,7 +735,6 @@ mod tests {
                 &[types::I64; 2],
                 |builder, params| {
                     let val = builder.ins().iconcat(params[1], params[2]);
-                    // Non-relaxed `MemFlagsData::trusted()` MUST remain full SeqCst!
                     let flags = MemFlagsData::trusted();
                     assert!(!flags.relaxed());
                     builder.ins().atomic_store(flags, val, params[0]);
@@ -850,7 +746,6 @@ mod tests {
         };
         let speed = [("opt_level", "speed")];
 
-        // 1. AArch64 LSE2 non-relaxed -> `dmb ish ; stp ; dmb ish` and `dmb ish ; ldp ; dmb ishld`.
         let arm = isa("aarch64-apple-darwin", &speed, &[("has_lse2", "true")]);
         let (vcode_text, code) = vcode(arm.as_ref(), seqcst_fn(arm.as_ref()));
         assert!(
@@ -880,7 +775,6 @@ mod tests {
             "expected encoded `dmb ish ; stp ; dmb ish` in SeqCst AArch64 LSE2 code"
         );
 
-        // 2. x86_64 AVX non-relaxed -> VEX `vmovdqa` load & store WITH `mfence`.
         let x64 = isa(
             "x86_64-unknown-linux-gnu",
             &speed,
@@ -897,20 +791,10 @@ mod tests {
         );
     }
 
-    /// Regression test for `x86_64` portable `cmpxchg16b` (`Inst::Atomic128XchgSeq`)
-    /// when both 64-bit halves of an `i128` `atomic_store` / `atomic_rmw(Xchg)` share
-    /// the SAME SSA vreg (e.g. `Value::int(2)` = `[2, 2]`, `Value::bool(true)` = `[1, 1]`,
-    /// `Value::NULL` = `[0, 0]`).
-    ///
-    /// Previously `Atomic128XchgSeq` collected `operand_low` (`rbx`) and `operand_high`
-    /// (`rcx`) with `reg_fixed_late_use`, causing regalloc2 to emit `movq %rcx, %rbx`
-    /// AFTER the `lock cmpxchg16b` loop instead of before it — storing whatever stale
-    /// value happened to be in `%rbx` as the low 64-bit `ValueHeader` word!
     #[test]
     fn verifies_x64_cmpxchg16b_atomic_store_with_duplicate_halves() {
         use cranelift_codegen::ir::{AtomicRmwOp, MemFlagsData, types};
 
-        /// The `VCode` before the `Atomic128XchgSeq` line and after it.
         fn around_atomic(vcode: &str) -> (&str, &str) {
             let atomic_pos = vcode
                 .find("atomically {")
@@ -931,9 +815,6 @@ mod tests {
             &[("has_cmpxchg16b", "true"), ("has_avx", "false")],
         );
 
-        // Case 1: `atomic_store` of `iconcat(x, x)` where `x` is a single shared SSA vreg
-        // (matching `Value::int(2)` = `[TAG_INT=2, 2]` after GVN); `x` stays live
-        // across the store as the return value.
         let store = clif_fn(
             isa.as_ref(),
             0,
@@ -959,8 +840,6 @@ mod tests {
             "regalloc2 must NOT emit %rbx/%rcx copy AFTER Atomic128XchgSeq:\n{vcode_text}"
         );
 
-        // Case 2: `atomic_rmw(Xchg)` of `iconcat(x, x)` where `addr` itself is also `x`
-        // (self-referential store + live return value from `rax`/`rdx`), verified by `regalloc_checker`.
         let xchg = clif_fn(
             isa.as_ref(),
             1,
@@ -988,12 +867,6 @@ mod tests {
         );
     }
 
-    /// Companion test covering:
-    /// - `Place::Capture` atomic read & write inside a closure lambda
-    /// - `StatementKind::FreshCell { carry_value: true }` atomic cell load
-    /// - `BoundMethodObject::receiver` atomic load inside `lower_indirect_call`
-    /// - an `atomic_load.i128` result kept live across a GC safepoint call so
-    ///   Cranelift records an `i128 @ ss...` stack-map entry (encoded with `STACK_MAP_VALUE`).
     #[test]
     fn compiles_closure_capture_bound_method_and_safepoint_stack_map_for_atomic_load() {
         let class_id = TypeDefId::new(0);
@@ -1007,7 +880,6 @@ mod tests {
             })
         };
 
-        // Lambda 0: reads & writes `Place::Deref(CellId::Capture(0))` atomically.
         let lambda_fn = bytecode(
             0,
             MirFunctionBody {
@@ -1027,7 +899,6 @@ mod tests {
             },
         );
 
-        // Method `Boxed.get_val(self) -> int` (FuncId(1)): reads `self.val`.
         let method_func = unfiled(
             free("boxed_get_val"),
             bytecode(
@@ -1039,27 +910,14 @@ mod tests {
             ),
         );
 
-        // Main function (FuncId(0)):
-        // _0: int (ret)
-        // _1: Boxed
-        // _2: int (captured cell)
-        // _3: int (result of atomic field load kept live across safepoint calls!)
-        // _4: Unknown (closure)
-        // _5: Unknown (bound method)
-        // _6: int (result of indirect CallValue on bound method)
         let bb0 = block(
             0,
             vec![
                 assign(1, new_class(class_id, vec![int(7)])),
-                // Atomic load of `_1.val` into `_3`; `_3` stays live across `FreshCell`,
-                // `MakeClosure`, `MakeBoundMethod`, and `CallValue` safepoints!
                 assign(3, Rvalue::Use(Operand::Copy(field(local(1), 0)))),
-                // Allocate cell `_2`, write it, then `FreshCell { carry_value: true }`
-                // (exercises `load_value_atomic` on `CellObject::value`!).
                 fresh_cell(false),
                 assign_to(cell(), Rvalue::Use(int(12))),
                 fresh_cell(true),
-                // Build closure referencing `lambda_idx = 0` so the lambda is reachable & lowered.
                 assign(
                     4,
                     Rvalue::MakeClosure {
@@ -1068,8 +926,6 @@ mod tests {
                         type_arg_templates: Vec::new(),
                     },
                 ),
-                // Build bound method on `_1` and invoke via `Terminator::CallValue`
-                // (exercises `load_value_atomic` on `BoundMethodObject::receiver` in `lower_indirect_call`!).
                 assign(
                     5,
                     Rvalue::MakeBoundMethod {
@@ -1098,8 +954,6 @@ mod tests {
             tmp(RuntimeTy::Int),
             tmp(class_rt(class_id)),
             captured(tmp(RuntimeTy::Int)),
-            // Kept `Unknown` (boxed GC-tracked `I128`) so the test verifies
-            // `atomic_load.i128` values live across safepoints enter `stack_map`.
             tmp(RuntimeTy::Unknown),
             tmp(RuntimeTy::Unknown),
             tmp(RuntimeTy::Unknown),
@@ -1133,32 +987,18 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
             let clif = native.clif.as_deref().expect("CLIF emitted");
 
-            // Expected atomic_load.i128 sites across the 3 compiled MIR functions:
-            // - main: 1 field read + 1 FreshCell(carry_value=true) + 1 BoundMethodObject::receiver = 3
-            // - lambda: 1 Place::Capture(0) read = 1
-            // - method: 1 field read = 1
-            // Total >= 5 `atomic_load.i128`!
             let atomic_loads = clif.matches("atomic_load.i128").count();
             assert!(
                 atomic_loads >= 5,
                 "expected >= 5 `atomic_load.i128` (field, FreshCell carry, BoundMethod receiver, Capture, method field) for {triple}, got {atomic_loads}\n{clif}"
             );
 
-            // Expected 128-bit atomic_store sites:
-            // - main: 1 Place::Deref write
-            // - lambda: 1 Place::Capture(0) write
-            // Total >= 2!
             let atomic_stores = atomic_store_count(clif);
             assert!(
                 atomic_stores >= 2,
                 "expected >= 2 128-bit `atomic_store` (Deref + Capture) for {triple}, got {atomic_stores}\n{clif}"
             );
 
-            // Verify that an `atomic_load.i128` result kept live across a safepoint call
-            // is spilled to a stack-map-tracked `i128` slot (which `codegen.rs` encodes
-            // with `STACK_MAP_VALUE` into `baml_stack_maps`):
-            // Look for `vX = atomic_load.i128 ...` followed by `store ... vX, vAddr`
-            // (where `vAddr = stack_addr.i64 ssK`) AND `stack_map=[... i128 @ ssK+0 ...]`.
             let mut atomic_load_vals: Vec<&str> = Vec::new();
             let mut stack_addr_to_slot: Vec<(&str, &str)> = Vec::new();
             let mut atomic_load_spill_slots: Vec<&str> = Vec::new();
@@ -1207,7 +1047,6 @@ mod tests {
     fn emits_prologue_and_loop_backedge_safepoint_polls() {
         let opts = o2(true, false);
 
-        // 1. Call-free, loop-free leaf function must skip the prologue safepoint check.
         let leaf_obj = compile_host(&minimal_int_program(7), opts).expect("compile leaf");
         let leaf_tail_fn = tail_fn(leaf_obj.clif.as_deref().expect("CLIF emitted"));
         assert!(
@@ -1215,9 +1054,6 @@ mod tests {
             "tiny call-free, loop-free leaf should skip safepoint poll:\nfunction {leaf_tail_fn}"
         );
 
-        // 2. Loop function must emit BOTH prologue (`get_frame_pointer` + `ult`,
-        //    calling `baml_rt_safepoint_or_overflow`) and backedge (`slt ..., 0`,
-        //    calling `baml_rt_safepoint_poll`).
         let loop_body = body(
             vec![named("i", RuntimeTy::Int), named("cond", RuntimeTy::Bool)],
             vec![
@@ -1242,8 +1078,6 @@ mod tests {
         .expect("compile tight_loop");
         let loop_tail_fn = tail_fn(loop_obj.clif.as_deref().expect("CLIF emitted"));
 
-        // Function declares safepoint stubs for prologue (`baml_rt_safepoint_or_overflow`)
-        // and backedge (`baml_rt_safepoint_poll`) and emits at least 2 calls.
         let sp_calls = loop_tail_fn
             .lines()
             .filter(|l| l.trim().starts_with("call fn"))
@@ -1275,16 +1109,11 @@ mod tests {
         }
     }
 
-    /// The runtime-call stubs of a minimal program: NB-17 anchor stubs trap
-    /// when unanchored and bump `rust_depth` around the call; NB-79 C-ABI
-    /// `bool` returns are zero-extended.
     #[test]
     fn nb17_nb79_runtime_call_stubs() {
         let obj = compile_host(&minimal_int_program(1), with_clif()).expect("compile");
         let clif = obj.clif.as_deref().expect("CLIF emitted");
 
-        // Every anchor stub has a cold `unanchored_bb` that traps (`trap user1`)
-        // instead of silently calling the runtime function unanchored.
         let anchor_fn = clif
             .split("function ")
             .find(|chunk| chunk.contains("brif") && chunk.contains("trap user1"))
@@ -1298,8 +1127,6 @@ mod tests {
             "anchor stub must only call the runtime function on the anchored path:\nfunction {anchor_fn}"
         );
 
-        // `NB-93`/`NB-94`: anchor stub increments `worker.ext.rust_depth` (`+OS_WORKER_RUST_DEPTH_OFFSET`)
-        // before calling the runtime function and restores the previous depth immediately after.
         let rd_off = format!("+{}", bex2_abi::OS_WORKER_RUST_DEPTH_OFFSET);
         let lines: Vec<&str> = anchor_fn.lines().collect();
         let call_idx = lines
@@ -1323,15 +1150,12 @@ mod tests {
             "anchor stub must bump rust_depth ({rd_off}) before call and restore after:\nfunction {anchor_fn}"
         );
 
-        // `baml_rt_safepoint_or_overflow` returns `bool` (`i8 uext`).
         assert!(
             clif.contains("-> i8 uext"),
             "expected C-ABI bool return signatures to carry `i8 uext` in CLIF:\n{clif}"
         );
     }
 
-    /// The compile error of `answer()` running `blocks` (one `int` local)
-    /// next to `funcs`.
     fn answer_compile_error(blocks: Vec<BasicBlock>, funcs: Vec<LocalFunc>) -> CompileError {
         let program =
             answer_program_with(body(vec![tmp(RuntimeTy::Int)], blocks), Vec::new(), funcs);
@@ -1342,7 +1166,6 @@ mod tests {
     fn nb37_unwind_handler_without_landing_returns_compile_error() {
         let mut bb0 = block(0, Vec::new(), Terminator::Throw { value: int(1) });
         bb0.unwind = Some(BlockId(1));
-        // Deliberately omit `bb1.landing = Some(...)`!
         let err = answer_compile_error(vec![bb0, ret(1)], Vec::new());
         assert!(
             matches!(err, CompileError::UnsupportedMir(ref u) if u.construct == "UnwindHandler"),
@@ -1366,9 +1189,6 @@ mod tests {
             &[],
         );
 
-        // Caller takes 0 args (`incoming_args_size == 0`), but `return_call`s
-        // a callee with 8 I64 params (`tail_args_size > 0`), which violates
-        // `fp + 16 == caller_sp`.
         let mut caller_sig = Signature::new(CallConv::Tail);
         caller_sig.returns.push(AbiParam::new(types::I64));
 
@@ -1426,7 +1246,6 @@ mod tests {
 
     #[test]
     fn nb06_large_class_literal_uses_barriered_atomic_stores() {
-        // 520 fields => `alloc_size = 32 + 520 * 16 = 8352 > LARGE_OBJECT_THRESHOLD (8192)`.
         let class_id = TypeDefId::new(0);
         let fields = (0..520)
             .map(|i| required(&format!("f{i}"), RuntimeTy::Int, TyTemplate::Int))
@@ -1447,8 +1266,6 @@ mod tests {
 
         let obj = compile_host(&program, with_clif()).expect("compile");
         let main_fn = tail_fn(obj.clif.as_deref().expect("CLIF emitted"));
-        // Oversized class literal must initialize every slot with barriered `atomic_store`
-        // (and card-table shift/mark), never unbarriered `store_fresh_nursery_slot`.
         assert!(
             main_fn.contains("atomic_store notrap aligned relaxed"),
             "expected barriered atomic_store for oversized LOS class literal:\nfunction {main_fn}"
@@ -1460,8 +1277,6 @@ mod tests {
         use baml_base::RustDirectives;
         use baml_bcu::mir::{BuiltinKind, FunctionOrigin, RustFnMeta};
 
-        // Construct a BEP-092 `rust function` whose `FuncKey` is `InterfaceDefault`
-        // (unsupported by `resolve_bep092_rust_fn_spec`), called from `main`.
         let bad_rust_func = unfiled(
             FuncKey::InterfaceDefault {
                 interface: TypeDefId::new(0),
@@ -1491,9 +1306,6 @@ mod tests {
 
     #[test]
     fn nb25_direct_call_missing_type_arg_returns_compile_error() {
-        // Generic callee `id<T>(x: unknown) -> bool` uses `LoadType(TypeArgRef(0))`
-        // so its `type_arity == 1`. Calling it with `ntypeargs = 0` must fail at
-        // compile time instead of silently passing `TypeKey::Unknown`.
         let callee_func = unfiled(
             free("id_generic"),
             bytecode(
@@ -1519,7 +1331,6 @@ mod tests {
         let main = body(
             vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Bool)],
             vec![
-                // Missing type arg!
                 block(0, Vec::new(), call(FuncId::new(1), vec![int(1)], 1, 1)),
                 block(1, vec![assign(0, Rvalue::Use(int(0)))], Terminator::Return),
             ],
@@ -1533,8 +1344,6 @@ mod tests {
         );
     }
 
-    /// `minimal_int_program` whose body first runs `op` (an inline op as a
-    /// statement, a call op as `bb0`'s terminator) on `nargs` int arguments.
     fn heap_op_program(
         op: Result<baml_bcu::mir::InlineHeapOp, baml_bcu::mir::CallHeapOp>,
         nargs: usize,
@@ -1570,8 +1379,6 @@ mod tests {
         )
     }
 
-    /// The IR a JSON op's helper call reads, after its one argument: the
-    /// defaults of its missing arguments and type argument, and its constants.
     fn json_default_operands(name: &str) -> Vec<&'static str> {
         let (zero, one, unknown_ty, int_zero) = (
             &["iconst.i64 0"][..],
@@ -1591,9 +1398,6 @@ mod tests {
         parts.concat()
     }
 
-    /// The instructions of the compiled BAML function between its boxed
-    /// argument (`iconst`, `iconst`, `iconcat`) and the resumable loop's first
-    /// `stack_addr`, as `opcode` (plus the immediate of an `iconst`).
     fn json_default_operand_ir(clif: &str) -> Vec<String> {
         let body = &clif[clif.find(" tail {").expect("BAML function")..];
         let block1 = &body[body.find("\nblock1:\n").expect("block1")..];
@@ -1613,9 +1417,6 @@ mod tests {
             .collect()
     }
 
-    /// A heap op with fewer value arguments than its lowering reads is a
-    /// compile error naming the first missing one; the JSON ops' trailing
-    /// arguments and type argument default instead.
     #[test]
     fn heap_op_missing_arguments() {
         use baml_bcu::mir::{CallHeapOp, FallibleHeapOp, InlineHeapOp};
@@ -1690,8 +1491,6 @@ mod tests {
     #[test]
     fn nb46_generic_class_field_metadata_preserves_type_arg_ref() {
         let class_id = TypeDefId::new(0);
-        // `field.ty` is erased `TypeVar` (which `runtime_ty_to_type_key` maps
-        // to `Unknown`), while `field.template` carries `TypeArgRef(0)`.
         let envelope = type_def(
             "Envelope",
             LocalTypeDecl::Class(LocalClassDecl {
@@ -1757,8 +1556,6 @@ mod tests {
         let make_class = |name: &str| in_ns(name, LocalTypeDecl::Class(class_decl(Vec::new())));
         let make_enum = |name: &str| in_ns(name, enumeration(&["A"]));
 
-        // Start from `minimal_int_program`: pkg 0 is `shared_pkg` (digest 0x11),
-        // add a second ordinary `shared_pkg` (digest 0x22) and language pkg `baml`.
         let mut program = minimal_int_program(0);
         let template_pkg = program.packages[0].clone();
         program.packages[0].display_name = Name::new("shared_pkg");
@@ -1790,7 +1587,6 @@ mod tests {
             (PackageIdx::new(2), make_class("BuiltinError")),
         ];
 
-        // Reference all 5 types from `answer()` so reachability includes them in rodata.
         let MirFunctionKind::Bytecode(main) = &mut program.funcs[0].1.body.kind else {
             unreachable!();
         };
@@ -1842,16 +1638,11 @@ mod tests {
             compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile ok");
         assert!(!compiled.object.is_empty());
 
-        // Identical digests across pure-BAML packages must still compile
-        // without Cranelift `DuplicateDefinition` on descriptor `.bss` slots.
         program.packages[1].rust_digest = [0x11; 32];
         let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
             .expect("identical rust_digest pure-BAML packages compile without DuplicateDefinition");
         assert!(!compiled_same.object.is_empty());
 
-        // Rust code in a third package that depends on neither copy does not
-        // care that there are two. One that depends on both could not tell
-        // them apart.
         let rust_pkg = PackageIdx::new(3);
         program.packages.push(LinkedPackage {
             idx: rust_pkg,
@@ -1904,7 +1695,6 @@ mod tests {
             }
         }
 
-        // A suffix tells them apart, so now it can depend on both.
         program.packages[1].symbol_suffix = Some("7f3a91c2".into());
         compile(&program, &roots, None, &TargetTriple::host(), &opts)
             .expect("packages with their own symbols compile");
@@ -1976,7 +1766,6 @@ mod tests {
                         };
                         for (_off, reloc) in section.relocations() {
                             if let RelocationFlags::Elf { r_type } = reloc.flags() {
-                                // Check for non-PIC relocations in .text (e.g. R_X86_64_32, R_X86_64_32S).
                                 if triple.starts_with("x86_64-") && is_exec {
                                     assert!(
                                         r_type != object::elf::R_X86_64_32
@@ -1984,7 +1773,6 @@ mod tests {
                                         "non-PIC x86_64 relocation r_type={r_type} in executable section {name} for {triple} ({mode_name})"
                                     );
                                 }
-                                // Check for absolute pointer relocations in non-writable sections (TEXTREL in -shared!).
                                 if !is_writable && !is_exec && name.starts_with(".rodata") {
                                     assert!(
                                         r_type != object::elf::R_X86_64_64
@@ -2052,7 +1840,6 @@ mod tests {
         let host = TargetTriple::host();
         let opts = o2(true, false);
 
-        // Dense 8-arm switch (keys 10..=17) -> must emit Cranelift `br_table`.
         let dense = build_switch_program(&[10, 11, 12, 13, 14, 15, 16, 17]);
         let dense_obj = compile(
             &dense,
@@ -2068,7 +1855,6 @@ mod tests {
             "expected dense 8-arm switch to emit `br_table`:\n{dense_clif}"
         );
 
-        // Sparse 8-arm switch (keys spread across 1..100_000) -> binary search (`slt`), no `br_table`.
         let sparse = build_switch_program(&[1, 100, 1000, 5000, 10_000, 25_000, 50_000, 100_000]);
         let sparse_obj = compile(
             &sparse,

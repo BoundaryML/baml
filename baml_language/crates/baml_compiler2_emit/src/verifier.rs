@@ -1,27 +1,17 @@
-//! MIR/emitter invariant verifier.
-//!
-//! This module validates assumptions shared by analysis and emission so
-//! regressions fail loudly during development/testing.
-
 use std::collections::HashSet;
 
 use baml_compiler2_mir::{BlockId, MirFunctionBody, Terminator};
 
 use crate::analysis::{self, AnalysisResult};
 
-/// Verify MIR + analysis invariants required by bytecode emission.
-///
-/// Intended for debug builds to catch invariant drift between MIR lowering,
-/// analysis, and emission.
 pub(crate) fn verify_mir_emit_invariants(
     body: &MirFunctionBody,
     arity: usize,
     analysis: &AnalysisResult,
 ) {
-    let _ = arity; // available for error messages if needed
+    let _ = arity;
     let block_ids: HashSet<BlockId> = body.blocks.iter().map(|b| b.id).collect();
 
-    // Block IDs must be dense and match indexing assumptions used by MirFunctionBody::block().
     for (idx, block) in body.blocks.iter().enumerate() {
         assert!(
             block.id == BlockId(idx),
@@ -31,7 +21,6 @@ pub(crate) fn verify_mir_emit_invariants(
         );
     }
 
-    // Redirect map must only contain known blocks and must resolve to a final non-source target.
     for (&src, &dst) in &analysis.redirect_targets {
         assert!(
             block_ids.contains(&src),
@@ -58,8 +47,6 @@ pub(crate) fn verify_mir_emit_invariants(
         );
     }
 
-    // Exhaustive switches rely on an unreachable default path. If this regresses,
-    // if-else chain emission can become unsound.
     for block in &body.blocks {
         if let Some(Terminator::Switch {
             otherwise,
@@ -162,7 +149,6 @@ mod tests {
             captures: Vec::new(),
             locals: vec![local("ret")],
         };
-        // Ensure IDs/indexes stay coherent for this synthetic MIR.
         for (i, block) in body.blocks.iter_mut().enumerate() {
             block.id = BlockId(i);
         }

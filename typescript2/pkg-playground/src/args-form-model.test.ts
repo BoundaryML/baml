@@ -15,7 +15,6 @@ import type { FieldSchema, ParamSchema, TypeSchema } from './worker-protocol';
 
 const types: Record<string, TypeSchema> = {
   'user.Color': { kind: 'enum', values: ['Red', 'Green', 'Blue'] },
-  // Pathological pure-ref cycle the extractor shouldn't emit.
   'user.CycleA': {
     kind: 'alias',
     schema: { name: 'user.CycleB', type: 'ref' },
@@ -24,7 +23,6 @@ const types: Record<string, TypeSchema> = {
     kind: 'alias',
     schema: { name: 'user.CycleA', type: 'ref' },
   },
-  // Recursive alias: type JSON = string | JSON[]
   'user.JSON': {
     kind: 'alias',
     schema: {
@@ -58,7 +56,6 @@ const types: Record<string, TypeSchema> = {
     ],
     kind: 'class',
   },
-  // Recursive through a tuple slot: type SelfTuple = (SelfTuple | string,)
   'user.SelfTuple': {
     kind: 'alias',
     schema: {
@@ -173,7 +170,6 @@ describe('defaultValueForSchema', () => {
       children: [],
       value: 0,
     });
-    // Recursive alias: first union variant is string.
     expect(
       defaultValueForSchema({ name: 'user.JSON', type: 'ref' }, lookup),
     ).toBe('');
@@ -196,8 +192,6 @@ describe('defaultValueForSchema', () => {
         lookup,
       ),
     ).toBe(0);
-    // Unknown tag from a newer binary: null (JSON-representable), not
-    // undefined (silently dropped by JSON.stringify).
     expect(
       defaultValueForSchema(
         { type: 'wormhole' } as unknown as FieldSchema,
@@ -243,7 +237,6 @@ describe('valueMatchesSchema / activeUnionVariant', () => {
   });
 
   it('selects the union variant the value inhabits', () => {
-    // An enum variant is a string too, so the declared order decides.
     const variants: FieldSchema[] = [
       { type: 'int' },
       colorRef,
@@ -258,9 +251,6 @@ describe('valueMatchesSchema / activeUnionVariant', () => {
   });
 
   it('first-match detection is not variant-faithful for overlapping unions', () => {
-    // Pins the P0.3 premise: the float variant's default (0) detects as int,
-    // so the widget must honor the user's explicit choice instead of
-    // re-detecting (see UnionField).
     const variants: FieldSchema[] = [{ type: 'int' }, { type: 'float' }];
     const floatDefault = defaultValueForSchema(variants[1], lookup);
     expect(activeUnionVariant(floatDefault, variants, lookup)).toBe(0);
@@ -341,7 +331,6 @@ describe('reconcileArgs', () => {
     expect(reconcileArgs(valid, [params[0]], lookup)).toBe(valid);
     const list = { list: ['Red', 'Blue'] };
     expect(reconcileArgs(list, [params[2]], lookup)).toBe(list);
-    // An incompatible stale value resets to the schema default.
     expect(reconcileArgs({ c: 'Magenta' }, [params[0]], lookup)).toEqual({
       c: 'Red',
     });
@@ -374,7 +363,6 @@ describe('reconcileArgs', () => {
         nested: { x: 0 },
       },
     });
-    // Idempotent: complete input comes back by reference.
     const complete = {
       p: {
         age: null,
@@ -502,7 +490,6 @@ describe('tuple schemas', () => {
       schema: selfTuple,
     };
     expect(reconcileArgs({}, [param], lookup)).toEqual({ s: [''] });
-    // The slot reseeds on its own: its default is any finite value of it.
     expect(reconcileArgs({ s: [1] }, [param], lookup)).toEqual({
       s: [['']],
     });
@@ -515,7 +502,6 @@ describe('tuple schemas', () => {
     expect(reconcileArgs({ t: [3, 'Invalid'] }, [param], lookup)).toEqual({
       t: [3, 'Red'],
     });
-    // A union still selects its tuple variant only on a full slot match.
     const unionParam: ParamSchema = {
       hasDefault: false,
       name: 'u',

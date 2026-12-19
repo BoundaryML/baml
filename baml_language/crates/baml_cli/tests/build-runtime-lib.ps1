@@ -1,8 +1,3 @@
-# Build the native static runtime (`bex2_runtime.lib`) and all 20 per-capability
-# stdlib archives (`std_*.lib`) in one unified Cargo invocation before nextest
-# runs the `pack_native_e2e` cases in separate processes. Mirrors `build-pack-host.ps1`.
-# Always enables `bex2_runtime/entry,bex2_runtime/checks` to match `cranelift_e2e`.
-
 $ErrorActionPreference = "Stop"
 
 if ($env:BAML_RUNTIME_LIB_PREBUILT -eq "1") {

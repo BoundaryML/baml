@@ -1,10 +1,6 @@
 import CBamlBridge
 import Foundation
 
-/// The one global completion callback registered with the native
-/// bridge (`register_callback` is first-call-wins for the process).
-/// The payload buffer is Rust-owned and only valid for the duration of
-/// the callback, so bytes are copied out before dispatch.
 private let bamlGlobalCompletion: BamlResultCallback = { callbackId, content, length in
     let data: Data
     if let content, length > 0 {
@@ -49,18 +45,6 @@ private func bamlShutdownAtExit() {
     BamlRuntime.shared.shutdown()
 }
 
-/// Entry points into the native BAML runtime.
-///
-/// The C ABI is completion-callback based: `call_function` returns
-/// immediately after decoding its argument buffer, and the result
-/// envelope arrives on `bamlGlobalCompletion` from a Tokio worker
-/// thread. Both call forms are built on that:
-///
-/// - async: `withCheckedThrowingContinuation`, with Task cancellation
-///   forwarding to `cancel_function_call`;
-/// - sync: a semaphore park. Safe from deadlock because the completion
-///   is always delivered on an engine thread, never the caller's —
-///   though blocking the main thread is still rude (debug-asserted).
 public final class BamlRuntime: @unchecked Sendable {
     public static let shared = BamlRuntime()
 
@@ -72,7 +56,6 @@ public final class BamlRuntime: @unchecked Sendable {
 
     private init() {}
 
-    /// Version string reported by the native bridge.
     public static func nativeVersion() -> String {
         String(decoding: BamlApi.takeBuffer(BamlApi.version()), as: UTF8.self)
     }
@@ -85,14 +68,6 @@ public final class BamlRuntime: @unchecked Sendable {
         BamlBridgeIdentity.bridgeRuntimeVersion
     }
 
-    /// Load compiled BAML bytecode into the (process-global) native
-    /// runtime, register this bridge's identity, and register the
-    /// completion callback. Idempotent; generated SDK roots call this
-    /// from their `_initialized` once.
-    ///
-    /// `sdkVersion` remains as a compatibility argument for older generated
-    /// SDKs. Registration uses the bridge's stamped toolchain and package
-    /// identities, while new generated SDKs provide `embeddedBamlToml`.
     public func initialize(
         bytecode: Data,
         sdkVersion: String? = nil,
@@ -145,8 +120,6 @@ public final class BamlRuntime: @unchecked Sendable {
         }
         let initError = String(decoding: BamlApi.takeBuffer(errorBuffer), as: UTF8.self)
         if !initError.isEmpty {
-            // Init failure is unrecoverable misconfiguration (corrupt
-            // inlined bytecode), not a runtime condition.
             fatalError(initError)
         }
 
@@ -173,10 +146,6 @@ public final class BamlRuntime: @unchecked Sendable {
         lock.unlock()
     }
 
-    // MARK: - Public call surface
-
-    /// Call `fqn` and decode its result as a node of `slot`, the declared
-    /// return type: what generated code calls.
     public func callSync<R>(
         _ fqn: String,
         args: [BamlArgument],
@@ -187,7 +156,6 @@ public final class BamlRuntime: @unchecked Sendable {
         try slot._bamlDecode(callRawSync(fqn, args: args, typeArgs: typeArgs, baml: baml))
     }
 
-    /// The async form of [`callSync(_:args:typeArgs:baml:returns:)`].
     public func call<R>(
         _ fqn: String,
         args: [BamlArgument],
@@ -207,9 +175,6 @@ public final class BamlRuntime: @unchecked Sendable {
         try R._bamlDecode(unwrapEnvelope(invokeSync(fqn, args: args, typeArgs: typeArgs, baml: baml)))
     }
 
-    /// Undecoded ok-value variants — for callers that interpret the
-    /// wire value themselves (BamlStream's next(), which must
-    /// distinguish the `ai.stream.Done` sentinel from a partial).
     public func callRawSync(
         _ fqn: String,
         args: [BamlArgument],
@@ -271,9 +236,6 @@ public final class BamlRuntime: @unchecked Sendable {
         do {
             return try R._bamlDecode(unwrapEnvelope(await invokeAsync(fqn, args: args, typeArgs: typeArgs, baml: baml)))
         } catch let panic as BamlPanic where panic.className == "baml.panics.Cancelled" {
-            // Engine-confirmed cancellation surfaces as Swift's native
-            // cancellation error (Python maps it to asyncio.CancelledError
-            // the same way). Async-only — sync calls have no cancel path.
             throw CancellationError()
         }
     }
@@ -290,8 +252,6 @@ public final class BamlRuntime: @unchecked Sendable {
             throw CancellationError()
         }
     }
-
-    // MARK: - Invocation plumbing
 
     private func invokeSync(
         _ fqn: String,
@@ -341,10 +301,6 @@ public final class BamlRuntime: @unchecked Sendable {
                 dispatch(payload: payload, callbackId: callbackId)
             }
         } onCancel: {
-            // Reserve-based cancel: the engine delivers a Cancelled
-            // panic through the normal completion path, which resumes
-            // the continuation. (Translating that into Swift's
-            // CancellationError is the cancellation phase.)
             _ = BamlApi.cancelFunctionCall(protoCallId)
         }
     }
@@ -380,8 +336,6 @@ public final class BamlRuntime: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let id = nextCallbackId
-        // 32-bit wrap is theoretical (4B in-flight calls) but stay
-        // defensive: skip ids still pending.
         nextCallbackId = nextCallbackId &+ 1
         if nextCallbackId == 0 { nextCallbackId = 1 }
         pending[id] = completion
@@ -392,15 +346,10 @@ public final class BamlRuntime: @unchecked Sendable {
         lock.lock()
         let completion = pending.removeValue(forKey: callbackId)
         lock.unlock()
-        // Unknown id = late delivery for an abandoned call; drop it.
         completion?(.success(payload))
     }
 
     private func dispatch(payload: Data, callbackId: UInt32) {
-        // `call_function` fully decodes the args buffer before it
-        // returns (verified in bridge_cffi::call_function_inner), so
-        // scoping the pointers to this call is sound. It decodes on the
-        // calling thread, so it runs on the native thread.
         BamlNativeThread.shared.run {
             payload.withUnsafeBytes { buf in
                 BamlApi.callFunction(
@@ -414,8 +363,6 @@ public final class BamlRuntime: @unchecked Sendable {
 
     private func assertNotBlockingMainThreadInDebug(_ fqn: String) {
         #if DEBUG
-        // Legal but rude: a sync BAML call on the main thread beachballs
-        // the UI for the duration of the engine call.
         if Thread.isMainThread, ProcessInfo.processInfo.environment["BAML_BRIDGE_SWIFT_ALLOW_MAIN_THREAD_SYNC"] == nil {
             print("warning: sync BAML call `\(fqn)` on the main thread — prefer the async form (set BAML_BRIDGE_SWIFT_ALLOW_MAIN_THREAD_SYNC=1 to silence)")
         }
@@ -423,8 +370,6 @@ public final class BamlRuntime: @unchecked Sendable {
     }
 }
 
-/// Single-assignment box for handing a result across the semaphore
-/// park in `invokeSync` under Swift 6 strict concurrency.
 private final class ResultBox: @unchecked Sendable {
     private var value: Result<Data, Error>?
     private let lock = NSLock()
@@ -445,17 +390,6 @@ private final class ResultBox: @unchecked Sendable {
     }
 }
 
-/// The one thread the bridge hands a request to the engine on.
-///
-/// The engine decodes a request (`call_function`) or a callback's completion
-/// (`complete_host_call`) on the calling thread, recursing once per level of
-/// the value it carries. A cooperative thread's 512 KiB do not hold that
-/// recursion for a value well within the wire's limit (30 json levels
-/// overflow it in a debug build), and a request may leave from any thread,
-/// so every one leaves from this thread instead, whose stack is the 8 MiB a
-/// main thread has. Each call returns once the engine has decoded its
-/// payload, so requests queue here only for as long as that takes, in the
-/// order they were handed over.
 final class BamlNativeThread: @unchecked Sendable {
     static let shared = BamlNativeThread()
 
@@ -471,8 +405,6 @@ final class BamlNativeThread: @unchecked Sendable {
         thread.start()
     }
 
-    /// Run `body` on the native thread, after every body handed over before
-    /// it.
     func run(_ body: @escaping @Sendable () -> Void) {
         condition.lock()
         queue.append(body)

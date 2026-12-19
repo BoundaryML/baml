@@ -1,9 +1,3 @@
-//! Advisory process liveness, independent of delivery admission and retries.
-//!
-//! Run one worker per recording. A successful control-plane POST must call
-//! `mark_control_success`; S3 PUTs and failed POSTs must not. `stop` cancels even
-//! an in-flight heartbeat, so shutdown never waits for a heartbeat retry.
-
 use std::{
     sync::{
         Arc, Mutex, OnceLock,
@@ -135,9 +129,6 @@ impl Heartbeat {
         self.0.changed.notify_one();
     }
 
-    /// Changes the state on subsequent control-plane POSTs without forcing one.
-    /// A quick drain may finish before another heartbeat is due; shutdown must
-    /// not wait for the interval merely to report `DRAINING`.
     pub fn set_state(&self, state: ProducerState) {
         let mut current = self.0.state.lock().unwrap();
         if current.producer_state == ProducerState::Disabled
@@ -174,9 +165,6 @@ impl Heartbeat {
         })
     }
 
-    /// The supplied client must disable redirects and have no default auth
-    /// headers. The endpoint must be the authorized BCS heartbeat URL; only
-    /// this POST receives the BCS bearer token. No URL or token enters errors.
     pub async fn run(
         &self,
         client: reqwest::Client,
@@ -246,7 +234,6 @@ impl Heartbeat {
                 self.mark_control_success();
             }
             let mut state = self.0.state.lock().unwrap();
-            // A failed advisory POST does not reset liveness, but must not spin.
             state.next_attempt =
                 Instant::now() + Duration::from_millis(state.policy.map_or(1, |p| p.interval_ms));
         }
@@ -289,7 +276,6 @@ pub(crate) async fn post(
         }
         received += chunk.len();
     }
-    // The minimal contract has no response payload or upload acknowledgement.
     Ok(())
 }
 
@@ -375,7 +361,6 @@ mod tests {
         heartbeat.configure(Some(policy())).unwrap();
         let first_deadline = heartbeat.deadline().unwrap();
         tokio::time::advance(Duration::from_millis(500)).await;
-        // Failed prepare and direct PUT never call mark_control_success.
         heartbeat.decorate_prepare(&request()).unwrap();
         heartbeat.observe_error(HeartbeatError::Http);
         assert_eq!(heartbeat.deadline(), Some(first_deadline));

@@ -1,41 +1,28 @@
-// The parse loop, following clap's `Parser`: read one argument at a
-// time, decide whether it is a subcommand, an option, a value for the
-// arg still collecting values, or a positional, and hand finished args
-// to the matcher.
-
-// What the parser expects next.
 class ValuesDone {
 }
 
-// The option `id` is waiting for its value.
 class Opt {
     id: string,
 }
 
-// The positional `id` takes any further values.
 class Pos {
     id: string,
 }
 
 type ParseState = ValuesDone | Opt | Pos;
 
-// The argument was not a flag at all.
 class NoArg {
 }
 
-// No arg of the command has this name.
 class NoMatchingArg {
     arg: string,
 }
 
-// `--flag=value` for a flag that takes none.
 class UnneededAttachedValue {
     rest: string,
     arg: Arg,
 }
 
-// It looks like a flag, but the arg collecting values accepts values
-// that start with `-`.
 class MaybeHyphenValue {
 }
 
@@ -46,14 +33,10 @@ type ParseResult = ValuesDone
     | UnneededAttachedValue
     | MaybeHyphenValue;
 
-// Where the parser is in one command's arguments.
 class _Progress {
     state: ParseState,
-    // The positional the next plain value belongs to.
     pos_counter: int,
-    // After `--`, everything is a value.
     trailing_values: bool,
-    // Options a passthrough command does not declare, seen before its subcommand.
     deferred: string[],
 
     function start() -> _Progress {
@@ -90,7 +73,6 @@ class Parser {
         let subcommand: Command? = null;
         while let arg_os: ParsedArg = raw.next(cursor) {
             if (!progress.trailing_values) {
-                // A subcommand name is only a name where a value is not expected.
                 if (progress.state is ValuesDone) {
                     if let sub: Command = self.cmd.find_subcommand(arg_os.inner) {
                         if (sub._is_builtin_help(self.cmd)) {
@@ -109,7 +91,6 @@ class Parser {
             }
         }
 
-        // Only an external subcommand can own options this command lacks.
         if let unknown: string = progress.deferred.at(0) {
             self._ignore_errors_of_pending(matcher);
             throw self.unknown_argument(unknown, [], matcher);
@@ -120,9 +101,6 @@ class Parser {
         null
     }
 
-    // Reads an argument that is not a positional: the `--` escape, a
-    // flag, or the value an option is waiting for. False when it is
-    // none of these.
     function _read_flag(
         self,
         matcher: ArgMatcher,
@@ -155,7 +133,6 @@ class Parser {
                     return true;
                 },
                 let unneeded: UnneededAttachedValue => {
-                    // The usage names the optional args given before this one.
                     let used = self._given(matcher)
                         .filter((arg: Arg) -> bool {
                             !arg.is_required
@@ -167,12 +144,10 @@ class Parser {
                     self._ignore_errors_of_pending(matcher);
                     throw Error.too_many_values(self.cmd, unneeded.arg, unneeded.rest, used);
                 },
-                // A plain value, or one allowed to look like a flag.
                 NoArg | MaybeHyphenValue => {},
             }
         }
         match (progress.state) {
-            // The value the option was waiting for.
             let opt: Opt => {
                 matcher.pending_values(opt.id, null).push(arg_os.inner);
                 progress.state = ValuesDone {};
@@ -201,9 +176,6 @@ class Parser {
         }
     }
 
-    // Gives the argument to the next positional. With none left, it is
-    // an external subcommand that takes every remaining argument, and
-    // the result is true; or it is an error.
     function _read_positional(
         self,
         matcher: ArgMatcher,
@@ -244,7 +216,6 @@ class Parser {
         }
     }
 
-    // The visible args given so far.
     function _given(self, matcher: ArgMatcher) -> Arg[] {
         matcher.explicit_ids().filter_map(self.cmd.find_arg).filter((arg: Arg) -> bool {
             !arg.is_hidden
@@ -262,8 +233,6 @@ class Parser {
         self.cmd.find_arg(id)?.hyphen_values_allowed ?? false
     }
 
-    // clap reports the unknown argument even when the arg before it is
-    // still missing its value.
     function _ignore_errors_of_pending(self, matcher: ArgMatcher) -> null {
         self.resolve_pending(matcher) catch (ignored) {
             Error => null,
@@ -326,7 +295,6 @@ class Parser {
                 },
                 let arg: Arg => {
                     if (arg.takes_value()) {
-                        // The rest of the cluster is its value: `-ofile` or `-o=file`.
                         let attached = match (shorts.next_value()) {
                             let value: string if value.starts_with("=") => {
                                 value.slice(1, value.length())
@@ -346,7 +314,6 @@ class Parser {
         self.cmd.positional_at(pos_counter)?.hyphen_values_allowed ?? false
     }
 
-    // An option that takes a value: use the attached one, or wait for the next argument.
     function parse_opt_value(
         self,
         ident: Identifier,
@@ -364,7 +331,6 @@ class Parser {
         }
     }
 
-    // Finishes the arg still collecting values.
     function resolve_pending(self, matcher: ArgMatcher) -> null throws Error {
         if let pending: PendingArg = matcher.take_pending() {
             if let arg: Arg = self.cmd.find_arg(pending.id) {
@@ -374,7 +340,6 @@ class Parser {
         null
     }
 
-    // Applies the arg's action to one occurrence of it.
     function react(
         self,
         ident: Identifier?,
@@ -423,7 +388,6 @@ class Parser {
         source: ValueSource,
         matcher: ArgMatcher,
     ) -> null throws Error {
-        // The arg counts as given even when one of its values is rejected.
         matcher.start_arg(arg.id, source);
         for (let value in raw_vals) {
             if (arg.possible && !arg.possible.includes(value)) {
@@ -434,8 +398,6 @@ class Parser {
         null
     }
 
-    // Defaults fill in what the command line left out. A flag defaults to
-    // false unless it declares a default of its own.
     function add_defaults(self, matcher: ArgMatcher) -> null throws Error {
         for (let arg in self.cmd.arg_list) {
             if (!matcher.contains(arg.id)) {
@@ -451,7 +413,6 @@ class Parser {
         null
     }
 
-    // `help [COMMAND]...`: help for the subcommand the names lead to.
     function parse_help_subcommand(self, names: string[]) -> never throws Error {
         let target = names.reduce(
             (cmd: Command, name: string) -> Command throws Error {
@@ -478,9 +439,6 @@ class Parser {
         matcher.subcommand(SubCommand { name: sub.name, matches: sub_matcher.matches })
     }
 
-    // The external subcommand `name` and its arguments, kept verbatim.
-    // A passthrough command also reads its global args out of them,
-    // unless they followed a `--`.
     function external_subcommand(
         self,
         name: string,
@@ -493,7 +451,6 @@ class Parser {
             sub_matcher.add_val_to(EXTERNAL_ID, arg);
         }
         if (self.cmd.passes_externals_through && !escaped) {
-            // A bad global among its arguments is reported as the subcommand's.
             self._read_globals(sub_matcher, RawArgs.new(args)) catch (error) {
                 Error => throw Error { ...error, command_path: self.cmd.path.concat([name]) },
             };
@@ -501,9 +458,6 @@ class Parser {
         SubCommand { name: name, matches: sub_matcher.matches }
     }
 
-    // The arguments may span several of the external program's command
-    // levels, so a global given again is a deeper one: the last wins, and
-    // a repeat at one level is the external program's to reject.
     function _read_globals(self, matcher: ArgMatcher, raw: RawArgs) -> null throws Error {
         let cursor = raw.cursor();
         let order: string[] = [];
@@ -519,7 +473,6 @@ class Parser {
                     null => null,
                     let shorts: ShortFlags => {
                         let arg = self.cmd.find_short(shorts.next_flag() ?? "");
-                        // `-ofile` or `-o=file`.
                         let attached = match (shorts.next_value()) {
                             let value: string if value.starts_with("=") => {
                                 value.slice(1, value.length())
@@ -559,7 +512,6 @@ class Parser {
         }
     }
 
-    // `remaining` are the arguments after the unknown one.
     function unknown_argument(
         self,
         arg: string,
@@ -570,7 +522,6 @@ class Parser {
             return Error.unknown_argument(self.cmd, arg, self._as_value_tip(arg), Usage.of(self.cmd));
         }
         let name = arg.slice(2, arg.length());
-        // The usage shows what was given, and the arg that was probably meant.
         let similar = self.cmd.find_long(Suggestions.did_you_mean(name, Parser._longs(self.cmd)).at(-1) ?? "");
         let used = self._given(matcher)
             .map((arg: Arg) -> string {
@@ -594,7 +545,6 @@ class Parser {
         )
     }
 
-    // Where the command takes positionals, the argument may have been meant as one.
     function _as_value_tip(self, arg: string) -> string[] {
         if (self.cmd.positionals().length() > 0) {
             [`to pass '${arg}' as a value, use '-- ${arg}'`]
@@ -603,8 +553,6 @@ class Parser {
         }
     }
 
-    // A long flag of this command similar to `name`, or failing that
-    // one of a subcommand named later on the command line.
     function _similar_flag_tip(self, similar: Arg?, name: string, remaining: string[]) -> string? {
         if let arg: Arg = similar {
             return `a similar argument exists: '--${arg.long_name ?? ""}'`;
@@ -640,7 +588,6 @@ class Parser {
         })
     }
 
-    // A value with no positional left to take it.
     function match_arg_error(self, arg_os: ParsedArg, trailing_values: bool) -> Error {
         if (trailing_values && self.cmd.find_subcommand(arg_os.inner) != null) {
             return Error.unknown_argument(
@@ -668,7 +615,6 @@ class Parser {
     }
 }
 
-// A global arg found among an external subcommand's arguments.
 class _GlobalHit {
     arg: Arg,
     attached: string?,
@@ -681,8 +627,6 @@ class _GlobalHit {
     }
 }
 
-// A similar flag found on a subcommand named at `position` among the
-// remaining arguments.
 class _SubcommandFlag {
     subcommand: string,
     flag: string,

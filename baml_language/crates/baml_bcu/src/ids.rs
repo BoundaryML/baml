@@ -1,6 +1,3 @@
-//! Zero-cost typed symbol indices, wire references, spans, and local-first
-//! partitioned symbol tables for `.bcu` modules.
-
 use std::{
     cmp::Ordering,
     fmt,
@@ -12,37 +9,27 @@ use std::{
 use baml_type::WireName;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// Uninhabited marker tag for nominal type definitions (`Class`, `Enum`,
-/// `Interface`, `RecursiveTypeAlias`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeDef {}
 
-/// Uninhabited marker tag for top-level global value slots (`const` / `let`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Global {}
 
-/// Uninhabited marker tag for local and imported callables.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Func {}
 
-/// Zero-cost typed `u32` index into a [`SymbolTable`] of kind `K`.
-///
-/// Serializes with Borsh as a plain 4-byte `u32`.
 #[repr(transparent)]
 pub struct Id<K>(pub u32, PhantomData<K>);
 
 impl<K> Id<K> {
-    /// Construct a typed index from its raw `u32` slot.
     pub const fn new(raw: u32) -> Self {
         Self(raw, PhantomData)
     }
 
-    /// Raw `u32` slot number.
     pub const fn raw(self) -> u32 {
         self.0
     }
 
-    /// Slot number as a `usize` for slice indexing.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
@@ -62,8 +49,6 @@ impl<K> fmt::Debug for Id<K> {
     }
 }
 
-/// The impls a derive would give a newtype over `$inner` tagged by a
-/// `PhantomData<K>`, without bounding the uninhabited tag `K`.
 macro_rules! tagged_newtype_impls {
     ($ty:ident($inner:ty)) => {
         impl<K> PartialEq for $ty<K> {
@@ -109,17 +94,14 @@ macro_rules! tagged_newtype_impls {
 tagged_newtype_impls!(Id(u32));
 tagged_newtype_impls!(WireRef(WireName));
 
-/// Zero-cost typed [`WireName`] reference for imported items of kind `K`.
 #[repr(transparent)]
 pub struct WireRef<K>(pub WireName, PhantomData<K>);
 
 impl<K> WireRef<K> {
-    /// Wrap a [`WireName`] as a typed reference of kind `K`.
     pub const fn new(name: WireName) -> Self {
         Self(name, PhantomData)
     }
 
-    /// Borrow the underlying [`WireName`].
     pub const fn wire_name(&self) -> &WireName {
         &self.0
     }
@@ -137,79 +119,56 @@ impl<K> fmt::Debug for WireRef<K> {
     }
 }
 
-/// Typed index into [`crate::BcuModuleTables::type_defs`].
 pub type TypeDefId = Id<TypeDef>;
 
-/// Typed index into [`crate::BcuModuleTables::globals`].
 pub type GlobalId = Id<Global>;
 
-/// Typed index into [`crate::BcuModuleTables::funcs`].
 pub type FuncId = Id<Func>;
 
-/// Imported nominal type definition reference.
 pub type TypeDefRef = WireRef<TypeDef>;
 
-/// Imported top-level global value reference.
 pub type GlobalRef = WireRef<Global>;
 
-/// Index into [`crate::BcuModuleTables::files`] (package-relative source file paths).
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
 pub struct BcuFileId(pub u32);
 
 impl BcuFileId {
-    /// Construct a file ID from a raw index.
     pub const fn new(raw: u32) -> Self {
         Self(raw)
     }
 
-    /// Raw `u32` file index.
     pub const fn raw(self) -> u32 {
         self.0
     }
 
-    /// File index as a `usize`.
     pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
 }
 
-/// Salsa-free source span inside a [`crate::BcuModule`].
 #[derive(
     Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize,
 )]
 pub struct BcuSpan {
-    /// Source file index into [`crate::BcuModuleTables::files`].
     pub file: BcuFileId,
-    /// Inclusive UTF-8 byte offset within `file`.
     pub start: u32,
-    /// Exclusive UTF-8 byte offset within `file`.
     pub end: u32,
 }
 
 impl BcuSpan {
-    /// Construct a span covering `[start, end)` in `file`.
     pub const fn new(file: BcuFileId, start: u32, end: u32) -> Self {
         Self { file, start, end }
     }
 }
 
-/// Borrowed view of an entry looked up from a [`SymbolTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableEntry<'a, L, I> {
     Local(&'a L),
     Import(&'a I),
 }
 
-/// Local-first partitioned symbol table addressed by [`Id<K>`].
-///
-/// Indices `0..locals.len()` name local definitions; indices
-/// `locals.len()..(locals.len() + imports.len())` name imported entries.
-/// Keeping locals contiguous at the start lets the linker assign global IDs
-/// via O(packages) prefix sums and lets `Session.eval` submissions import
-/// earlier `DepSlot::SELF` items without conflating locality with dependency
-/// slots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolTable<K, Local, Import> {
     locals: Vec<Local>,
@@ -224,7 +183,6 @@ impl<K, Local, Import> Default for SymbolTable<K, Local, Import> {
 }
 
 impl<K, Local, Import> SymbolTable<K, Local, Import> {
-    /// Create an empty symbol table.
     pub const fn new() -> Self {
         Self {
             locals: Vec::new(),
@@ -233,7 +191,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         }
     }
 
-    /// Build a symbol table directly from pre-partitioned local and import lists.
     pub fn from_parts(locals: Vec<Local>, imports: Vec<Import>) -> Self {
         assert!(
             u32::try_from(locals.len().saturating_add(imports.len())).is_ok(),
@@ -246,59 +203,47 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         }
     }
 
-    /// Borrow all local definitions in index order (`0..local_len()`).
     pub fn locals(&self) -> &[Local] {
         &self.locals
     }
 
-    /// Mutably borrow all local definitions in index order.
     pub fn locals_mut(&mut self) -> &mut [Local] {
         &mut self.locals
     }
 
-    /// Borrow all imported entries in index order (`local_len()..len()`).
     pub fn imports(&self) -> &[Import] {
         &self.imports
     }
 
-    /// The imported entries, to reorder or rewrite. A caller that moves one
-    /// owes every id of the table its new value.
     pub(crate) fn imports_mut(&mut self) -> &mut Vec<Import> {
         &mut self.imports
     }
 
-    /// Number of local definitions in this table.
     pub fn local_len(&self) -> usize {
         self.locals.len()
     }
 
-    /// Number of imported entries in this table.
     pub fn import_len(&self) -> usize {
         self.imports.len()
     }
 
-    /// Total number of entries (`local_len() + import_len()`).
     pub fn len(&self) -> usize {
         self.locals.len() + self.imports.len()
     }
 
-    /// Whether the table contains neither locals nor imports.
     pub fn is_empty(&self) -> bool {
         self.locals.is_empty() && self.imports.is_empty()
     }
 
-    /// Whether `id` refers to a local definition (`id < local_len()`).
     pub fn is_local(&self, id: Id<K>) -> bool {
         id.as_usize() < self.locals.len()
     }
 
-    /// Whether `id` refers to an imported entry (`local_len() <= id < len()`).
     pub fn is_import(&self, id: Id<K>) -> bool {
         let idx = id.as_usize();
         idx >= self.locals.len() && idx < self.len()
     }
 
-    /// Look up `id` as either a local definition or an import.
     pub fn get(&self, id: Id<K>) -> Option<TableEntry<'_, Local, Import>> {
         let idx = id.as_usize();
         if let Some(local) = self.locals.get(idx) {
@@ -310,19 +255,16 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         }
     }
 
-    /// Look up `id` only if it is a local definition.
     pub fn get_local(&self, id: Id<K>) -> Option<&Local> {
         self.locals.get(id.as_usize())
     }
 
-    /// Look up `id` only if it is an imported entry.
     pub fn get_import(&self, id: Id<K>) -> Option<&Import> {
         id.as_usize()
             .checked_sub(self.locals.len())
             .and_then(|import_idx| self.imports.get(import_idx))
     }
 
-    /// Iterate over all local definitions paired with their [`Id<K>`].
     pub fn iter_locals(&self) -> impl Iterator<Item = (Id<K>, &Local)> {
         self.locals
             .iter()
@@ -330,7 +272,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
             .map(|(idx, local)| (Id::new(u32::try_from(idx).expect("fits u32")), local))
     }
 
-    /// Iterate over all imported entries paired with their [`Id<K>`].
     pub fn iter_imports(&self) -> impl Iterator<Item = (Id<K>, &Import)> {
         let base = self.locals.len();
         self.imports.iter().enumerate().map(move |(idx, import)| {
@@ -341,10 +282,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         })
     }
 
-    /// Append a local definition and return its assigned [`Id<K>`].
-    ///
-    /// Locals must all be pushed before any imports are added so existing
-    /// import IDs are never shifted.
     pub fn push_local(&mut self, local: Local) -> Id<K> {
         assert!(
             self.imports.is_empty(),
@@ -356,7 +293,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         Id::new(id)
     }
 
-    /// Append an imported entry and return its assigned [`Id<K>`].
     pub fn push_import(&mut self, import: Import) -> Id<K> {
         let id = u32::try_from(self.len()).expect("SymbolTable total count exceeds u32::MAX");
         self.imports.push(import);
@@ -394,7 +330,6 @@ impl<K, Local: BorshDeserialize, Import: BorshDeserialize> BorshDeserialize
     }
 }
 
-// Compile-time check: `TypeDefId` satisfies `baml_type::Head`, `Copy`, and Borsh.
 const _: () = {
     const fn assert_head<T: baml_type::Head + Copy + BorshSerialize + BorshDeserialize>() {}
     assert_head::<TypeDefId>();

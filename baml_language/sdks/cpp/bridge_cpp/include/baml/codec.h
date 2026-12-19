@@ -1,14 +1,6 @@
 #ifndef BAML_CODEC_H_
 #define BAML_CODEC_H_
 
-// codec<T>: the typed boundary layer. `encode` fills an InboundValue
-// message; `decode` converts a BamlOutboundValue into T, throwing error
-// on arm mismatches. Generated code adds specializations for its
-// classes/enums; this header owns the primitive and container instances.
-//
-// decode sees values through detail::unwrap (union metadata dropped) and
-// widens literal values to their base scalar (Python parity).
-
 #include <baml/bigint.h>
 #include <baml/box.h>
 #include <baml/detail/host_value.h>
@@ -36,7 +28,7 @@
 namespace baml {
 
 template <typename T>
-struct codec;  // primary template intentionally undefined
+struct codec;
 
 template <typename T, typename ThrownU>
 class future;
@@ -78,8 +70,6 @@ inline pb::BamlTy never_baml_ty() {
   return ty;
 }
 
-// Byte equality: a `live` head matches another only when their keys are
-// equal (a selected type is an annotation, which never carries one).
 inline bool selected_type_matches(const pb::BamlTy& expected,
                                   const pb::BamlTy& selected) {
   if (expected.SerializeAsString() == selected.SerializeAsString()) return true;
@@ -88,9 +78,6 @@ inline bool selected_type_matches(const pb::BamlTy& expected,
          selected_type_matches(expected, selected.optional().inner());
 }
 
-// Unsigned, little-endian limbs used only for radix conversion at the bridge.
-// Divide-and-conquer parsing plus Karatsuba multiplication avoids repeatedly
-// rescanning a growing decimal or hexadecimal string.
 template <std::uint64_t Base>
 using bigint_radix_digits = std::vector<std::uint32_t>;
 
@@ -186,10 +173,6 @@ inline bigint_radix_digits<Base> bigint_radix_slice(
     const bigint_radix_digits<Base>& value, std::size_t begin,
     std::size_t end) {
   if (begin >= value.size()) return {};
-  // `(std::min)` and `(std::max)`, here and below: <windows.h> defines `min`
-  // and `max` as function-like macros, and the loader header includes it
-  // before this one. The parentheses keep the macro from swallowing the call
-  // in every Windows consumer's build.
   end = (std::min)(end, value.size());
   bigint_radix_digits<Base> result(value.begin() + begin, value.begin() + end);
   bigint_radix_normalize<Base>(result);
@@ -413,7 +396,7 @@ inline std::string bigint_hex_to_decimal(const std::string& value) {
   return decimal;
 }
 
-}  // namespace detail
+}
 
 namespace detail {
 
@@ -430,9 +413,6 @@ struct function_handle_state {
   uint64_t key;
 };
 
-// The outcome of a call that ran on the host, already settled: a host
-// callable of this process that BAML handed back is called directly. Holds
-// its result, or what it threw.
 template <typename T>
 struct settled_call {
   std::optional<T> value;
@@ -458,11 +438,6 @@ std::shared_ptr<settled_call<T>> settle_host_call(const Run& run) {
   return settled;
 }
 
-// A BAML function handle the host receives, with the name each argument of
-// a call through it is passed by. The handle's type states its parameters;
-// one it leaves nameless (a closure BAML hands a host callback takes the
-// positional parameter type the host stated) goes by `arg<index>`, the name
-// the bridge gives it when it partitions the call.
 struct received_function {
   std::shared_ptr<function_handle_state> state;
   std::shared_ptr<std::vector<std::string>> names;
@@ -497,17 +472,12 @@ inline received_function decode_received_function(
   return received_function{std::move(state), std::move(names)};
 }
 
-// Whether a received function value is a host callable, one this process
-// registered and BAML handed back, rather than a BAML function.
 inline bool is_host_callable(const pb::BamlOutboundValue& raw) {
   const auto& value = unwrap(raw);
   return value.value_case() == pb::BamlOutboundValue::kHandleValue &&
          value.handle_value().handle_type() == pb::HOST_VALUE_CALLABLE;
 }
 
-// The C++ callable registered under a host callable BAML handed back. The
-// host calls it directly, so its C++ type must be the one the receiving
-// type spells.
 template <typename R, typename... Args>
 std::function<R(Args...)> registered_host_callable(
     const pb::BamlOutboundValue& raw) {
@@ -526,13 +496,8 @@ std::function<R(Args...)> registered_host_callable(
   return *original;
 }
 
-}  // namespace detail
+}
 
-// A `baml.host.Value`: a C++ value BAML holds by reference and never looks
-// into. Sent to BAML, it is registered with this process; back from BAML, it
-// is the same value again. Copies share one value, and one value is
-// registered under one key while BAML holds it, so a value sent several
-// times is one value to BAML.
 class host_value {
  public:
   host_value() = default;
@@ -541,13 +506,11 @@ class host_value {
   explicit host_value(T value)
       : original_(std::make_shared<const std::any>(std::move(value))) {}
 
-  // The C++ value.
   const std::any& value() const {
     if (!original_) throw error("invalid host value");
     return *original_;
   }
 
-  // The same value: the one this process sent.
   friend bool operator==(const host_value& lhs, const host_value& rhs) {
     return lhs.original_ == rhs.original_;
   }
@@ -577,9 +540,6 @@ struct codec<host_value> {
         value.handle_value().handle_type() != detail::pb::HOST_VALUE_OPAQUE ||
         !value.handle_value().key())
       detail::kind_mismatch("host value", value);
-    // Only this process registers its values, and the pin the engine sends
-    // with the key keeps it registered while the value is read: a miss is a
-    // lifetime bug.
     auto original = detail::host_value_registry::instance().find_value(
         value.handle_value().key());
     if (!original)
@@ -589,9 +549,6 @@ struct codec<host_value> {
   }
 };
 
-// A function value the host received: a BAML function, called through the
-// engine, or a host callable of this process BAML handed back, called
-// directly.
 template <typename R, typename... Args>
 class function<R(Args...)> {
  public:
@@ -601,8 +558,6 @@ class function<R(Args...)> {
   explicit function(std::function<R(Args...)> host)
       : target_(std::move(host)) {}
 
-  // Starts a call. A BAML function runs on the engine under `controls`; a
-  // host callable runs here, before this returns, and takes no controls.
   future<R, void> call_async(Args... arguments,
                              const invocation_options& controls = {}) const {
     if (const auto* host = std::get_if<std::function<R(Args...)>>(&target_))
@@ -627,14 +582,11 @@ class function<R(Args...)> {
   }
 
  private:
-  // A BAML function: the engine's handle, and the name each argument of a
-  // call through it is passed by.
   struct engine_function {
     std::shared_ptr<detail::function_handle_state> state;
     std::shared_ptr<std::vector<std::string>> names;
   };
 
-  // The engine handle a dynamic invocation calls through.
   const std::shared_ptr<detail::function_handle_state>& engine_state() const {
     const auto* engine = std::get_if<engine_function>(&target_);
     if (engine == nullptr)
@@ -674,10 +626,6 @@ struct codec<std::function<R(Args...)>> {
 };
 template <typename R, typename... Args>
 struct codec<function<R(Args...)>> {
-  // The type a host callback states for a BAML closure it receives:
-  // positional parameters and the result, from their codecs. What the
-  // closure throws is not part of its C++ type, and a callback that takes a
-  // closure takes it whatever it throws, so that is stated as `unknown`.
   static detail::pb::BamlTy baml_ty() {
     static_assert(!(detail::is_arg<std::decay_t<Args>>::value || ...),
                   "a received BAML closure has no optional parameters");
@@ -752,12 +700,9 @@ struct codec<double> {
     switch (v.value_case()) {
       case detail::pb::BamlOutboundValue::kFloatValue:
         return v.float_value();
-      // Engine ints coerce to float when the declared type is float.
       case detail::pb::BamlOutboundValue::kIntValue:
         return static_cast<double>(v.int_value());
       case detail::pb::BamlOutboundValue::kLiteralValue:
-        // Float literals ride as source text; malformed text surfaces as
-        // a error, never a bare std:: exception.
         if (v.literal_value().literal_case() ==
             detail::pb::BamlLiteralValue::kFloatValue) {
           try {
@@ -846,7 +791,6 @@ struct codec<std::monostate> {
     return detail::primitive_baml_ty(detail::pb::BAML_TY_PRIMITIVE_NULL);
   }
   static void encode(detail::pb::InboundValue&, std::monostate) {
-    // BAML null = absent InboundValue oneof: set nothing.
   }
   static std::monostate decode(const detail::pb::BamlOutboundValue& raw) {
     const auto& v = detail::unwrap(raw);
@@ -858,8 +802,6 @@ struct codec<std::monostate> {
   }
 };
 
-// Boxes are transparent on the wire: the box exists only to break C++
-// type-recursion cycles.
 template <typename T>
 struct codec<box<T>> {
   static detail::pb::BamlTy baml_ty() { return codec<T>::baml_ty(); }
@@ -883,7 +825,6 @@ struct codec<optional_box<T>> {
     if (v.has_value()) {
       codec<T>::encode(value_msg, *v);
     }
-    // empty = BAML null = absent oneof: set nothing.
   }
   static optional_box<T> decode(const detail::pb::BamlOutboundValue& raw) {
     const auto& v = detail::unwrap(raw);
@@ -907,7 +848,6 @@ struct codec<std::optional<T>> {
     if (v.has_value()) {
       codec<T>::encode(value_msg, *v);
     }
-    // nullopt = BAML null = absent oneof: set nothing.
   }
   static std::optional<T> decode(const detail::pb::BamlOutboundValue& raw) {
     const auto& v = detail::unwrap(raw);
@@ -1025,11 +965,6 @@ struct codec<std::unordered_map<std::string, T>> {
   }
 };
 
-// BAML literal types (baml::lit). encode writes the static value as its
-// plain scalar/enum arm (the engine types the parameter). decode reuses
-// the base codec for arm handling (plain and literal wire arms alike) and
-// then requires the exact value: a mismatch throws, which inside a union
-// rejects this alternative and lets the next one probe.
 template <auto... Vs>
 struct codec<lit<Vs...>> {
   using L = lit<Vs...>;
@@ -1091,21 +1026,6 @@ struct codec<lit<Vs...>> {
   }
 };
 
-// BAML unions (baml::variant<Ts...> = order-canonical std::variant). encode
-// writes the ACTIVE alternative's value with no union wrapper (the engine
-// types the member; Python parity). decode receives the union-unwrapped
-// inner value and must pick an alternative from the concrete wire arm
-// alone -- alternatives are in canonical (sorted) order, so selection is
-// order-independent by construction:
-//
-//   pass 0 (literal): lit alternatives claim their exact values first, so
-//     lit<"auto"> beats a std::string sibling for the string "auto";
-//   pass 1 (strict): each non-lit alternative decodes only its exact wire
-//     arms (int never satisfies a double alternative);
-//   pass 2 (lenient): the engine's int->float coercion is admitted, for
-//     unions with a float arm but no int arm.
-//
-// Class/enum alternatives dispatch precisely by wire FQN inside their own
 template <class... Ts>
 struct codec<std::variant<Ts...>> {
   using V = std::variant<Ts...>;
@@ -1117,8 +1037,6 @@ struct codec<std::variant<Ts...>> {
     return ty;
   }
 
-  // A union has no wire shape of its own: the member leaves as the value it
-  // is, which implies or states its own type.
   static void encode(detail::pb::InboundValue& value_msg, const V& v) {
     std::visit(
         [&value_msg](const auto& alt) {
@@ -1202,12 +1120,6 @@ struct codec<std::variant<Ts...>> {
                detail::pb::BamlLiteralValue::kIntValue;
   }
 
-  // BUG: an alternative that adopts an engine handle (a function, a
-  // capability) and then fails releases that handle as its
-  // partial value unwinds; a later alternative that adopts the same handle
-  // then owns a reference already given back. The engine keys one instance
-  // by one counted handle, so that extra release takes a reference another
-  // holder of the instance still counts on.
   template <class T>
   static bool try_arm(const detail::pb::BamlOutboundValue& v,
                       std::optional<V>& out, pass pass) {
@@ -1229,9 +1141,6 @@ struct codec<std::variant<Ts...>> {
 
 namespace detail {
 
-// Extracts a human-readable message from a thrown BAML value: the `message`
-// field of an error class when present, else the class FQN, else the
-// value's arm name.
 inline std::string error_message_of(const pb::BamlOutboundValue& raw) {
   const pb::BamlOutboundValue& v = unwrap(raw);
   if (v.value_case() == pb::BamlOutboundValue::kClassValue) {
@@ -1262,7 +1171,6 @@ inline std::string join_trace(
   return out;
 }
 
-// The FQN of a thrown class value, for class_name() routing.
 inline std::string thrown_class_name(const pb::BamlOutboundValue& raw) {
   const pb::BamlOutboundValue& v = unwrap(raw);
   return v.value_case() == pb::BamlOutboundValue::kClassValue
@@ -1279,9 +1187,6 @@ inline std::string thrown_class_name(const pb::BamlOutboundValue& raw) {
   std::string class_name = thrown_class_name(value);
   std::string message = error_message_of(value);
 
-  // A baml.errors.HostCallable wrapping a native host exception carries a
-  // _handle into this process's registry: rethrow the original exception
-  // object instead of a flattened baml::error (Python-identity parity).
   if (!is_panic && class_name == "baml.errors.HostCallable") {
     const pb::BamlOutboundValue& v = unwrap(value);
     if (v.value_case() == pb::BamlOutboundValue::kClassValue) {
@@ -1302,8 +1207,6 @@ inline std::string thrown_class_name(const pb::BamlOutboundValue& raw) {
 
   if (is_panic) {
     if (result.panic().is_exit_panic()) {
-      // Clean baml.sys.exit: hard process exit, not a catchable panic
-      // (parity with Python's os._exit path).
       std::_Exit(static_cast<int>(result.panic().exit_code()));
     }
     std::string trace = join_trace(result.panic().trace());
@@ -1329,10 +1232,6 @@ inline pb::BamlOutboundResult parse_result_envelope(
   return result;
 }
 
-// The typed error path: when the error arm's value decodes into the
-// function's declared `throws` union, throw thrown<ThrownU> carrying
-// the typed payload. Anything else (undeclared throw, panic, exit) falls
-// through to the untyped throw_from_result.
 template <typename ThrownU>
 [[noreturn]] void throw_from_result_typed(pb::BamlOutboundResult& result) {
   if (result.result_case() == pb::BamlOutboundResult::kError) {
@@ -1341,7 +1240,6 @@ template <typename ThrownU>
       decoded.emplace(
           codec<ThrownU>::decode(clone_control_value(result.error().value())));
     } catch (const error&) {
-      // Not in the declared set: untyped fallback below.
     }
     if (decoded.has_value()) {
       const std::shared_ptr<const thrown_value> owned =
@@ -1354,9 +1252,6 @@ template <typename ThrownU>
   throw_from_result(result);
 }
 
-// Decodes a BamlOutboundResult envelope into T. Non-ok arms throw:
-// thrown<ThrownU> for declared throws (when ThrownU is not void),
-// else error / panic / cancelled.
 template <typename T, typename ThrownU = void>
 T decode_result(const std::vector<uint8_t>& envelope) {
   pb::BamlOutboundResult result = parse_result_envelope(envelope);
@@ -1371,19 +1266,13 @@ T decode_result(const std::vector<uint8_t>& envelope) {
     const pb::BamlOutboundValue& ok;
     ~release_borrowed_references() { release_borrowed(ok); }
   } borrowed{result.ok()};
-  // BUG: a decode that fails part way leaks the engine handles it had not
-  // yet adopted (so does error::get and value::as, which decode a clone):
-  // nothing records which handles the decoded value took.
   if constexpr (!std::is_void<T>::value) {
     return codec<T>::decode(result.ok());
   }
 }
 
-}  // namespace detail
+}
 
-// Typed access to a thrown BAML value: decode a clone of it, so the error
-// keeps its own references. Declared in errors.h; defined here because
-// decoding needs the codec.
 template <typename T>
 T error::get() const {
   if (!value_) throw error("this error carries no BAML value");
@@ -1400,6 +1289,6 @@ bool error::is() const {
   }
 }
 
-}  // namespace baml
+}
 
-#endif  // BAML_CODEC_H_
+#endif

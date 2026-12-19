@@ -31,8 +31,6 @@ fn scratch_dir() -> PathBuf {
 }
 
 fn compiler(cpp: bool, directory: &Path) -> cc::Tool {
-    // Native tests run on their target; cc discovers MSVC and its SDK environment
-    // without requiring a developer shell, and honors CC/CXX overrides.
     let target = env!("BAML_CFFI_TARGET");
     cc::Build::new()
         .host(target)

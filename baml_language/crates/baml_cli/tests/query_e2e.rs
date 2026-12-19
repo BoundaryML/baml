@@ -1,11 +1,7 @@
-//! `baml query` in fresh processes over recordings made by `baml run`.
 use std::{io::Write as _, path::Path, process::Command};
 
 use serde_json::Value;
 
-// `Leaf` declares a span so the optimizer keeps its call: an inlined
-// function has no record of its own. `Work` is kept because it recurses, and
-// declares nothing, so only a high-mode run retains its calls.
 const PROGRAM: &str = r"
 /// baml:$trace=trace.span
 function Leaf(n: int) -> int { n + 1 }
@@ -65,7 +61,6 @@ fn leaf_calls(json: &Value) -> i64 {
         .map_or(0, |row| row[1].as_i64().unwrap())
 }
 
-/// Every completed invocation per function, over each ended `baml run`.
 const STATS: &str =
     "SELECT function_name, SUM(invocation_count) FROM profiler GROUP BY function_name";
 
@@ -118,8 +113,6 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
         spans["rows"],
         serde_json::json!([["launch-user", 4], ["query-user", 4]])
     );
-    // Test registration adds a startup future in each run. Count the launch
-    // futures here to check that their context still reaches spawned work.
     let (code, future) = query(
         project.path(),
         "SELECT COUNT(*) FROM spans WHERE span_type = 'future'
@@ -130,8 +123,6 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
     assert_eq!(future["rows"], serde_json::json!([[4]]));
 }
 
-/// A JSON Lines row is keyed by column name, so two columns with one name
-/// cannot both be shown.
 #[test]
 fn jsonl_rejects_duplicate_column_names() {
     let project = tempfile::tempdir().unwrap();
@@ -160,7 +151,6 @@ fn jsonl_rejects_duplicate_column_names() {
         "{jsonl:?}"
     );
 
-    // The positional formats keep both values.
     let json = run("json");
     assert_eq!(json.status.code(), Some(0), "{json:?}");
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();
@@ -173,7 +163,6 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
     std::fs::create_dir(project.path().join("baml_src")).unwrap();
     std::fs::write(project.path().join("baml_src/main.baml"), PROGRAM).unwrap();
 
-    // Before anything ran: an empty answer, and nothing is created.
     let (code, empty) = query(project.path(), "SELECT COUNT(*) FROM spans");
     assert_eq!(code, 0);
     assert_eq!(empty["rows"], serde_json::json!([[0]]));
@@ -204,8 +193,6 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
     assert_eq!(leaf_calls(&first), 2 * 25);
     assert_eq!(first["outcome"]["unsealed"], false);
 
-    // Each `baml run` is its own process, which said how it ended and which
-    // sources it ran (while omitting OS argv regardless of destination).
     let (code, ended) = query(
         project.path(),
         "SELECT COUNT(*), SUM(status = 'success'), SUM(host = 'baml'),
@@ -235,7 +222,6 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
         "new evidence counted exactly once"
     );
 
-    // The profiler counts timing-only and retained calls once each.
     let (code, outcomes) = query(
         project.path(),
         "SELECT SUM(invocation_count), SUM(return_count), SUM(error_count),
@@ -246,8 +232,6 @@ fn fresh_query_processes_index_once_and_then_only_new_files() {
     assert_eq!(outcomes["rows"], serde_json::json!([[81, 81, 0, 0, 0, 0]]));
     assert_eq!(outcomes["outcome"]["query"]["cas_loads"], 0);
 
-    // Retained calls exist only for the high-mode run; values render as NULL
-    // because nothing captured them, and that is not unavailability.
     let (code, calls) = query(
         project.path(),
         "SELECT span_name, output_value['x'] FROM spans WHERE span_name = 'user.Work'",

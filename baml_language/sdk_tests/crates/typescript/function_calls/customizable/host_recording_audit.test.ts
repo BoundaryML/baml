@@ -1,4 +1,3 @@
-/** Local recording evidence is checked by sdk_tests/audits/host_instrumentation. */
 import { expect, it } from 'vitest';
 import { trace } from './baml_sdk/index.js';
 import * as contextBaml from './baml_sdk/execution_context_tests/index.js';
@@ -8,7 +7,6 @@ import { isTestRuntime } from './test_runtime.js';
 const options = (name: string) => trace.span_sync({ inputs: true, output: true, error: true })
   .context_sync({ distinct_id: 'audit-typescript', metadata: { audit: 'typescript', case: name } });
 
-// SDK_PARITY_LINT(skip): runs the Node half of the independent local SQL audit
 it.runIf(isTestRuntime('node'))('host_recording_audit_typescript_only', async () => {
   const ordinary = trace.instrument(options('sync'), (value: number, flag: boolean) => {
     expect(contextBaml.current_context_sync().metadata.case).toBe('sync');
@@ -88,8 +86,6 @@ it.runIf(isTestRuntime('node'))('host_recording_audit_typescript_only', async ()
   expect(await callback(2)).toBe(12);
   expect(trace.current_context_sync().metadata).toEqual({});
   expect(trace.current_cancel_token()).toBe(null);
-  // Vitest terminates worker processes without Node's beforeExit hook. The
-  // independent recording audit must await the real runtime shutdown writer.
   if (process.env.BAML_HOST_RECORDING_AUDIT === '1') {
     const nativeUrl = new URL('./native.js', import.meta.resolve('@boundaryml/baml-bridge')).href;
     const { shutdownRuntime } = await import(/* @vite-ignore */ nativeUrl);

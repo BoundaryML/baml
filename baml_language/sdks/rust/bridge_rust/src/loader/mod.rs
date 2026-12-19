@@ -1,34 +1,3 @@
-//! Runtime discovery and acquisition of the engine shared library.
-//!
-//! Resolution order:
-//!
-//! 1. an explicit path set via [`set_shared_library_path`] (invalid path
-//!    = hard error, no fallback),
-//! 2. the `BAML_BRIDGE_PATH` environment variable (an absolute path; same
-//!    hard-error semantics, and no network),
-//! 3. the versioned cache, `$BAML_HOME/bridges/<version>/<target>/<lib>`
-//!    (`BAML_HOME` defaults to `~/.baml`; there is no other cache
-//!    location),
-//! 4. unless `BAML_BRIDGE_DISABLE_DOWNLOAD` is true: download from the
-//!    release manifest (`BAML_MANIFEST_BASE_URL`, default
-//!    `https://pkg.boundaryml.com/manifest/v1`) into the cache, verifying
-//!    the manifest's sha256 (see [`download`]),
-//! 5. an error listing every attempt.
-//!
-//! A bridge always uses the version compiled into it. The cache is
-//! only ever populated by a checksum-verified atomic install, so a file
-//! found there is trusted. Concurrent processes race benignly on the
-//! atomic rename and at worst re-download.
-//!
-//! `DEV_BAML_BRIDGE_SKIP_VERSION_CHECK` (dev only, requires
-//! `BAML_BRIDGE_PATH`) skips the match between the loaded library's
-//! version and this crate's toolchain version; the ABI table check always
-//! applies.
-//!
-//! Messages go through the [`log`] facade and are silent unless the host
-//! installs a logger. A successful load logs only at `debug`; a download
-//! logs its start and finish at `info`.
-
 mod download;
 
 use std::{ffi::OsString, path::PathBuf, sync::Mutex};
@@ -39,24 +8,15 @@ const MANIFEST_BASE_URL_ENV: &str = "BAML_MANIFEST_BASE_URL";
 const SKIP_VERSION_CHECK_ENV: &str = "DEV_BAML_BRIDGE_SKIP_VERSION_CHECK";
 const DEFAULT_MANIFEST_BASE_URL: &str = "https://pkg.boundaryml.com/manifest/v1";
 
-/// Why the engine library could not be acquired or loaded. Mirrors the Go
-/// loader's error taxonomy.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum LoaderError {
-    /// The library file could not be found or loaded.
     LoadLibrary(String),
-    /// This OS/architecture has no prebuilt engine library.
     NotSupportedPlatform(String),
-    /// The download from the release manifest could not be completed.
     DownloadFailed(String),
-    /// The cache directory could not be determined or created.
     CacheDir(String),
-    /// The downloaded artifact did not match the manifest's sha256.
     ChecksumMismatch(String),
-    /// A loader environment variable held an invalid value.
     Config(String),
-    /// The loaded library reports a different version than this crate.
     VersionMismatch(String),
 }
 
@@ -93,18 +53,8 @@ impl std::error::Error for LoaderError {}
 
 static EXPLICIT_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Point the loader at an engine library on disk, overriding all
-/// discovery (environment, cache, download).
-///
-/// Must be called before the first BAML call; once the library is loaded
-/// the path is ignored with a warning.
 pub fn set_shared_library_path(path: impl Into<PathBuf>) {
     let path = path.into();
-    // Hold the lock across the `engine_loaded()` check and the write. The load
-    // path snapshots `EXPLICIT_PATH` under the same lock (`from_process`), so
-    // this makes the check+write atomic with respect to that snapshot: a
-    // concurrent first load cannot clone `None` in between and silently drop
-    // the path.
     let mut guard = EXPLICIT_PATH
         .lock()
         .expect("explicit library path lock poisoned");
@@ -119,30 +69,20 @@ pub fn set_shared_library_path(path: impl Into<PathBuf>) {
     *guard = Some(path);
 }
 
-/// Initialize the engine now instead of lazily on the first BAML call —
-/// resolving, downloading, loading, and version-checking the library.
-/// Useful for eager, fallible startup.
 pub fn preload() -> Result<(), crate::SdkError> {
     crate::capi::api().map(|_| ())
 }
 
-/// Resolve the engine library exactly as loading would — including
-/// downloading it into the cache if it is not present anywhere — without
-/// loading it. Lets deploy/CI steps warm the cache ahead of first use.
 pub fn ensure_library_cached() -> Result<PathBuf, LoaderError> {
     resolve_library_path(&LoaderEnv::from_process()?)
 }
 
-/// Everything resolution consults, captured up front so the logic is
-/// testable without touching process-global state.
 pub(crate) struct LoaderEnv {
     pub(crate) explicit_path: Option<PathBuf>,
     pub(crate) env_path: Option<PathBuf>,
-    /// The root of all BAML state (`BAML_HOME`, default `~/.baml`).
     pub(crate) baml_home: PathBuf,
     pub(crate) disable_download: bool,
     pub(crate) skip_version_check: bool,
-    /// Manifest base URL without a trailing slash.
     pub(crate) manifest_base_url: String,
     pub(crate) version: String,
 }
@@ -156,8 +96,6 @@ impl LoaderEnv {
         Self::from_lookup(explicit_path, &|name| std::env::var_os(name))
     }
 
-    /// Build from an arbitrary variable source; `from_process` passes the
-    /// real environment.
     pub(crate) fn from_lookup(
         explicit_path: Option<PathBuf>,
         lookup: &dyn Fn(&str) -> Option<OsString>,
@@ -204,7 +142,6 @@ impl LoaderEnv {
         })
     }
 
-    /// `$BAML_HOME/bridges/<version>`.
     pub(crate) fn version_dir(&self) -> PathBuf {
         self.baml_home.join("bridges").join(&self.version)
     }
@@ -265,8 +202,6 @@ pub(crate) fn resolve_library_path(env: &LoaderEnv) -> Result<PathBuf, LoaderErr
 
     if env.disable_download {
         log::warn!("Automatic download disabled via {DISABLE_DOWNLOAD_ENV}");
-        // The explicit/env sources are provably unset here: when either is
-        // set, resolution ends above (successfully or with a hard error).
         return Err(LoaderError::LoadLibrary(format!(
             "could not find BAML library v{} for {}/{}.\n       Resolution attempts failed:\n       \
              - Explicit path (set_shared_library_path): not set\n       \
@@ -298,8 +233,6 @@ fn is_supported_platform() -> bool {
     )) && cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
 }
 
-/// The canonical target triple for the compile-time target, as used in
-/// the manifest's `cffi` map and the cache path.
 pub(crate) fn target_triple() -> Result<&'static str, LoaderError> {
     let triple = match (
         cfg!(target_arch = "x86_64"),
@@ -328,8 +261,6 @@ pub(crate) fn target_triple() -> Result<&'static str, LoaderError> {
     Ok(triple)
 }
 
-/// The library filename shared by every language's cache:
-/// `libbridge_cffi.{so,dylib}` on Unix, `bridge_cffi.dll` on Windows.
 pub(crate) fn lib_filename() -> &'static str {
     if cfg!(target_os = "windows") {
         "bridge_cffi.dll"
@@ -349,7 +280,6 @@ mod tests {
 
     use super::*;
 
-    /// A unique, self-removing temp directory (no `tempfile` dep).
     struct TempDir(PathBuf);
 
     impl TempDir {
@@ -394,7 +324,6 @@ mod tests {
             .join(lib_filename())
     }
 
-    /// A `test_env` whose cache already holds the target library.
     fn cache_env_with_library(dir: &TempDir) -> LoaderEnv {
         let path = cached_lib_path(dir.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -402,7 +331,6 @@ mod tests {
         test_env(dir.path())
     }
 
-    /// `LoaderEnv::from_lookup` over a fixed variable set.
     fn env_from(vars: &[(&str, &str)]) -> Result<LoaderEnv, LoaderError> {
         let vars: Vec<(String, String)> = vars
             .iter()
@@ -432,7 +360,6 @@ mod tests {
         let dir = TempDir::new();
         let env = LoaderEnv {
             explicit_path: Some(dir.path().join("missing.dylib")),
-            // A valid cached library must NOT rescue an invalid explicit path.
             ..cache_env_with_library(&dir)
         };
         let err = resolve_library_path(&env).unwrap_err();
@@ -526,8 +453,6 @@ mod tests {
         }
     }
 
-    // ---- environment parsing ----
-
     #[test]
     fn environment_defaults() {
         let env = env_from(&[("HOME", "/home/tester"), ("USERPROFILE", "/home/tester")]).unwrap();
@@ -594,11 +519,6 @@ mod tests {
         assert_eq!(env.manifest_base_url, "https://example.invalid/m");
     }
 
-    // ---- hermetic download tests (local HTTP server, no network) ----
-
-    /// Serve canned responses on an ephemeral local port. Each response is
-    /// `Connection: close`, so every request arrives on a new connection;
-    /// the server thread exits after `expected_requests`.
     fn serve(
         routes: Vec<(String, u16, Vec<u8>)>,
         expected_requests: usize,
@@ -688,13 +608,11 @@ mod tests {
         found
     }
 
-    /// Bind the server first so the manifest can point back at it.
     fn serve_with_manifest(
         artifact: &[u8],
         manifest_sha256: &str,
         expected_requests: usize,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        // The manifest must point back at the server, so bind first.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let routes = vec![
@@ -726,8 +644,6 @@ mod tests {
             assert_eq!(mode & 0o777, 0o755, "mode {mode:o}");
         }
         assert_eq!(server.join().unwrap().len(), 2);
-        // A second resolution is served from the cache with no requests (the
-        // server has exited, so any request would fail).
         assert_eq!(resolve_library_path(&env).unwrap(), resolved);
     }
 

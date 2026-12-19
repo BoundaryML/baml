@@ -9,12 +9,9 @@ test('package_root_exports_shutdownRuntime', () => {
     expect(typeof bridge.shutdownRuntime).toBe('function');
 });
 
-// `process.exit()` skips Node's `beforeExit`, so only an explicit
-// `shutdownRuntime()` seals the telemetry recording before the process ends.
 test('shutdownRuntime_seals_the_recording_before_process_exit', () => {
     const home = mkdtempSync(join(tmpdir(), 'baml-ts-shutdown-'));
     try {
-        // Record telemetry to local files under a private BAML_HOME only.
         const env: NodeJS.ProcessEnv = { ...process.env, BAML_HOME: home, BAML_TELEMETRY: 'medium', BOUNDARY_API_KEY: 'local' };
         delete env.BOUNDARY_API_URL;
         delete env.BOUNDARY_PROJECT;

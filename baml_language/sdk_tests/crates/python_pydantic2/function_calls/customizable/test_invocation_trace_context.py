@@ -1,8 +1,3 @@
-"""Shared invocation-context contracts; no instrumentation or trace hooks.
-
-Coverage follows host_tracing.py CTX-03/09/10, ASYNC-04/06, CB-01,
-and ID-01/02, plus the invocation.py callback and admission scenarios.
-"""
 
 import asyncio
 import contextvars
@@ -28,7 +23,6 @@ ALLOWED_SYSTEM_CTX_KEYS = {
 
 
 def assert_metadata(actual, expected):
-    """Require native identity and env metadata while comparing authored context."""
     version = actual.get("baml.ctx.baml_version")
     assert isinstance(version, str) and version
     assert isinstance(actual.get("baml.ctx.os"), str) and actual["baml.ctx.os"]
@@ -123,8 +117,6 @@ async def test_retained_context_survives_parent_completion():
         assert_metadata(trace.current_context_sync().metadata, {"request": 7})
         return value
 
-    # Constructing a coroutine does not execute it in a copied Python context.
-    # Task creation is the native carrier handoff; the parent has already exited.
     child = captured[0].run(asyncio.create_task, baml.call_int_callback(child_callback, 7))
     assert await child == 7
     assert trace.current_cancel_token() is None
@@ -140,7 +132,6 @@ async def test_reservation_does_not_inherit():
         return value
 
     assert await baml.call_int_callback(callback, 1, _baml={"trace": reserved}) == 1
-    # The root consumed the reservation. Descendants succeeded without reusing it.
     with pytest.raises(TypeError, match="invalid trace reservation: AlreadyAttached"):
         await context_baml.current_context(_baml={"trace": reserved})
 
@@ -171,8 +162,6 @@ async def test_cancelled_waiter_preserves_callback_context():
                 await release.wait()
                 assert_metadata(trace.current_context_sync().metadata, {"request": 7})
             except Exception as error:
-                # The waiter is already cancelled, so it cannot report a
-                # callback assertion failure during physical cleanup.
                 cleanup_errors.append(error)
                 raise
             finally:

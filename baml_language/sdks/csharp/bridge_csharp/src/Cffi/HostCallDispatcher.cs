@@ -7,30 +7,6 @@ using Google.Protobuf;
 
 namespace Baml.Cffi;
 
-/// <summary>
-/// Runs a host callback and completes its call with exactly one outcome.
-/// </summary>
-/// <remarks>
-/// Each fault is completed by whose it is:
-/// <list type="bullet">
-/// <item>the callback returned: <c>returned</c>, its value encoded against the
-/// declared return type; a value that type does not hold is the callable's
-/// <c>contract_violation</c>.</item>
-/// <item>the callback threw a BAML error (<see cref="BamlErrorException"/>, its
-/// own or one a BAML call it made let through): <c>thrown</c>, restated under
-/// the declared throws type; a value that type does not hold is a
-/// <c>contract_violation</c>.</item>
-/// <item>the callback let a BAML panic through (<see cref="BamlPanicException"/>,
-/// or the engine's cancellation): <c>thrown</c> as the value it is, a panic
-/// whatever the callable declares.</item>
-/// <item>any other exception is the host's own: <c>raised</c>, and the engine
-/// builds the <c>baml.errors.HostCallable</c> around it.</item>
-/// <item>everything the bridge itself could not do (decode or bind the
-/// arguments, start a callback whose call was already canceled, clone a handle,
-/// carry a value deeper or larger than it or the wire can) is a
-/// <c>bridge_failure</c>.</item>
-/// </list>
-/// </remarks>
 internal static class HostCallDispatcher
 {
     internal static async Task ExecuteAsync(NativeApi api, HostInvocation invocation)
@@ -56,15 +32,11 @@ internal static class HostCallDispatcher
             }
             finally
             {
-                // The bound arguments own what they kept; release the rest
-                // now rather than when the callback completes.
                 invocation.Arguments.Dispose();
             }
 
             if (invocation.CancellationToken.IsCancellationRequested)
             {
-                // The engine already canceled the call and drops whatever
-                // completes it.
                 CompleteBridgeFailure(
                     api,
                     invocation.HostCallId,
@@ -87,7 +59,6 @@ internal static class HostCallDispatcher
         }
         catch (Exception bridgeFault)
         {
-            // Completing the call itself failed; the call must still complete.
             CompleteBridgeFailure(
                 api,
                 invocation.HostCallId,
@@ -99,11 +70,6 @@ internal static class HostCallDispatcher
         }
     }
 
-    /// <summary>
-    /// A dispatch the bridge could not start (an unparsable invocation, a stale
-    /// or unknown callable key, a control handle it could not clone) completes
-    /// as the bridge's own failure.
-    /// </summary>
     internal static void QueueBoundaryFailure(
         NativeApi api,
         uint hostCallId,
@@ -139,8 +105,6 @@ internal static class HostCallDispatcher
         }
         catch (Exception doesNotFit) when (IsRefusalOfTheValue(doesNotFit))
         {
-            // The callable returned a value that does not fit the return type
-            // it was bound to: its broken contract, a panic the engine builds.
             CompleteContractViolation(
                 api,
                 invocation.HostCallId,
@@ -186,8 +150,6 @@ internal static class HostCallDispatcher
                 CompleteValue(api, invocation, restated, Outcome.Thrown);
                 return;
             case BamlPanicException panic:
-                // A panic is a panic whatever the callable declares: it is
-                // never held to the throws type, so it crosses as it is.
                 CompleteValue(api, invocation, panic.Panic.Value.GeneratedValue, Outcome.Thrown);
                 return;
             case BamlOperationCanceledException { PanicValue: { } cancelled }:
@@ -199,12 +161,6 @@ internal static class HostCallDispatcher
         }
     }
 
-    /// <summary>
-    /// Whether <paramref name="error"/>, raised while a codec of the declared
-    /// type read or wrote the callable's value, is that codec refusing the
-    /// value: a CLR value of another shape, a <c>null</c> where none is
-    /// allowed, a non-finite float or an integer out of range.
-    /// </summary>
     private static bool IsRefusalOfTheValue(Exception error) =>
         error is BamlTypeMappingException
             or BamlProtocolException
@@ -229,9 +185,6 @@ internal static class HostCallDispatcher
         }
         catch (Exception cannotCarry)
         {
-            // The value fits its type; the bridge could not carry it: too deep
-            // for the wire, or a handle it could not clone. Every clone taken
-            // so far is released.
             CompleteBridgeFailure(
                 api,
                 invocation.HostCallId,
@@ -256,9 +209,6 @@ internal static class HostCallDispatcher
         HostInvocation invocation,
         ExceptionDispatchInfo error)
     {
-        // The host's own exception: the engine builds the
-        // `baml.errors.HostCallable` whose `_handle` is this registration, so
-        // the same process restores the exception by identity on round trip.
         using HostValueRegistration registration =
             HostValueRegistry.Shared.RegisterException(error);
         Complete(api, invocation.HostCallId, new HostCallCompletion
@@ -275,7 +225,6 @@ internal static class HostCallDispatcher
     {
         if (hostCallId == 0)
         {
-            // No call names this dispatch, so nothing can complete it.
             return;
         }
 

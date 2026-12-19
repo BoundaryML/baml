@@ -1,11 +1,3 @@
-//! Shared pull-model traversal for places/operands/rvalues.
-//!
-//! This module centralizes operand evaluation order for both:
-//! - bytecode emission (`emit.rs`)
-//! - stack-carry safety simulation (`analysis/stack_carry.rs`)
-//!
-//! Keeping a single traversal avoids semantic drift between emitter and analysis.
-
 use baml_compiler2_mir::{
     AggregateKind, BinOp, CellId, Constant, FuncId, IndexKind, Local, Operand, OperandKind, Place,
     Rvalue, TyTemplate, TypeDefId, TypeTest, UnaryOp,
@@ -13,15 +5,11 @@ use baml_compiler2_mir::{
 
 use crate::analysis::LocalClassification;
 
-/// What to do when pulling a local.
 pub(crate) enum LocalPullAction {
-    /// Local pull fully handled by the sink.
     Done,
-    /// Inline this local by recursively pulling its defining rvalue.
     Inline(Box<Rvalue>),
 }
 
-/// Backend for pull-model traversal.
 pub(crate) trait PullSink {
     fn trace_hook_settings(&mut self, with_settings: bool) -> Result<(), Self::Error>;
     type Error;
@@ -29,14 +17,9 @@ pub(crate) trait PullSink {
     fn pull_constant(&mut self, constant: &Constant) -> Result<(), Self::Error>;
     fn pull_local(&mut self, local: Local) -> Result<LocalPullAction, Self::Error>;
 
-    /// Load a field of `base`, the instance place the field applies to.
     fn load_field(&mut self, field: usize, name: &str, base: &Place) -> Result<(), Self::Error>;
-    /// Load an element of `base`, the container place the index applies to.
     fn load_index(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error>;
 
-    /// Complete the typed instruction `op` on operands of `kind` after its
-    /// operands have been pulled. The operands are given for a sink that
-    /// must know where they were read from.
     fn binary_op(
         &mut self,
         op: BinOp,
@@ -45,12 +28,8 @@ pub(crate) trait PullSink {
         right: &Operand,
     ) -> Result<(), Self::Error>;
     fn unary_op(&mut self, op: UnaryOp) -> Result<(), Self::Error>;
-    /// Complete the conversion of the pulled value from `from` to `to`.
     fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error>;
-    /// Complete whether the pulled parameter is the omission sentinel, which
-    /// has been pulled after it.
     fn omitted_test(&mut self) -> Result<(), Self::Error>;
-    /// Complete `is_type(x, null)` after `x` alone has been pulled.
     fn null_test(&mut self) -> Result<(), Self::Error>;
     fn concat_strings(&mut self, len: usize) -> Result<(), Self::Error>;
 
@@ -79,27 +58,12 @@ pub(crate) trait PullSink {
 
     fn len_of_place(&mut self, place: &Place) -> Result<(), Self::Error>;
     fn is_type(&mut self, test: &TypeTest) -> Result<(), Self::Error>;
-    /// Coarse runtime type-tag test (`Rvalue::IsTypeTag`): the MIR lowering
-    /// proved the `baml_type::typetag` constant `tag` a sound substitute for
-    /// the structural check, so the test is the tag comparison itself.
     fn is_type_tag(&mut self, tag: i64) -> Result<(), Self::Error>;
-    /// Materialize an `Object::Type` from a `TyTemplate` constant.
-    /// Emits `Instruction::LoadType(const_idx)` in the bytecode emitter.
     fn load_type(&mut self, template: &TyTemplate) -> Result<(), Self::Error>;
-    /// Reify the package statically selected at this call site.
     fn load_current_package(&mut self) -> Result<(), Self::Error>;
-    /// Pop a bound (an `Object::Type` of the interface constraint) and a type
-    /// value, push whether the type satisfies the bound
-    /// (`Rvalue::SatisfiesBound`).
     fn satisfies_bound(&mut self) -> Result<(), Self::Error>;
     fn make_closure(&mut self, lambda_idx: usize, capture_count: usize) -> Result<(), Self::Error>;
 
-    /// Same as `make_closure` but with an additional `ntypeargs` count for
-    /// the type arguments pushed before the captures.  Implementors that emit
-    /// typed closures must override this to consume the type-arg slots; the
-    /// default impl falls back to `make_closure` and asserts in debug builds
-    /// so a sink that forgets to override it is caught immediately rather
-    /// than silently modeling the wrong stack shape.
     fn make_closure_with_type_args(
         &mut self,
         lambda_idx: usize,
@@ -113,74 +77,46 @@ pub(crate) trait PullSink {
         self.make_closure(lambda_idx, capture_count)
     }
 
-    /// Build a generic-function value (`foo<T>`) for a param-dependent
-    /// instantiation: pops `ntypeargs` `Object::Type` values (pushed by
-    /// preceding `load_type` calls) and resolves `item` to a function global.
     fn make_generic_function(&mut self, func: FuncId, ntypeargs: usize) -> Result<(), Self::Error>;
 
-    /// Specialize a runtime callable *value* (`g<int>`): the callable and
-    /// `ntypeargs` `Object::Type` values are already on the stack (pushed by
-    /// preceding `load_type` calls and the value operand); emit
-    /// `MakeGenericFunctionFromValue`.
     fn make_generic_function_from_value(&mut self, ntypeargs: usize) -> Result<(), Self::Error>;
 
-    /// Load the value behind a captured local's cell (`Place::Deref` of a
-    /// `Local`). Emits `LoadDeref(slot)` in the bytecode emitter.
     fn load_deref_local(&mut self, local: Local) -> Result<(), Self::Error>;
 
-    /// Load the value behind the `idx`-th capture's cell (`Place::Deref` of a
-    /// `Capture`). Emits `LoadCapture(idx)` in the bytecode emitter.
     fn load_capture_value(&mut self, idx: usize) -> Result<(), Self::Error>;
 
-    /// Load the `idx`-th capture's cell pointer itself (a bare
-    /// `Place::Capture`), to forward it to a nested closure. Emits
-    /// `CaptureRef(idx)` in the bytecode emitter.
     fn load_capture_ref(&mut self, idx: usize) -> Result<(), Self::Error>;
 
-    /// Resolve the field name for a `Place::Field { base, field }` access.
     fn resolve_field_name(&self, base: &Place, field_idx: usize) -> String;
 
-    /// Resolve a field name given the class directly (used for `Aggregate::Class`).
     fn class_field_name(&self, class: TypeDefId, field_idx: usize) -> String;
 }
 
-/// Stack-effect callbacks for statement/terminator helpers.
 pub(crate) trait StackEffectSink: PullSink {
-    /// Store a field of `base`, the instance place the field applies to.
     fn store_field_value(
         &mut self,
         field: usize,
         name: &str,
         base: &Place,
     ) -> Result<(), Self::Error>;
-    /// Store an element of `base`, the container place the index applies to.
     fn store_index_value(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error>;
     fn pop_values(&mut self, n: usize) -> Result<(), Self::Error>;
 }
 
-/// How a local assignment statement should be emitted/evaluated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocalAssignBehavior {
-    /// Skip assignment entirely (no rvalue evaluation).
     Skip,
-    /// Evaluate rvalue and keep result on stack (no store).
     EvalNoStore,
-    /// Evaluate rvalue and perform local store semantics.
     EvalAndStore,
 }
 
-/// How storing to a local should affect the top-of-stack value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocalStoreBehavior {
-    /// Store into a slot (consumes value).
     StoreSlot,
-    /// Keep value on stack (phi-like stack carry).
     KeepOnStack,
-    /// Discard value (virtual/dead/copy local store).
     PopValue,
 }
 
-/// Shared local-assignment classification behavior used by both emitter and simulator.
 pub(crate) fn local_assign_behavior(class: LocalClassification) -> LocalAssignBehavior {
     match class {
         LocalClassification::Virtual | LocalClassification::CopyOf | LocalClassification::Dead => {
@@ -196,7 +132,6 @@ pub(crate) fn local_assign_behavior(class: LocalClassification) -> LocalAssignBe
     }
 }
 
-/// Shared local-store behavior used by both emitter and simulator.
 pub(crate) fn local_store_behavior(class: LocalClassification) -> LocalStoreBehavior {
     match class {
         LocalClassification::Parameter | LocalClassification::Real => LocalStoreBehavior::StoreSlot,
@@ -210,13 +145,6 @@ pub(crate) fn local_store_behavior(class: LocalClassification) -> LocalStoreBeha
     }
 }
 
-/// Shared evaluation order for projection stores (`base/index -> value -> store`).
-///
-/// Returns `Ok(true)` when `destination` is a projection and was handled here.
-/// Returns `Ok(false)` for `Place::Local(_)` and `Place::Deref(_)`, which the
-/// caller stores to a slot or through a cell.
-/// `pull_rvalue` uses the backend's full rvalue evaluator, including forms
-/// that need special materialization or conservative stack-carry handling.
 pub(crate) fn walk_projection_store<S: StackEffectSink>(
     sink: &mut S,
     destination: &Place,
@@ -243,7 +171,6 @@ pub(crate) fn walk_projection_store<S: StackEffectSink>(
     }
 }
 
-/// Shared evaluation for `Drop(place)`.
 pub(crate) fn walk_drop_statement<S: StackEffectSink>(
     sink: &mut S,
     place: &Place,
@@ -252,7 +179,6 @@ pub(crate) fn walk_drop_statement<S: StackEffectSink>(
     sink.pop_values(1)
 }
 
-/// Shared pull order for direct calls: each arg only.
 pub(crate) fn walk_call_direct_args<S: PullSink>(
     sink: &mut S,
     args: &[Operand],
@@ -263,7 +189,6 @@ pub(crate) fn walk_call_direct_args<S: PullSink>(
     Ok(())
 }
 
-/// Shared pull order for indirect calls: `args..., callee, trace?`.
 pub(crate) fn walk_call_indirect_operands<S: PullSink>(
     sink: &mut S,
     callee: &Operand,
@@ -276,17 +201,14 @@ pub(crate) fn walk_call_indirect_operands<S: PullSink>(
     walk_call_direct_args(sink, &args[value_count..])
 }
 
-/// Shared pull for `Return` value place (`_0`).
 pub(crate) fn walk_return_value<S: PullSink>(sink: &mut S) -> Result<(), S::Error> {
     walk_place_pull(sink, &Place::Local(Local(0)))
 }
 
-/// Shared pull for `Await` future place.
 pub(crate) fn walk_await_future<S: PullSink>(sink: &mut S, future: &Place) -> Result<(), S::Error> {
     walk_place_pull(sink, future)
 }
 
-/// Walk an operand in pull order.
 pub(crate) fn walk_operand_pull<S: PullSink>(
     sink: &mut S,
     operand: &Operand,
@@ -297,7 +219,6 @@ pub(crate) fn walk_operand_pull<S: PullSink>(
     }
 }
 
-/// Walk a place read in pull order.
 pub(crate) fn walk_place_pull<S: PullSink>(sink: &mut S, place: &Place) -> Result<(), S::Error> {
     match place {
         Place::Local(local) => match sink.pull_local(*local)? {
@@ -320,14 +241,12 @@ pub(crate) fn walk_place_pull<S: PullSink>(sink: &mut S, place: &Place) -> Resul
     }
 }
 
-/// Walk an rvalue in pull order.
 pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Result<(), S::Error> {
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => sink.trace_hook_settings(*with_settings),
         Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
             walk_operand_pull(sink, operand)
         }
-        // The parameter compared with the omission sentinel.
         Rvalue::IsOmitted(place) => {
             let tested = Operand::Copy(place.clone());
             let omitted = Operand::Constant(Constant::OmittedArg);
@@ -368,8 +287,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
         }
         Rvalue::Uint8Array(bytes) => sink.alloc_uint8array(bytes),
         Rvalue::Map(key_ty, value_ty, entries) => {
-            // VM `AllocMap` expects stack layout:
-            // [..., v1, v2, ..., k1, k2, ...] for {(k1, v1), (k2, v2), ...}.
             for (_key, value) in entries {
                 walk_operand_pull(sink, value)?;
             }
@@ -383,9 +300,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
                 for field in fields {
                     walk_operand_pull(sink, field)?;
                 }
-                // `AggregateKind::Array` carries no element type and is not
-                // produced by the array-literal lowering (which emits the typed
-                // `Rvalue::Array`); this arm is a defensive fallback.
                 sink.alloc_array(
                     &TyTemplate::from(baml_compiler2_mir::RealizedTy::unknown()),
                     fields.len(),
@@ -400,7 +314,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
                     .expect("type_arg_templates count fits in u16");
 
                 if fields.is_empty() {
-                    // Empty class construction has no field values to fuse.
                     for template in type_arg_templates {
                         sink.load_type(template)?;
                     }
@@ -445,8 +358,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
             walk_operand_pull(sink, operand)?;
             sink.is_type_tag(*tag)
         }
-        // The bound is a constraint, loaded the way a virtual call loads the
-        // interface it dispatches through.
         Rvalue::SatisfiesBound { ty, bound } => {
             walk_operand_pull(sink, ty)?;
             sink.load_type(&bound.to_template())?;
@@ -457,7 +368,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
             captures,
             type_arg_templates,
         } => {
-            // Push type-arg templates first (they sit below the captures on the stack).
             for template in type_arg_templates {
                 sink.load_type(template)?;
             }
@@ -467,31 +377,24 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
             sink.make_closure_with_type_args(*lambda_idx, captures.len(), type_arg_templates.len())
         }
         Rvalue::MakeBoundMethod { .. } => {
-            // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("MakeBoundMethod must be handled in emit_rvalue_pull")
         }
         Rvalue::MakeVirtualBoundMethod { .. } => {
-            // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("MakeVirtualBoundMethod must be handled in emit_rvalue_pull")
         }
         Rvalue::MakeVirtualFunction { .. } => {
-            // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("MakeVirtualFunction must be handled in emit_rvalue_pull")
         }
         Rvalue::VirtualFieldAccess { .. } => {
-            // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("VirtualFieldAccess must be handled in emit_rvalue_pull")
         }
         Rvalue::Heap { .. } => {
-            // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("Heap must be handled in emit_rvalue_pull")
         }
         Rvalue::MakeGenericFunction {
             func,
             type_arg_templates,
         } => {
-            // Push the type-arg templates (resolved against the current frame),
-            // then build the value via the base function's global.
             for template in type_arg_templates {
                 sink.load_type(template)?;
             }
@@ -501,9 +404,6 @@ pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Re
             value,
             type_arg_templates,
         } => {
-            // Push the type-arg templates (resolved against the current frame),
-            // then the callable value, then specialize it. The value is pushed
-            // last so the opcode pops it off the top before the type args.
             for template in type_arg_templates {
                 sink.load_type(template)?;
             }

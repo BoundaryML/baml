@@ -1,16 +1,3 @@
-//! Comprehensive unit & stress tests for Phase 3 Track B:
-//! - Tier-1 per-`Runtime` static `baml_program_init` once-guard (zero `.bss` sharing,
-//!   zero-lock fast path, concurrent waiter awakening, failure propagation & GC rooting)
-//! - Async suspension (`spawn`, `await`, `sleep`, `yield`) and cross-`OSWorker` migration
-//!   inside static `$init`
-//! - Tier-2 dynamic loading / grafting `PackageInitTable`:
-//!   - Dynamic diamond dependency (`app -> {left, right} -> shared`) + 0-cost static dep short-circuit
-//!   - Concurrent `BexTask`s racing on suspended dynamic package init (`PKG_INIT_WAIT` without blocking `OSWorker`)
-//!   - Cross-`OSWorker` migration cycle detection (`owner_task: *mut BexTask`)
-//!   - Legal prelude passthrough cycles (`pkg_0 <-> pkg_1` with `has_own_init = false`)
-//!   - Failure propagation & STW Cheney GC rooting (including `StringSliceObject` flattening)
-
-// These exercise the native stack-switching scheduler.
 #![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
@@ -33,12 +20,10 @@ use bex2_scheduler::{
     task_sleep_ns, task_spawn_simple, task_yield,
 };
 
-/// Reads any BAML string `Value` (`SMALL_STRING`, `STRING`, or `STRING_SLICE`) into a Rust `String`.
 fn read_baml_string(val: Value) -> Option<String> {
     unsafe { read_string_str(val) }.map(str::to_owned)
 }
 
-/// Allocates a migration-safe `ClosureObject` backed by `target` with `captures`.
 fn make_rust_task_closure(
     worker: &mut OSWorker,
     target: bex2_scheduler::RustTaskTrampolineFn,
@@ -47,8 +32,6 @@ fn make_rust_task_closure(
     alloc_rust_task_closure(worker, target, captures)
 }
 
-/// Reads user capture slot `idx` (stored at `captures[idx + 1]`) from the
-/// `ClosureObject` passed as `args[0]`.
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -56,7 +39,6 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     unsafe { cell.as_ref() }.value.get_relaxed()
 }
 
-/// Allocates a `StringSliceObject` owning a `SharedStr` slice covering `needle`.
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();
@@ -70,10 +52,6 @@ fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &st
         u32::try_from(needle.chars().count()).unwrap(),
     )
 }
-
-// ============================================================================
-// 1. Static `baml_program_init` Once-Guard & Per-Runtime Isolation
-// ============================================================================
 
 #[test]
 fn static_program_init_once_guard_and_per_runtime_isolation() {
@@ -94,8 +72,6 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         _type_args: *const Value,
         _type_arg_count: usize,
     ) {
-        // Calling `task_program_init_once` (via `baml_rt_program_init_once` naked shim)
-        // again inside `baml_main` MUST hit the zero-lock fast path and NOT re-run `counting_init`.
         let w_live = unsafe { task_program_init_once(worker.cast::<OSWorker>(), counting_init) };
         let w = unsafe { &mut *w_live };
         let val = w.get_global(0);
@@ -105,7 +81,6 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
 
     INIT_CALLS.store(0, Ordering::SeqCst);
 
-    // Runtime A: multiple calls run `counting_init` exactly once.
     let runtime_a = Runtime::new(1, StackMaps::empty(), ptr::null());
     let mut worker_a = OSWorker::new(Arc::clone(&runtime_a));
     let scheduler_a = Scheduler::with_worker_count(Arc::clone(&runtime_a), 2);
@@ -117,11 +92,9 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     assert!(scheduler_a.pkg_init.is_static_init_done());
     assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
 
-    // Calling again on the same Runtime is a 0-lock no-op.
     unsafe { scheduler_a.run_program_init_once(&mut worker_a, counting_init) };
     assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
 
-    // Static pkg_id < static_pkg_count returns PKG_INIT_SKIP with zero locks.
     let mut wait_future = Value::NULL;
     for static_id in 0..3u32 {
         let status = unsafe {
@@ -135,7 +108,6 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         assert_eq!(status, PKG_INIT_SKIP);
     }
 
-    // Running root task with init re-verifies fast path inside BexTask.
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let res = unsafe {
@@ -156,8 +128,6 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         let _ = read_global_and_reinit;
     }
 
-    // Runtime B (completely separate Runtime in the same process): MUST run its own
-    // static init independently, proving ZERO `.bss` process-global static sharing!
     let runtime_b = Runtime::new(1, StackMaps::empty(), ptr::null());
     let mut worker_b = OSWorker::new(Arc::clone(&runtime_b));
     let scheduler_b = Scheduler::with_worker_count(Arc::clone(&runtime_b), 2);
@@ -180,10 +150,6 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     scheduler_b.detach();
 }
 
-// ============================================================================
-// 2. Async Suspension (spawn, await, sleep, yield) & Cross-OSWorker Migration Inside `$init`
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
@@ -197,7 +163,6 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
         out: *mut Value,
     ) -> *mut OSWorker {
         let base = unsafe { closure_capture(args, 0) }.as_int().unwrap_or(0);
-        // Sleep 8ms and yield to exercise timer heap + cross-OSWorker migration.
         worker = unsafe { task_sleep_ns(worker, 8_000_000, false) };
         worker = unsafe { task_yield(worker) };
         CHILD_RAN.fetch_add(1, Ordering::SeqCst);
@@ -210,12 +175,10 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
         INIT_RAN.fetch_add(1, Ordering::SeqCst);
         let mut worker = worker_raw.cast::<OSWorker>();
 
-        // 1. Spawn two child BexTasks from inside static `$init`!
         let clo1 =
             make_rust_task_closure(unsafe { &mut *worker }, child_task_body, &[Value::int(1)]);
         let (w1, f1) = unsafe { task_spawn_simple(worker, clo1) };
         worker = w1;
-        // Root `f1` in global slot 0 across the second spawn (in case GC runs!).
         unsafe { (&mut *worker).set_global(0, f1) };
 
         let clo2 =
@@ -224,11 +187,9 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
         worker = w2;
         unsafe { (&mut *worker).set_global(1, f2) };
 
-        // 2. Sleep and yield inside `$init` itself!
         worker = unsafe { task_sleep_ns(worker, 5_000_000, false) };
         worker = unsafe { task_yield(worker) };
 
-        // 3. Await both spawned child futures (reloading from GC-rooted globals).
         let f1_live = unsafe { (&*worker).get_global(0) };
         let (w3, res1) = unsafe { task_await_future(worker, f1_live, false) };
         worker = w3;
@@ -239,7 +200,6 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
         worker = w4;
         assert_eq!(read_baml_string(res2).as_deref(), Some("child-2"));
 
-        // 4. Publish combined result in global slot 2.
         let combined = unsafe { (&mut *worker).alloc_string_val("async-init-complete") };
         unsafe { (&mut *worker).set_global(2, combined) };
     }
@@ -285,10 +245,6 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     scheduler.detach();
 }
 
-// ============================================================================
-// 3. Concurrent Static `baml_program_init` Waiters & Failure Propagation
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
@@ -309,8 +265,6 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        // Exercises the naked `aarch64` `baml_rt_program_init_once` shim and verifies
-        // that `x21` (returned via `task_program_init_once`) reflects post-migration worker!
         worker = unsafe { task_program_init_once(worker, slow_static_init) };
         assert!(!unsafe { (*worker).has_exception() });
         let g = unsafe { (&*worker).get_global(0) };
@@ -397,13 +351,10 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
             assert_eq!(res.as_int(), Some(1));
         }
 
-        // Force multiple Cheney GCs so `Failed { error, context }` MUST be GC-rooted and
-        // its `StringSliceObject` flattened!
         for _ in 0..4 {
             unsafe { (&mut *worker).collect(0) };
         }
 
-        // Subsequent caller MUST immediately observe the GC-forwarded + flattened error!
         worker = unsafe { task_program_init_once(worker, failing_static_init) };
         let (err_val, ctx_val) = unsafe { (&mut *worker).take_exception() }
             .expect("subsequent caller must observe cached static Failed state");
@@ -432,7 +383,6 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     assert!(scheduler.pkg_init.is_static_init_done());
     scheduler.detach();
 
-    // Now test static init failure with a flattenable `StringSliceObject` error + context!
     FAIL_STATIC_CALLS.store(0, Ordering::SeqCst);
     let runtime2 = Runtime::new(4, StackMaps::empty(), ptr::null());
     let mut worker2 = OSWorker::new(Arc::clone(&runtime2));
@@ -449,10 +399,6 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     );
     scheduler2.detach();
 }
-
-// ============================================================================
-// 4. Dynamic Diamond Dependency (`app -> {left, right} -> shared`) + Static Short-Circuit
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -503,8 +449,8 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
     ) -> *mut OSWorker {
         let ids = unsafe { &*args.cast::<[u32; 4]>() };
         let [shared_id, left_id, right_id, app_id] = *ids;
-        let shared_deps = [0u32]; // static pkg 0
-        let left_deps = [1u32, shared_id]; // static pkg 1 + shared
+        let shared_deps = [0u32];
+        let left_deps = [1u32, shared_id];
         let right_deps = [shared_id];
         let app_deps = [0u32, left_id, right_id];
 
@@ -549,7 +495,6 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
         worker = unsafe { ensure_package_initialized(worker, app_id, &resolve) };
         assert!(!unsafe { (*worker).has_exception() });
 
-        // Re-running must be a complete no-op (`PKG_INIT_SKIP`).
         worker = unsafe { ensure_package_initialized(worker, app_id, &resolve) };
         assert!(!unsafe { (*worker).has_exception() });
 
@@ -570,7 +515,6 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
     let scheduler = Scheduler::with_worker_count(Arc::clone(&runtime), 2);
     scheduler.set_static_pkg_count(2);
 
-    // Run static init so static pkgs 0..2 are Done.
     unsafe { scheduler.run_program_init_once(&mut worker, noop_static_init) };
     assert!(scheduler.pkg_init.is_static_init_done());
 
@@ -603,10 +547,6 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
     scheduler.detach();
 }
 
-// ============================================================================
-// 5. Concurrent `BexTask`s Racing on Suspended Dynamic Package Init (`PKG_INIT_WAIT`)
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker() {
@@ -617,8 +557,6 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
     unsafe extern "C" fn slow_dynamic_init(worker_raw: *mut c_void) {
         DYN_INIT_CALLS.fetch_add(1, Ordering::SeqCst);
         let mut worker = worker_raw.cast::<OSWorker>();
-        // Suspend on timer + yield so concurrent racing BexTasks hit `PKG_INIT_WAIT`
-        // AND prove waiting does not block OSWorkers (even on a 1-worker scheduler!).
         worker = unsafe { task_sleep_ns(worker, 20_000_000, false) };
         worker = unsafe { task_yield(worker) };
         let val = unsafe { (&mut *worker).alloc_string_val("dynamic-initialized-value") };
@@ -675,7 +613,6 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
     ) -> *mut OSWorker {
         let pkg_id = TARGET_PKG_ID.load(Ordering::Acquire);
 
-        // Spawn 6 racing BexTasks on a SINGLE-OSWorker scheduler AND a multi-worker one!
         for i in 0..6usize {
             let clo = make_rust_task_closure(
                 unsafe { &mut *worker },
@@ -699,7 +636,6 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
         worker
     }
 
-    // Run on BOTH 1 OSWorker (proves waiters NEVER block their OSWorker!) and 4 OSWorkers!
     for num_workers in [1usize, 4usize] {
         DYN_INIT_CALLS.store(0, Ordering::SeqCst);
         WAITERS_SEEN.store(0, Ordering::SeqCst);
@@ -725,10 +661,6 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
         scheduler.detach();
     }
 }
-
-// ============================================================================
-// 6. Cross-OSWorker Migration Cycle Detection (`owner_task: *mut BexTask`)
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -759,7 +691,6 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
         let start_worker_id = unsafe { (*worker).0.ext.worker_id };
         let start_task = unsafe { (*worker).0.ext.current_task };
 
-        // 1. Claim `pkg_x` (`has_own_init = true`).
         let mut wait_future = Value::NULL;
         let st1 = unsafe {
             baml_rt_pkg_init_begin(
@@ -771,7 +702,6 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
         };
         assert_eq!(st1, PKG_INIT_RUN);
 
-        // 2. Spawn peer tasks and yield/sleep so this BexTask migrates across OSWorkers.
         for i in 0..4usize {
             let clo = make_rust_task_closure(unsafe { &mut *worker }, busy_spinner, &[]);
             let (w_next, future) = unsafe { task_spawn_simple(worker, clo) };
@@ -791,8 +721,6 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
             "BexTask identity must remain invariant across OSWorker migrations"
         );
 
-        // 3. Re-enter `pkg_x` on the SAME BexTask (potentially on a DIFFERENT OSWorker!):
-        // MUST be caught as InitCycle (`PKG_INIT_ERROR`)!
         let st2 = unsafe {
             baml_rt_pkg_init_begin(
                 worker.cast::<OSWorkerHeader>(),
@@ -807,7 +735,6 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
         );
         assert!(unsafe { (*worker).has_exception() });
 
-        // End `pkg_x` so it transitions `Initializing -> Failed` with the cycle error!
         unsafe { baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), pkg_x) };
 
         let (err_val, ctx) = unsafe { (&mut *worker).take_exception() }
@@ -823,14 +750,12 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
             "unexpected cycle error: {err_str}"
         );
 
-        // Await spawned spinners so background tasks finish cleanly.
         for i in 0..4usize {
             let future = unsafe { (&*worker).get_global(i) };
             let (w_next, _) = unsafe { task_await_future(worker, future, false) };
             worker = w_next;
         }
 
-        // Subsequent call to `pkg_x` MUST observe cached `Failed` (`PKG_INIT_ERROR`).
         let st3 = unsafe {
             baml_rt_pkg_init_begin(
                 worker.cast::<OSWorkerHeader>(),
@@ -872,10 +797,6 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     assert_eq!(res.as_int(), Some(55));
     scheduler.detach();
 }
-
-// ============================================================================
-// 7. Prelude Passthrough Cycle (`pkg_0 <-> pkg_1`, `has_own_init = false`)
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -939,7 +860,6 @@ fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
             Some("leaf-ok")
         );
 
-        // Both prelude packages are now `Done`: subsequent begin returns `PKG_INIT_SKIP`.
         let mut wait_future = Value::NULL;
         for pid in [pkg_0, pkg_1, leaf] {
             let st = unsafe {
@@ -981,10 +901,6 @@ fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
     scheduler.detach();
 }
 
-// ============================================================================
-// 8. Dynamic Failure Propagation, Waiter Awakening, and GC Rooting (+ Slice Flattening)
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() {
@@ -995,8 +911,6 @@ fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() 
     unsafe extern "C" fn failing_dep_init(worker_raw: *mut c_void) {
         FAIL_DEP_CALLS.fetch_add(1, Ordering::SeqCst);
         let mut worker = worker_raw.cast::<OSWorker>();
-        // Sleep so concurrent waiters park on `PKG_INIT_WAIT`, and trigger GC mid-init
-        // so `Initializing.future` is tested under STW Cheney GC!
         worker = unsafe { task_sleep_ns(worker, 15_000_000, false) };
         unsafe { (&mut *worker).collect(0) };
 
@@ -1075,16 +989,12 @@ fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() 
             ok_count += res.as_int().unwrap_or(0);
         }
 
-        // Force several Cheney semi-space flips AFTER failure to prove `Failed { error, context }`
-        // stays GC-rooted and flattens the orphan `StringSliceObject` cleanly!
         for _ in 0..4 {
             let _garbage =
                 unsafe { (&mut *worker).alloc_string_val("gc-churn-payload-0123456789") };
             unsafe { (&mut *worker).collect(0) };
         }
 
-        // Subsequent caller on `dep_id` immediately observes `PKG_INIT_ERROR` with the
-        // GC-relocated + flattened error and context values!
         let dep_id = FAIL_DEP_ID.load(Ordering::Acquire);
         let mut wait_future = Value::NULL;
         let st = unsafe {

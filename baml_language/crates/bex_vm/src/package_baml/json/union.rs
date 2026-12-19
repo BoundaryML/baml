@@ -1,25 +1,3 @@
-//! Which member of a union a JSON value decodes as: the best match.
-//!
-//! The candidates are the members a value of its JSON kind can decode as at
-//! all: an object is never a `string`, a number never a class. Among them the
-//! most specific is tried first, and the first that decodes wins:
-//!
-//! - an object prefers the member that uses the most of its keys. A class uses
-//!   the keys that name its fields under the naming in effect, media its tag
-//!   keys, and a map every key;
-//! - a number prefers a literal, then `int`, then `bigint`, then `float`, so an
-//!   integral number is an `int` when it fits;
-//! - a string prefers a literal or a single enum variant, then an enum, then
-//!   `string` (and a `bigint` read from a numeric string, which ties with it);
-//! - `json`, `unknown`, and a map of either take any value, so they come last.
-//!
-//! Ties go to declaration order. A nested union or recursive alias ranks as
-//! its best member, and resolves inside by the same rule when it is decoded.
-//!
-//! Only what decides the order is worked out up front: the JSON kind, and the
-//! keys only when two or more candidates count them. A member that fails deep
-//! inside falls through to the next.
-
 use std::sync::Arc;
 
 use baml_type::json_tags::{TagTree, Untagged, tag_tree};
@@ -32,7 +10,6 @@ use super::{
 };
 use crate::BexVm;
 
-/// What JSON value a union is decoding: what members are prefiltered by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
     Null,
@@ -44,7 +21,6 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    /// The kind of the JSON text whose first byte is `byte`.
     pub(super) fn of_text(byte: u8) -> Self {
         match byte {
             b'n' => Kind::Null,
@@ -57,12 +33,8 @@ impl Kind {
     }
 }
 
-/// The keys of the JSON object a union is decoding, to count against each
-/// member that reads keys.
 pub(super) enum Keys<'k> {
-    /// A `json` object in memory: a string-keyed map.
     Map(HeapPtr),
-    /// The object's keys as written, sorted and without repeats.
     Text(&'k [String]),
 }
 
@@ -87,23 +59,16 @@ impl Keys<'_> {
     }
 }
 
-/// How a member fits a value of one kind, before any decoding.
 #[derive(Clone, Copy)]
 enum Fit {
-    /// Takes any value: `json`, `unknown`, or a map of either.
     Any,
-    /// Fits values of this kind at a fixed rank: higher is more specific.
     Rank(u8),
-    /// An object member, ranked by how many of the object's keys it uses.
     Keys,
 }
 
-/// The members of a union that can decode a value of one kind, each with how
-/// it fits.
 pub(super) struct Candidates(SmallVec<[(usize, Fit); 4]>);
 
 impl Candidates {
-    /// The members of `members` that can decode a value of kind `kind`.
     pub(super) fn of(vm: &BexVm, members: &[RealizedTy], kind: Kind) -> Self {
         Self(
             members
@@ -114,8 +79,6 @@ impl Candidates {
         )
     }
 
-    /// Whether the order depends on the object's keys: two or more
-    /// candidates count them.
     pub(super) fn counts_keys(&self) -> bool {
         self.0
             .iter()
@@ -124,8 +87,6 @@ impl Candidates {
             .is_some()
     }
 
-    /// The candidates' indexes in `members`, in the order to try them, best
-    /// first. `keys` are the object's keys when [`Self::counts_keys`].
     pub(super) fn order(
         self,
         vm: &BexVm,
@@ -136,8 +97,6 @@ impl Candidates {
         if self.0.len() <= 1 {
             return self.0.into_iter().map(|(index, _)| index).collect();
         }
-        // `json` and the like below everything, then the kind's own ranks,
-        // or the number of keys used.
         let mut ranked: SmallVec<[(usize, u64); 4]> = self
             .0
             .into_iter()
@@ -153,33 +112,23 @@ impl Candidates {
                 (index, rank)
             })
             .collect();
-        // Stable: ties keep declaration order.
         ranked.sort_by(|(_, a), (_, b)| b.cmp(a));
         ranked.into_iter().map(|(index, _)| index).collect()
     }
 }
 
-/// How a union with a `@json.fallback` member picks a member for an object.
 pub(super) struct UnionTags {
-    /// The tree over `members`, or why the union can't be told apart: a union
-    /// the compiler never saw, such as one spelled in a type argument.
     tree: Result<TagTree<RealizedTy>, String>,
-    /// The members the tree picks from.
     members: Vec<RealizedTy>,
     fallback: RealizedTy,
-    /// The fallback class's tag, as its JSON keys and literals.
     fallback_literals: Vec<(String, RealizedTy)>,
 }
 
-/// Why an object is none of a tagged union's members.
 pub(super) struct Refused {
     pub(super) message: String,
-    /// The tag it is about, when the object holds it.
     pub(super) key: Option<String>,
 }
 
-/// How the union of `members` picks a member, when one is a `@json.fallback`
-/// class.
 pub(super) fn union_tags(
     vm: &BexVm,
     members: &[RealizedTy],
@@ -246,9 +195,6 @@ fn build_union_tags(vm: &BexVm, members: &[RealizedTy], plans: &mut Plans) -> Op
     })
 }
 
-/// Each literal field of `plan` as its JSON key and type. A fallback class
-/// holds its literals rather than reading them, so `shown` tells only for the
-/// other classes.
 fn literals(plan: &ClassPlan, shown_only: bool) -> Vec<(String, RealizedTy)> {
     plan.fields
         .iter()
@@ -258,9 +204,6 @@ fn literals(plan: &ClassPlan, shown_only: bool) -> Vec<(String, RealizedTy)> {
         .collect()
 }
 
-/// The member a union with a `@json.fallback` member decodes the object at
-/// `ptr` as, or `None` for any other union: the member its [`TagTree`] leads
-/// to, the fallback for a tag value no member has, or why it is neither.
 pub(super) fn tagged_member(
     vm: &mut BexVm,
     members: &[RealizedTy],
@@ -302,7 +245,6 @@ pub(super) fn tagged_member(
         match next {
             Some(tree) => node = tree,
             None => {
-                // Any literal this key could hold says what kind it can be.
                 let literals = arms.iter().map(|(literal, _)| literal).chain(
                     tags.fallback_literals
                         .iter()
@@ -329,9 +271,6 @@ pub(super) fn tagged_member(
     }
 }
 
-/// The member that is not `null`, when `members` is `T | null` in either
-/// order: such a union needs no ranking, since `null` decodes as `null` and
-/// anything else can only be a `T`.
 pub(super) fn other_than_null(members: &[RealizedTy]) -> Option<&RealizedTy> {
     match members {
         [RealizedTy::Null, other] | [other, RealizedTy::Null] if !other.is_null() => Some(other),
@@ -339,8 +278,6 @@ pub(super) fn other_than_null(members: &[RealizedTy]) -> Option<&RealizedTy> {
     }
 }
 
-/// How `member` fits a value of kind `kind`, or `None` when it cannot decode
-/// one.
 fn fit(vm: &BexVm, member: &RealizedTy, kind: Kind) -> Option<Fit> {
     use baml_type::Literal;
     if is_any(vm, member) {
@@ -354,7 +291,6 @@ fn fit(vm: &BexVm, member: &RealizedTy, kind: Kind) -> Option<Fit> {
         RealizedTy::Float => rank(kind == Kind::Number, 0),
         RealizedTy::Bigint => match kind {
             Kind::Number => Some(Fit::Rank(1)),
-            // A numeric string ties with `string`.
             Kind::String => Some(Fit::Rank(0)),
             _ => None,
         },
@@ -387,7 +323,6 @@ fn fit(vm: &BexVm, member: &RealizedTy, kind: Kind) -> Option<Fit> {
                     (Fit::Rank(a), Fit::Rank(b)) => Fit::Rank(a.max(b)),
                 })
         }
-        // No JSON form, or no values: these never decode.
         RealizedTy::Uint8Array
         | RealizedTy::Function { .. }
         | RealizedTy::Future(..)
@@ -399,7 +334,6 @@ fn fit(vm: &BexVm, member: &RealizedTy, kind: Kind) -> Option<Fit> {
     }
 }
 
-/// Whether `ty` takes any JSON value: `json`, `unknown`, or a map of either.
 fn is_any(vm: &BexVm, ty: &RealizedTy) -> bool {
     let any = |ty: &RealizedTy| match ty {
         RealizedTy::Unknown => true,
@@ -412,7 +346,6 @@ fn is_any(vm: &BexVm, ty: &RealizedTy) -> bool {
     }
 }
 
-/// How many of the object's keys `member`, an object member, uses.
 fn used_keys(vm: &BexVm, member: &RealizedTy, keys: &Keys<'_>, plans: &mut Plans) -> usize {
     match member {
         RealizedTy::Map { .. } => keys.len(vm),
@@ -425,7 +358,6 @@ fn used_keys(vm: &BexVm, member: &RealizedTy, keys: &Keys<'_>, plans: &mut Plans
             };
             let mut used = 0;
             for (index, field) in plan.fields.iter().enumerate() {
-                // Two fields under one key use it once.
                 let repeated = plan.shared_keys
                     && plan.fields[..index]
                         .iter()
@@ -450,7 +382,6 @@ fn used_keys(vm: &BexVm, member: &RealizedTy, keys: &Keys<'_>, plans: &mut Plans
     }
 }
 
-/// How many of a tagged media object's keys the object has.
 fn media_keys(vm: &BexVm, keys: &Keys<'_>) -> usize {
     ["kind", "source", "value", "mime", "name"]
         .into_iter()

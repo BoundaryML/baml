@@ -1,4 +1,3 @@
-"""Keyless child process used by the stream recording regression."""
 
 import asyncio
 import sys
@@ -30,7 +29,6 @@ async def record(marker):
         pass
     await stream.final()
 
-    # No host parent, context-only options: one function name, one tree.
     root = await trace_stream_string_stream("Ada", _baml=options("root"))
     await root.final()
 
@@ -48,15 +46,11 @@ async def record(marker):
 
     await together()
 
-    # Abandoning a handle completes its span as cancelled, without executing
-    # an HTTP request or holding runtime shutdown open.
     abandoned = await trace_stream_string_stream(
         "Ada", _baml=options("abandoned")
     )
     del abandoned
 
-    # Keep EOF's parse failure on the origin span, and still report it from
-    # final() after the sentinel has been delivered.
     failure = await trace_stream_doc_stream("Ada", _baml=options("parse-error"))
     try:
         async for _ in failure:

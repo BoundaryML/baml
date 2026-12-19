@@ -1,25 +1,3 @@
-//! The per-package emitter: one package's sources compiled into its
-//! [`EmittedPackage`] (unit, record, and tail), against nothing but the
-//! interfaces of the packages it reaches.
-//!
-//! A package's emit reads its own declarations and, for every package in its
-//! dependency closure, the declaration facts `hir_ty` answers by identity —
-//! whichever lane serves that package. It never sees another package's
-//! emit: a dependency's class layout is a fact of the dependency's
-//! declaration, not of its bytecode. That is what makes each unit a pure
-//! function of its package and its dependencies' interfaces, and what lets
-//! a driver compile the packages of a program in any order, in parallel, or
-//! not at all when a cached unit is current. Linking is someone else's job.
-//!
-//! # Import totality
-//!
-//! A unit's import table is total over the foreign declarations it references
-//! in any way, by construction: a type head is a declaration operand like any
-//! other, minted by the same resolver that mints index operands, so a
-//! declaration referenced only through a type is imported exactly as one
-//! referenced by an instruction. Nothing the binder must relocate is implied
-//! by an operand it cannot see.
-
 use std::collections::HashSet;
 
 use baml_base::{SourceFile, SourceRoot};
@@ -48,22 +26,11 @@ mod finish;
 
 use bodies::RefTables;
 
-/// Compile one package: its sources against the interfaces of the packages
-/// it reaches, into the [`EmittedPackage`] a linker binds.
-///
-/// # Errors
-///
-/// A body that fails to lower, a dependency cycle among its `let`s, or a Rust
-/// function outside the standard library.
 pub fn emit_package(
     db: &dyn crate::Db,
     root: SourceRoot,
     opt: OptLevel,
 ) -> Result<EmittedPackage, LoweringError> {
-    // Every head a lowered type carries is its declaration's identity, so a
-    // package emits against any packages whatever the program calls them: two
-    // that share a spelling, or one reached under several names, are distinct
-    // by construction. A spelling is display data only.
     let module = baml_compiler2_mir::lower_package(db, root, opt)
         .as_ref()
         .map_err(|err| crate::package_lowering_error(db, root, err))?;
@@ -88,11 +55,6 @@ pub fn emit_package(
     ))
 }
 
-/// The field layout of every class in `roots`, by declaration: what
-/// instruction selection and operand display read for a field access. Each
-/// class is read from its declaration through its own package's lowering,
-/// whichever lane serves that package, at the compiler's head — a layout is
-/// a fact of a declaration, never of an anchored head.
 pub(crate) fn class_field_snapshot<'db>(
     db: &'db dyn crate::Db,
     roots: &[SourceRoot],
@@ -111,10 +73,6 @@ pub(crate) fn class_field_snapshot<'db>(
     snapshot
 }
 
-// ── Type passes ──────────────────────────────────────────────────────────────
-
-/// One package after its type passes: every declaration slotted, every type
-/// pooled, nothing compiled yet.
 pub(crate) struct TypePass<'db> {
     pub(crate) root: SourceRoot,
     pub(crate) files: Vec<SourceFile>,
@@ -124,16 +82,9 @@ pub(crate) struct TypePass<'db> {
     pub(crate) interfaces: Vec<Object>,
     pub(crate) aliases: Vec<Object>,
     pub(crate) exports: ExportTable,
-    /// Every slot-owning function, in slot order, with its export path.
     pub(crate) slotted: Vec<(FunctionLoc<'db>, DeclPath)>,
 }
 
-/// The type passes: number every declaration first — a declaration's operand
-/// is what its own object and every reference to it carry, so the tables
-/// must be complete before any object is built — then build each object
-/// through a resolver over the completed tables. The resolver's interned
-/// imports (the foreign heads the declarations' types name) continue into
-/// the code pass.
 fn type_pass(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -143,8 +94,6 @@ fn type_pass(
     let mut tables = LocalTables::default();
     let mut exports = ExportTable::default();
 
-    // Pass 1: slots. Functions and interface bodies first, then `let`s, each
-    // in file order — the partition the export table records.
     let mut slotted = Vec::new();
     for &function in package_functions(db, root) {
         let slot = u32::try_from(slotted.len()).expect("slots fit u32");
@@ -166,8 +115,6 @@ fn type_pass(
         }
     }
 
-    // Passes 2, 3, 3b, 3c — numbering: one bucket per kind, each declaration
-    // exported under its path.
     let mut class_locs = Vec::new();
     for &file in &files {
         for &class in file_classes(db, file) {
@@ -222,8 +169,6 @@ fn type_pass(
                 Definition::TypeAlias(alias),
                 &type_alias_data(db, alias).name,
             );
-            // Only a recursive alias survives lowering as a head; each is
-            // pooled once, in the file that declares it.
             if !lowering.aliases.recursive.contains(&head) || !emitted_aliases.insert(head.clone())
             {
                 continue;
@@ -238,8 +183,6 @@ fn type_pass(
         }
     }
 
-    // Building: every type the declarations carry resolves through the
-    // completed tables. A declaration's own tag field is its operand.
     let bucket_index = |k: usize| u32::try_from(k).expect("bucket fits u32");
     let mut refs = PackageRefs::new(db, root, Own::Unit(&tables));
     let classes = class_locs

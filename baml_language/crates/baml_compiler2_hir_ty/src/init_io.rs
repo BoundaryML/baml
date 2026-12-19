@@ -1,65 +1,3 @@
-//! Check-time detection of io and suspension reachable from `$init` (E0163,
-//! E0182).
-//!
-//! # What `$init` is
-//!
-//! Every **top-level binding with an initializer** is evaluated once, eagerly,
-//! by the synthesized `$init` chainer that `baml_compiler2_emit` appends to the
-//! program tail. The analysis checks each global initializer by its [`LetLoc`].
-//!
-//! `$init` runs when the engine is *created*, before any host request, on a
-//! path that cannot suspend: the VM has no scheduler turn to yield into yet.
-//!
-//! So an io sysop reached from a top-level initializer does not fail with a
-//! BAML error the user can catch — it kills engine construction with an
-//! opaque `InitFailed("$init yielded unexpectedly: SysOp BamlEnvGet")`. A
-//! `spawn` (there is no scheduler to launch onto) or an `await` (nothing to
-//! wait on) fails the same way. Those are check-time-detectable mistakes,
-//! and this module is the check.
-//!
-//! # The analysis
-//!
-//! A body is **tainted** when its evaluated path performs an init-unsafe
-//! effect directly — calls an io sysop (a IO `rust function` builtin,
-//! [`BuiltinKind::Io`]), launches a task (`baml.spawn.__spawn`, which `spawn
-//! { … }` lowers to), or suspends (`await`, `baml.future.__await_any`) — or
-//! calls a function that is itself tainted. Two memoized layers:
-//!
-//! 1. [`body_evaluated_calls`] — per body owner, the callees resolved on the
-//!    body's *evaluated* path. Salsa-tracked, so the expensive half (reading
-//!    inference's `member_resolutions`) is paid once per body no matter how
-//!    many declarations reach it.
-//! 2. [`let_init_io_diagnostics`] — per top-level binding, a depth-first walk
-//!    over that memoized graph with its own visited set. Doing the traversal
-//!    *outside* salsa is deliberate: recursion in user code would otherwise
-//!    be a query cycle, and the visited set makes it a non-event.
-//!
-//! # Closures
-//!
-//! "Evaluated path" excludes lambda bodies
-//! ([`ExprBody::reachable_excluding_lambdas`]), with one exception: a lambda
-//! in *callee* position (`((…) -> { … })()`) is immediately invoked, so its
-//! body is walked. A lambda merely *stored* — passed to a constructor, put in
-//! a field, returned — contributes nothing, because nothing runs it during
-//! `$init`. This is load-bearing, not a shortcut: a stored thunk that reads
-//! the environment when the runner later calls it is exactly the pattern this
-//! feature wants people to use.
-//!
-//! A `spawn { … }` body IS walked, unlike a lambda: the two look alike but a
-//! spawn is not a stored thunk — it is a launch, and `$init` has no scheduler
-//! turn to launch onto, so io inside one is just as fatal as io written
-//! inline.
-//!
-//! A callback handed to a function that calls it (BEP-91's callback effect
-//! variable, [`crate::effects::callback_arguments`]) runs at that call, so
-//! its body joins the evaluated path too: `each(xs, (x) -> env.HOME)` and
-//! `xs.map(read_config)` in an initializer are reported.
-//!
-//! The analysis is otherwise a deliberate UNDER-approximation. It never
-//! guesses: indirect calls through locals and virtual calls whose implementation
-//! cannot be determined are skipped. When the concrete receiver is available at
-//! the call site, a virtual call can contribute callback arguments too.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_base::Name;
@@ -73,17 +11,11 @@ use text_size::TextRange;
 
 use crate::diagnostics::TirTypeError;
 
-/// One resolved call on a body's evaluated path: the callee expression it was
-/// written at (for span anchoring) and the function it resolved to.
 pub type EvaluatedCall<'db> = (ExprId, FunctionLoc<'db>);
 
-/// A body's evaluated path: the calls it makes, and the `await`s it performs
-/// itself. Wrapper so the tracked query can return by reference under salsa's
-/// retention rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvaluatedCalls<'db> {
     pub calls: Vec<EvaluatedCall<'db>>,
-    /// `await` expressions on the evaluated path, in arena order.
     pub awaits: Vec<ExprId>,
 }
 
@@ -94,21 +26,9 @@ impl EvaluatedCalls<'_> {
     };
 }
 
-// SAFETY: This type owns its data. Its database lifetime only appears
-// in Salsa identities; it contains no references into query storage.
 #[allow(unsafe_code)]
 unsafe impl salsa::SalsaValue for EvaluatedCalls<'_> {}
 
-/// The callees a body invokes on its evaluated path, in arena order.
-///
-/// Resolution comes from inference's `member_resolutions` (keyed on the CALLEE
-/// expression) and, for value-rooted paths, the last rung of the
-/// `path_resolutions` ladder — the same tables MIR lowers calls from, so an
-/// edge here is a call the VM will really make.
-///
-/// A plain dispatcher over the per-loc tracked queries, mirroring
-/// [`crate::infer::infer_body`]: `BodyOwnerId` is an ordinary enum, not a
-/// salsa struct, so it cannot key a tracked function itself.
 pub fn body_evaluated_calls<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -117,7 +37,6 @@ pub fn body_evaluated_calls<'db>(
     match owner {
         BodyOwnerId::Function(function) => function_evaluated_calls(db, function),
         BodyOwnerId::Let(let_binding) => let_evaluated_calls(db, let_binding),
-        // Parameter defaults are evaluated per CALL, not at `$init`.
         BodyOwnerId::ParameterDefaults(_) => &EMPTY,
     }
 }
@@ -146,15 +65,12 @@ fn evaluated_calls_impl<'db>(
     let body: &ExprBody = match &owner_body {
         OwnerBody::Function(function) => match function.as_ref() {
             FunctionBody::Expr(body) => body,
-            // A builtin has no BAML body: its io-ness is a property of the
-            // declaration, read by `io_sysop_of` — not an edge.
             FunctionBody::Builtin(_) | FunctionBody::Missing => return EvaluatedCalls::EMPTY,
         },
         OwnerBody::Let(let_body) => match let_body.as_ref() {
             LetBody::Expr(body) => body,
             LetBody::Missing => return EvaluatedCalls::EMPTY,
         },
-        // Parameter defaults are evaluated per CALL, not at `$init`.
         OwnerBody::ParameterDefaults(_) => return EvaluatedCalls::EMPTY,
     };
     let Some(root) = body.root_expr else {
@@ -165,16 +81,12 @@ fn evaluated_calls_impl<'db>(
     let local_callables = local_callable_initializers(db, owner, body, root);
     let resolve_local = |expr| {
         let mut expr = crate::effects::peel(body, expr);
-        // Resolved let initializers can only refer to earlier declarations.
         while let Some(&initializer) = local_callables.get(&expr) {
             expr = crate::effects::peel(body, initializer);
         }
         expr
     };
 
-    // Callee expressions on the evaluated path. Walking from the root with
-    // lambdas excluded is the "what actually runs" filter; immediately-invoked
-    // lambdas are re-seeded below.
     let mut callee_exprs: Vec<ExprId> = Vec::new();
     let mut awaits: Vec<ExprId> = Vec::new();
     let mut seen_lambda_bodies: HashSet<ExprId> = HashSet::new();
@@ -182,16 +94,6 @@ fn evaluated_calls_impl<'db>(
     while let Some(root) = roots.pop() {
         for node in body.reachable_excluding_lambdas(root) {
             let BodyNode::Expr(id) = node else { continue };
-            // A `spawn { … }` body is a launch, not a stored thunk, so it runs
-            // during `$init` too (module docs, "Closures"). The sugar lowers it
-            // to a lambda marked `LambdaKind::Spawn` and hands it to
-            // `Plan.new`, so the lambda-excluding walk stops at it — re-seed it
-            // here, the same way an IIFE is re-seeded below. Without this, io
-            // inside a spawn in a top-level initializer passes the check and
-            // dies at runtime as an opaque `InitFailed`, which is the failure
-            // this module exists to replace. A plan built by hand is an
-            // ordinary stored closure and gets the ordinary treatment: nothing
-            // runs until it is launched.
             if let Expr::Lambda(lambda) = &body.exprs[id]
                 && lambda.kind == baml_compiler2_ast::LambdaKind::Spawn
                 && let Some(lambda_body) = lambda.body
@@ -210,16 +112,12 @@ fn evaluated_calls_impl<'db>(
                 _ => continue,
             };
             callee_exprs.push(callee);
-            // An IIFE runs now, so its body joins the evaluated path.
             if let Expr::Lambda(lambda) = &body.exprs[callee]
                 && let Some(lambda_body) = lambda.body
                 && seen_lambda_bodies.insert(lambda_body)
             {
                 roots.push(lambda_body);
             }
-            // So does a callback the callee calls (BEP-91: its effect variable
-            // is instantiated at this call): a lambda's body, or a function
-            // named as the argument, walked like a callee.
             for callback in crate::effects::callback_arguments(
                 db,
                 body,
@@ -254,8 +152,6 @@ fn evaluated_calls_impl<'db>(
             out.push((callee, func));
         }
     }
-    // Arena order is deterministic and (for a single body) close enough to
-    // source order that the reported hop is the first one written.
     out.sort_by_key(|(expr, _)| *expr);
     out.dedup();
     awaits.sort();
@@ -263,8 +159,6 @@ fn evaluated_calls_impl<'db>(
     EvaluatedCalls { calls: out, awaits }
 }
 
-/// Same-body callable values with a single, statically identified initializer.
-/// Reassigned bindings are left unresolved, including those written in a closure.
 fn local_callable_initializers<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     owner: BodyOwnerId<'db>,
@@ -297,8 +191,6 @@ fn local_callable_initializers<'db>(
     };
     let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
     let mut reads = HashMap::new();
-    // Follow this arena's lambda expressions, rather than all descendant
-    // scopes, which also include lambdas defined in separate default arenas.
     let mut roots = vec![(root, scope.file_scope_id(db))];
     while let Some((root, scope)) = roots.pop() {
         for node in body.reachable_excluding_lambdas(root) {
@@ -353,11 +245,6 @@ fn local_callable_initializers<'db>(
         .collect()
 }
 
-/// The statically-known callee behind a member resolution, when there is one.
-///
-/// A virtual interface call resolves to a slot, not a body — no edge (see the
-/// under-approximation note in the module docs). Fields and enum variants are
-/// not calls at all.
 pub(crate) fn resolved_function<'db>(
     resolution: &crate::infer::MemberResolution<'db>,
 ) -> Option<FunctionLoc<'db>> {
@@ -380,14 +267,10 @@ pub(crate) fn resolved_function<'db>(
     };
     match func {
         DeclRef::Source(func) => Some(func),
-        // A callee of a package served from its interface: no body to walk,
-        // so the analysis skips it — the same deliberate under-approximation
-        // as virtual dispatch (module docs).
         DeclRef::External(_) => None,
     }
 }
 
-/// Whether `func` is `baml.future.__await_any`.
 fn is_stdlib_await_any<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionLoc<'db>) -> bool {
     func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib
         && baml_compiler2_hir::file_package::file_package(db, func.file(db)).namespace_path
@@ -398,10 +281,6 @@ fn is_stdlib_await_any<'db>(db: &'db dyn baml_compiler2_hir::Db, func: FunctionL
             == "__await_any"
 }
 
-/// The fully-qualified name of `func` when calling it yields a sysop (its
-/// effects carry [`EffectTag::RustIo`](baml_compiler2_ast::EffectTag::RustIo)),
-/// else `None`. `baml.sync._wait` never runs in `$init`, so it does not carry
-/// `RustIo` ([`crate::effects::builtin_effect_tags`]).
 fn io_sysop_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -412,9 +291,6 @@ fn io_sysop_of<'db>(
         .then(|| qualified_name(db, viewer, func))
 }
 
-/// `func`'s dotted name as source at `viewer`'s root namespace writes it
-/// (`baml.env.get`, `root.util.read`), or the display name of a package the
-/// viewer has no edge to ([`crate::render::Viewpoint::path`]).
 fn qualified_name<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -426,20 +302,13 @@ fn qualified_name<'db>(
     Name::new(crate::render::Viewpoint::user_facing(db, viewer).path(&decl))
 }
 
-/// An effect `$init` cannot perform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum InitEffect {
-    /// An io sysop, by its fully-qualified name (`baml.env.get`).
     Io(Name),
-    /// Launching a task (`spawn { … }`, `baml.spawn.__spawn`).
     Spawn,
-    /// Suspending on a future (`await`, `baml.future.__await_any`).
     Await,
 }
 
-/// The effect `func` performs by being called, when it is an effectful
-/// builtin; `None` for an ordinary function (whose body the walk descends
-/// into instead).
 fn builtin_effect_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -464,16 +333,6 @@ fn builtin_effect_of<'db>(
     }
 }
 
-/// Whether calling `func` transitively performs an init-unsafe effect, and
-/// which one. Io wins over suspension when one call reaches both — a helper
-/// that spawns a task to read the environment is reported for the read, the
-/// more specific cause — and otherwise the first effect in source order.
-///
-/// Depth-first over the memoized [`body_evaluated_calls`] graph, on an
-/// explicit stack rather than the call stack — the graph's depth is the
-/// user's, not ours. `visited` carries across the whole walk (including
-/// sibling hops): a body already proven clean cannot become tainted, and a
-/// body already on the path is a cycle, which adds nothing either way.
 fn effect_reached_from<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -498,8 +357,6 @@ fn effect_reached_from<'db>(
         if !evaluated.awaits.is_empty() {
             suspension.get_or_insert(InitEffect::Await);
         }
-        // Reversed so the first-written callee is explored first — the search
-        // order, and so the reported effect, follows source order.
         for (_, callee) in evaluated.calls.iter().rev() {
             stack.push(*callee);
         }
@@ -507,11 +364,6 @@ fn effect_reached_from<'db>(
     suspension
 }
 
-/// E0163 / E0182 for one top-level declaration: its initializer reaches io,
-/// `spawn`, or `await`, none of which `$init` can run.
-///
-/// Returns at most one diagnostic — the first offending hop in the
-/// initializer — because every later one has the same cause and the same fix.
 pub fn let_init_io_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     let_loc: LetLoc<'db>,
@@ -527,10 +379,6 @@ pub fn let_init_io_diagnostics<'db>(
     };
     let data = baml_compiler2_hir::item_data::let_data(db, let_loc);
 
-    // Every offending site in the initializer, as (anchor, effect, via):
-    // direct `await`s, then each call hop. The first in source order wins.
-    // One visited set for the whole declaration: a helper shared by two hops
-    // is walked once, and the FIRST hop that reaches an effect is reported.
     let mut visited: HashSet<FunctionLoc<'db>> = HashSet::new();
     let mut sites: Vec<(ExprId, InitEffect, Option<Name>)> = evaluated
         .awaits
@@ -544,7 +392,6 @@ pub fn let_init_io_diagnostics<'db>(
             None => effect_reached_from(db, viewer, *func, &mut visited),
         };
         if let Some(effect) = effect {
-            // A direct call needs no "via": the hop IS the effect.
             let via = direct.is_none().then(|| qualified_name(db, viewer, *func));
             sites.push((*callee_expr, effect, via));
         }

@@ -1,39 +1,14 @@
-//! Which values of a type can come from JSON.
-//!
-//! A JSON reader builds only some values of a type. `uint8array` has no JSON
-//! form, `never` has no values at all, and a class whose every value is
-//! cyclic has none that JSON, which holds finite trees only, can carry. Each
-//! reader drops what it cannot build: `uint8array | string` reads as
-//! `string`, an optional `uint8array?` field is only `null`, and `never[]`
-//! is only `[]`.
-//!
-//! [`JsonInhabitance`] answers that question once for every reader:
-//! `baml.json.schema`, the LLM output check, the prompt renderer, and
-//! schema-aligned parsing. A reader describes its definitions through
-//! [`JsonDefs`], which also decides the types whose JSON form is the
-//! reader's own call (see [`JsonDefs::opaque`]), and the types a model
-//! writes in another form (see [`JsonDefs::shape`]).
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Head, HeadDisplay, RuntimeTy};
 
-/// Which names a class's fields and an enum's variants go by in JSON: the
-/// runtime form of `baml.json.Naming`. The JSON Schema `baml.json.schema`
-/// writes, and the JSON the other `baml.json` conversions read and write, all
-/// follow it, through [`Self::key`] and [`Self::shows`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JsonNaming {
-    /// Declared names. `@alias` and `@skip` have no effect: the interchange
-    /// form of BEP-038.
     Declared,
-    /// The names a model is shown: a member's `@alias` if it has one, and no
-    /// `@skip` member at all.
     Aliased,
 }
 
 impl JsonNaming {
-    /// `Aliased` when `aliased` holds, else `Declared`.
     pub fn new(aliased: bool) -> Self {
         if aliased {
             JsonNaming::Aliased
@@ -42,9 +17,6 @@ impl JsonNaming {
         }
     }
 
-    /// The JSON key of a field, or the JSON string of a variant, declared as
-    /// `name` with `alias` and `rename`. `@json.rename` holds under every
-    /// naming; `@alias` is only the name a model is shown.
     pub fn key<'a>(
         self,
         name: &'a str,
@@ -58,7 +30,6 @@ impl JsonNaming {
         }
     }
 
-    /// Whether a member with this `@skip` setting appears in JSON at all.
     pub fn shows(self, skip: bool) -> bool {
         match self {
             JsonNaming::Declared => true,
@@ -67,37 +38,19 @@ impl JsonNaming {
     }
 }
 
-/// What a type's values look like as JSON once the values with no JSON form
-/// are set aside.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum JsonStatus {
-    /// Some values have a JSON form, and a reader builds exactly those.
     Json,
-    /// The type has values, but none has a JSON form: `uint8array`, a
-    /// function, a class that requires one, or a class whose every value is
-    /// cyclic. A union drops it like `never`, but a list or map of it has no
-    /// JSON form either, rather than being only the empty one.
     NoJson,
-    /// The type has no values at all: `never`, an enum with no variants, and
-    /// whatever requires one of them. A list or map of it is only the empty
-    /// one.
     Empty,
 }
 
-/// A class as a reader's definitions describe it, at the type arguments it
-/// was asked for.
 #[derive(Clone, Debug)]
 pub enum JsonClass<H: Head> {
-    /// A class built from its fields: every field it declares, `@skip` ones
-    /// included, in declaration order.
     Fields(Vec<JsonField<H>>),
-    /// A class whose state is the runtime's own (a `rust class`, a
-    /// capability such as `reflect.Package`): it has values, and none of them
-    /// has a JSON form.
     RuntimeOwned,
 }
 
-/// One field of a [`JsonClass`].
 #[derive(Clone, Debug)]
 pub struct JsonField<H: Head> {
     pub name: String,
@@ -106,78 +59,46 @@ pub struct JsonField<H: Head> {
     pub ty: RuntimeTy<H>,
 }
 
-/// One variant of an enum, as a reader's definitions describe it.
 #[derive(Clone, Debug)]
 pub struct JsonVariant {
     pub name: String,
     pub skip: bool,
 }
 
-/// The definitions a type reaches, as one reader sees them.
 pub trait JsonDefs<H: Head> {
-    /// Why a definition cannot be looked up, or why the reader rejects a type.
     type Error;
 
-    /// The class `head` instantiated at `args`, its field types realized at
-    /// those arguments.
     fn class(&self, head: &H, args: &[RuntimeTy<H>]) -> Result<JsonClass<H>, Self::Error>;
 
-    /// The variants of the enum `head`, `@skip` ones included, in declaration
-    /// order.
     fn variants(&self, head: &H) -> Result<Vec<JsonVariant>, Self::Error>;
 
-    /// The type the recursive alias `head` stands for.
     fn alias_target(&self, head: &H) -> Result<RuntimeTy<H>, Self::Error>;
 
-    /// The status of a type whose JSON form is the reader's own call:
-    /// `unknown`, an interface, a type parameter or projection, and media. No
-    /// schema describes the first ones, and a reader may or may not build
-    /// media. An error stops the analysis.
     fn opaque(&self, ty: &RuntimeTy<H>) -> Result<JsonStatus, Self::Error>;
 
-    /// Whether the class `head` implements `baml.media.Media`. JSON holds such
-    /// a class as a tagged media object, not by its fields, so the class takes
-    /// the status [`Self::opaque`] gives it. `false` by default.
     fn media(&self, _head: &H) -> bool {
         false
     }
 
-    /// Rejects a type the reader cannot take, wherever the analysis meets it
-    /// in a part of a value JSON carries. Accepts every type by default.
     fn check(&self, _ty: &RuntimeTy<H>) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    /// The type JSON holds in place of `ty`, a class or enum type: its
-    /// `baml.FromLlmOutput` `Shape`, for a reader of a model's answer. The
-    /// analysis then gives `ty` the status of that type, and never looks at
-    /// the fields or variants of `ty`. `None` by default: the type is read by
-    /// its fields or variants.
     fn shape(&self, _ty: &RuntimeTy<H>) -> Result<Option<RuntimeTy<H>>, Self::Error> {
         Ok(None)
     }
 }
 
-/// Why [`JsonInhabitance::of`] stopped: a reader's error, and where the
-/// analysis met it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsonError<E> {
     pub error: E,
-    /// The declared names of the fields from the root type down to the type
-    /// the error is about. Empty when it is about the root itself.
     pub path: Vec<String>,
 }
 
-/// A class instantiation, recursive alias, or shaped enum: a definition the
-/// analysis gives one status, whose body can reach itself.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum DefId<H: Head> {
-    /// Each argument's union is spelled flat, so `Box<(int | null) | null>`
-    /// and `Box<int | null>` are one definition.
     Class(H, Box<[RuntimeTy<H>]>),
     Alias(H),
-    /// An enum the reader gives a shape ([`JsonDefs::shape`]). Any other
-    /// enum is a leaf, not a definition.
     Enum(H),
 }
 
@@ -196,84 +117,43 @@ impl<H: Head> DefId<H> {
     }
 }
 
-/// A class's fields as JSON shows them under the analysis's [`JsonNaming`].
 #[derive(Clone, Debug)]
 struct ClassBody<H: Head> {
-    /// The fields JSON carries, each with its declared name, in declaration
-    /// order.
     fields: Vec<(String, RuntimeTy<H>)>,
-    /// The first field JSON leaves out (`@skip`, under aliased names) whose
-    /// type has no empty value, with that type. A field JSON leaves out holds
-    /// its type's empty value, so with none to hold, the class has no JSON
-    /// form.
     unfillable: Option<(String, RuntimeTy<H>)>,
 }
 
 #[derive(Clone, Debug)]
 enum DefBody<H: Head> {
     Class(ClassBody<H>),
-    /// A [`JsonClass::RuntimeOwned`] class.
     RuntimeOwned,
     Alias(RuntimeTy<H>),
-    /// A class or enum JSON holds as this type instead
-    /// ([`JsonDefs::shape`]): it has the status of that type.
     Shaped(RuntimeTy<H>),
 }
 
-/// One level of a type, as the analysis sees it. [`JsonInhabitance::node`] is
-/// the one place that matches on [`RuntimeTy`] for the fixpoints.
 enum Node<'t, H: Head> {
-    /// A type whose every value has a JSON form.
     Leaf,
-    /// A type none of whose values has a JSON form.
     NoJson,
-    /// A type with no values.
     Never,
-    /// A union's members, nested unions flattened.
     Union(Vec<&'t RuntimeTy<H>>),
-    /// A list's element or a map's value.
     Container(&'t RuntimeTy<H>),
     Product(&'t [RuntimeTy<H>]),
     Def(DefId<H>),
 }
 
-/// The [`JsonStatus`] of every class instantiation and recursive alias some
-/// root types reach, under one [`JsonNaming`].
-///
-/// The statuses are fixpoints over the definition graph, computed in two
-/// steps. Which definitions are [`JsonStatus::Empty`] is the greatest fixpoint
-/// of "has a value": a cycle through fields does not empty a class, because a
-/// BAML value can be cyclic. The rest are [`JsonStatus::Json`] unless
-/// something forces [`JsonStatus::NoJson`]: a field that requires a value with
-/// no JSON form, or having only cyclic values. JSON holds finite trees only,
-/// so a definition must also have a finite value — the least fixpoint, where
-/// an empty list or map is always finite — and one that has none becomes
-/// `NoJson`, which can force others in turn.
-///
-/// Only the parts of a value JSON carries are looked at: the fields a naming
-/// shows, and every union member. A field JSON leaves out only needs an empty
-/// value to hold.
 #[derive(Clone, Debug)]
 pub struct JsonInhabitance<H: Head> {
     naming: JsonNaming,
-    /// Every definition the roots reach, in the order they reach them.
     ids: Vec<DefId<H>>,
     index: FxHashMap<DefId<H>, usize>,
     bodies: Vec<DefBody<H>>,
     status: Vec<JsonStatus>,
-    /// Whether each definition has a value; final before `status` is.
     inhabited: Vec<bool>,
     variants: FxHashMap<H, Vec<JsonVariant>>,
     opaque: FxHashMap<RuntimeTy<H>, JsonStatus>,
 }
 
 impl<H: Head> JsonInhabitance<H> {
-    /// The analysis of everything `root` reaches.
-    ///
-    /// # Errors
-    ///
-    /// The first error `defs` reports on the way, with the fields that lead
-    /// to it.
     pub fn of<D: JsonDefs<H>>(
         root: &RuntimeTy<H>,
         defs: &D,
@@ -282,12 +162,6 @@ impl<H: Head> JsonInhabitance<H> {
         Self::of_all(std::iter::once(root), defs, naming)
     }
 
-    /// The analysis of everything any of `roots` reaches.
-    ///
-    /// # Errors
-    ///
-    /// The first error `defs` reports on the way, with the fields that lead
-    /// to it from the root it was met under.
     pub fn of_all<'r, D: JsonDefs<H>>(
         roots: impl IntoIterator<Item = &'r RuntimeTy<H>>,
         defs: &D,
@@ -313,9 +187,6 @@ impl<H: Head> JsonInhabitance<H> {
         Ok(analysis)
     }
 
-    /// The status of `ty`, a type the roots reach.
-    ///
-    /// A type the analysis has not seen is taken to be [`JsonStatus::Json`].
     pub fn status(&self, ty: &RuntimeTy<H>) -> JsonStatus {
         if !self.inhabited(ty) {
             return JsonStatus::Empty;
@@ -352,9 +223,6 @@ impl<H: Head> JsonInhabitance<H> {
         }
     }
 
-    /// Why `ty`, a [`JsonStatus::NoJson`] or [`JsonStatus::Empty`] type, has
-    /// no value with a JSON form: the fields that lead to the cause, and the
-    /// cause. A union leads through its first member of the same status.
     pub fn witness<'a>(&'a self, ty: &'a RuntimeTy<H>) -> Witness<'a, H> {
         let mut path = Vec::new();
         let cause = self.witness_walk(ty, &mut path, &mut FxHashSet::default());
@@ -442,9 +310,6 @@ impl<H: Head> JsonInhabitance<H> {
         }
     }
 
-    /// Records every definition `ty` reaches, with its body, and asks `defs`
-    /// about every type on the way. Fields the naming leaves out are not
-    /// visited.
     fn discover<D: JsonDefs<H>>(
         &mut self,
         ty: &RuntimeTy<H>,
@@ -472,8 +337,6 @@ impl<H: Head> JsonInhabitance<H> {
                 if self.index.contains_key(&id) || self.variants.contains_key(head) {
                     return Ok(());
                 }
-                // A variant type of a shaped enum stays a variant: only the
-                // enum itself is written as its shape.
                 let enum_ty = RuntimeTy::Enum(head.clone());
                 if let Some(shape) = defs.shape(&enum_ty).map_err(located(path))? {
                     self.insert(id, DefBody::Shaped(shape.clone()));
@@ -574,7 +437,6 @@ impl<H: Head> JsonInhabitance<H> {
         self.index.insert(id.clone(), at);
         self.ids.push(id);
         self.bodies.push(body);
-        // Provisional; `solve` computes the real values.
         self.status.push(JsonStatus::Json);
         self.inhabited.push(true);
         at
@@ -583,8 +445,6 @@ impl<H: Head> JsonInhabitance<H> {
     fn solve(&mut self) {
         let count = self.ids.len();
 
-        // Greatest fixpoint of "has a value": start from every definition
-        // having one, and clear the ones that cannot.
         loop {
             let mut changed = false;
             for at in 0..count {
@@ -606,7 +466,6 @@ impl<H: Head> JsonInhabitance<H> {
         }
 
         loop {
-            // Greatest fixpoint of `Json` among the inhabited definitions.
             loop {
                 let mut changed = false;
                 for at in 0..count {
@@ -621,8 +480,6 @@ impl<H: Head> JsonInhabitance<H> {
                     break;
                 }
             }
-            // Least fixpoint of "has a finite value" among the `Json`
-            // definitions. One with none has only cyclic values.
             let mut finite = vec![false; count];
             loop {
                 let mut changed = false;
@@ -665,8 +522,6 @@ impl<H: Head> JsonInhabitance<H> {
             }
             RuntimeTy::Enum(head) => match self.variants.get(head) {
                 Some(variants) if variants.is_empty() => Node::Never,
-                // Every variant `@skip` under aliased names: values exist,
-                // but JSON names none of them.
                 Some(variants)
                     if !variants
                         .iter()
@@ -718,7 +573,6 @@ impl<H: Head> JsonInhabitance<H> {
             .map_or(JsonStatus::Json, |&at| self.status[at])
     }
 
-    /// Whether `ty` has any value at all, JSON or not.
     fn inhabited(&self, ty: &RuntimeTy<H>) -> bool {
         match self.node(ty) {
             Node::Leaf | Node::NoJson | Node::Container(_) => true,
@@ -763,8 +617,6 @@ impl<H: Head> JsonInhabitance<H> {
         }
     }
 
-    /// Whether `ty`, a `Json` type, has a finite JSON value, given the
-    /// definitions known to have one.
     fn finite(&self, ty: &RuntimeTy<H>, finite: &[bool]) -> bool {
         match self.node(ty) {
             Node::Leaf | Node::Container(_) => true,
@@ -792,37 +644,24 @@ impl<H: Head> JsonInhabitance<H> {
     }
 }
 
-/// Why a type has no value with a JSON form ([`JsonInhabitance::witness`]).
 #[derive(Debug)]
 pub struct Witness<'a, H: Head> {
-    /// The fields from the type down to the cause: each field's class, and the
-    /// field's declared name.
     pub path: Vec<(&'a H, &'a str)>,
     pub cause: WitnessCause<'a, H>,
 }
 
-/// What a [`Witness`] leads to.
 #[derive(Debug)]
 pub enum WitnessCause<'a, H: Head> {
-    /// A type with no JSON form at all, such as `uint8array`, or with no
-    /// values, such as `never`.
     Leaf(&'a RuntimeTy<H>),
-    /// `field` of `class`, which JSON leaves out (`@skip`, under aliased
-    /// names), has type `ty`, which has no empty value for it to hold.
     Unfillable {
         class: &'a H,
         field: &'a str,
         ty: &'a RuntimeTy<H>,
     },
-    /// Every value of the class or alias `head` is cyclic. `revisited` when
-    /// the path met `head` again, rather than ending at a body that names no
-    /// other cause.
     Cyclic { head: &'a H, revisited: bool },
 }
 
 impl<H: Head + HeadDisplay> Witness<'_, H> {
-    /// The witness in words, as `baml.json.schema` reports it: one `field
-    /// `Class.name`: ` per step, then the cause.
     pub fn reason(&self) -> String {
         let mut out = String::new();
         for (class, field) in &self.path {
@@ -849,17 +688,6 @@ impl<H: Head + HeadDisplay> Witness<'_, H> {
     }
 }
 
-/// Whether `ty` has an empty value: the value a `@skip` field holds when JSON
-/// is read under aliased names. The VM builds that value (`bex_vm`'s
-/// `sap::empty_value`); this is the same rule as a predicate: `null` for a
-/// nullable type, zeroes, `false`, `""`, empty containers, a literal's own
-/// value, an enum's first variant that is not `@skip`, and a class whose
-/// fields all have one. A class or alias that needs its own empty value has
-/// none.
-///
-/// # Errors
-///
-/// A definition `defs` cannot look up.
 pub fn has_empty_value<H: Head, D: JsonDefs<H>>(
     defs: &D,
     ty: &RuntimeTy<H>,
@@ -965,8 +793,6 @@ mod tests {
     use super::*;
     use crate::{Name, TypeName};
 
-    /// Definitions written out by hand: classes by name, each with its fields
-    /// as `(name, skip, type)`, and enums with their variants.
     #[derive(Default)]
     struct Defs {
         classes: FxHashMap<TypeName, Vec<(&'static str, bool, RuntimeTy)>>,
@@ -1103,8 +929,6 @@ mod tests {
         ] {
             assert_eq!(status(&defs, &ty, JsonNaming::Aliased), expected, "{ty}");
         }
-        // A `@skip` field JSON leaves out needs an empty value, and a
-        // runtime-owned class has none.
         assert_eq!(
             status(&defs, &class("Skips"), JsonNaming::Aliased),
             JsonStatus::NoJson

@@ -57,18 +57,15 @@ describe('ExecutionPanel run gating (fail-closed server)', () => {
     announceProject(port, projectUpdate({ isBexCurrent: false }));
     await selectReadNote();
 
-    // The previous function listing stays visible…
     expect(
       screen.getByRole('button', { name: 'ReadNote' }),
     ).toBeInTheDocument();
-    // …but runtime-derived controls are gated behind the preparing state.
     expect(await screen.findByText(PREPARING_TEXT)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     expect(port.sent.some((msg) => msg.type === 'startRun')).toBe(false);
 
-    // The next current update re-enables Run automatically.
     announceProject(port, projectUpdate({ isBexCurrent: true }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled();
@@ -95,7 +92,6 @@ describe('ExecutionPanel run gating (fail-closed server)', () => {
       return msg!;
     });
 
-    // The fail-closed server refuses the run while a rebuild is pending.
     act(() => {
       port.emit({
         code: 'projectNotReady',
@@ -106,18 +102,15 @@ describe('ExecutionPanel run gating (fail-closed server)', () => {
     });
 
     expect(await screen.findByText(PREPARING_TEXT)).toBeInTheDocument();
-    // No raw error text or code leaks into the panel.
     expect(screen.queryByText(/projectNotReady/)).not.toBeInTheDocument();
     expect(screen.queryByText(/rebuild pending/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
 
-    // The next ProjectUpdate with a current build clears the state…
     announceProject(port, projectUpdate({ isBexCurrent: true }));
     await waitFor(() => {
       expect(screen.queryByText(PREPARING_TEXT)).not.toBeInTheDocument();
     });
 
-    // …and Run works again.
     const sentBefore = port.sent.filter(
       (msg) => msg.type === 'startRun',
     ).length;

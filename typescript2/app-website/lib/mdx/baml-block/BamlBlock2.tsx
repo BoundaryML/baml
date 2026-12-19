@@ -107,13 +107,12 @@ const BamlContainer = ({
   id,
   languageCode,
   language,
-}: // status,
+}:
 {
   bamlCode: string;
   id: string;
   languageCode: string | undefined;
   language: 'python' | 'typescript';
-  // status: "loading" | "success" | "error";
 }) => {
   const [file, setFile] = useAtom(filesAtom);
   const [sandboxFile, setSandboxFile] = useAtom(sandboxFilesAtom);
@@ -140,16 +139,10 @@ const BamlContainer = ({
         <TabsList className="flex border-b">
           <TabsTrigger value="baml" className="flex-1">
             Prompt with BAML{' '}
-            {/* {status === "loading" && (
-              <Loader2 className="ml-2 inline h-4 w-4 animate-spin" />
-            )} */}
           </TabsTrigger>
           {language !== undefined && (
             <TabsTrigger value="run" className="flex-1">
               Run it in {language}{' '}
-              {/* {status === "loading" && (
-              <Loader2 className="ml-2 inline h-4 w-4 animate-spin" />
-            )} */}
             </TabsTrigger>
           )}
         </TabsList>
@@ -173,11 +166,6 @@ const BamlContainer = ({
                     shouldScrollDown={false}
                     isReadOnly={false}
                   />
-                  {/* {status === "loading" && (
-                    <div className="absolute right-4 top-4 flex items-center justify-center text-gray-500">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    </div>
-                  )} */}
                 </ErrorBoundary>
               </ScrollArea>
             </ResizablePanel>

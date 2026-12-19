@@ -1,23 +1,6 @@
-//! Exception-path evidence kept by one VM thread. Nothing here runs on a
-//! successful call, return or await.
-//!
-//! Landing notes remember which raise put an error into which handler, by the
-//! stack slot that holds the error's `baml.errors.Context`. They hold stack
-//! indexes and IDs, never heap values, so GC ignores them. A rethrow is linked
-//! to an earlier raise only through these notes, by the context object it
-//! carries: equal values alone never link two raises.
-//!
-//! A context object is created once per error occurrence and travels with the
-//! error when it is rethrown, so every live note whose slot holds a rethrow's
-//! context belongs to that occurrence. A note stops counting when its frame
-//! ends, and never counts if an instruction of its function can overwrite its
-//! context slot: the slot might then hold a context that did not land there.
 use btel_records::{FutureErrorLink, OriginEvidence, UnresolvedOrigin};
 use btel_types::{FunctionId, TelemetryId};
 
-/// Upper bound on live notes. Once exceeded, lookups stay unresolved until
-/// the next top-level run clears the notes: a dropped note could otherwise
-/// leave a stale one as the only match.
 const MAX_LANDINGS: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
@@ -25,42 +8,33 @@ struct Landing {
     depth: usize,
     function: Option<FunctionId>,
     handler_pc: usize,
-    /// Absolute stack index of the handler's context slot.
     context_slot: usize,
-    /// No instruction of the function stores into the context slot, so while
-    /// the frame lives it holds what the landing stored.
     trusted: bool,
     raise: TelemetryId,
     origin: OriginEvidence,
 }
 
-/// Allocated on this thread's first raise with evidence enabled.
 #[derive(Debug, Default)]
 pub(crate) struct ErrorBook {
     landings: Vec<Landing>,
     evicted: bool,
-    /// The raise that most recently escaped this thread; cleared by the next.
     escaped: Option<FutureErrorLink>,
 }
 
-/// A lookup's result before it becomes a raise origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LandingMatch {
-    /// One origin; `previous` when exactly one landing matched.
     Origin(OriginEvidence, Option<TelemetryId>),
     Ambiguous(u32),
     Unresolved(UnresolvedOrigin),
 }
 
 impl ErrorBook {
-    /// Forget everything: a fresh top-level run starts with no frames.
     pub(crate) fn clear(&mut self) {
         self.landings.clear();
         self.evicted = false;
         self.escaped = None;
     }
 
-    /// Drop notes of frames that no longer exist.
     pub(crate) fn prune(&mut self, live_frames: usize) {
         self.landings.retain(|landing| landing.depth < live_frames);
     }
@@ -70,10 +44,6 @@ impl ErrorBook {
         self.prune(live_frames);
     }
 
-    /// Unwinding stored a raise's error in a handler of frame `depth`, and its
-    /// context in `context_slot`. A newer landing replaces an older note for
-    /// the same handler in the same function and frame depth, and drops the
-    /// notes of deeper frames.
     #[allow(clippy::too_many_arguments, reason = "one flat note")]
     pub(crate) fn land(
         &mut self,
@@ -114,9 +84,6 @@ impl ErrorBook {
         self.escaped.take()
     }
 
-    /// The origin of the error whose context a rethrow carries. `frames` are
-    /// the live bytecode frames, as `(depth, function)`; `holds` tells whether
-    /// a live stack slot holds that context object.
     pub(crate) fn lookup(
         &self,
         frames: &[(usize, Option<FunctionId>)],
@@ -131,8 +98,6 @@ impl ErrorBook {
             .filter(|note| frames.contains(&(note.depth, note.function)))
             .filter(|note| holds(note.context_slot))
             .collect();
-        // A slot an instruction can write may hold a context that never
-        // landed there, so its note cannot vouch for the match.
         if matched.iter().any(|note| !note.trusted) {
             return LandingMatch::Unresolved(UnresolvedOrigin::NoLanding);
         }
@@ -163,7 +128,6 @@ mod tests {
             .unwrap()
     }
 
-    // Handlers are named by their entry PC; context slots are 5, 6 and 7.
     const A: usize = 100;
     const B: usize = 150;
     const C: usize = 300;
@@ -174,8 +138,6 @@ mod tests {
         let (a, b) = (allocate_telemetry_id(), allocate_telemetry_id());
         let mut book = ErrorBook::default();
         book.land(1, f, A, 5, true, a, OriginEvidence::Known(a));
-        // Thrown from inside A's body, caught by its nested handler B: both
-        // hold an equal error, but each holds its own context.
         book.land(1, f, B, 6, true, b, OriginEvidence::Known(b));
         let live = [(1, f)];
         assert_eq!(
@@ -186,7 +148,6 @@ mod tests {
             book.lookup(&live, |slot| slot == 6),
             LandingMatch::Origin(OriginEvidence::Known(b), Some(b))
         );
-        // A context no live slot holds was never landed here.
         assert_eq!(
             book.lookup(&live, |_| false),
             LandingMatch::Unresolved(UnresolvedOrigin::NoLanding)
@@ -200,7 +161,6 @@ mod tests {
         let again = allocate_telemetry_id();
         let mut book = ErrorBook::default();
         book.land(0, f, A, 5, true, origin, OriginEvidence::Known(origin));
-        // Rethrown and caught in the caller: its context moved with it.
         book.land(1, f, B, 6 + 64, true, again, OriginEvidence::Known(origin));
         let live = [(0, f), (1, f)];
         assert_eq!(
@@ -217,12 +177,10 @@ mod tests {
         let a = allocate_telemetry_id();
         let mut book = ErrorBook::default();
         book.land(1, f, A, 5, true, a, OriginEvidence::Known(a));
-        // Another function now runs at that depth.
         assert_eq!(
             book.lookup(&[(1, g)], |slot| slot == 5),
             LandingMatch::Unresolved(UnresolvedOrigin::NoLanding)
         );
-        // A shallower landing drops deeper notes; pruning drops popped frames.
         book.land(0, f, C, 7, true, a, OriginEvidence::Known(a));
         assert_eq!(book.landings.len(), 1);
         book.prune(0);

@@ -1,7 +1,3 @@
-//! Target-independent static metadata planning (`StaticProgramMetadata` ->
-//! Borsh bytes) and runtime pointer-table index maps shared by Cranelift and
-//! WebAssembly backends.
-
 use std::{hash::Hash, mem::offset_of};
 
 use baml_bcu::{
@@ -28,8 +24,6 @@ use crate::{
     reloc::IdRelocation,
 };
 
-/// A writable `.bss` pointer table populated at startup by
-/// `baml_rt_init_static_metadata` and described by [`StaticRuntimeTables`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeTable {
     Classes,
@@ -42,7 +36,6 @@ pub enum RuntimeTable {
 }
 
 impl RuntimeTable {
-    /// Declaration, definition, and `StaticRuntimeTables` write order.
     pub const ALL: [Self; 7] = [
         Self::Classes,
         Self::Enums,
@@ -65,7 +58,6 @@ impl RuntimeTable {
         }
     }
 
-    /// `(ptr, count)` field offsets in [`StaticRuntimeTables`].
     pub const fn fields(self) -> (usize, usize) {
         type T = StaticRuntimeTables;
         match self {
@@ -83,32 +75,21 @@ impl RuntimeTable {
     }
 }
 
-/// Pre-declared C-ABI hook adapter function handles for a reachable class.
 pub type ClassHookFuncs<F> = Hooks<(CompiledFuncId, F)>;
 
-/// Pre-built Borsh-serialized [`StaticProgramMetadata`] and deterministic table
-/// index maps shared between symbol declaration, MIR lowering, and static-data
-/// emission. Generic over backend function handle `F`.
 #[derive(Debug, Clone)]
 pub struct StaticMetadataPlan<F> {
     pub meta_bytes: Vec<u8>,
     pub fn_ptrs: Vec<F>,
-    /// Slot count of each [`RuntimeTable`], indexed by `RuntimeTable as usize`.
     pub table_lens: [usize; RuntimeTable::ALL.len()],
-    /// Linker-resolved `__baml_class_*` symbol name per class.
     pub class_symbols: Vec<String>,
-    /// Linker-resolved `__baml_enum_*` symbol name per enum.
     pub enum_symbols: Vec<String>,
     pub class_idx: FxHashMap<TypeDefId, u32>,
     pub enum_idx: FxHashMap<TypeDefId, u32>,
     pub variant_idx: FxHashMap<(TypeDefId, u32), u32>,
     pub interface_idx: FxHashMap<TypeDefId, u32>,
     pub raw_func_idx: FxHashMap<FuncId, u32>,
-    /// Maps each reachable lambda (`CompiledFuncId` with `is_closure`) to its
-    /// `RawFunctionObject` slot index in `__baml_funcs_table`.
     pub lambda_func_idx: FxHashMap<CompiledFuncId, u32>,
-    /// Maps `reach.strings` index (for strings `> SmallStringObject::MAX_LEN`) to
-    /// its slot index in `__baml_strings_table`.
     pub long_string_idx: FxHashMap<usize, u32>,
 }
 
@@ -118,7 +99,6 @@ impl<F> StaticMetadataPlan<F> {
     }
 }
 
-/// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
 const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
     match kind {
         PackageKind::Ordinary => StaticPackageKind::Ordinary,
@@ -142,16 +122,12 @@ const fn convert_package_kind(kind: PackageKind) -> StaticPackageKind {
     }
 }
 
-/// Computes the deterministic runtime `TypeTag` for a nominal `TypeDefId`.
 #[inline]
 #[allow(clippy::cast_sign_loss)]
 pub fn nominal_type_tag(tid: TypeDefId) -> u64 {
     (typetag::CLASS_BASE as u64) + u64::from(tid.raw())
 }
 
-/// Computes the boxed `Value` header word for an instance of class `tid`,
-/// carrying its truncated nominal class tag plus `IS_PANIC` when `is_panic`
-/// holds.
 #[inline]
 pub fn instance_value_header(tid: TypeDefId, is_panic: bool) -> u64 {
     let trunc_tag = u64::from(truncate_class_tag(TypeTag::from_raw(nominal_type_tag(tid))).raw());
@@ -162,7 +138,6 @@ pub fn instance_value_header(tid: TypeDefId, is_panic: bool) -> u64 {
     }
 }
 
-/// Canonical mangled package identifier for a linked package.
 pub fn package_symbol_id(pkg: &LinkedPackage) -> String {
     let lang = match pkg.kind {
         PackageKind::Language(lp) => Some(lp),
@@ -195,8 +170,6 @@ fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
         .map_or(unknown, |i| u32::try_from(i).expect("type index fits u32"))
 }
 
-/// Builds and Borsh-serializes [`StaticProgramMetadata`] for a static program
-/// (identity relocation, without embedded `PackageInterface` surfaces).
 pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -215,9 +188,6 @@ pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     )
 }
 
-/// Builds and Borsh-serializes [`StaticProgramMetadata`] for a host program
-/// that enables runtime `reflect.Package.compile`, embedding every package's
-/// `PackageInterface` compile surface directly on its [`bex2_heap_types::PackageObject`].
 pub fn prepare_static_metadata_with_surfaces<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -236,8 +206,6 @@ pub fn prepare_static_metadata_with_surfaces<F: Copy + Eq + Hash>(
     )
 }
 
-/// Builds and Borsh-serializes [`StaticProgramMetadata`], relocating nominal
-/// type tags and global slots according to `reloc`.
 pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -278,7 +246,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         idx
     };
 
-    // 1. Packages (1-to-1 with `program.packages`).
     let packages: Vec<StaticPackageDesc> = program
         .packages
         .iter()
@@ -311,7 +278,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
     let mut raw_func_idx: FxHashMap<FuncId, u32> = FxHashMap::default();
     let mut lambda_func_idx: FxHashMap<CompiledFuncId, u32> = FxHashMap::default();
 
-    // 2. Classes & Enums (+ flattened EnumVariants).
     let mut classes: Vec<StaticClassDesc> = Vec::new();
     let mut class_symbols: Vec<String> = Vec::new();
     let mut class_idx: FxHashMap<TypeDefId, u32> = FxHashMap::default();
@@ -457,7 +423,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         type_idx_or(reach, &template_to_type_key(tmpl), unknown_ty_idx)
     };
 
-    // 2b. Recursive TypeAliases.
     let mut type_aliases: Vec<StaticTypeAliasDesc> = Vec::new();
     let mut type_alias_idx: FxHashMap<TypeDefId, u32> = FxHashMap::default();
     for &tid in &reach.types {
@@ -530,7 +495,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         }
     };
 
-    // 3. Static RawFunctionObjects.
     let mut intern_static_func = |fid: FuncId| -> Option<u32> {
         if let Some(&idx) = raw_func_idx.get(&fid) {
             return Some(idx);
@@ -581,9 +545,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         let _ = intern_static_func(fid);
     }
 
-    // 3b. Attach reachable inherent class methods to their `StaticClassDesc::methods`
-    //     so `ClassObject::methods` exposes them for reflection and grafted scion
-    //     `DependencyItemKind::ClassMethod` / `ClassMethodEntry` resolution.
     for (&tid, &ci) in &class_idx {
         let LocalTypeDecl::Class(cls) = &program.type_def(tid).1.decl else {
             continue;
@@ -599,7 +560,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         }
     }
 
-    // 4. Interfaces and ImplRules.
     let mut interface_idx: FxHashMap<TypeDefId, u32> = FxHashMap::default();
     let mut iface_tids: Vec<TypeDefId> = Vec::new();
     for &tid in &reach.types {
@@ -789,7 +749,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         });
     }
 
-    // Reachable closure lambdas.
     for spec in &reach.funcs {
         if !spec.is_closure() {
             continue;
@@ -824,7 +783,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         lambda_func_idx.insert(spec.id, idx);
     }
 
-    // 5. Deduplicated StaticTypeDescs.
     let types: Vec<StaticTypeDesc> = reach
         .static_types
         .iter()
@@ -922,7 +880,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         })
         .collect();
 
-    // 5b. Package globals (relocated).
     let globals: Vec<StaticGlobalDesc> = program
         .globals
         .iter()
@@ -938,7 +895,6 @@ fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
         })
         .collect();
 
-    // 6. Long string literals.
     let mut strings: Vec<String> = Vec::new();
     let mut long_string_idx: FxHashMap<usize, u32> = FxHashMap::default();
     for (idx, text) in reach.strings.iter().enumerate() {

@@ -1,8 +1,3 @@
-//! The output contract every command shares: stdout carries the result and
-//! nothing else. A command with a result prints exactly one JSON document
-//! under `--output-format json`; a command with none prints nothing in any
-//! format. Status, logs and diagnostics stay on stderr.
-
 mod common;
 
 use std::{
@@ -97,8 +92,6 @@ fn json_mode_writes_exactly_one_document_for_every_result() {
     );
 }
 
-/// `baml run` logs share stdout with the program as text, but a structured
-/// stdout holds only the program's output and the returned value.
 #[test]
 fn run_logs_stay_off_a_structured_stdout() {
     let dir = project("function main() -> string {\n    log.info(\"noise\");\n    \"hello\"\n}\n");
@@ -114,7 +107,6 @@ fn run_logs_stay_off_a_structured_stdout() {
         String::from_utf8_lossy(&text.stdout).contains("[INFO] noise"),
         "{text:?}"
     );
-    // A typed target can also ask for JSON among its own arguments.
     let typed = project(
         "function greet(name: string) -> string {\n    log.info(\"noise\");\n    \"hello \" + name\n}\n",
     );
@@ -139,7 +131,6 @@ fn run_logs_stay_off_a_structured_stdout() {
     );
 }
 
-/// A help path that names no command is a usage error.
 #[test]
 fn help_for_an_unknown_command_is_a_usage_error() {
     let dir = project(SOURCE);
@@ -148,7 +139,6 @@ fn help_for_an_unknown_command_is_a_usage_error() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
-/// A failing command that has a result still reports it.
 #[test]
 fn json_mode_reports_failures_as_json() {
     let dir = project("test \"fails\" {\n    assert.is_true(false)\n}\n");
@@ -157,7 +147,6 @@ fn json_mode_reports_failures_as_json() {
     assert_eq!(report["summary"]["failed"], 1, "{report}");
 }
 
-/// Runs `args` as text and as JSON and requires an empty stdout from both.
 fn assert_silent(dir: &Path, args: &[&str]) -> Output {
     let mut last = None;
     for format in ["text", "json"] {
@@ -175,7 +164,6 @@ fn assert_silent(dir: &Path, args: &[&str]) -> Output {
     last.unwrap()
 }
 
-/// A command that prints nothing as text prints nothing as JSON either.
 #[test]
 fn commands_without_a_result_are_silent_in_every_format() {
     let dir = project(SOURCE);
@@ -184,7 +172,6 @@ fn commands_without_a_result_are_silent_in_every_format() {
         assert!(output.status.success(), "{output:?}");
     }
 
-    // Scaffolding refuses an existing destination, so each format gets its own.
     let scratch = tempfile::tempdir().unwrap();
     common::install_matching_skill(scratch.path());
     for (format, new, init) in [
@@ -202,8 +189,6 @@ fn commands_without_a_result_are_silent_in_every_format() {
     }
 }
 
-/// A failure with nothing to show leaves stdout empty; the reason is on
-/// stderr.
 #[test]
 fn failures_without_a_result_are_silent_in_every_format() {
     let broken = project("function main() -> Missing {\n    1\n}\n");
@@ -224,8 +209,6 @@ fn failures_without_a_result_are_silent_in_every_format() {
     }
 }
 
-/// `jsonl` is for results that are sequences; everything else rejects it as a
-/// usage error instead of guessing a shape.
 #[test]
 fn jsonl_is_only_for_sequences() {
     let dir = project(SOURCE);
@@ -243,7 +226,6 @@ fn jsonl_is_only_for_sequences() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
-/// Usage errors exit 2; a command that ran and failed exits 1.
 #[test]
 fn exit_codes_separate_usage_from_failure() {
     let dir = project("function main() -> Missing {\n    1\n}\n");
@@ -255,8 +237,6 @@ fn exit_codes_separate_usage_from_failure() {
     assert_eq!(baml(dir.path(), &["nope"]).status.code(), Some(2));
 }
 
-/// Argument mistakes that only the command can detect exit like the ones
-/// clap rejects.
 #[test]
 fn command_level_argument_errors_are_usage_errors() {
     let dir = project("function main() -> int {\n    1\n}\n");
@@ -271,7 +251,6 @@ fn command_level_argument_errors_are_usage_errors() {
     }
 }
 
-/// Failing tests are an ordinary failure, and running none is not a failure.
 #[test]
 fn test_exit_codes_are_the_common_ones() {
     let failing = project("test \"fails\" {\n    assert.is_true(false)\n}\n");

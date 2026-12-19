@@ -1,31 +1,3 @@
-//! Decoding a `json` value into a declared type: `to<T>`, the slow path of
-//! `decode<T>`, and the body of every implicit `baml.FromJson`.
-//!
-//! `baml.json.to<T>(j)` is the decode counterpart of `baml.json.from` /
-//! `baml.ToJson`, and the mirror of `==`: `baml.ops.equals_equals` lets a
-//! provided `Equals.eq` win and compares everything else structurally,
-//! recursively. Here the target type drives the walk; wherever it meets a
-//! declaration — class, interface, or enum, at the root or any depth, under an
-//! optional, in a list, in a map — a `baml.FromJson` rule that provides
-//! `from_json` builds the value, and anything else decodes structurally, its
-//! children by the same rule. The one place shape decides is a union: its
-//! member is the best structural match ([`super::union`]), because a provided
-//! `from_json` that throws unwinds the whole walk and cannot be tried and
-//! fallen through; the chosen member then decodes by the rule above. A union
-//! with a `@json.fallback` member chooses by tag instead
-//! ([`super::union::tagged_member`]).
-//!
-//! The walk suspends only to call a provided `from_json`. It keeps the
-//! containers it is inside on a stack of its own ([`Decoder`]), so its depth is
-//! neither a Rust recursion nor a chain of VM frames, and it resumes exactly
-//! where it yielded. A JSON value that contains itself is refused when the
-//! walk meets a container it already has open.
-//!
-//! What the walk decodes in place — primitives, enums, media, aliases, and
-//! `json` itself — it decodes with [`Structural`], which reads the VM values
-//! directly. It runs quietly first, and only when that fails runs again to
-//! name the error and where it is.
-
 #![allow(clippy::ptr_arg)]
 
 use std::sync::Arc;
@@ -52,34 +24,21 @@ use crate::{
     package_baml::{Continuation, NativeCallResult},
 };
 
-/// How many containers deep the in-place decode follows a value before it
-/// refuses: it is a Rust recursion, so it stops well before the stack does.
-/// `parse` nests no deeper, so only a value built in memory can reach it.
 const MAX_STRUCTURAL_DEPTH: usize = 128;
 
 fn too_deep_message() -> String {
     format!("value nests more than {MAX_STRUCTURAL_DEPTH} levels deep")
 }
 
-/// How the ROOT value is decoded. Everything below it is dispatched.
 #[derive(Clone, Copy)]
 pub(super) enum Root {
-    /// A `baml.FromJson` rule providing `from_json` for the root type builds
-    /// it.
     Dispatch,
-    /// The root decodes structurally whatever its rule provides: this walk is
-    /// the implicit implementation's own body.
     Structural,
 }
 
-/// What decoding one value as one type comes to.
 enum Decoded {
-    /// The value, decoded in place.
     Value(Value),
-    /// A container: its children decode next, one at a time.
     Open(Container),
-    /// A `baml.FromJson` rule provides `from_json` for the type: the method
-    /// builds the value, and the walk resumes with what it returns.
     Provided {
         from_json: HeapPtr,
         frame: Vec<RealizedTy>,
@@ -87,15 +46,10 @@ enum Decoded {
     },
 }
 
-/// A container the walk is inside: the JSON object or array it was opened
-/// over, what is left to decode, and what it has decoded so far. The next
-/// child is the one after the last result.
 enum Container {
     Class {
         source: HeapPtr,
         plan: Arc<ClassPlan>,
-        /// Each field's JSON value, or the value a held field holds, in slot
-        /// order.
         fields: Vec<Field>,
         decoded: Vec<Value>,
     },
@@ -120,25 +74,17 @@ enum Container {
     },
 }
 
-/// One field of a class the walk is inside.
 enum Field {
-    /// Decoded from this JSON value as the field's type.
     Read(Value),
-    /// Not in JSON: a `@skip` field under aliased names holds this, its
-    /// type's empty value.
     Held(Value),
 }
 
-/// The next child of a container.
 enum Child<'c> {
-    /// To decode from its JSON value as its type.
     Read(Value, &'c RealizedTy),
-    /// Already a value: a [`Field::Held`] field.
     Held(Value),
 }
 
 impl Container {
-    /// The JSON object or array this container was opened over.
     fn source(&self) -> HeapPtr {
         match self {
             Self::Class { source, .. }
@@ -148,8 +94,6 @@ impl Container {
         }
     }
 
-    /// The next child — its JSON value and its type, or a held field's
-    /// value — or `None` once every child is decoded.
     fn next(&self) -> Option<Child<'_>> {
         match self {
             Self::Class {
@@ -188,9 +132,6 @@ impl Container {
         }
     }
 
-    /// Append the path segment of the next child — `.key`, `[index]`, or
-    /// `["key"]`, the notation `DecodeError.path` uses, with a field named by
-    /// its JSON key — if there is one left.
     fn segment(&self, path: &mut String) {
         use std::fmt::Write;
         match self {
@@ -219,7 +160,6 @@ impl Container {
         }
     }
 
-    /// Record the next child's decoded value.
     fn push(&mut self, child: Value) {
         match self {
             Self::Class { decoded, .. }
@@ -228,22 +168,18 @@ impl Container {
             Self::Map {
                 entries, decoded, ..
             } => {
-                // A JSON object's keys are distinct, so the next entry is the
-                // one after the last result.
                 let key = entries[decoded.len()].0.clone();
                 decoded.insert(key, child);
             }
         }
     }
 
-    /// The container's value, once every child is decoded.
     fn finish(self, vm: &mut BexVm) -> Value {
         Value::object(match self {
             Self::Class { plan, decoded, .. } => {
                 vm.tlab
                     .alloc_instance_with_type_args(plan.class, plan.type_args.clone(), decoded)
             }
-            // Type-directed: the list carries the element type it decoded.
             Self::List {
                 element, decoded, ..
             } => vm.alloc(Object::Array(Array::new(element, decoded))),
@@ -251,8 +187,6 @@ impl Container {
                 bex_vm_types::Tuple::new(slots, decoded)
                     .unwrap_or_else(|_| unreachable!("a tuple decodes one element per slot")),
             ),
-            // Type-directed: the declared key type (string-keyed, checked at
-            // opening) and the value type it decoded.
             Self::Map {
                 key,
                 value,
@@ -263,33 +197,14 @@ impl Container {
     }
 }
 
-/// What decode calls have looked up about types, under one naming: kept on
-/// the VM between calls ([`DecodeCache`]), so a type is worked out once
-/// rather than once per call.
-///
-/// Every answer depends on the declarations, which do not change once
-/// published, and on the impl rules the resolver sees from the calling
-/// code's package, which do. So the lookups remember the dispatch generation
-/// and the package they were filled under, and a call under any other
-/// starts empty. A collection may move or free what the answers point at,
-/// so the VM drops its lookups at every one.
 pub(super) struct Lookups {
     pub(super) plans: Plans,
-    /// The `from_json` a `baml.FromJson` rule provides for a type, if any.
     provided: FxHashMap<RealizedTy, Option<(HeapPtr, Vec<RealizedTy>)>>,
-    /// Whether decoding a type can reach a provided `from_json`. Holds only
-    /// final answers: see [`Lookups::reaches_override`].
     reaches: FxHashMap<RealizedTy, bool>,
-    /// The engine's dispatch generation the answers were worked out under.
     generation: u64,
-    /// The runtime package of the calling code (null for static code): the
-    /// world the resolver roots a static declaration's rule lookup in.
     lexical: HeapPtr,
 }
 
-/// The decode lookups a VM keeps between calls, one per naming. A running
-/// decode holds its lookups and hands them back when it finishes or calls a
-/// provided `from_json`, so a decode inside that `from_json` shares them.
 #[derive(Default)]
 pub struct DecodeCache {
     declared: Option<Box<Lookups>>,
@@ -304,40 +219,24 @@ impl DecodeCache {
         }
     }
 
-    /// Forget every answer: after a collection its pointers may be stale.
     pub(crate) fn clear(&mut self) {
         self.declared = None;
         self.aliased = None;
     }
 }
 
-/// Answers kept past this many are dropped before the next call, bounding a
-/// VM that meets an unbounded stream of types (generic instantiations, or
-/// classes minted in a loop).
 const MAX_CACHED_ANSWERS: usize = 4096;
 
-/// One [`Lookups::reaches_override`] walk: Tarjan's strongly connected
-/// components over the types the walk is still working out.
 #[derive(Default)]
 struct ReachWalk {
-    /// Visit order and lowest reachable visit order, per type on the walk.
     order: FxHashMap<RealizedTy, (usize, usize)>,
-    /// The types of components not yet closed, in visit order.
     open: Vec<RealizedTy>,
-    /// Whether a type reaches a provided `from_json` on its own: its own rule,
-    /// or an edge to a type whose answer is already final.
     direct: FxHashMap<RealizedTy, bool>,
 }
 
-/// Distinct types one [`Lookups::reaches_override`] walk follows before it
-/// assumes an override can be reached (a generic class can nest without end).
 const MAX_REACH_TYPES: usize = 256;
 
 impl Lookups {
-    /// The VM's lookups for `naming`, when they were filled under the world
-    /// this call runs in; otherwise empty ones for it. Lookups handed back
-    /// after the rules changed under them carry the generation they started
-    /// at, so this is the one place a stale answer is refused.
     #[allow(
         clippy::unnecessary_box_returns,
         reason = "the box is the VM's own slot, moved out and back without reallocating"
@@ -363,19 +262,15 @@ impl Lookups {
         }
     }
 
-    /// Hand the lookups back to the VM for the next call.
     pub(super) fn store(self: Box<Self>, vm: &mut BexVm) {
         let naming = self.plans.naming;
         *vm.json_decode_cache.slot(naming) = Some(self);
     }
 
-    /// How many answers the lookups hold.
     fn answers(&self) -> usize {
         self.plans.len() + self.provided.len() + self.reaches.len()
     }
 
-    /// The `from_json` a `baml.FromJson` rule provides for `ty`, the class,
-    /// interface, or enum type at `head`, with the rule's realized frame.
     fn provided(
         &mut self,
         vm: &BexVm,
@@ -398,17 +293,6 @@ impl Lookups {
         provided
     }
 
-    /// Whether decoding `ty` can reach a `from_json` some `baml.FromJson`
-    /// rule provides, by the walk's own rules: through unions, lists, map
-    /// values, and the shown fields of classes, but not into aliases or
-    /// `json`, which decode in place.
-    ///
-    /// Types can refer to each other in cycles, and every type in a cycle has
-    /// the same answer. So the walk finds the strongly connected components of
-    /// the types it meets (Tarjan's algorithm), and answers each component
-    /// once, when it closes: `true` if any of its types reaches a `from_json`
-    /// on its own or through a component already answered. Every answer kept
-    /// in `reaches` is final, and each type is visited once.
     pub(super) fn reaches_override(&mut self, vm: &BexVm, ty: &RealizedTy) -> bool {
         if !Self::can_reach(ty) {
             return false;
@@ -416,8 +300,6 @@ impl Lookups {
         if let Some(&reaches) = self.reaches.get(ty) {
             return reaches;
         }
-        // Most types answer on their own: a provided `from_json`, or nothing
-        // further to follow (a class of scalar fields). Skip the walk then.
         let (own, edges) = self.reach_edges(vm, ty);
         if own || edges.is_empty() {
             self.reaches.insert(ty.clone(), own);
@@ -428,9 +310,6 @@ impl Lookups {
         self.reaches.get(ty).copied().unwrap_or(true)
     }
 
-    /// The types the walk follows: the ones that can hold a class or enum.
-    /// A union, list, or map of scalars (`string?`, `int[]`) cannot, so it
-    /// needs no walk, and a class of such fields answers on its own.
     fn can_reach(ty: &RealizedTy) -> bool {
         match ty {
             RealizedTy::Union(members) => members.iter().any(Self::can_reach),
@@ -443,9 +322,6 @@ impl Lookups {
         }
     }
 
-    /// Whether `ty` itself has a provided `from_json`, and the types decoding
-    /// `ty` goes on to decode that can hold a class or enum (the walk ignores
-    /// the rest, so they are not collected).
     fn reach_edges(&mut self, vm: &BexVm, ty: &RealizedTy) -> (bool, Vec<RealizedTy>) {
         match ty {
             RealizedTy::Union(members) if members.iter().any(RealizedTy::is_null) => {
@@ -509,9 +385,6 @@ impl Lookups {
         }
     }
 
-    /// One step of the walk: visit `ty`, follow its edges, and close its
-    /// component when `ty` turns out to be the component's first type.
-    /// Returns the lowest visit order `ty` reaches among open types.
     fn reach_component(&mut self, vm: &BexVm, ty: &RealizedTy, walk: &mut ReachWalk) -> usize {
         let at = walk.order.len();
         walk.order.insert(ty.clone(), (at, at));
@@ -523,12 +396,8 @@ impl Lookups {
             if let Some(&reaches) = self.reaches.get(next) {
                 direct |= reaches;
             } else if let Some(&(order, _)) = walk.order.get(next) {
-                // Visited on this walk: still open (same component) unless its
-                // component already closed, which would have answered it.
                 low = low.min(order);
             } else if walk.order.len() >= MAX_REACH_TYPES {
-                // Too many distinct types (a generic class can nest without
-                // end): assume an override can be reached.
                 direct = true;
             } else {
                 low = low.min(self.reach_component(vm, next, walk));
@@ -561,27 +430,15 @@ impl Lookups {
     }
 }
 
-/// The walk's state: the containers it is inside, outermost first. It is its
-/// own continuation — what a provided `from_json` returns is the next child
-/// of the innermost container, or the whole result when there is none.
-///
-/// The walk borrows the VM's [`Lookups`] for its naming while it runs and
-/// hands them back whenever it stops, finished or calling a `from_json`.
 pub(super) struct Decoder {
     open: Vec<Container>,
-    /// The sources of `open`, to find a value that contains itself.
     inside: OpenSet,
-    /// The naming the walk decodes under: which lookups it borrows.
     naming: JsonNaming,
 }
 
-/// Where one stretch of the walk stopped.
 enum Stopped {
-    /// The whole result.
     Done(Value),
     Error(VmRustFnError),
-    /// A provided `from_json` builds the next child; the walk resumes with
-    /// what it returns.
     Call {
         from_json: HeapPtr,
         frame: Vec<RealizedTy>,
@@ -590,7 +447,6 @@ enum Stopped {
 }
 
 impl Decoder {
-    /// A walk under `naming` that has opened nothing yet.
     pub(super) fn new(naming: JsonNaming) -> Self {
         Self {
             open: Vec::new(),
@@ -599,8 +455,6 @@ impl Decoder {
         }
     }
 
-    /// Decode `json` as `ty` (the root, per `root`) with `lookups`, the
-    /// VM's for this walk's naming, then hand them back.
     pub(super) fn run(
         mut self,
         vm: &mut BexVm,
@@ -614,8 +468,6 @@ impl Decoder {
         Self::settle(stopped, || Box::new(self))
     }
 
-    /// What the native call returns where the walk stopped: `walk` is the
-    /// continuation, boxed only when a `from_json` is to be called.
     fn settle(stopped: Stopped, walk: impl FnOnce() -> Box<Self>) -> NativeCallResult {
         match stopped {
             Stopped::Done(value) => NativeCallResult::Done(value),
@@ -633,8 +485,6 @@ impl Decoder {
         }
     }
 
-    /// Decode `json` as `ty` (the root, per `root`) inside the open
-    /// containers, then keep walking.
     fn decode(
         &mut self,
         vm: &mut BexVm,
@@ -662,9 +512,6 @@ impl Decoder {
         }
     }
 
-    /// Enter `container`, found at `path`. A JSON object or array the walk
-    /// already has open is a value that contains itself: decoding it as a type
-    /// would never end.
     fn open(
         &mut self,
         vm: &mut BexVm,
@@ -680,8 +527,6 @@ impl Decoder {
         Ok(())
     }
 
-    /// `value` is the next child of the innermost container; with none open
-    /// it is the result.
     fn resume(&mut self, vm: &mut BexVm, value: Value, lookups: &mut Lookups) -> Stopped {
         match self.open.last_mut() {
             Some(container) => {
@@ -692,7 +537,6 @@ impl Decoder {
         }
     }
 
-    /// Decode children until one yields or the outermost container is done.
     fn walk(&mut self, vm: &mut BexVm, lookups: &mut Lookups) -> Stopped {
         loop {
             let container = self
@@ -702,9 +546,6 @@ impl Decoder {
             let decoded = match container.next() {
                 Some(Child::Held(value)) => Ok(Decoded::Value(value)),
                 Some(Child::Read(json, ty)) => {
-                    // The path of the next child of the innermost container,
-                    // from the root: each open container's segment for the
-                    // child it is on. Only an error needs it.
                     let open = &self.open;
                     let path = || {
                         let mut path = String::new();
@@ -785,12 +626,7 @@ impl RootHaver for Decoder {
             inside,
             naming: _,
         } = self;
-        // The walk holds no lookups across a yield: they are back on the VM,
-        // which drops them at every collection, so the plans the open
-        // containers share with them are theirs alone when they are
-        // repointed.
         open.visit_roots(visitor);
-        // Keyed by the sources, so rebuilt from them.
         *inside = OpenSet::default();
         for container in open.iter() {
             inside.insert(container.source());
@@ -798,7 +634,6 @@ impl RootHaver for Decoder {
     }
 }
 
-/// Every value and declaration a container holds across a yield.
 impl RootHaver for Container {
     fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
         match self {
@@ -871,21 +706,6 @@ impl Continuation for Decoder {
     }
 }
 
-/// Decode `json` as `ty`, found at `path`, one level: its value if it decodes
-/// in place, the container to walk if it has children, or the `from_json`
-/// that builds it.
-///
-/// - a nullable union: `null` is `null`, anything else decodes as the
-///   non-null payload;
-/// - any other union: the member `json` matches structurally best
-///   ([`super::union`]) is the one, and decodes by the rules below;
-/// - a list or map opens, to decode each element or value;
-/// - a class, interface, or enum (media aside): a `baml.FromJson` rule that
-///   provides `from_json` wins — unless this is a [`Root::Structural`] root,
-///   whose rule is the walk itself — else a class opens to decode each field
-///   and an enum decodes in place;
-/// - everything else (primitives, media, literals, type aliases) decodes
-///   structurally — none can carry an override.
 fn decode_one(
     vm: &mut BexVm,
     json: Value,
@@ -903,9 +723,6 @@ fn decode_one(
             }
         }
         RealizedTy::Union(members) => {
-            // Membership by shape: a provided `from_json` that throws unwinds
-            // the whole walk, so a member cannot be tried through its rule
-            // and fallen through to the next.
             validate(vm, json, path)?;
             if let Some(ptr) = json.as_object_ptr()
                 && let Some(tagged) = union::tagged_member(vm, members, ptr, &mut lookups.plans)
@@ -935,8 +752,6 @@ fn decode_one(
                     Err(Failed::Deep) => return Err(raise_decode(vm, too_deep_message(), &path())),
                     Err(Failed::Quiet | Failed::Report(_) | Failed::Raised(_)) => continue,
                 };
-                // Without an override in reach, the member decodes to what
-                // the probe built.
                 if !lookups.reaches_override(vm, member) {
                     return Ok(Decoded::Value(value));
                 }
@@ -979,7 +794,6 @@ fn decode_one(
     }
 }
 
-/// Decode `json` at `path` as `ty` in place, structurally.
 fn decode_leaf(
     vm: &mut BexVm,
     json: Value,
@@ -987,7 +801,6 @@ fn decode_leaf(
     lookups: &mut Lookups,
     path: &dyn Fn() -> String,
 ) -> Result<Value, VmRustFnError> {
-    // `json` and `unknown` copy the value, and refuse a bad one as they go.
     if !matches!(ty, RealizedTy::Unknown)
         && !matches!(ty, RealizedTy::TypeAlias(head) if vm.stdlib_heads().is_json_alias(*head))
     {
@@ -999,8 +812,6 @@ fn decode_leaf(
     Structural::reporting(&mut lookups.plans, path()).decode_reported(vm, json, ty)
 }
 
-/// The JSON kind of `json`, as a union sorts its members by: what
-/// [`node_of`] reads it as.
 pub(super) fn kind_of(vm: &BexVm, json: Value) -> Kind {
     match node_of(vm, json) {
         Node::Null => Kind::Null,
@@ -1012,8 +823,6 @@ pub(super) fn kind_of(vm: &BexVm, json: Value) -> Kind {
     }
 }
 
-/// The entries of the JSON object `json` at `path`: a string-keyed map and
-/// nothing else — `expected` names what was wanted when it is not an object.
 fn json_object(
     vm: &mut BexVm,
     json: Value,
@@ -1032,12 +841,6 @@ fn json_object(
     Err(raise_decode(vm, refused, &path()))
 }
 
-/// The class at `head` (instantiated with `type_args`), opened over the JSON
-/// object `json`: each declared field's JSON value, under its key by the
-/// naming, beside its realized type. A field the naming leaves out of JSON
-/// (`@skip` under aliased names) holds its type's empty value. A field that
-/// can be `null` may be absent and decodes to `null`; an absent required one
-/// is an error.
 fn open_class(
     vm: &mut BexVm,
     json: Value,
@@ -1114,8 +917,6 @@ fn open_class(
     })
 }
 
-/// The message for a `@skip` field, field `index` of `plan`, whose type has
-/// no empty value to hold.
 fn skipped_without_empty(vm: &BexVm, plan: &ClassPlan, index: usize) -> String {
     format!(
         "field `{}.{}` is `@skip`, so JSON leaves it out, and its type has no empty value to \
@@ -1125,7 +926,6 @@ fn skipped_without_empty(vm: &BexVm, plan: &ClassPlan, index: usize) -> String {
     )
 }
 
-/// A list of `element`, opened over the JSON array `json`.
 fn open_list(
     vm: &mut BexVm,
     json: Value,
@@ -1174,9 +974,6 @@ pub(super) fn tuple_arity_message(arity: usize, found: usize) -> String {
     format!("expected an array of {arity} elements, got {found}")
 }
 
-/// A map from `key` to `value`, opened over the JSON object `json`. JSON
-/// objects have string keys, so `key` must be a string type and every key
-/// written must be one of it.
 fn open_map(
     vm: &mut BexVm,
     json: Value,
@@ -1209,21 +1006,11 @@ fn open_map(
     })
 }
 
-/// The `from_json` a `baml.FromJson` rule PROVIDES for `ty`, the class,
-/// interface, or enum type at `head`, with the rule's realized frame — the
-/// deserialize counterpart of the `ToJson` shim (`make_to_json_callee`),
-/// resolved through the impl rules like it (so blanket and out-of-body impls
-/// and runtime-declared classes all reach their provided method). `None` for a
-/// type whose rule is absent or adopts a default body, which the walk decodes
-/// structurally.
 fn provided_from_json(
     vm: &BexVm,
     head: TypeHead,
     ty: &RealizedTy,
 ) -> Option<Result<(HeapPtr, Vec<RealizedTy>), VmRustFnError>> {
-    // Type-directed dispatch: there is no receiver value, so the resolver
-    // roots in the world that owns the target declaration (its package for a
-    // runtime class; the lexical frame's world for static declarations).
     let from_json_head = vm.lang_head(crate::lang_items::BAML_FROM_JSON)?;
     let owner = match vm.get_object(head.ptr()) {
         Object::Class(class) => class
@@ -1234,9 +1021,6 @@ fn provided_from_json(
             .owner
             .package()
             .and_then(|owner| vm.runtime_owner(owner)),
-        // An interface head carries the same owner edge; rooting it the
-        // same way keeps runtime-declared interfaces symmetric with
-        // runtime classes instead of falling to the lexical world.
         Object::Interface(iface) => vm.runtime_owner(iface.owner),
         _ => None,
     };
@@ -1250,8 +1034,6 @@ fn provided_from_json(
         Err(error) => return Some(Err(error.into())),
     };
     if resolved.is_default {
-        // The rule adopts the structural default body: the walk decodes the
-        // type structurally itself.
         return None;
     }
     Some(
@@ -1262,11 +1044,6 @@ fn provided_from_json(
     )
 }
 
-// ─── Checking a value before a structural read ──────────────────────────────
-
-/// Refuse `json` at `path` if it holds a map whose keys are not strings, or
-/// contains itself: what reading it structurally has always refused first,
-/// before matching it against any type.
 fn validate(vm: &mut BexVm, json: Value, path: &dyn Fn() -> String) -> Result<(), VmRustFnError> {
     match first_invalid(vm, json) {
         None => Ok(()),
@@ -1274,9 +1051,6 @@ fn validate(vm: &mut BexVm, json: Value, path: &dyn Fn() -> String) -> Result<()
     }
 }
 
-/// The first map with non-string keys, or the first container met again
-/// inside itself, in depth-first order: its message and its path inside
-/// `json`.
 fn first_invalid(vm: &BexVm, json: Value) -> Option<(&'static str, String)> {
     let container = |value: Value| {
         value
@@ -1284,7 +1058,6 @@ fn first_invalid(vm: &BexVm, json: Value) -> Option<(&'static str, String)> {
             .filter(|&ptr| matches!(vm.get_object(ptr), Object::Array(_) | Object::Map(_)))
     };
     let root = container(json)?;
-    // Each open container with its children and the next one to visit.
     let mut open: Vec<Visiting> = Vec::new();
     let mut inside = OpenSet::default();
     let mut next = Some(root);
@@ -1331,17 +1104,13 @@ fn first_invalid(vm: &BexVm, json: Value) -> Option<(&'static str, String)> {
     }
 }
 
-/// A container [`first_invalid`] is inside: its children and the next one.
 type Visiting = (HeapPtr, Vec<(Segment, Value)>, usize);
 
-/// One step into a container, as `DecodeError.path` writes it.
 enum Segment {
     Index(usize),
     Key(BexStr),
 }
 
-/// The path to the child each open container is on (its cursor has moved
-/// past it).
 fn render_segments(open: &[Visiting]) -> String {
     use std::fmt::Write;
     let mut path = String::new();
@@ -1359,22 +1128,13 @@ fn render_segments(open: &[Visiting]) -> String {
     path
 }
 
-// ─── Structural decode of a `json` value ─────────────────────────────────────
-
-/// Why a structural decode stopped.
 pub(super) enum Failed {
-    /// Quietly: the caller only needs to know it did not fit.
     Quiet,
-    /// Quietly, past [`MAX_STRUCTURAL_DEPTH`]: no other member of a union can
-    /// do better, so a union does not try the next.
     Deep,
-    /// With what a `DecodeError` reports.
     Report(Report),
-    /// With an error of its own, raised already.
     Raised(VmRustFnError),
 }
 
-/// What a `DecodeError` says: the misfit, and where it is.
 pub(super) struct Report {
     pub(super) message: String,
     pub(super) path: String,
@@ -1386,17 +1146,13 @@ impl From<VmRustFnError> for Failed {
     }
 }
 
-/// A `json` value read as a JSON document: what a JSON node is, whatever VM
-/// value holds it.
 enum Node {
     Null,
     Bool(bool),
     Int(i64),
     Bigint(Arc<num_bigint::BigInt>),
     Float(f64),
-    /// A string object.
     String(Value),
-    /// An enum variant reads as the string of its declared name.
     Variant(String),
     Array(HeapPtr),
     Object(HeapPtr),
@@ -1422,7 +1178,6 @@ fn node_of(vm: &BexVm, json: Value) -> Node {
                     .map_or(Node::Null, |v| Node::Variant(v.name.clone())),
                 _ => Node::Null,
             },
-            // Anything else in a `json` value reads as `null`, as it always has.
             _ => Node::Null,
         },
     }
@@ -1433,7 +1188,6 @@ impl Node {
         matches!(self, Node::Int(_) | Node::Bigint(_) | Node::Float(_))
     }
 
-    /// The number as an `i64`, when it is integral and fits.
     fn as_i64(&self) -> Option<i64> {
         match self {
             Node::Int(i) => Some(*i),
@@ -1442,7 +1196,6 @@ impl Node {
         }
     }
 
-    /// The number as an `f64`: a bigint past `f64` has none.
     fn as_f64(&self) -> Option<f64> {
         match self {
             #[allow(clippy::cast_precision_loss)]
@@ -1457,7 +1210,6 @@ impl Node {
         }
     }
 
-    /// The text of a string node.
     fn text<'a>(&'a self, vm: &'a BexVm) -> Option<&'a str> {
         match self {
             Node::String(value) => vm.as_string(value).ok().map(BexStr::as_str),
@@ -1466,7 +1218,6 @@ impl Node {
         }
     }
 
-    /// An integral number, or a string of decimal digits, as a bigint.
     fn as_bigint(&self, vm: &BexVm) -> Option<num_bigint::BigInt> {
         match self {
             Node::Int(i) => Some(num_bigint::BigInt::from(*i)),
@@ -1477,17 +1228,9 @@ impl Node {
     }
 }
 
-/// Reads a `json` value as a type, structurally: no `baml.FromJson` rule is
-/// consulted. Quiet, it only says whether the value fits; reporting, it
-/// names the first misfit and its path.
-///
-/// Reporting assumes the value passed [`validate`]: neither it nor its parts
-/// contain themselves, and every map in it has string keys.
 pub(super) struct Structural<'p> {
     plans: &'p mut Plans,
-    /// The path of the node being read, kept only when reporting.
     path: Option<String>,
-    /// How many containers and aliases deep the read is.
     depth: usize,
 }
 
@@ -1512,7 +1255,6 @@ impl<'p> Structural<'p> {
         self.plans.naming
     }
 
-    /// Decode, raising what a reporting decode found.
     pub(super) fn decode_reported(
         mut self,
         vm: &mut BexVm,
@@ -1523,7 +1265,6 @@ impl<'p> Structural<'p> {
             Ok(value) => Ok(value),
             Err(Failed::Report(report)) => Err(raise_decode(vm, report.message, &report.path)),
             Err(Failed::Raised(error)) => Err(error),
-            // Reporting raises every misfit it meets.
             Err(Failed::Quiet | Failed::Deep) => {
                 let path = self.path.unwrap_or_default();
                 Err(raise_decode(
@@ -1545,8 +1286,6 @@ impl<'p> Structural<'p> {
         }
     }
 
-    /// Run `f` one level deeper, with `segment` appended to the path when
-    /// there is one.
     fn within<R>(
         &mut self,
         segment: impl FnOnce(&mut String),
@@ -1609,7 +1348,6 @@ impl<'p> Structural<'p> {
                 }
             }
             RealizedTy::Float => match (&node, node.as_f64()) {
-                // A float is itself: NaN and the infinities too.
                 (Node::Float(_), _) => Ok(json),
                 (_, Some(float)) => Ok(vm.float_value(float)),
                 _ => Err(self.fail(vm, || "expected number".into())),
@@ -1643,20 +1381,16 @@ impl<'p> Structural<'p> {
             RealizedTy::Resource | RealizedTy::PromptAst => {
                 Err(self.fail(vm, || "cannot deserialize opaque type".into()))
             }
-            // Every JSON value is a value of `unknown`.
             RealizedTy::Unknown => self.copy(vm, json),
             RealizedTy::Function { .. } | RealizedTy::Future(_, _) => {
                 Err(self.fail(vm, || format!("no value of `{ty}` is decoded from JSON")))
             }
-            // Type-level and opaque types are not valid decode targets:
-            // reflection types (`Type`) and the bottom type (`Never`).
             RealizedTy::Never | RealizedTy::Type => {
                 Err(self.fail(vm, || "cannot decode compiler-only type".into()))
             }
         }
     }
 
-    /// Past [`MAX_STRUCTURAL_DEPTH`].
     fn too_deep(&self, _vm: &mut BexVm) -> Failed {
         match &self.path {
             Some(path) => Failed::Report(Report {
@@ -1666,9 +1400,6 @@ impl<'p> Structural<'p> {
             None => Failed::Deep,
         }
     }
-
-    // The arms of [`Self::decode`] that recurse are functions of their own, so
-    // each level of a deep value costs the stack only what it uses.
 
     fn list(&mut self, vm: &mut BexVm, node: &Node, element: &RealizedTy) -> Result<Value, Failed> {
         let Node::Array(ptr) = *node else {
@@ -1764,8 +1495,6 @@ impl<'p> Structural<'p> {
         )))
     }
 
-    /// A recursive alias decodes as its definition. Unfolding it takes no
-    /// JSON, so the members are gathered once, here.
     fn alias(&mut self, vm: &mut BexVm, json: Value, ty: &RealizedTy) -> Result<Value, Failed> {
         let mut members = Vec::new();
         super::alias_members(vm, ty, &mut Vec::new(), &mut members);
@@ -1776,15 +1505,12 @@ impl<'p> Structural<'p> {
         }
     }
 
-    /// The member that matches best ([`super::union`]), tried structurally
-    /// in order until one decodes.
     fn union(
         &mut self,
         vm: &mut BexVm,
         json: Value,
         members: &[RealizedTy],
     ) -> Result<Value, Failed> {
-        // `T?`, the common case: `null` is `null`, anything else is a `T`.
         if let Some(other) = union::other_than_null(members) {
             return if json.is_null() {
                 Ok(Value::NULL)
@@ -1830,10 +1556,6 @@ impl<'p> Structural<'p> {
         Err(self.union_failed(vm, json, members))
     }
 
-    /// Why no member of the union `members` decodes `json`. Each member a
-    /// JSON value can be is named with its own misfit; when only one is left,
-    /// the misfit is that member's own. A member no JSON value can be is named
-    /// with the reason, and `null` only when `json` is `null`.
     fn union_failed(&mut self, vm: &mut BexVm, json: Value, members: &[RealizedTy]) -> Failed {
         let Some(base) = self.path.clone() else {
             return Failed::Quiet;
@@ -1854,7 +1576,6 @@ impl<'p> Structural<'p> {
                 Err(Failed::Report(report)) => misfits.push((ty, report)),
                 Err(Failed::Raised(error)) => return Failed::Raised(error),
                 Err(Failed::Quiet | Failed::Deep) => return self.too_deep(vm),
-                // The quiet read refused it, so the reporting one does too.
                 Ok(_) => {}
             }
         }
@@ -2041,11 +1762,6 @@ impl<'p> Structural<'p> {
             Ok(plan) => plan,
             Err(named) => return Err(self.fail(vm, || format!("`{named}` is not a class"))),
         };
-        // The naming decides each field's key, and whether JSON carries the
-        // field at all. A field JSON leaves out (`@skip` under aliased names)
-        // holds its type's empty value, as it does when SAP reads a model's
-        // answer. A field that can be `null` may be absent and decodes to
-        // `null`; every other field must be present.
         if plan.is_fallback()
             && let Some((message, key)) = super::fallback_tag_error(vm, ptr, &plan)
         {
@@ -2086,8 +1802,6 @@ impl<'p> Structural<'p> {
                 values.push(empty);
                 continue;
             }
-            // A missing field is reported where the object is, as the walk
-            // behind `to<T>` reports it.
             let field_json = match super::object_get(vm, ptr, field.hash(), &field.key) {
                 Some(json) => json,
                 None if field.may_be_absent => Value::NULL,
@@ -2140,7 +1854,6 @@ impl<'p> Structural<'p> {
         super::build_media(vm, &fields, kind, head).map_err(|message| self.fail(vm, || message))
     }
 
-    /// `json` copied as a `json` value (see [`super::copy_json`]).
     fn copy(&mut self, vm: &mut BexVm, json: Value) -> Result<Value, Failed> {
         match super::copy_json(vm, json) {
             Ok(value) => Ok(value),
@@ -2155,7 +1868,6 @@ impl<'p> Structural<'p> {
     }
 }
 
-/// Whether the map at `ptr` has string keys.
 fn object_string_keyed(vm: &BexVm, ptr: HeapPtr) -> bool {
     match vm.get_object(ptr) {
         Object::Map(map) => super::string_keyed(vm, map),
@@ -2163,9 +1875,6 @@ fn object_string_keyed(vm: &BexVm, ptr: HeapPtr) -> bool {
     }
 }
 
-/// The members of a union no JSON value can be, each with why: a member with
-/// no JSON form, such as `uint8array`, or with no values at all. Worked out
-/// once per union, under the naming of `plans`.
 fn impossible_members(vm: &BexVm, members: &[RealizedTy], plans: &mut Plans) -> Impossible {
     if let Some(impossible) = plans.impossible.get(members) {
         return Arc::clone(impossible);
@@ -2196,7 +1905,6 @@ fn work_out_impossible(
         .map(|(index, member)| {
             let named = format!("`{member}`");
             let reason = analysis.witness(member.as_runtime_ty()).reason();
-            // "`uint8array` has no JSON form" reads "it has no JSON form".
             let reason = match reason.strip_prefix(&named) {
                 Some(rest) => format!("it{rest}"),
                 None => reason,

@@ -1,7 +1,3 @@
-//! `baml codequality`: code complexity metrics, broad to narrow. The default
-//! view summarizes the project; `--files` gives one row per file and
-//! `--functions` one row per function, worst first.
-
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -28,10 +24,8 @@ use crate::{
     reporter::Reporter,
 };
 
-/// Rows a list view shows without `--all`.
 const TOP: usize = 10;
 
-/// Print code quality metrics.
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -50,24 +44,17 @@ Examples:
   Every metric as JSON, for other tools:
     baml codequality --output-format json")]
 pub(crate) struct CodeQualityArgs {
-    /// Only report functions and files under these paths. Calls from the rest
-    /// of the project still count toward fan-in.
     pub(crate) paths: Vec<PathBuf>,
 
     #[command(flatten)]
     pub(crate) package: PackageArg,
 
-    /// One row per file.
     #[arg(long, conflicts_with = "functions", help_heading = "Output options")]
     pub(crate) files: bool,
 
-    /// One row per function.
     #[arg(long, help_heading = "Output options")]
     pub(crate) functions: bool,
 
-    /// Metrics to show, comma-separated. Rows sort worst first by the first
-    /// one. Defaults to `cognitive,cyclomatic,nesting,npath,exits,lines`, plus
-    /// `tests,test-lines` outside `--functions`.
     #[arg(
         long,
         value_delimiter = ',',
@@ -76,40 +63,22 @@ pub(crate) struct CodeQualityArgs {
     )]
     pub(crate) metrics: Vec<Metric>,
 
-    /// Show every row instead of the worst 10.
     #[arg(long, help_heading = "Output options")]
     pub(crate) all: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
-    /// Lines holding code. For a file or the project, lines outside test
-    /// blocks.
     Lines,
-    /// `test` blocks. Files and the project only.
     Tests,
-    /// Lines holding code inside `test` and `testset` blocks. Files and the
-    /// project only.
     TestLines,
-    /// Declared parameters.
     Params,
-    /// Decisions plus one: each `if`, loop, extra `match` arm, `catch` arm,
-    /// `&&`, `||`, `??` and `?.` (McCabe 1976).
     Cyclomatic,
-    /// How hard the code is to follow: each branch or loop costs 1 plus its
-    /// nesting depth (SonarSource 2017). Flatten nesting to lower it.
     Cognitive,
-    /// The most branches and loops open at once.
     Nesting,
-    /// Distinct paths through the function, which is how many cases a test
-    /// suite needs to cover them all (Nejmeh 1988).
     Npath,
-    /// Places the function can return: each `return` and `throw`, plus the
-    /// end.
     Exits,
-    /// Distinct functions in the project that call this one.
     FanIn,
-    /// Distinct functions this one calls, stdlib included.
     FanOut,
 }
 
@@ -120,19 +89,14 @@ impl Metric {
             .unwrap_or_default()
     }
 
-    /// The name as a heading reads it: `test lines`, not `test-lines`.
     fn label(self) -> String {
         self.name().replace('-', " ")
     }
 
-    /// Whether summing it over functions means anything. A sum of nesting
-    /// depths or of path counts does not.
     fn additive(self) -> bool {
         !matches!(self, Self::Nesting | Self::Npath)
     }
 
-    /// Whether this metric belongs to files rather than functions. `lines`
-    /// is both; at file level it is the file's own count.
     fn file_only(self) -> bool {
         matches!(self, Self::Tests | Self::TestLines)
     }
@@ -185,7 +149,6 @@ const FILE_DEFAULT: [Metric; 8] = [
     Metric::TestLines,
 ];
 
-/// Which text view to render. JSON always holds everything.
 #[derive(Debug, Clone, Copy)]
 enum Show {
     Summary,
@@ -193,7 +156,6 @@ enum Show {
     Functions,
 }
 
-/// The measured project plus the text view the caller asked for.
 pub(crate) struct CodeQualityReport {
     view: View,
     show: Show,
@@ -281,8 +243,6 @@ impl CodeQualityArgs {
     }
 }
 
-/// The requested paths, spelled as the project keeps its files, so a symlink or
-/// `..` in one still matches.
 fn requested(db: &ProjectDatabase, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     paths
         .iter()
@@ -295,9 +255,6 @@ fn requested(db: &ProjectDatabase, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// `path` up to its last `..` as the file system resolves it, and as it is
-/// written after that. The parent of a link is that of its target, which
-/// dropping `link/..` from the path would miss.
 fn without_parents(path: &Path) -> std::io::Result<PathBuf> {
     let parts: Vec<std::path::Component> = path.components().collect();
     let is_parent = |part: &std::path::Component| *part == std::path::Component::ParentDir;
@@ -308,7 +265,6 @@ fn without_parents(path: &Path) -> std::io::Result<PathBuf> {
     Ok(resolved.join(parts[last + 1..].iter().collect::<PathBuf>()))
 }
 
-/// The measured project, narrowed to the requested paths.
 pub(crate) struct View {
     session: ProjectSession,
     metrics: ProjectMetrics,
@@ -347,7 +303,6 @@ impl View {
         LineIndex::new(f.file.text(self.db())).line(f.span.start().into()) + 1
     }
 
-    /// Every function and file with every metric, for `--output-format json`.
     pub(crate) fn dump(&self) -> Dump {
         Dump {
             functions: self
@@ -360,7 +315,6 @@ impl View {
                         name: f.name.to_string(),
                         file: self.path(f.file),
                         start_line: lines.line(f.span.start().into()) + 1,
-                        // The span's end is exclusive.
                         end_line: lines.line(u32::from(f.span.end()).saturating_sub(1)) + 1,
                         lines: f.lines,
                         params: f.params,
@@ -388,8 +342,6 @@ impl View {
         }
     }
 
-    /// `path:line` of a function's first line, a hyperlink where the
-    /// terminal supports one.
     fn location(&self, painter: &Painter, f: &FunctionMetrics) -> String {
         painter.location(
             self.db().file_location(f.file),
@@ -432,7 +384,6 @@ impl View {
             .iter()
             .filter(|m| !m.file_total())
             .map(|&m| {
-                // Reversed so a tie names the first function listed.
                 let worst = functions.iter().rev().max_by_key(|f| m.of_function(f));
                 let (name, location) = worst
                     .map(|f| (Self::name(painter, f), self.location(painter, f)))
@@ -507,8 +458,6 @@ impl View {
                 .then_with(|| self.path(a.0.file).cmp(&self.path(b.0.file)))
         });
 
-        // Numbers first and the path last, so a long path cannot push the
-        // columns out of line.
         let mut columns = vec![Column::number("functions")];
         columns.extend(metrics.iter().map(|m| Column::new(m.label(), Align::Right)));
         columns.push(Column::text("file"));
@@ -561,7 +510,6 @@ impl View {
                 .then_with(|| self.line(a).cmp(&self.line(b)))
         });
 
-        // Numbers first, as in the files view.
         let mut columns: Vec<Column> = metrics
             .iter()
             .map(|m| Column::new(m.label(), Align::Right))
@@ -587,7 +535,6 @@ impl View {
     }
 }
 
-/// The `--output-format json` document.
 #[derive(Debug, Serialize)]
 pub(crate) struct Dump {
     functions: Vec<FunctionRow>,
@@ -596,10 +543,8 @@ pub(crate) struct Dump {
 
 #[derive(Debug, Serialize)]
 struct FunctionRow {
-    /// `Owner.method` for methods.
     name: String,
     file: String,
-    /// One-based and inclusive.
     start_line: u32,
     end_line: u32,
     lines: u32,
@@ -614,8 +559,6 @@ struct FunctionRow {
     fan_out: u32,
 }
 
-/// `n` as a JSON integer of any size, where `BigUint`'s own `Serialize`
-/// writes a list of digits.
 fn json_integer<S: Serializer>(n: &BigUint, serializer: S) -> Result<S::Ok, S::Error> {
     let number: serde_json::Number = n
         .to_string()
@@ -632,7 +575,6 @@ struct FileRow {
     test_lines: u32,
 }
 
-/// How many rows a list view cut, if any.
 fn cut(
     w: &mut dyn Write,
     painter: &Painter,
@@ -687,9 +629,6 @@ fn maximum<F: std::borrow::Borrow<FunctionMetrics>>(functions: &[F], metric: Met
         .map_or_else(|| "-".to_owned(), |n| count(&n))
 }
 
-/// `n` for a reader: digits grouped by thousands up to a million, then one
-/// decimal and a suffix (`2.7M`, `273.0B`), then scientific notation past a
-/// thousand trillion, where `npath` ends up.
 fn count(n: &BigUint) -> String {
     let digits = n.to_string();
     let (exponent, suffix) = match digits.len() {
@@ -709,7 +648,6 @@ fn count(n: &BigUint) -> String {
         len => {
             let mut exponent = len - 1;
             let mut tenths = tenths_of(n, exponent);
-            // Rounding can carry into a new digit: `9.96e18` reads `1.0e19`.
             if tenths >= BigUint::from(100u32) {
                 tenths /= 10u32;
                 exponent += 1;
@@ -721,7 +659,6 @@ fn count(n: &BigUint) -> String {
     format!("{}.{}{suffix}", &tenths / 10u32, tenths % 10u32)
 }
 
-/// `n / 10^exponent` in tenths, rounded half up.
 fn tenths_of(n: &BigUint, exponent: usize) -> BigUint {
     let unit = (1..exponent).fold(BigUint::from(1u32), |p, _| p * 10u32);
     (n + &unit / 2u32) / unit
@@ -751,13 +688,11 @@ mod tests {
         let view = View::new(session, &only);
         let mut out = Vec::new();
         show(&view, &mut out, &Painter::new(false, false)).unwrap();
-        // Paths print with the native separator; the snapshots use `/`.
         String::from_utf8(out)
             .unwrap()
             .replace(std::path::MAIN_SEPARATOR, "/")
     }
 
-    /// A link in the package is a file of it, and is asked for as one.
     #[cfg(unix)]
     #[test]
     fn a_link_is_measured_when_it_is_asked_for() {
@@ -780,8 +715,6 @@ mod tests {
         assert_eq!(files, ["baml_src/linked.baml"]);
     }
 
-    /// `link/../main.baml` is beside the link's target, and not the project's
-    /// own file of that name.
     #[cfg(unix)]
     #[test]
     fn the_parent_of_a_link_is_that_of_its_target() {
@@ -879,7 +812,6 @@ test \"pick\" {
         ");
     }
 
-    /// 65 sequential `if`s give 2^65 paths, past `u64::MAX`.
     #[test]
     fn npath_past_u64_stays_exact() {
         let branches = "    if (a) { x = 1; }\n".repeat(65);
@@ -901,8 +833,6 @@ test \"pick\" {
     #[test]
     fn json_dumps_every_function_and_file() {
         let dir = project(&[("main.baml", MAIN), ("caller.baml", CALLER)]);
-        // Normalized before serializing: JSON escapes a Windows `\` to `\\`,
-        // which the replace in `render` would turn into `//`.
         let out = render(dir.path(), &[], |view, w, _| {
             let mut dump = view.dump();
             for f in &mut dump.functions {
@@ -1006,7 +936,6 @@ test \"pick\" {
         let out = render(dir.path(), &["baml_src/main.baml"], |view, w, painter| {
             view.write_functions(w, painter, &metrics, false)
         });
-        // `twice` is filtered out but still counts as a caller of `pick`.
         insta::assert_snapshot!(out, @"
         Functions, worst fan in first
           fan in  fan out  lines  function      location

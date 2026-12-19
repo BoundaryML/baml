@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -204,7 +203,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
             }
             b'*' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
                 i += 2;
-                // Consume trailing slash after `**` so `**/foo` matches `foo` at root too.
                 if i < bytes.len() && bytes[i] == b'/' {
                     re.push_str("(?:.*/)?");
                     i += 1;
@@ -228,7 +226,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     class.push('^');
                     i += 1;
                 }
-                // Allow `]` as first char in class.
                 if i < bytes.len() && bytes[i] == b']' {
                     class.push(']');
                     i += 1;
@@ -246,7 +243,6 @@ fn glob_to_regex(glob: &str) -> Result<(Regex, bool), String> {
                     i += 1;
                     re.push_str(&class);
                 } else {
-                    // Unterminated bracket — treat as literal.
                     re.push_str(&regex::escape(&glob[start..]));
                 }
             }

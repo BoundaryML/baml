@@ -15,9 +15,6 @@ use wiremock::{
     matchers::{method, path, path_regex},
 };
 
-/// Run enabled delivery fixtures in their own environment, even when the caller
-/// has opted out. The parent never changes its environment or accesses user auth.
-/// Returns true when the parent has completed the isolated test.
 fn enabled_recording_child(test_name: &str) -> bool {
     const CHILD: &str = "BAML_TEST_ENABLED_ARTIFACT_RECORDING";
     if baml_env::raw_var(CHILD).as_deref() == Some(test_name) {
@@ -79,7 +76,6 @@ async fn execute(engine: &Arc<BexEngine>) -> bool {
             true,
         )
         .await;
-    // An initial rejection may race execution, so abort is inspected after shutdown.
     let succeeded = result.is_ok();
     engine.shutdown().await;
     succeeded
@@ -138,8 +134,6 @@ async fn a_short_program_waits_for_an_unanswered_endpoint_only_the_shutdown_time
     ) {
         return;
     }
-    // Accepts connections and never answers them, like a firewall that drops
-    // replies. The default retry window for the first connection is 40.6 s.
     let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut delivery = DeliveryConfig::new(
         format!("http://{}", stalled.local_addr().unwrap())
@@ -160,7 +154,6 @@ async fn a_short_program_waits_for_an_unanswered_endpoint_only_the_shutdown_time
     let started = std::time::Instant::now();
     assert!(execute(&engine).await);
     assert!(started.elapsed() < Duration::from_secs(5));
-    // The policy handled it as an initial failure: it warned, then gave up.
     assert!(engine.initial_telemetry_failure_handled());
     assert!(engine.telemetry_result().unwrap().is_err());
 }
@@ -289,14 +282,11 @@ function main() -> bool { target() }
     .await
     .expect("the rejection is observable without another invocation");
     assert!(engine.telemetry_result().unwrap().is_err());
-    // Export stopped; the program still sees its hooks and span ids.
     assert_eq!(call().await.unwrap(), BexExternalValue::Bool(true));
     engine.shutdown().await;
     assert!(engine.telemetry_result().unwrap().is_err());
 }
 
-/// Disabled engines allocate no recording runtime, even with an explicitly
-/// configured cloud sink, traced spans and otherwise functioning application IO.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn effective_off_has_no_engine_recording_resources() {
     const CHILD: &str = "BAML_TEST_ENGINE_RECORDING_OFF";

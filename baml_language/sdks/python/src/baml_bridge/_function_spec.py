@@ -1,4 +1,3 @@
-"""Host proxy for a live ``ai.FunctionSpec<Out>`` value."""
 
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ TOut = TypeVar("TOut")
 
 
 class BamlFunctionSpec(Generic[TOut]):
-    """Opaque bound LLM recipe owned by the engine that created it."""
 
     __slots__ = ("_handle",)
 

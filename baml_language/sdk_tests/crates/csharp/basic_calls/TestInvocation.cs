@@ -1,6 +1,5 @@
 using CsharpBasicCalls;
 
-// Public SDK conformance; names mirror the other languages' invocation_options.
 internal static class invocation_options
 {
     internal static void four_call_forms()

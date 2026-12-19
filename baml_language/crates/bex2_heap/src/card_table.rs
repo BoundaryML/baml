@@ -1,15 +1,3 @@
-//! 512-byte flat conditional card table (`dirty = 0x00`, `clean = 0xFF`).
-//!
-//! - Uses `HotSpot`'s `dirty = 0x00` convention so ARM64 writes dirty cards with
-//!   the zero register (`strb wzr, [x_ct, x_idx]`) without materializing an immediate.
-//! - Uses .NET's conditional read-before-write (`if card != 0x00 { card = 0x00 }`)
-//!   to eliminate cross-core MESI cache-line ping-pong on hot Old-Gen cards.
-//! - Nursery card pages are pre-initialized to `0x00` and never scanned/cleared,
-//!   so writes into Nursery objects hit `cbz` and NEVER execute a store!
-//! - On wasm32, the card table covers `[0, current_cap)` dynamically in a
-//!   growable byte vector starting at 16 KiB (covering 8 MiB of linear memory)
-//!   so `bias == vec.as_ptr()` and demand-grown chunks never waste memory.
-
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use bex2_heap_types::AbiMutPtr;
@@ -20,9 +8,7 @@ use crate::{
     proofs::StwGuard,
 };
 
-/// Byte coverage of a single card table entry (512 bytes).
 pub const CARD_SIZE: usize = 1 << CARD_SHIFT;
-/// Card value indicating no slot in the 512B region points into Nursery.
 pub const CARD_CLEAN: u8 = 0xFF;
 
 #[cfg(not(target_family = "wasm"))]
@@ -41,10 +27,7 @@ mod backend {
     pub(super) struct CardTableBackend {
         va: VaReservation,
         heap_range: AddrRange,
-        /// Biased pointer: `card_ptr(addr) == bias.wrapping_add(addr >> CARD_SHIFT)`.
         bias: *mut u8,
-        /// Per-OS-page commit tracking for `va` so committing overlapping heap chunks
-        /// initializes newly committed card pages once without clobbering existing dirty cards.
         committed_pages: Mutex<Vec<bool>>,
         page_size: usize,
     }
@@ -77,7 +60,6 @@ mod backend {
 
         pub(super) const NEEDS_BIAS_SYNC: bool = false;
 
-        /// On native targets the VA card-table bias never moves after startup.
         #[inline]
         #[allow(clippy::unused_self)]
         pub(super) fn sync_bias(&self, _slot: &mut AbiMutPtr<u8>) {}
@@ -129,9 +111,7 @@ mod backend {
 
     pub(super) struct CardTableBackend {
         table: Mutex<Vec<u8>>,
-        /// Equal to `table.as_mut_ptr()` (since `heap_base == 0`).
         bias: AtomicPtr<u8>,
-        /// Current `table.len()` in cards.
         card_len: AtomicUsize,
     }
 
@@ -140,7 +120,7 @@ mod backend {
 
     impl CardTableBackend {
         pub(super) fn new(_heap_base: usize, _heap_va_len: usize) -> Self {
-            const INITIAL_CARDS: usize = 16 * 1024; // covers 8 MiB of linear memory
+            const INITIAL_CARDS: usize = 16 * 1024;
             let mut table = vec![CARD_CLEAN; INITIAL_CARDS];
             let ptr = table.as_mut_ptr();
             Self {
@@ -157,8 +137,6 @@ mod backend {
 
         pub(super) const NEEDS_BIAS_SYNC: bool = true;
 
-        /// Refreshes a mutator's cached `card_table_bias` after a chunk growth
-        /// that may have reallocated the backing vector.
         #[inline]
         pub(super) fn sync_bias(&self, slot: &mut AbiMutPtr<u8>) {
             slot.set(self.bias_ptr());
@@ -193,40 +171,26 @@ mod backend {
     }
 }
 
-/// Flat 512-byte card table covering the managed heap (`#[repr(transparent)]`
-/// over the target's zero-cost backend).
 #[repr(transparent)]
 pub struct CardTable(backend::CardTableBackend);
 
 impl CardTable {
-    /// `true` on targets whose card-table backing can reallocate and move its
-    /// bias pointer (wasm32), `false` on fixed-VA native targets.
     pub const NEEDS_BIAS_SYNC: bool = backend::CardTableBackend::NEEDS_BIAS_SYNC;
 
-    /// Reserves or allocates a card table covering `[heap_base, heap_base + heap_va_len)`.
     pub fn new(heap_base: usize, heap_va_len: usize) -> Self {
         Self(backend::CardTableBackend::new(heap_base, heap_va_len))
     }
 
-    /// Biased card-table base pointer stored in `MutatorHeader::card_table_bias`.
-    ///
-    /// For any managed `addr`, `bias.wrapping_add(addr >> 9)` addresses the
-    /// 1-byte card covering `addr`.
     #[inline]
     pub fn bias_ptr(&self) -> *mut u8 {
         self.0.bias_ptr()
     }
 
-    /// Updates a mutator's cached `card_table_bias` if the target's card table
-    /// can relocate on growth (zero-cost no-op on native targets).
     #[inline]
     pub fn sync_bias(&self, slot: &mut AbiMutPtr<u8>) {
         self.0.sync_bias(slot);
     }
 
-    /// Commits any uncommitted card-table backing covering heap range
-    /// `[heap_addr, heap_addr + heap_len)` and fills newly committed cards with
-    /// `init_value` (`CARD_DIRTY` for Nursery, `CARD_CLEAN` for Old-Gen & LOS).
     pub fn commit_for_heap_range(&self, heap_addr: usize, heap_len: usize, init_value: u8) {
         if heap_len == 0 {
             return;
@@ -237,7 +201,6 @@ impl CardTable {
         );
     }
 
-    /// Conditional card mark for a single heap slot address `addr`.
     #[inline]
     pub fn dirty_card(&self, addr: usize) {
         if !self.0.addr_in_bounds(HeapAddr::new(addr)) {
@@ -246,7 +209,6 @@ impl CardTable {
         unsafe { bex2_heap_types::dirty_card_atomic(self.bias_ptr(), addr) };
     }
 
-    /// Marks every 512B card overlapping `[start, start + len)` dirty.
     #[inline]
     pub fn dirty_range(&self, start: usize, len: usize) {
         if len == 0 {
@@ -273,7 +235,6 @@ impl CardTable {
         }
     }
 
-    /// Reads the raw card byte for `addr` (STW / verifier use).
     #[inline]
     pub fn get_card(&self, addr: usize) -> u8 {
         debug_assert!(self.0.addr_in_bounds(HeapAddr::new(addr)));
@@ -281,7 +242,6 @@ impl CardTable {
         unsafe { *ptr }
     }
 
-    /// Sets the card for `card_start_addr` to `CARD_CLEAN` (STW only).
     #[inline]
     pub fn clean_card(&self, _stw: &StwGuard<'_>, card_start_addr: usize) {
         debug_assert!(self.0.addr_in_bounds(HeapAddr::new(card_start_addr)));
@@ -289,8 +249,6 @@ impl CardTable {
         unsafe { *ptr = CARD_CLEAN };
     }
 
-    /// Re-dirties the card for `card_start_addr` during STW (e.g., when a
-    /// scanned card still holds a pointer to a Nursery survivor).
     #[inline]
     pub fn mark_card_dirty_stw(&self, _stw: &StwGuard<'_>, card_start_addr: usize) {
         debug_assert!(self.0.addr_in_bounds(HeapAddr::new(card_start_addr)));
@@ -298,7 +256,6 @@ impl CardTable {
         unsafe { *ptr = CARD_DIRTY };
     }
 
-    /// Clears all cards covering `[start_addr, end_addr)` to `CARD_CLEAN` (STW only).
     pub fn clean_range(&self, _stw: &StwGuard<'_>, start_addr: usize, end_addr: usize) {
         if start_addr >= end_addr {
             return;
@@ -315,10 +272,6 @@ impl CardTable {
         }
     }
 
-    /// Visits every dirty (`!= CARD_CLEAN`) 512B card inside `[start_addr, end_addr)`
-    /// using 8-card `u64` word skipping (`word == u64::MAX` skips 4 KiB at once).
-    ///
-    /// Passes each dirty card's aligned heap start address `card_start_addr` to `f`.
     #[inline]
     pub fn for_each_dirty_card_in(
         &self,
@@ -338,18 +291,14 @@ impl CardTable {
         let mut idx = start_addr >> CARD_SHIFT;
         let end_idx = (end_addr + CARD_SIZE - 1) >> CARD_SHIFT;
 
-        // Prefix until 8-byte aligned card pointer.
         while idx < end_idx && (bias.wrapping_add(idx) as usize) & 7 != 0 {
             if unsafe { *bias.wrapping_add(idx) } != CARD_CLEAN {
                 f(idx << CARD_SHIFT);
-                // Callback promotion can commit a new chunk and reallocate the
-                // wasm card-table Vec; refresh `bias` after every callback.
                 bias = self.bias_ptr();
             }
             idx += 1;
         }
 
-        // Fast path: 8 cards (4 KiB of heap) per `u64` load!
         while idx + 8 <= end_idx {
             let word = unsafe { bias.wrapping_add(idx).cast::<u64>().read_unaligned() };
             if word != u64::MAX {
@@ -363,7 +312,6 @@ impl CardTable {
             idx += 8;
         }
 
-        // Suffix.
         while idx < end_idx {
             if unsafe { *bias.wrapping_add(idx) } != CARD_CLEAN {
                 f(idx << CARD_SHIFT);

@@ -1,14 +1,3 @@
-//! Values the engine sent, held as they arrived: released when let go,
-//! cloned to be decoded again, and sent back.
-//!
-//! Each occurrence of an engine key in a value the engine sent is one
-//! reference this process owns: a handle's key, and a `live` head in a type
-//! value. A host key (a value this process registered) is the engine's
-//! reference, never cloned or released here; the `pin` beside it keeps the
-//! engine's references to that key while the value is read. Decoding a value
-//! takes over its engine references but only reads its pins: [`Pins`] owns
-//! them, taken where the value arrives and released once it is decoded.
-
 use crate::{
     encode::{CloneRefused, EncodeError, Encoder},
     handle::KeySpace,
@@ -17,14 +6,11 @@ use crate::{
     },
 };
 
-/// The pins of host values the engine sent, released when dropped.
 #[must_use = "dropping the pins releases them"]
 #[derive(Default)]
 pub(crate) struct Pins(Vec<u64>);
 
 impl Pins {
-    /// Take over the pins the host values in `values` carry: values the
-    /// engine sent, whose pins nothing else owns.
     pub(crate) fn of<'a>(values: impl IntoIterator<Item = &'a wire::BamlOutboundValue>) -> Self {
         let mut pins = Self::default();
         for value in values {
@@ -33,9 +19,6 @@ impl Pins {
         pins
     }
 
-    /// Give `value` pins of its own: each pin it carries replaced by a fresh
-    /// reference to the same pin, owned by the result. The pins it carried
-    /// are read only, and stay their owner's.
     pub(crate) fn renew(value: &mut wire::BamlOutboundValue) -> Result<Self, CloneRefused> {
         let mut pins = Self::default();
         renew_pins(value, &mut pins)?;
@@ -51,7 +34,6 @@ impl Drop for Pins {
     }
 }
 
-/// Every pin `value` carries.
 fn each_pin(value: &wire::BamlOutboundValue, pin: &mut impl FnMut(u64)) {
     let Some(value) = &value.value else {
         return;
@@ -94,7 +76,6 @@ fn each_pin(value: &wire::BamlOutboundValue, pin: &mut impl FnMut(u64)) {
     }
 }
 
-/// Replace every pin `value` carries by a fresh reference, which `pins` owns.
 fn renew_pins(value: &mut wire::BamlOutboundValue, pins: &mut Pins) -> Result<(), CloneRefused> {
     let Some(value) = &mut value.value else {
         return Ok(());
@@ -145,8 +126,6 @@ fn renew_pins(value: &mut wire::BamlOutboundValue, pins: &mut Pins) -> Result<()
     }
 }
 
-/// Release every engine reference `value` holds. Its pins are its [`Pins`]'
-/// owner's.
 pub(crate) fn release(value: wire::BamlOutboundValue) {
     let Some(value) = value.value else {
         return;
@@ -157,8 +136,6 @@ pub(crate) fn release(value: wire::BamlOutboundValue) {
             KeySpace::Host => {}
         },
         Out::TyValue(ty) => {
-            // A type value's annotations hold nothing; its `live` heads are
-            // one reference each.
             let _ = map_heads(&ty, &mut |head| {
                 if let Head::Live(key) = head {
                     crate::handle::release_engine_key(key);
@@ -197,10 +174,6 @@ pub(crate) fn release(value: wire::BamlOutboundValue) {
     }
 }
 
-/// A copy of `value` holding engine references of its own, which `encoder`
-/// owns until the copy is taken over: decoding a held value twice must not
-/// hand out the one reference twice. Its pins are `value`'s, read while
-/// `value` is held.
 pub(crate) fn clone(
     value: &wire::BamlOutboundValue,
     encoder: &mut Encoder,
@@ -301,11 +274,6 @@ pub(crate) fn clone(
     })
 }
 
-/// `value` sent back as it arrived: every engine reference cloned and every
-/// host value referenced again (each occurrence transfers one), a container
-/// stating the type the engine sent beside it, a host callable the function
-/// type this process registered it under. A type the engine labeled (a runtime declaration it would not name)
-/// cannot be stated, nor can a container it sent without a type.
 pub(crate) fn to_inbound(
     value: &wire::BamlOutboundValue,
     encoder: &mut Encoder,
@@ -335,10 +303,6 @@ pub(crate) fn to_inbound(
             })),
         ),
         Out::HandleValue(handle) => {
-            // An engine object implies its own type: the engine knows it
-            // from the key. Only a host callable has no type of its own; it
-            // goes back under the function type this process registered it
-            // with.
             let (key, value_type) = match KeySpace::of(handle.handle_type) {
                 KeySpace::Engine => (encoder.clone_handle(handle.key)?, None),
                 KeySpace::Host => (
@@ -429,8 +393,6 @@ pub(crate) fn to_inbound(
                 restate(key_type, encoder)?,
                 restate(map_value_type, encoder)?,
             );
-            // Map keys cross as strings only: the engine sends every key as
-            // its string, and its decoder refuses any other key kind.
             let entries = encoder.nested(|encoder| {
                 map.entries
                     .iter()
@@ -451,8 +413,6 @@ pub(crate) fn to_inbound(
                 Some(In::MapValue(wire::InboundMapValue { entries })),
             )
         }
-        // A union envelope says which member a value came out of; the value
-        // itself implies or states its type, so the envelope adds nothing.
         Out::UnionVariantValue(union) => {
             return match union.value.as_deref() {
                 Some(value) => to_inbound(value, encoder),
@@ -462,8 +422,6 @@ pub(crate) fn to_inbound(
                 }),
             };
         }
-        // A literal is the one value of its base type it is; the base scalar
-        // implies it.
         Out::LiteralValue(literal) => {
             return to_inbound(
                 &crate::decode::unwrap(wire::BamlOutboundValue {
@@ -476,7 +434,6 @@ pub(crate) fn to_inbound(
     Ok(wire::InboundValue { value_type, value })
 }
 
-/// The class FQN of `value`, through any union envelopes.
 pub(crate) fn class_name(value: &wire::BamlOutboundValue) -> Option<&str> {
     match &value.value {
         Some(Out::ClassValue(class)) => Some(&class.name),
@@ -485,8 +442,6 @@ pub(crate) fn class_name(value: &wire::BamlOutboundValue) -> Option<&str> {
     }
 }
 
-/// `ty` as a statement this process sends: a `live` head cloned (each
-/// occurrence transfers one reference), a labeled head refused.
 fn restate(ty: &wire::BamlTy, encoder: &mut Encoder) -> Result<wire::BamlTy, EncodeError> {
     map_heads(ty, &mut |head| match head {
         Head::Name(_) => Ok(head),
@@ -495,7 +450,6 @@ fn restate(ty: &wire::BamlTy, encoder: &mut Encoder) -> Result<wire::BamlTy, Enc
     })
 }
 
-/// A nominal head of a wire type, whichever declaration kind it heads.
 enum Head {
     Name(String),
     Live(u64),
@@ -536,7 +490,6 @@ head_conversions!(
     baml_ty_interface,
 );
 
-/// `ty` with every nominal head passed through `head`.
 fn map_heads<E>(
     ty: &wire::BamlTy,
     head: &mut impl FnMut(Head) -> Result<Head, E>,

@@ -1,7 +1,3 @@
-//! WebAssembly backend: typed CFG IR, GC-root verifier, liveness-based local
-//! allocator, optimized spill planner, Beyond Relooper structurer, dual
-//! relocatable `.o` / dynamic `.wasm` encoder, and MIR lowering.
-
 pub mod alloc;
 pub mod config;
 pub mod error;
@@ -38,8 +34,6 @@ pub use site_table::{
     encode_site_table, encode_site_table_words,
 };
 
-/// Returns every `baml_rt_*` runtime helper symbol that dynamically compiled
-/// wasm modules (`reflect.Package.compile`) may import from the host instance.
 pub fn dynamic_host_runtime_exports() -> impl Iterator<Item = &'static str> {
     baml_native_plan::runtime_imports::RUNTIME_IMPORTS
         .iter()

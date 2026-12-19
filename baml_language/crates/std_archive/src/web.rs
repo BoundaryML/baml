@@ -15,13 +15,8 @@ use crate::{
     zip_is_regular,
 };
 
-/// Hard cap on cumulative path-bookkeeping memory in Wasm so archives with
-/// deeply nested paths cannot exhaust linear memory during validation.
 const WASM_MAX_PATH_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
-/// Hard cap on total expanded archive bytes processed in Wasm linear memory
-/// so zip/gzip bombs fail cleanly with an `Io` error instead of exhausting
-/// Wasm memory.
 const WASM_MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) struct Web;
@@ -53,9 +48,6 @@ impl ArchivePlatform for Web {
     }
 }
 
-/// Erroring byte-limit wrapper placed between `GzDecoder` and `tar::Archive`
-/// on Wasm so oversized TAR headers/extended metadata fail before `tar`
-/// allocates unbounded memory.
 pub(crate) struct LimitedReader<R> {
     inner: R,
     remaining: usize,
@@ -149,11 +141,6 @@ fn is_windows_style_path(p: &str) -> bool {
     b.starts_with(b"\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
-/// Normalizes an extraction destination so preflight (`mkdir`/`lstat`/`readdir`)
-/// and extraction writes target the exact same path, rejecting empty paths and
-/// stripping trailing path separators (which would force `lstat` on Linux/POSIX
-/// to traverse a trailing-slash symlink) without collapsing filesystem roots or
-/// stripping literal trailing backslashes on POSIX paths.
 fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
     if dest.is_empty() {
         return Err(io_err(
@@ -211,15 +198,7 @@ fn materialize_joined(paths: &ArchivePaths, dest: &str, node_id: usize) -> Resul
     }
 }
 
-/// Creates an extracted file exclusively (`OPEN_CREATE_NEW`: `O_CREAT | O_EXCL`,
-/// plus `O_NOFOLLOW` where supported) so neither a concurrent symlink/file race
-/// (CWE-367) nor a case-insensitive archive collision (`Report.txt` vs
-/// `report.txt`) can overwrite an existing file or escape through a symlink.
 async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), OwnedThrow<Io::Owned>> {
-    /// RAII guard for the pending `OPEN` host op: if extraction is cancelled
-    /// after the host queues `Status::End` (carrying the new handle) but before
-    /// the future polls and installs `HandleGuard`, `Drop` drains the queued
-    /// reply and closes the handle so it cannot leak.
     struct PendingOpenGuard(Option<HostOp>);
     impl Drop for PendingOpenGuard {
         fn drop(&mut self) {
@@ -327,7 +306,6 @@ async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), Owned
         Err(HostFsErr::Other(OwnedThrow::Panic(crate::bindings::OwnedPanic::HostUnavailable(
             _,
         )))) => {
-            // Custom host without `FILE_CLOSE`: let `HandleGuard` release the handle.
             Ok(())
         }
         Err(HostFsErr::NotFound(msg)) => {
@@ -344,7 +322,7 @@ async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), Owned
 async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
     let mut req = Vec::with_capacity(5 + path.len());
     fs_proto::push_str(&mut req, path);
-    req.push(1); // recursive
+    req.push(1);
     host_fs_call(fs_proto::MKDIR, &req).await?;
     Ok(())
 }
@@ -364,10 +342,9 @@ async fn extract_archive_host(
 
     host_mkdir_all(dest).await?;
 
-    // Reject non-directory destinations (including symlinks, regular files, or truncated stat).
     let mut stat_req = Vec::with_capacity(5 + dest.len());
     fs_proto::push_str(&mut stat_req, dest);
-    stat_req.push(0); // lstat (do not follow symlinks)
+    stat_req.push(0);
     let stat_data = host_fs_call(fs_proto::STAT, &stat_req).await?;
     if stat_data.first().copied() != Some(fs_proto::KIND_DIR) {
         return Err(io_err(
@@ -375,7 +352,6 @@ async fn extract_archive_host(
         ));
     }
 
-    // Reject non-empty destinations or truncated directory listings.
     let mut rd_req = Vec::with_capacity(4 + dest.len());
     fs_proto::push_str(&mut rd_req, dest);
     let rd_data = host_fs_call(fs_proto::READ_DIR, &rd_req).await?;
@@ -386,10 +362,6 @@ async fn extract_archive_host(
         ));
     }
 
-    // Pass 1: validate all archive entry paths (and declared sizes) before
-    // writing anything to `dest`, so invalid paths fail atomically. Store trie
-    // node IDs rather than full joined destination paths to avoid repeating
-    // destination prefixes in memory for archives with many members.
     let mut seen = ArchivePaths::new(Web::MAX_PATH_METADATA_BYTES);
     let mut zip_archive: Option<zip::ZipArchive<Cursor<&[u8]>>> = None;
     let mut zip_entries: Vec<(usize, usize, bool, Option<u32>)> = Vec::new();
@@ -452,8 +424,6 @@ async fn extract_archive_host(
     }
 
     if let Some(mut archive) = zip_archive {
-        // Reuse the parsed ZIP archive across both passes while still buffering
-        // only one entry at a time (dropping the entry borrow before each await).
         let mut total_expanded: usize = 0;
         for (idx, node_id, is_dir, mode) in zip_entries {
             let path = materialize_joined(&seen, dest, node_id).map_err(io_err)?;

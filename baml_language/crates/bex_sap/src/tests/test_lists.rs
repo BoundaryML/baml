@@ -124,7 +124,6 @@ test_deserializer!(
       ]
 );
 
-// The trailing number may still grow, so it has no partial parse yet.
 test_partial_deserializer!(
     test_list_streaming,
     r#"[1234, 5678"#,
@@ -150,10 +149,6 @@ test_partial_deserializer!(
     ["a"]
 );
 
-// ============================================================================
-// Arrays with nullable elements
-// ============================================================================
-
 test_deserializer!(
     test_array_nullable_element,
     r#"[1, 2, 3]"#,
@@ -162,7 +157,6 @@ test_deserializer!(
     [1, 2, 3]
 );
 
-// An incomplete number has no partial parse and `null` is not one either: the item waits.
 test_partial_deserializer!(
     test_array_nullable_element_partial_item_dropped,
     r#"[1, 2"#,

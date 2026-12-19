@@ -1,7 +1,3 @@
-//! Evaluation-site proofs for dead-code elimination. Facts are intersected at
-//! joins and invalidated by writes/calls; a proof never classifies a whole local
-//! as nontrapping across its other definitions or uses.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use baml_type::Literal;
@@ -86,7 +82,6 @@ impl Range {
 enum Number {
     Constant(i64),
     Local(Local),
-    /// Current container length minus a nonnegative constant.
     Length(Local, i64),
 }
 
@@ -122,7 +117,6 @@ struct Condition {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Facts {
-    // Copies refer to the same current value only until either slot is written.
     aliases: HashMap<Local, Local>,
     reads: HashMap<ReadKey, Local>,
     integers: HashMap<Local, Range>,
@@ -139,16 +133,12 @@ impl Facts {
     fn read_key(&self, place: &Place, body: &MirFunctionBody) -> Option<ReadKey> {
         let key = match place {
             Place::Local(local) => {
-                // A bare captured local is its cell pointer, which no value
-                // read names.
                 debug_assert!(
                     !body.locals[local.0].is_captured,
                     "bare read of captured {local}"
                 );
                 return Some(ReadKey::Local(self.root(*local)));
             }
-            // The value in a cell may change under any call or closure: no key.
-            // A bare capture is a pointer, never a value read.
             Place::Deref(_) | Place::Capture(_) => return None,
             Place::Field { base, field } => {
                 ReadKey::Field(Box::new(self.read_key(base, body)?), *field)
@@ -374,9 +364,6 @@ impl Facts {
                 }
             }
             StatementKind::FreshCell { local, .. } => self.forget(*local),
-            // Aliasing writes may invalidate both a container and references
-            // obtained through it. Do not try to infer disjointness here.
-            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
             | StatementKind::StoreGlobal { .. }
@@ -424,8 +411,6 @@ impl Facts {
                     (condition.left, left, right),
                     (condition.right, right, left),
                 ] {
-                    // At the edge of the int range there is no neighbour to
-                    // narrow to; leaving the range as it is stays sound.
                     if excluded.lo == excluded.hi {
                         if range.lo == excluded.lo
                             && let Some(lo) = range.lo.checked_add(1)
@@ -440,8 +425,6 @@ impl Facts {
                 }
             }
             BinOp::Lt | BinOp::Le => {
-                // `x < MIN` and `MAX < x` have no bound to state; leaving the
-                // range as it is stays sound.
                 let strict = i64::from(op == BinOp::Lt);
                 if let Some(hi) = right.hi.checked_sub(strict) {
                     self.constrain(condition.left, Range { lo: MIN, hi });
@@ -475,8 +458,6 @@ impl Facts {
         else {
             return false;
         };
-        // A completed read can be repeated without trapping until a dependency
-        // changes, even when we cannot express its successful bounds test.
         if matches!(self.read_key(place, body), Some(ReadKey::Local(_))) {
             return true;
         }
@@ -497,7 +478,6 @@ impl Facts {
             return offset > 0 && offset <= length.lo;
         }
         let index = self.range(index);
-        // BAML accepts negative array indices relative to the end.
         index.lo >= -length.lo && index.hi < length.lo
     }
 
@@ -581,8 +561,6 @@ fn invert(op: BinOp) -> BinOp {
     }
 }
 
-/// Returns `true` iff `Analysis` could possibly prove `value` discardable
-/// beyond context-free `value.can_discard_with(|_| false)`.
 pub(super) fn might_prove_discardable(value: &Rvalue) -> bool {
     matches!(
         value,
@@ -631,8 +609,6 @@ impl Analysis {
                 continue;
             };
             match term {
-                // Anything that may run code this frame cannot see writes every
-                // heap location, and every fact here is about one.
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
                 }
@@ -657,9 +633,6 @@ impl Analysis {
                     let mut outgoing = facts.clone();
                     outgoing.branch(cond, target == then_block);
                     if let Some(previous) = &mut entries[target.0] {
-                        // Every cycle includes a backwards-numbered edge. Widen
-                        // growing ranges there, so loop trip counts do not bound
-                        // analysis time. Acyclic backward edges only lose precision.
                         previous.merge(&outgoing, target.0 <= id.0)
                     } else {
                         entries[target.0] = Some(outgoing);
@@ -703,9 +676,6 @@ impl Analysis {
     }
 }
 
-/// A local read used only to discard its result has no effect itself. Removing
-/// these sinks lets DCE reconsider their producers; potentially trapping
-/// producers will get an explicit discard again in `eliminate_dead_locals`.
 pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
     if !body.blocks.iter().any(|block| {
         block

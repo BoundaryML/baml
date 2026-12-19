@@ -7,7 +7,6 @@ function array_contains(values: string[], expected: string) -> bool {
         )
 }
 
-/// Whether `value` matches `^[a-z][a-z0-9_]*$`.
 function is_canonical_component(value: string) -> bool {
     if (value.length() == 0) {
         return false;
@@ -23,8 +22,6 @@ function is_canonical_component(value: string) -> bool {
     true
 }
 
-/// The code point of a one-character string. Every caller has already read
-/// `character` out of a bounds-checked position, so it is never empty.
 function code_point_of(character: string) -> int {
     if let code_point: int = character.code_point_at(0) {
         code_point

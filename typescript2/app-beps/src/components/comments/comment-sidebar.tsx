@@ -226,7 +226,6 @@ export function CommentSidebar({
 
   const blocksWithComments = useMemo(() => new Set(threads.map(t => t.blockId)), [threads]);
 
-  // Highlight block when hovering/clicking on comment
   useEffect(() => {
     const contentElement = document.querySelector(contentSelector);
     if (!contentElement) return;
@@ -304,7 +303,6 @@ export function CommentSidebar({
     };
   }, [updateBlockPositions, contentSelector]);
 
-  // Handle text selection - show popup button
   useEffect(() => {
     if (readOnly) return;
 
@@ -313,12 +311,10 @@ export function CommentSidebar({
       
       let current: Node | null = node;
       
-      // If it's a text node, start with parent
       if (current.nodeType !== Node.ELEMENT_NODE) {
         current = current.parentNode;
       }
       
-      // Walk up to find direct child of content element
       while (current && current !== contentElement) {
         if (current.nodeType === Node.ELEMENT_NODE && current.parentNode === contentElement) {
           return current as Element;
@@ -346,27 +342,22 @@ export function CommentSidebar({
 
       const range = selection.getRangeAt(0);
       
-      // Check if selection is within content area
       if (!contentElement.contains(range.startContainer) && !contentElement.contains(range.endContainer)) {
         setSelectionPopup(null);
         return;
       }
 
-      // Try to find block from: 1) common ancestor, 2) start container, 3) end container
       let blockElement = findBlockElement(range.commonAncestorContainer, contentElement);
       
       if (!blockElement) {
-        // Selection spans multiple blocks - use the start block
         blockElement = findBlockElement(range.startContainer, contentElement);
       }
       
       if (!blockElement) {
-        // Fallback to end container
         blockElement = findBlockElement(range.endContainer, contentElement);
       }
       
       if (!blockElement) {
-        // Last resort: find first block that intersects with selection
         const children = Array.from(contentElement.children);
         for (const child of children) {
           if (range.intersectsNode(child)) {
@@ -398,12 +389,10 @@ export function CommentSidebar({
     };
 
     const handleMouseUp = () => {
-      // Small delay to let selection complete
       setTimeout(handleSelectionChange, 10);
     };
 
     const handleMouseDown = (e: MouseEvent) => {
-      // Clear popup if clicking outside of it
       const target = e.target as Element;
       if (!target.closest('[data-selection-popup]')) {
         setSelectionPopup(null);
@@ -433,7 +422,6 @@ export function CommentSidebar({
     setNewCommentContent("");
     window.getSelection()?.removeAllRanges();
     
-    // On mobile, open the sheet to show the comment form
     if (window.innerWidth < 1024) {
       setMobileSheetOpen(true);
     }
@@ -518,7 +506,6 @@ export function CommentSidebar({
 
   return (
     <>
-      {/* Selection popup - appears next to selected text */}
       {selectionPopup && !newComment && (
         <button
           data-selection-popup
@@ -535,9 +522,7 @@ export function CommentSidebar({
         </button>
       )}
 
-      {/* Comment sidebar */}
       <div className="hidden lg:block absolute -right-4 top-0 bottom-0 w-64 translate-x-full">
-        {/* Existing comment threads */}
         {positionedThreads.map((thread) => {
           const { id, rootComment, replies, adjustedTop } = thread;
           const isActive = activeThread === id;
@@ -561,7 +546,6 @@ export function CommentSidebar({
               onMouseEnter={() => setHoveredThread(id)}
               onMouseLeave={() => setHoveredThread(null)}
             >
-              {/* Root comment */}
               <div className="p-2">
                 <div className="flex items-start gap-2">
                   <Avatar name={rootComment.authorName} />
@@ -583,7 +567,6 @@ export function CommentSidebar({
                 </div>
               </div>
 
-              {/* Collapsed view */}
               {shouldCollapse && (
                 <div 
                   className="px-2 pb-2"
@@ -611,7 +594,6 @@ export function CommentSidebar({
                 </div>
               )}
 
-              {/* Expanded replies */}
               {!shouldCollapse && replies.length > 0 && (
                 <>
                   <div className="border-t border-dashed mx-2" />
@@ -652,7 +634,6 @@ export function CommentSidebar({
                 </>
               )}
 
-              {/* Actions */}
               {isActive && !readOnly && (
                 <div className="border-t px-2 py-1.5 bg-muted">
                   {isReplying ? (
@@ -709,7 +690,6 @@ export function CommentSidebar({
           );
         })}
 
-        {/* New comment form */}
         {newComment && !readOnly && (
           <div className="absolute left-0 right-0 bg-card rounded border border-border shadow-lg p-2 z-20 text-[12px]" style={{ top: newComment.top }}>
             <div className="text-[10px] text-muted-foreground/60 italic border-l-2 border-amber-400 pl-1.5 mb-1.5 line-clamp-2">
@@ -751,16 +731,13 @@ export function CommentSidebar({
         )}
       </div>
 
-      {/* Mobile comment button and sheet */}
       <Sheet open={mobileSheetOpen} onOpenChange={(open) => {
         setMobileSheetOpen(open);
-        // Clear new comment form when closing
         if (!open && newComment) {
           setNewComment(null);
           setNewCommentContent("");
         }
       }}>
-        {/* Only show floating button if there are comments */}
         {threads.length > 0 && (
           <SheetTrigger asChild>
             <button className="lg:hidden fixed bottom-4 right-4 z-40 flex items-center gap-1.5 bg-primary text-primary-foreground px-3 py-2 rounded-full shadow-lg text-sm font-medium">
@@ -777,7 +754,6 @@ export function CommentSidebar({
             </SheetTitle>
           </SheetHeader>
           <div className="flex-1 overflow-y-auto mt-4 space-y-4">
-            {/* New comment form on mobile */}
             {newComment && !readOnly && (
               <div className="border rounded-lg bg-card p-3 ring-2 ring-primary/20">
                 <div className="text-xs text-muted-foreground/70 italic border-l-2 border-amber-400 pl-2 mb-3 line-clamp-3">
@@ -835,7 +811,6 @@ export function CommentSidebar({
               </div>
             )}
             
-            {/* Existing threads */}
               {threads.map((thread) => {
                 const { id, rootComment, replies } = thread;
                 const isExpanded = expandedThreads.has(id);
@@ -844,7 +819,6 @@ export function CommentSidebar({
 
                 return (
                   <div key={id} className="border rounded-lg bg-card">
-                    {/* Root comment */}
                     <div className="p-3">
                       <div className="flex items-start gap-2">
                         <Avatar name={rootComment.authorName} />
@@ -866,7 +840,6 @@ export function CommentSidebar({
                       </div>
                     </div>
 
-                    {/* Replies */}
                     {replies.length > 0 && (
                       <>
                         <div className="border-t border-dashed mx-3" />
@@ -924,7 +897,6 @@ export function CommentSidebar({
                       </>
                     )}
 
-                    {/* Actions and Reply form */}
                     {!readOnly && (
                       <div className="border-t bg-muted/30">
                         {replyingTo === id ? (
@@ -983,7 +955,6 @@ export function CommentSidebar({
                   </div>
                 );
               })}
-            {/* Empty state */}
             {threads.length === 0 && !newComment && (
               <div className="text-center py-8 text-muted-foreground text-sm">
                 No inline comments yet. Select text to add one.

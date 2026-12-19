@@ -1,23 +1,3 @@
-//! Adversarial tests of the stackless execution model, run natively with
-//! `RUSTFLAGS="--cfg baml_stackless"`.
-//!
-//! The "compiled" code here is one interpreter, `f_script`, that follows the
-//! frame protocol of `WASM_BACKEND.md` ("Linear-memory frames", "Suspension")
-//! and runs a small script of operations. Every operation that calls the
-//! runtime or another script is a site; the frame records the script and the
-//! index of the operation in progress, so a resumed frame knows where to land.
-//!
-//! Frame layout (64 bytes):
-//!
-//! | Offset | Contents |
-//! |---|---|
-//! | 0 | site id |
-//! | 8 | index of the current operation (scalar) |
-//! | 16 | `acc`: a `Value` reference slot |
-//! | 32 | `aux`: a `Value` reference slot |
-//! | 48 | script id (scalar) |
-//! | 56 | raw pointer slot: the address of the last string allocated into `acc` |
-
 #![cfg(stackless)]
 #![allow(
     unsafe_code,
@@ -51,12 +31,6 @@ use bex2_scheduler::{
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
-// ============================================================================
-// Allocation counter (for task stack accounting)
-// ============================================================================
-
-/// Counts live allocations of exactly `STACK_PROBE_SIZE` bytes with 16-byte
-/// alignment, which is how task stacks are allocated.
 struct CountingAlloc;
 
 static STACK_PROBE_SIZE: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -82,61 +56,32 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
-// ============================================================================
-// Scripts
-// ============================================================================
-
 #[derive(Clone, Copy, Debug)]
 enum Op {
-    /// `baml_rt_yield`.
     Yield,
-    /// `baml_rt_sleep(ns)`; `acc` is untouched.
     Sleep(i64),
-    /// Calls script `n` (a new frame); `acc` = its result.
     Call(usize),
-    /// Calls script `n` and discards its result.
     CallKeep(usize),
-    /// Raises a panic on the worker.
     Throw,
-    /// If an exception is pending, clears it and sets `acc = int(n)`.
     Catch(i64),
-    /// Spawns script `n` as a child task; `aux` = its future.
     Spawn(usize),
-    /// Awaits the future in `aux`; `acc` = its value.
     AwaitAux,
-    /// Same as `AwaitAux`, shielded.
     AwaitAuxShielded,
-    /// Cancels the future in `aux`.
     CancelAux,
-    /// `acc` = a new string; the raw slot = its address.
     AllocStr(&'static str),
-    /// Asserts that `acc` is the string and the raw slot is its address.
     CheckStr(&'static str),
-    /// Moves `acc` to `aux`.
     AccToAux,
-    /// Minor collection.
     Minor,
-    /// Major collection.
     Major,
-    /// `acc = int(n)`.
     SetInt(i64),
-    /// `acc = int(acc + n)`.
     AddInt(i64),
-    /// Appends `n` to `LOG`.
     Log(i64),
-    /// Appends `acc` (an int) to `LOG`.
     LogAcc,
-    /// `baml_rt_shield_enter` / `baml_rt_shield_exit`.
     ShieldEnter,
     ShieldExit,
-    /// Back-edge fuel poll: spends one unit of fuel and yields if asked.
     Poll,
-    /// Jumps back to operation `target` while `acc` (an int) is positive,
-    /// decrementing it.
     LoopWhile(usize),
-    /// Calls script `n` recursively `acc` times (depth from `acc`).
     Recurse(usize),
-    /// Returns `acc`.
     Ret,
 }
 
@@ -192,10 +137,6 @@ fn op_at(script: usize, pc: usize) -> Op {
 fn log() -> Vec<i64> {
     LOG.lock().unwrap().clone()
 }
-
-// ============================================================================
-// Harness
-// ============================================================================
 
 const SITE: u32 = 1;
 const THUNK: u32 = 1;
@@ -300,7 +241,6 @@ unsafe fn slot_val(my: usize, off: usize) -> *mut Value {
     (my + off) as *mut Value
 }
 
-/// Marks `my` as the current frame at the interpreter's one site.
 unsafe fn at_site(my: usize) {
     unsafe { ptr::write(my as *mut u32, SITE) };
     w().set_top_fp(my);
@@ -308,15 +248,12 @@ unsafe fn at_site(my: usize) {
 
 static FRAMES_ENTERED: AtomicU64 = AtomicU64::new(0);
 
-/// Runs (or, with the low bit of `fp` set, resumes) a script frame. Returns
-/// `acc` at `Ret`, or `NULL` when suspending or propagating an exception.
 unsafe fn f_script(fp: usize, script: usize) -> Value {
     let resume = fp & 1 != 0;
     let fp = fp & !1;
     let my;
     if resume {
         my = fp;
-        // Landing: deliver the result of the operation in progress.
         let script = unsafe { *slot_i64(my, SCRIPT) } as usize;
         let pc = unsafe { *slot_i64(my, PC) } as usize;
         match op_at(script, pc) {
@@ -383,8 +320,6 @@ unsafe fn f_script(fp: usize, script: usize) -> Value {
                 let depth = unsafe { (*slot_val(my, ACC)).as_int().unwrap_or(0) };
                 if depth > 0 {
                     unsafe { at_site(my) };
-                    // The callee reads its depth from its own `acc`, which
-                    // starts as NULL; pass it through a global instead.
                     RECURSE_DEPTH.store(depth as u64 - 1, Ordering::Relaxed);
                     let r = unsafe { f_script(my, n) };
                     if suspending() {
@@ -572,10 +507,6 @@ fn idle() -> DriverStatus {
 
 use Op::*;
 
-// ============================================================================
-// Frames, exceptions, and resume order
-// ============================================================================
-
 #[test]
 fn driver_with_nothing_spawned_is_idle() {
     let _guard = test_guard();
@@ -588,7 +519,6 @@ fn driver_with_nothing_spawned_is_idle() {
 #[test]
 fn exception_pending_three_frames_deep_reaches_the_catching_frame() {
     let _guard = test_guard();
-    // 0: calls 1 and catches; 1: calls 2; 2: yields, throws.
     set_scripts(vec![
         vec![SetInt(5), Call(1), Catch(77), Ret],
         vec![Call(2), Log(1), Ret],
@@ -623,8 +553,6 @@ fn uncaught_exception_several_frames_deep_fails_the_root() {
 #[test]
 fn exception_after_catch_and_resuspend_in_same_frame() {
     let _guard = test_guard();
-    // Frame 0 catches an exception from a suspended callee, then suspends
-    // again itself; the exception must not be redelivered.
     set_scripts(vec![
         vec![Call(1), Catch(3), Yield, AddInt(1), Ret],
         vec![Yield, Throw, Ret],
@@ -638,7 +566,6 @@ fn exception_after_catch_and_resuspend_in_same_frame() {
 #[test]
 fn deep_suspended_stacks_resume_independently() {
     let _guard = test_guard();
-    // Many tasks, each suspended 20 frames deep, interleaved.
     let mut scripts = Vec::new();
     for i in 0..20 {
         if i == 19 {
@@ -656,14 +583,9 @@ fn deep_suspended_stacks_resume_independently() {
     }
 }
 
-// ============================================================================
-// Spawn, await, cancel
-// ============================================================================
-
 #[test]
 fn await_future_already_completed() {
     let _guard = test_guard();
-    // The child completes before the parent awaits it.
     set_scripts(vec![
         vec![Spawn(1), Yield, Yield, Yield, AwaitAux, Ret],
         vec![SetInt(41), AddInt(1), Ret],
@@ -705,8 +627,6 @@ fn await_child_that_throws_deep() {
 fn cancel_child_suspended_deep_in_sleep() {
     let _guard = test_guard();
     set_monotonic_clock(fake_clock);
-    // Child: three frames deep, sleeping. Its frames must unwind with the
-    // cancellation and never run past the sleep.
     set_scripts(vec![
         vec![Spawn(1), Yield, Yield, CancelAux, AwaitAux, Catch(-1), Ret],
         vec![Call(2), Log(1), Ret],
@@ -727,8 +647,6 @@ fn cancel_child_suspended_deep_in_sleep() {
 #[test]
 fn cancel_child_while_it_is_runnable_after_yield() {
     let _guard = test_guard();
-    // The child yields (it is requeued, runnable) and is cancelled before it
-    // runs again.
     set_scripts(vec![
         vec![Spawn(1), Yield, CancelAux, AwaitAux, Catch(-1), Ret],
         vec![Yield, Yield, Log(1), SetInt(1), Ret],
@@ -737,8 +655,6 @@ fn cancel_child_while_it_is_runnable_after_yield() {
     let id = e.root(0);
     e.run();
     let r = e.returned_int(id);
-    // Cancelling at a yield either unwinds the child (-1) or, if yields are
-    // not cancellation points, lets it finish (1). It must not hang or crash.
     assert!(r == -1 || r == 1, "unexpected result {r}");
 }
 
@@ -748,7 +664,6 @@ fn shielded_sleep_ignores_cancellation_then_unshielded_await_sees_it() {
     set_monotonic_clock(fake_clock);
     set_scripts(vec![
         vec![Spawn(1), Yield, CancelAux, AwaitAux, Catch(-1), Ret],
-        // Child: shield, sleep 0, unshield, log, yield (cancellation point).
         vec![
             ShieldEnter,
             Sleep(0),
@@ -800,7 +715,6 @@ fn double_cancel_and_cancel_after_completion_are_harmless() {
 #[test]
 fn spawn_and_immediately_await_in_a_loop() {
     let _guard = test_guard();
-    // 0: acc = 300; loop { spawn 1; await } while acc > 0.
     set_scripts(vec![
         vec![
             SetInt(300),
@@ -838,10 +752,6 @@ fn tasks_spawning_tasks_spawning_tasks() {
     }
 }
 
-// ============================================================================
-// Timers
-// ============================================================================
-
 #[test]
 fn timers_with_equal_zero_and_negative_delays() {
     let _guard = test_guard();
@@ -857,7 +767,6 @@ fn timers_with_equal_zero_and_negative_delays() {
     let mut e = env();
     let ids: Vec<_> = (0..5).map(|i| e.root(i)).collect();
     let status = e.run();
-    // Zero and negative delays complete without the clock advancing.
     let l = log();
     assert!(l.contains(&3) && l.contains(&4), "log {l:?}");
     assert!(!l.contains(&1) && !l.contains(&2));
@@ -871,8 +780,6 @@ fn timers_with_equal_zero_and_negative_delays() {
     let status = e.run();
     assert_eq!(e.returned_int(ids[0]), 1);
     assert_eq!(e.returned_int(ids[1]), 2);
-    // The `i64::MAX` sleep is still pending, with a deadline that did not
-    // wrap around into the past.
     assert!(matches!(e.outcome(ids[4]), RootTaskOutcome::Pending));
     match status {
         DriverStatus::Idle {
@@ -899,10 +806,6 @@ fn clock_going_backwards_does_not_fire_or_lose_timers() {
     assert_eq!(e.returned_int(id), 1);
 }
 
-// ============================================================================
-// Fuel and time slices
-// ============================================================================
-
 #[test]
 fn fuel_one_time_slice_zero_alternates_every_poll() {
     let _guard = test_guard();
@@ -914,7 +817,6 @@ fn fuel_one_time_slice_zero_alternates_every_poll() {
         ..StacklessConfig::default()
     }
     .apply();
-    // Loop: log id, poll; 4 iterations.
     set_scripts(vec![
         vec![SetInt(3), Log(1), Poll, LoopWhile(1), Ret],
         vec![SetInt(3), Log(2), Poll, LoopWhile(1), Ret],
@@ -931,9 +833,6 @@ fn fuel_one_time_slice_zero_alternates_every_poll() {
 #[test]
 fn time_slice_zero_yields_even_when_the_clock_reads_zero() {
     let _guard = test_guard();
-    // A host clock may legitimately read 0 (for example `performance.now()`
-    // at start-up, or a test clock). A zero time slice must still make the
-    // fuel poll yield.
     FAKE_NOW.store(0, Ordering::SeqCst);
     set_monotonic_clock(fake_clock);
     StacklessConfig {
@@ -982,14 +881,12 @@ fn frozen_clock_still_preempts_tasks_via_max_turn_polls() {
     set_monotonic_clock(fake_clock);
     StacklessConfig {
         fuel: 1,
-        time_slice_ns: 10_000_000, // 10 ms — never reached because clock is frozen!
+        time_slice_ns: 10_000_000,
         max_turn_polls: 2,
         max_tick_polls: 0,
         ..StacklessConfig::default()
     }
     .apply();
-    // Two tasks each polling 4 times: with a frozen clock and max_turn_polls=2,
-    // task 0 must yield after 2 polls so task 1 interleaves before task 0 finishes.
     set_scripts(vec![
         vec![SetInt(3), Log(1), Poll, LoopWhile(1), Ret],
         vec![SetInt(3), Log(2), Poll, LoopWhile(1), Ret],
@@ -1014,8 +911,6 @@ fn frozen_clock_still_yields_host_tick_via_max_tick_polls() {
         ..StacklessConfig::default()
     }
     .apply();
-    // One long-running task polling 10 times; host gives a 50 ms budget that
-    // never expires on the frozen clock, so `max_tick_polls = 3` must yield.
     set_scripts(vec![vec![
         SetInt(9),
         Log(1),
@@ -1051,17 +946,12 @@ fn frozen_clock_max_turn_polls_preserved_across_continue_same_task() {
     set_monotonic_clock(fake_clock);
     StacklessConfig {
         fuel: 2,
-        time_slice_ns: 10_000_000, // never reached because clock is frozen
+        time_slice_ns: 10_000_000,
         max_turn_polls: 2,
         max_tick_polls: 0,
         ..StacklessConfig::default()
     }
     .apply();
-    // Each `Sleep(0)` triggers `ContinueSameTask` within the same `TaskTurn`,
-    // decrementing `fuel` from 2 to 1 without exhausting it, while the next
-    // `Poll` reaches `baml_rt_safepoint_poll` (refilling `fuel` to 2).
-    // Preserving `turn_polls` across continuations ensures task 0 still yields
-    // on its 2nd safepoint poll so task 1 interleaves before task 0 completes.
     set_scripts(vec![
         vec![
             Log(1),
@@ -1099,22 +989,15 @@ fn budget_zero_runs_one_item_per_call() {
     assert_eq!(e.returned_int(id), 1);
 }
 
-// ============================================================================
-// Task stacks
-// ============================================================================
-
 #[test]
 fn stack_exhaustion_exactly_at_the_limit() {
     let _guard = test_guard();
-    // With a 16 KiB stack and 64-byte frames, 256 frames fit exactly; the
-    // 257th overflows.
     StacklessConfig {
         task_stack_size: 16 * 1024,
         ..StacklessConfig::default()
     }
     .apply();
     set_scripts(vec![
-        // Root: depth from RECURSE_DEPTH.
         vec![SetInt(i64::MIN), Recurse(0), AddInt(1), Ret],
     ]);
     let mut e = env();
@@ -1138,7 +1021,6 @@ fn stack_reused_after_overflow_and_cancellation_is_not_rescanned() {
     .apply();
     set_scripts(vec![
         vec![SetInt(i64::MIN), Recurse(0), AddInt(1), Ret],
-        // A task that keeps a string in its frame across a yield and checks it.
         vec![
             AllocStr("survivor"),
             Yield,
@@ -1190,9 +1072,6 @@ fn stack_size_change_between_tasks() {
 
 #[test]
 fn root_tasks_do_not_hold_a_stack_before_they_run() {
-    // WASM_BACKEND.md: task stacks are allocated on first use and pooled. An
-    // embedder that starts many calls before running the driver must not
-    // need a stack per call up front.
     const SIZE: usize = 1024 * 1024;
     let _guard = test_guard();
     STACK_PROBE_SIZE.store(SIZE, Ordering::SeqCst);
@@ -1215,10 +1094,6 @@ fn root_tasks_do_not_hold_a_stack_before_they_run() {
     );
 }
 
-// ============================================================================
-// Collector with suspended frames
-// ============================================================================
-
 #[test]
 fn objects_only_in_suspended_frames_survive_minor_and_major_collections() {
     let _guard = test_guard();
@@ -1236,14 +1111,12 @@ fn objects_only_in_suspended_frames_survive_minor_and_major_collections() {
     ]);
     let mut e = env();
     let ids: Vec<_> = (0..10).map(|_| e.root(0)).collect();
-    // Run every task to its first yield.
     for _ in 0..10 {
         e.run_one();
     }
     for _ in 0..4 {
         let _ = e.worker.collect_minor(0);
     }
-    // Allocate garbage so the nursery cycles.
     for i in 0..10_000 {
         let _ = e.worker.alloc_string_val(&format!("garbage {i}"));
     }
@@ -1265,11 +1138,6 @@ fn objects_only_in_suspended_frames_survive_minor_and_major_collections() {
 #[test]
 fn promoted_then_resumed_then_new_young_object_in_old_frame() {
     let _guard = test_guard();
-    // Frame 1 holds a string that is promoted by two minor collections while
-    // the task is suspended. The task then resumes, allocates a new young
-    // string into the same frame (an older frame than the running top frame
-    // at the next suspension), suspends again, and more minor collections
-    // run. The young string must be found.
     set_scripts(vec![
         vec![Call(1), Ret],
         vec![
@@ -1291,7 +1159,6 @@ fn promoted_then_resumed_then_new_young_object_in_old_frame() {
     let _ = e.worker.collect_minor(0);
     let _ = e.worker.collect_minor(0);
     let _ = e.worker.collect_minor(0);
-    // Resume: runs to the yield in script 2.
     e.run_one();
     for _ in 0..4 {
         for i in 0..2_000 {
@@ -1309,16 +1176,12 @@ fn promoted_then_resumed_then_new_young_object_in_old_frame() {
 #[test]
 fn value_only_in_resume_value_survives_collection() {
     let _guard = test_guard();
-    // The child returns a fresh string; the parent is parked on its future.
-    // Between delivery and resumption only the task's resume value holds it.
     set_scripts(vec![
         vec![Spawn(1), AwaitAux, Ret],
         vec![Yield, AllocStr("delivered"), Ret],
     ]);
     let mut e = env();
     let id = e.root(0);
-    // Root runs to its await; child runs to its yield; child completes and
-    // wakes the root. Stop after each item and collect.
     for _ in 0..6 {
         e.run_one();
         for i in 0..1_000 {
@@ -1405,9 +1268,6 @@ fn sleep_zero_tight_loop_preempts_across_continue_same_task() {
         ..StacklessConfig::default()
     }
     .apply();
-    // 20 iterations of Sleep(0) in a loop; with fuel=4, ContinueSameTask must
-    // charge fuel and yield back to the driver after 4 iterations instead of
-    // running all 20 iterations in a single unpreempted turn.
     set_scripts(vec![vec![
         SetInt(20),
         Sleep(0),
@@ -1431,10 +1291,6 @@ fn sleep_zero_tight_loop_preempts_across_continue_same_task() {
 #[test]
 fn resumed_value_cleared_when_re_suspending() {
     let _guard = test_guard();
-    // Parent calls child via CallKeep (which ignores child's returned string
-    // value), then parks on a Sleep. When the parent suspends again, the
-    // idle worker's `resume_value` slot must be cleared (`Value::NULL`) so the
-    // discarded string is not kept rooted on the worker.
     set_scripts(vec![
         vec![CallKeep(1), Sleep(100_000), SetInt(7), Ret],
         vec![Yield, AllocStr("discarded"), Ret],

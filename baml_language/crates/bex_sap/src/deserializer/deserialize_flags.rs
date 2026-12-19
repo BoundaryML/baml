@@ -3,23 +3,16 @@ use std::borrow::Cow;
 use super::{coercer::ParsingError, types::BamlValueWithFlags};
 use crate::sap_model::TypeIdent;
 
-/// ## Lifetimes
-/// `'s`: the lifetime of the input string
-/// `'v`: the lifetime of the parsed [`crate::jsonish::Value`]
-/// `'t`: the lifetime of the type being parsed
 #[derive(Clone, Debug)]
 pub enum Flag<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
 {
-    // SingleFromMultiple,
     ObjectFromMarkdown(i32),
     ObjectFromFixedJson(Vec<crate::jsonish::Fixes>),
 
     DefaultButHadUnparseableValue(ParsingError),
     ObjectToString(Cow<'v, crate::jsonish::Value<'s>>),
-    /// When we were expecting a primitive but got a single-field object so used the first field as the value.
-    /// If combined with a `Default*` flag, it means the unused json value was an object (not that the default value was an object).
     ObjectToPrimitive(Cow<'v, crate::jsonish::Value<'s>>),
     ObjectToMap(Cow<'v, crate::jsonish::Value<'s>>),
     ExtraKey(Cow<'s, str>, Cow<'v, crate::jsonish::Value<'s>>),
@@ -30,19 +23,13 @@ where
     ArrayItemParseError(usize, ParsingError),
     MapKeyParseError(usize, ParsingError),
     MapValueParseError(Cow<'s, str>, ParsingError),
-    /// When an optional field's value is present but parsing failed.
-    /// The field will be set to its default as if it were missing and this flag will be added to the class object.
-    ///
-    /// (In the case that a required field is errored, it is an error on the parent object so no flag is added.)
     OptionalFieldError(Cow<'s, str>, ParsingError),
 
     JsonToString(Cow<'v, crate::jsonish::Value<'s>>),
 
-    /// This key was not present and was inferred from the input (e.g. type was class but input was an array).
     ImpliedKey(Cow<'t, str>),
     InferedObject(Cow<'v, crate::jsonish::Value<'s>>),
 
-    // Values here are all the possible matches.
     FirstMatch(
         usize,
         Vec<Result<BamlValueWithFlags<'s, 'v, 't, N>, ParsingError>>,
@@ -52,64 +39,30 @@ where
         Vec<Result<BamlValueWithFlags<'s, 'v, 't, N>, ParsingError>>,
     ),
 
-    /// `[(value, count)]`
     StrMatchOneFromMany(Vec<(Cow<'t, str>, usize)>),
 
-    /// A complete object omitted a required-but-defaultable field (an array or map) and it was
-    /// filled with [`crate::sap_model::TypeRefDb::missing_default`].
     DefaultFromNoValue,
-    /// A field's value is incomplete and has no partial parse (its type has none, or the field
-    /// is `@stream.done`), so it holds [`crate::sap_model::TypeRefDb::field_default`] instead.
-    ///
-    /// Includes the partial value that was present in the input.
     DefaultFromInProgress(Cow<'v, crate::jsonish::Value<'s>>),
-    /// A value that is not `null` was accepted as `null`.
     DefaultButHadValue(Cow<'v, crate::jsonish::Value<'s>>),
-    /// A complete object omitted a nullable field and it was filled with `null`.
     OptionalDefaultFromNoValue,
 
-    /// `int` value was converted from a parsed string value
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToInt(Cow<'s, str>),
-    /// `bigint` value was converted from a parsed string value.
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToBigint(Cow<'s, str>),
-    /// `bool` value was converted from a parsed string value
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToBool(Cow<'s, str>),
-    /// `null` value was converted from a parsed string value
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToNull(Cow<'s, str>),
-    /// char value was converted from a parsed string value
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToChar(Cow<'s, str>),
-    /// `float` value was converted from a parsed string value
-    ///
-    /// If combined with a `Default*` flag, it means the unused json value was a string (not that the default value was a string).
     StringToFloat(Cow<'s, str>),
 
-    /// `int` value was converted from a parsed non-integer number
     FloatToInt(f64),
 
-    /// `bigint` value was converted from a parsed non-integer (float) number.
     FloatToBigint(f64),
 
-    // X -> Object conversions.
     NoFields(Option<Cow<'v, crate::jsonish::Value<'s>>>),
 
-    /// Completion state for the top-level node of the value is Incomplete.
     Incomplete,
-    /// An incomplete object has not reached this field yet; it holds
-    /// [`crate::sap_model::TypeRefDb::field_default`].
     Pending,
 }
 
-/// A set of flags that describe the conditions under which a value was produced.
 #[derive(Clone)]
 pub struct DeserializerConditions<'s, 'v, 't, N: TypeIdent>
 where

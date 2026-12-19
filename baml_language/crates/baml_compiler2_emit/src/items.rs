@@ -1,13 +1,3 @@
-//! Item builders shared by every emitter: the pooled object of a class, an
-//! enum, an interface, or a recursive alias from its declaration; an
-//! `implements` block's rule (MIR's `impl_rule`) at the lane's heads; and a
-//! package's synthesized functions — a `let` initializer's helper, the
-//! `$init` that runs them.
-//!
-//! None of them knows how the emitter lays a pool out. A builder answers with
-//! the object; the caller pools it and resolves the identities a rule
-//! carries through the package's local-or-import ordinals.
-
 use std::collections::HashSet;
 
 use baml_base::Name;
@@ -41,12 +31,6 @@ use crate::{
     refs::PackageRefs,
 };
 
-// ── Declarations → pooled objects ────────────────────────────────────────────
-
-/// The class's runtime fields in slot order: its own declared fields, one
-/// slot per name. Interface fields are typed views over class storage
-/// (BEP-044) and never add slots. This is the order
-/// [`layout::class_fields`] answers; [`build_class_object`] pins the two.
 fn runtime_fields<'a>(class: &'a ClassData<'_>) -> Vec<(usize, &'a FieldData)> {
     let mut seen = HashSet::new();
     class
@@ -57,12 +41,6 @@ fn runtime_fields<'a>(class: &'a ClassData<'_>) -> Vec<(usize, &'a FieldData)> {
         .collect()
 }
 
-/// One class's pooled `Object::Class` from its declaration: the runtime
-/// field layout (typed both erased, for codegen, and as templates, for the
-/// typed runtime walk) and under `type_tag` the declaration's own operand,
-/// which the linker or grafter replaces with the tag it assigns. The inherent
-/// method table — and with it the BEP-042 finalizer's position — is the
-/// caller's to fill once the bodies are pooled.
 pub(crate) fn build_class_object<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     class_loc: ClassLoc<'db>,
@@ -72,16 +50,8 @@ pub(crate) fn build_class_object<'db>(
 ) -> Class {
     let class = class_data(db, class_loc);
     let head = qualify_def(db, Definition::Class(class_loc), &class.name);
-    // Class-level generic params, the binding context that resolves
-    // `T`-references in field type expressions to `TyTemplate::TypeArgRef(N)`
-    // (and to `TypeVar` rather than `Error` on the erased side). When empty,
-    // `tir2_to_template` produces a `Concrete`-equivalent leaf for every leaf
-    // and `field_template == Concrete(field_type)`.
     let class_generic_params = baml_compiler2_hir_ty::lower::class_generic_frame(db, class_loc);
     let runtime_fields = runtime_fields(class);
-    // The slot order pooled here is the order MIR bakes field indices
-    // against, read through `hir_ty::layout` — one declaration, one layout;
-    // pinned where both are in hand.
     debug_assert!(
         runtime_fields
             .iter()
@@ -92,12 +62,6 @@ pub(crate) fn build_class_object<'db>(
         "emit's pooled field order for `{}` differs from the declaration's layout",
         cache.wire(&head)
     );
-    // The checker's resolution of the fields, in the class's own frame AND
-    // bounds: a field typed by a projection on a class parameter
-    // (`class Proj<T extends HasOut> { v T.Out }`) resolves its declaring
-    // interface from the bound, which a bare re-lowering here cannot.
-    // It resolves every declared field in declaration order, so a runtime
-    // field's declaration index is its position there.
     let resolved_fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
     debug_assert_eq!(resolved_fields.len(), class.fields.len());
     let fields = runtime_fields
@@ -114,8 +78,6 @@ pub(crate) fn build_class_object<'db>(
                 description: field.attrs.schema.description.clone(),
                 alias: field.attrs.schema.alias.clone(),
                 docstring: field.docstring.clone(),
-                // Source attributes are a fixed vocabulary, all of it typed;
-                // `other` is the runtime class builder's.
                 other: indexmap::IndexMap::new(),
                 skip: field.attrs.skip,
                 stream_done: field.attrs.stream_done,
@@ -130,8 +92,6 @@ pub(crate) fn build_class_object<'db>(
             }
         })
         .collect::<Vec<_>>();
-    // A tagged class declares no fields (the checker refuses any), so its
-    // body is its kind alone.
     let body = match class.rust_type {
         Some(kind) => {
             debug_assert!(fields.is_empty(), "a rust class declared fields");
@@ -160,8 +120,6 @@ pub(crate) fn build_class_object<'db>(
     }
 }
 
-/// One enum's pooled `Object::Enum` from its declaration, its variants in
-/// declaration (= discriminant) order, under `type_tag`.
 pub(crate) fn build_enum_object<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     enum_loc: EnumLoc<'db>,
@@ -195,17 +153,6 @@ pub(crate) fn build_enum_object<'db>(
     }
 }
 
-/// One RECURSIVE alias's pooled `Object::TypeAlias`: its unfolded value as
-/// the runtime carries it, under `type_tag`. Non-recursive aliases are
-/// expanded at lowering and never pooled; the caller has already decided
-/// this one survives.
-///
-/// # Errors
-///
-/// An alias body that lowered to a non-realized type: aliases have no
-/// type-parameter list, so nothing is in scope for the right-hand side to
-/// reference, and a type variable there is a compiler bug, not a program to
-/// carry.
 pub(crate) fn build_alias_object<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     alias_loc: TypeAliasLoc<'db>,
@@ -236,28 +183,10 @@ pub(crate) fn build_alias_object<'db>(
     })
 }
 
-/// Build the runtime [`InterfaceDef`](bex_vm_types::types::InterfaceDef) signature
-/// — generic-param bounds, `requires`, associated-type bounds, fields, and method
-/// signatures — for one interface.
-///
-/// The declaration is described by what the checker resolved for it, not
-/// lowered a second time here: method signatures come from
-/// `function_signature`, fields from `resolve_interface_fields`, declared
-/// parameter bounds from `interface_declared_param_bounds`, and associated
-/// bounds from `interface_assoc_bound`. Only the direct `requires` targets
-/// are lowered in place, in the interface's own scope: the checker has no
-/// single lowered form of that list to read.
-///
-/// Each type is narrowed to a runtime type via [`baml_type::lower_to_runtime`]
-/// — the faithful converter that preserves type vars for reflection, NOT the
-/// value-erasing `convert_tir_ty_for_runtime`. Bound and `requires` targets
-/// become [`baml_type::RuntimeInterface`] (via `RuntimeInterface::new`, which
-/// canonicalizes associated-binding order).
 pub(crate) fn build_interface_def(
     db: &dyn baml_compiler2_mir::Db,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'_>,
     iface_tn: &DeclName,
-    // The declaration's own tag as the caller's lane states it.
     type_tag: TypeTag,
     resolved: &RuntimeLowering<'_>,
     anchor: &mut PackageRefs<'_, '_>,
@@ -266,7 +195,6 @@ pub(crate) fn build_interface_def(
     type RuntimeInterface = baml_type::RuntimeInterface<DeclName>;
     use bex_vm_types::types::{InterfaceDef, InterfaceFieldDef, InterfaceMethodDef};
 
-    /// A method signature at the compiler's head, before anchoring.
     struct NamedMethod {
         name: Name,
         args: Vec<RuntimeTy>,
@@ -277,11 +205,6 @@ pub(crate) fn build_interface_def(
 
     let interface = interface_data(db, iface_loc);
 
-    // Narrow a checked type to a runtime type. `lower_to_runtime` rejects
-    // only the error-recovery sentinels, which a checked program cannot
-    // contain (emit only runs on one), so a failure means a compiler bug and
-    // must not be papered over by dropping the entry (that would renumber
-    // positional arguments).
     let to_runtime = |ty: &baml_type::Ty| -> RuntimeTy {
         baml_type::lower_to_runtime(ty, resolved.aliases).unwrap_or_else(|e| {
             unreachable!(
@@ -302,8 +225,6 @@ pub(crate) fn build_interface_def(
         )
     };
 
-    // `T extends A & B` is a conjunction; every conjunct that resolves to an
-    // interface is emitted so the runtime enforces all of them.
     let declared_params = baml_compiler2_hir_ty::lower::interface_declared_params(db, iface_loc);
     let param_bounds =
         baml_compiler2_hir_ty::interfaces::interface_declared_param_bounds(db, iface_loc);
@@ -319,13 +240,6 @@ pub(crate) fn build_interface_def(
             (declared.name.clone(), bounds)
         })
         .collect();
-    // The `requires` targets are constraint heads: hir keeps written pins
-    // only (no eager default realization — the default (existential) position
-    // would fill unpinned associated types with Error sentinels and panic
-    // `to_runtime`). A target that is not an interface was rejected upstream
-    // (E0145 / E0133) and is skipped. Lowered in the interface scope's own
-    // param env — `Self` (slot 0) bounded by the interface itself plus the
-    // declared param bounds — the env every interface-scoped lowering shares.
     let requires_ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, iface_loc.file(db))
         .with_frame(baml_compiler2_hir_ty::lower::interface_frame(db, iface_loc))
         .with_bounds(baml_compiler2_hir_ty::lower::interface_scope_bounds(
@@ -355,9 +269,6 @@ pub(crate) fn build_interface_def(
                 .map(|bound| (at.name.clone(), to_runtime_interface(&bound)))
         })
         .collect();
-    // This list is the interface's field *index space*: `RuntimeImplRule::field_links`
-    // is baked parallel to it, so every declared field keeps its slot. The
-    // resolved fields are parallel to the declared ones, which carry the docs.
     let fields: Vec<(Name, RuntimeTy, Option<String>)> =
         baml_compiler2_hir_ty::interfaces::resolve_interface_fields(db, iface_loc)
             .fields
@@ -367,11 +278,6 @@ pub(crate) fn build_interface_def(
                 (name.clone(), to_runtime(ty), declared.docstring.clone())
             })
             .collect();
-    // A method's runtime signature, read off `function_signature` — the one
-    // signature road for required and default methods alike: required params
-    // -> positional `args`, defaulted params -> `kwargs`; the `self` receiver
-    // is dropped. Required methods come first, then defaults, each group in
-    // declaration order.
     let build_method = |method: baml_compiler2_hir::loc::FunctionLoc<'_>| {
         let signature = baml_compiler2_hir_ty::lower::function_signature(db, method);
         let mut args = Vec::new();
@@ -405,8 +311,6 @@ pub(crate) fn build_interface_def(
         .map(build_method)
         .collect();
 
-    // Everything lowered at the compiler's head; anchored once, here, through
-    // the caller's lane.
     InterfaceDef {
         type_tag,
         path: crate::refs::item_path(iface_tn),
@@ -454,45 +358,24 @@ pub(crate) fn build_interface_def(
                     .collect(),
                 returns: anchor.anchor_runtime_ty(&method.returns),
                 errors: anchor.anchor_runtime_ty(&method.errors),
-                // Functions are pooled after interfaces, so the default's
-                // object index is not known yet; the caller back-fills it once
-                // the pool is complete.
                 default: None,
                 default_fn: bex_vm_types::HeapPtr::null(),
             })
             .collect(),
-        // The loader assigns a static declaration's package.
         owner: bex_vm_types::HeapPtr::null(),
     }
 }
 
-// ── `implements` blocks → rules ──────────────────────────────────────────────
-
-/// One `implements` block's rule ([`impl_rule`]) at a lane's heads: the
-/// runtime rule minus the two indices only a placement lane can answer — the
-/// interface's pooled object (the caller has the interface from the rule)
-/// and each provided method's body.
 pub(crate) struct ImplRuleParts<'db> {
     pub(crate) for_ty_pattern: TyTemplate,
     pub(crate) generic_param_bounds: Vec<Vec<InterfaceBound>>,
     pub(crate) interface_args: Vec<TyTemplate>,
-    /// Every declared associated member: the target's written pins, the
-    /// block's `type X = ..` bindings, and the interface's defaults
-    /// completed at this implementor.
     pub(crate) interface_assoc: Vec<(Name, TyTemplate)>,
-    /// The owner frame every provided body is compiled against: the impl's
-    /// declared generics, which for an in-class block ARE the class's.
     pub(crate) frame: Vec<TyTemplate>,
-    /// The block's provided methods that have a compiled body, by name
-    /// (a `builtin function` / `$await_any` body is never pooled and
-    /// contributes no dispatch — see [`owns_no_slot`]).
     pub(crate) methods: Vec<(Name, FunctionLoc<'db>)>,
-    /// Per declared interface field, in the interface's field order, the
-    /// class slot it reads.
     pub(crate) field_links: Box<[u32]>,
 }
 
-/// A rule's bound located from `body_root`: its wire-key form.
 #[cfg(test)]
 pub(crate) fn located_bound<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
@@ -521,7 +404,6 @@ pub(crate) fn located_bound<'db>(
     }
 }
 
-/// One declared bound at a lane's head.
 pub(crate) fn anchor_bound<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     anchor: &mut PackageRefs<'_, 'db>,
@@ -542,7 +424,6 @@ pub(crate) fn anchor_bound<'db>(
     }
 }
 
-/// One block's rule at the lane's heads.
 pub(crate) fn anchor_impl_rule<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     rule: &ImplRule,
@@ -592,14 +473,6 @@ pub(crate) fn anchor_impl_rule<'db>(
     }
 }
 
-// ── Initializers and `$init` ─────────────────────────────────────────────────
-
-/// The zero-arg helper `$init_let.<global>` that evaluates one top-level
-/// `let`'s initializer: the MIR initializer compiled like any body,
-/// its lambda children pooled into `objects` first. Its identity is the
-/// binding it initializes, so a trace through a failing initializer names
-/// the global, not a position. The helper itself is the caller's to pool
-/// and slot.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn compile_let_helper<'db>(
     lookup: &dyn BcuLookup<'db>,
@@ -669,9 +542,6 @@ pub(crate) fn compile_let_helper<'db>(
     helper
 }
 
-/// A package's `$init`: the MIR `$init` compiled like any body. Each
-/// initializer it calls must already be placed in `refs.initializers`.
-/// `None` for a package without globals.
 pub(crate) fn compile_package_init<'db>(
     lookup: &dyn BcuLookup<'db>,
     module: &BcuModule,
@@ -721,10 +591,6 @@ mod tests {
 
     use crate::tests::TestDb;
 
-    /// MIR sorts a rule's bounds by the `Debug` rendering of its own copy of
-    /// the located bound; the wire key is this crate's [`super::located_bound`].
-    /// A field added to one and not the other would change the sort order
-    /// silently, so the two renderings must stay identical.
     #[test]
     fn bound_sort_key_renders_the_wire_bound() {
         let mut db = TestDb::default();

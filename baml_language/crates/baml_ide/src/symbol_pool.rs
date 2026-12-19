@@ -1,10 +1,3 @@
-//! Conversion from the compiler2 HIR/TIR to `SymbolPool`.
-//!
-//! Walks each user-defined file via the HIR item-data firewall (enumeration
-//! queries plus `*_data` lookups), resolves types via TIR, and populates a
-//! codegen-ready `SymbolPool` suitable for language-specific code generators
-//! such as `sdkgen_python_pydantic2`.
-
 use std::collections::HashMap;
 
 use baml_base::SourceRoot;
@@ -14,22 +7,10 @@ use baml_db::{Name, ProjectDatabase};
 use baml_sdkgen_types::{self as cg, Origin, SymbolPool};
 use baml_type::{DeclName, Freshness, ParamTy, Ty as TirTy};
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Build a `cg::Name` from a `DeclName`: the package's display label
-/// ([`crate::render::package_label`]), the full namespace path, and the bare
-/// name.
 fn name_from_qtn(db: &ProjectDatabase, viewer: SourceRoot, qtn: &DeclName) -> cg::Name {
     crate::render::wire_head(db, viewer, qtn)
 }
 
-/// Is this lowered type function-shaped (directly or through union arms)?
-/// Used to keep the `injected` provenance mark off user parameters that merely
-/// reuse the `on_event` NAME: the compiler-injected listener is always
-/// function-typed, so an `on_event: string` param stays a public user
-/// parameter.
 fn ty_is_function_shaped(ty: &cg::Ty) -> bool {
     match ty {
         cg::Ty::Function { .. } => true,
@@ -55,55 +36,28 @@ fn lower_codegen_default(
         ast::Expr::Map { members } if members.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyMap),
         ),
-        // Only empty array/map defaults become structured
-        // cg::FunctionArgumentDefault::Literal values
-        // (cg::DefaultLiteral::EmptyList / cg::DefaultLiteral::EmptyMap).
-        // Non-empty array/map AST literals intentionally fall through here and
-        // are emitted via defaults.exprs.display_expr(DEFAULT_REF_EXPR), because
-        // downstream backends treat non-empty
-        // literal defaults as opaque source expressions.
         _ => Some(cg::FunctionArgumentDefault::Expression {
             source: Some(defaults.exprs.display_expr(default_ref.expr.expr())),
         }),
     }
 }
 
-/// If `name` contains an `@`, return `(parent_part, companion_suffix)`.
-/// For example `"extract_resume@build_request"` → `Some(("extract_resume", "build_request"))`.
-/// If there's no `@`, returns `None`.
 #[cfg(test)]
 fn split_companion(name: &str) -> Option<(&str, &str)> {
     let pos = name.find('@')?;
     Some((&name[..pos], &name[pos + 1..]))
 }
 
-/// `baml.sync` has no host surface: its functions and methods are not part of
-/// generated SDKs, and its classes cross only as opaque handles. Every host
-/// call is its own task, so a key `atomic` held for it would be released as
-/// the call returned, and a host callback run inside `atomic` could deadlock
-/// re-entering BAML for the same key.
 fn host_has_no_operations(pkg: &baml_type::Package, ns_path: &[Name]) -> bool {
     matches!(pkg, baml_type::Package::Dep(label) if label.as_str() == "baml")
         && matches!(ns_path, [ns] if ns.as_str() == "sync")
 }
 
-/// Only the spec and stream callable companions are part of generated host
-/// SDKs. The remaining companions stay available inside BAML through their
-/// ordinary `@...` function symbols.
 fn hide_from_host_sdk(name: &str) -> bool {
     name.split_once('@')
         .is_some_and(|(_, suffix)| !matches!(suffix, "spec" | "stream"))
 }
 
-// ---------------------------------------------------------------------------
-// Build SymbolPool
-// ---------------------------------------------------------------------------
-
-/// Build a codegen `SymbolPool` from the compiler database.
-///
-/// Walks every file visible to compiler2 (user files + stdlib stubs),
-/// extracts classes/enums/type aliases/functions/methods, resolves their
-/// types, and converts to codegen types.
 pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool {
     enum MethodKind {
         Static,
@@ -111,7 +65,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
     }
 
     struct PendingMethod {
-        /// Pool key of the owning class.
         parent_key: cg::Name,
         kind: MethodKind,
         func: cg::Function,
@@ -119,9 +72,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
 
     let mut pool = SymbolPool::new();
 
-    // Per-package alias and recursive-alias maps. A type alias only resolves
-    // within its own package, so we cache one map per package the first time
-    // we see a file from that package.
     let mut alias_caches: HashMap<
         SourceRoot,
         (
@@ -134,15 +84,11 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
 
     for source_file in compiler2_all_files(db) {
         let pkg_info = file_package::file_package(db, source_file);
-        // The package of every key this file contributes, by the rule the
-        // pool's type references use (`wire_head`): `Local` for the viewer by
-        // identity — never decoded from the label.
         let pkg = crate::render::pool_package(db, viewer, pkg_info.root);
         let ns_path: Vec<Name> = pkg_info.namespace_path.clone();
 
         let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_info.root);
 
-        // Keyed by the package's identity: two packages may share a label.
         let (alias_map, recursive_aliases) =
             alias_caches.entry(pkg_info.root).or_insert_with(|| {
                 let mut aliases = HashMap::new();
@@ -164,11 +110,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
 
         let source_file_path: String = db.file_location(source_file).to_string_lossy().into_owned();
 
-        // Collect function locs that are not package-level functions so the
-        // free-function walk below can skip them. Class methods, interface
-        // default methods, and out-of-body implements methods are all functions,
-        // but none of them are directly callable as `<pkg>.<ns>.<method>` from
-        // generated SDKs.
         let mut non_free_function_locs: std::collections::HashSet<FunctionLoc> =
             std::collections::HashSet::new();
         for &class_loc in baml_compiler2_hir::item_data::file_classes(db, source_file) {
@@ -177,22 +118,16 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             }
         }
         for &iface_loc in baml_compiler2_hir::item_data::file_interfaces(db, source_file) {
-            // ALL interface methods: default (with a body) and required
-            // (bodyless items under the unified method model) alike - a
-            // required signature is an interface slot, not a callable.
             for &m in &baml_compiler2_hir::item_data::interface_data(db, iface_loc).methods {
                 non_free_function_locs.insert(m);
             }
         }
-        // ALL implements blocks, in-class and out-of-body alike: their
-        // methods are Impl-owned (never in `class_data.methods`).
         for &impl_loc in baml_compiler2_hir::item_data::file_impls(db, source_file) {
             for &m in &baml_compiler2_hir::item_data::impl_block_data(db, impl_loc).methods {
                 non_free_function_locs.insert(m);
             }
         }
 
-        // Classes
         for &class_loc in baml_compiler2_hir::item_data::file_classes(db, source_file) {
             let class = baml_compiler2_hir::item_data::class_data(db, class_loc);
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), class.name.clone());
@@ -222,19 +157,9 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 })
                 .collect();
 
-            // Methods — lower each into a `cg::Function`. Static vs.
-            // instance is dispatched structurally on whether the first
-            // parameter is named `self`. Companion methods (e.g.
-            // `@build_request`) are independent `Function` entries that
-            // sit alongside their parent method in the same vec; their
-            // shared span keeps them adjacent after sorting.
             for &method_loc in &class.methods {
                 let method = baml_compiler2_hir::item_data::function_data(db, method_loc);
 
-                // Auto-derived methods (`to_json` / `from_json` synthesized
-                // by `auto_derive_json`) are language-level plumbing, not
-                // user-facing API. Skip them so client SDKs don't surface
-                // them as static / instance methods on every class.
                 if method.metadata.is_language_internal
                     || matches!(method.metadata.origin, FunctionOrigin::AutoDerive)
                 {
@@ -247,13 +172,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     continue;
                 }
 
-                // Interface-impl methods are not part of the generated surface.
-                // Interfaces themselves are never emitted — host languages differ
-                // too much on trait/protocol/interface semantics — so a method
-                // that only exists to satisfy one has nothing to attach to.
-                // `class.methods` already excludes them: an `implements`-block
-                // method (in-body or out-of-body) is Impl-owned and never lands
-                // here.
                 debug_assert!(
                     baml_compiler2_hir::item_data::method_interface_target(db, method_loc)
                         .is_none(),
@@ -278,14 +196,8 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     MethodKind::Static
                 };
 
-                // The checker's own signature (see the free-function path):
-                // parameter and return types are read from it, not lowered
-                // again here.
                 let signature = baml_compiler2_hir_ty::lower::function_signature(db, method_loc);
                 let to_codegen = |ty: &TirTy| convert_tir_to_codegen_ty(db, viewer, ty, alias_map);
-                // Emitted generics are the method's *user* params only; effect
-                // params (see the free-function path) are part of the
-                // signature's frame, not of the SDK surface.
                 let method_own_generics: Vec<Name> =
                     baml_compiler2_hir::item_data::elaborated_function_data(db, method_loc)
                         .user_generic_params
@@ -293,13 +205,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 let method_defaults =
                     baml_compiler2_hir::signature::function_parameter_defaults(db, method_loc);
 
-                // The compiler injects a `client` override on LLM methods and
-                // on the `@build_request`/`@stream` companions. It is an
-                // interface-typed BAML implementation detail and must not leak
-                // into generated host SDK method signatures. Strip it BY NAME
-                // (the injected `on_event` listener sits after it, so it is no
-                // longer the last param); `on_event` stays — its function type
-                // is representable and part of the SDK surface.
                 let strips_injected_client =
                     baml_compiler2_hir::item_data::function_llm_meta(db, method_loc).is_some()
                         || method.name.as_str().ends_with("@stream")
@@ -387,7 +292,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             );
         }
 
-        // Enums
         for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, source_file) {
             let enum_def = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
             let cg_name = cg::Name::qualified(pkg.clone(), ns_path.clone(), enum_def.name.clone());
@@ -419,7 +323,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             );
         }
 
-        // Type aliases
         for &alias_loc in baml_compiler2_hir::item_data::file_type_aliases(db, source_file) {
             let alias = baml_compiler2_hir::item_data::type_alias_data(db, alias_loc);
             if let Some(resolved) = resolve_type_ref(
@@ -459,19 +362,12 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
             }
         }
 
-        // Top-level functions — methods are skipped via `non_free_function_locs`
-        // so they don't double-emit. Companion functions (names containing `$`)
-        // flow through as their own pool entries; parent and companion alike are
-        // inserted directly, keyed on the suffixed name.
         for &func_loc in baml_compiler2_hir::item_data::file_functions(db, source_file) {
             if non_free_function_locs.contains(&func_loc) {
                 continue;
             }
             let func = baml_compiler2_hir::item_data::function_data(db, func_loc);
 
-            // Internal-origin functions (e.g. `<Client>$new` synthesized for
-            // primitive clients) are runtime plumbing, not user-callable —
-            // skip them so they don't end up as Python factory bindings.
             if func.metadata.is_language_internal
                 || matches!(func.metadata.origin, FunctionOrigin::Internal)
             {
@@ -489,49 +385,14 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 continue;
             }
 
-            // Companion functions arrive as their own pool entries (names
-            // containing `$`); they share the parent's span so
-            // `group_and_sort` keeps them contiguous. No further
-            // parent-vs-companion gating needed: companion validity is
-            // encoded by the suffix; non-LLM parents (pure-expression
-            // bodies, etc.) are valid too. `FunctionOrigin::Internal` is
-            // already filtered above.
-
-            // The signature is the checker's own (`function_signature`, the one
-            // signature road), read rather than lowered again here. It is the
-            // *elaborated* signature: elaboration mints a synthetic effect param
-            // for every callback parameter that omits a `throws` clause and
-            // rewrites that parameter's `throws` to the fresh param. Both must
-            // reach the codegen type — the inferred outer `throws` (from
-            // `callable_throws`) references the effect param, so a raw lowering
-            // would leave it a dangling, undeclared typevar and collapse the
-            // callback's own `throws` to `Never`.
             let signature = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
             let to_codegen = |ty: &TirTy| convert_tir_to_codegen_ty(db, viewer, ty, alias_map);
-            // Effect params are inferred from the callback, not user-bound, so
-            // they are NOT emitted as user-facing generics: an SDK that binds
-            // generics by name (e.g. Python's `_types=`) must not see them — a
-            // consumer that needs the throws type recovers it from the callback
-            // parameter (the Rust SDK, via each callback's associated error
-            // type).
             let func_generic_params: Vec<Name> =
                 baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc)
                     .user_generic_params
                     .clone();
             let func_defaults =
                 baml_compiler2_hir::signature::function_parameter_defaults(db, func_loc);
-            // The compiler injects a `client: ai.Client? = null` override onto
-            // every LLM function (and its `@stream`/`@build_request`
-            // companions, where it is retyped `ai.stream.StreamingClient?`).
-            // It is a BAML-side concern typed as an INTERFACE, which no target
-            // language can represent — leaving it in makes the whole function
-            // "unsupported" and the generator drops it, so the SDK would
-            // expose no LLM functions at all. Strip it BY NAME (the injected
-            // `on_event` listener now sits after it, so it is no longer the
-            // last param; a user param cannot be named `client` on these
-            // functions — the compiler reserves it). `on_event` stays: its
-            // function type is representable and it is part of the SDK
-            // surface.
             let strips_injected_client =
                 baml_compiler2_hir::item_data::function_llm_meta(db, func_loc).is_some()
                     || func.name.as_str().ends_with("@stream")
@@ -583,10 +444,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         }
     }
 
-    // Methods land on the owning class's `static_methods` /
-    // `instance_methods` vec. Companion methods sit alongside their parents
-    // in the same vec; span-based ordering at fan-out time keeps them
-    // contiguous.
     for pm in pending_methods {
         if let Some(cg::Symbol::Class(class)) = pool.get_mut(&pm.parent_key) {
             match pm.kind {
@@ -599,14 +456,6 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
     pool
 }
 
-// ---------------------------------------------------------------------------
-// Type resolution
-// ---------------------------------------------------------------------------
-
-/// Resolve an optional type reference (from an item's firewall `type_refs`
-/// arena) to a codegen `Ty`.
-///
-/// Returns `None` if `id` is `None` (the annotation was omitted).
 fn resolve_type_ref(
     db: &ProjectDatabase,
     viewer: SourceRoot,
@@ -623,14 +472,6 @@ fn resolve_type_ref(
     Some(convert_tir_to_codegen_ty(db, viewer, &tir_ty, alias_map))
 }
 
-/// Resolve a function's **inferred** throws contract to a codegen `Ty`.
-///
-/// Sources from `callable_throws` (not the syntactic `throws` clause): a
-/// declared clause wins over inference inside that query, and a function that
-/// throws *without* a written clause still surfaces its inferred escaping
-/// throws. `None` when the function throws nothing (`Ty::Never`) or the
-/// contract can't be resolved. Used for the `Raises:`
-/// docstring block (32d).
 fn resolve_throws<'db>(
     db: &'db ProjectDatabase,
     viewer: SourceRoot,
@@ -643,17 +484,6 @@ fn resolve_throws<'db>(
     }
 }
 
-/// Convert a TIR type to the compiler-owned codegen family.
-///
-/// Public alias references remain nominal. The corresponding `TypeAlias`
-/// symbol stores the separately resolved target, so alias chains survive all
-/// the way to generators. Canonicalization is centralized on `CodegenTy` and
-/// recursively normalizes every container.
-///
-/// The one exception is the unit type: any type equivalent to it — an alias
-/// of `void`/`null`, `null | null`, `never | null`, or `void` itself — becomes
-/// `Null`, so a generator's `is_unit` (which looks for `Null`) gives the same
-/// answer the checker does for the shorthand rules.
 fn convert_tir_to_codegen_ty(
     db: &ProjectDatabase,
     viewer: SourceRoot,
@@ -668,7 +498,6 @@ fn convert_tir_to_codegen_ty(
     convert_tir_leaf(db, viewer, ty, &unit).canonicalize()
 }
 
-/// Decides which types are the unit type, with the package's aliases in view.
 struct UnitCtx<'a>(baml_type::unify::AliasEquivCtx<'a>);
 
 impl UnitCtx<'_> {
@@ -685,8 +514,6 @@ fn convert_tir_leaf(
     unit: &UnitCtx<'_>,
 ) -> cg::Ty {
     let convert = |ty: &TirTy| convert_tir_leaf(db, viewer, ty, unit);
-    // Only an alias or a union can denote the unit type without being
-    // spelled `null`/`void`; everything else is decided by its own arm.
     if matches!(ty, TirTy::TypeAlias(_) | TirTy::Union(_)) && unit.is_unit(ty) {
         return cg::Ty::Null;
     }
@@ -699,7 +526,6 @@ fn convert_tir_leaf(
         TirTy::Null => cg::Ty::Null,
         TirTy::Uint8Array => cg::Ty::Uint8Array,
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
-        // A host knows a `baml.media` class's values as media.
         TirTy::Class(qtn, _)
             if let Some(kind) = baml_type::compiler_aliases::media_class(
                 baml_compiler2_hir::package::lang_roots(db),
@@ -770,16 +596,9 @@ fn convert_tir_leaf(
         TirTy::Unknown => cg::Ty::Unknown,
         TirTy::Never => cg::Ty::Never,
 
-        // These are compiler recovery/inference states, not public API types.
-        // Diagnostics have already been emitted; retain the historical opaque
-        // fallback so code generation remains total in error-tolerant flows.
         TirTy::AssociatedTypeProjection { .. } | TirTy::Error => cg::Ty::Unknown,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -817,8 +636,6 @@ mod tests {
     fn codegen_union(members: Vec<cg::Ty>) -> cg::Ty {
         cg::Ty::Union(members.into())
     }
-
-    // ── Unit tests for pure helpers ─────────────────────────────────────────
 
     #[test]
     fn test_split_companion_with_at() {
@@ -861,13 +678,6 @@ mod tests {
         assert_eq!(cg_name.name().as_str(), "Sentiment");
     }
 
-    // ── Integration tests using ProjectDatabase ─────────────────────────────
-
-    /// Verifies that companions land in the pool as their own
-    /// `Symbol::Function` entries keyed on the suffixed name. A BAML
-    /// declarative function causes `@spec`, `@build_request`, `@render_prompt`,
-    /// `@parse`, and `@stream` companion functions to be synthesized by the
-    /// companion expander.
     #[test]
     fn test_companions_inserted_as_independent_pool_entries() {
         let root = Path::new("/tmp/bep030_companions");
@@ -880,8 +690,6 @@ mod tests {
 
         let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
 
-        // Only the parent, spec, and stream functions cross into generated
-        // host SDKs. The remaining companions stay internal BAML callables.
         for expected in [
             "extract_resume",
             "extract_resume@spec",
@@ -898,8 +706,6 @@ mod tests {
         }
     }
 
-    /// Nothing in `baml.sync` is callable from a host SDK, and its classes
-    /// reach hosts as opaque handles with no methods.
     #[test]
     fn sync_has_no_host_operations() {
         let root = Path::new("/tmp/sync_host_surface");
@@ -930,9 +736,6 @@ mod tests {
         }
     }
 
-    /// The unit type reaches generators as `Null` however it is spelled, so a
-    /// generator's "returns nothing" form agrees with the checker's shorthand
-    /// rules: through an alias, a redundant union, or an uninhabited member.
     #[test]
     fn unit_equivalent_types_reach_generators_as_null() {
         let root = Path::new("/tmp/unit_equivalent_codegen");
@@ -993,13 +796,6 @@ function extract_resume(resume: string) -> Resume {
 
         let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
 
-        // The compiler injects `client: ai.Client? = null` and
-        // `on_event: ((ai.events.Event) -> void)? = null` onto the LLM
-        // function. `ai.Client` is an interface, which no target language can
-        // represent — leaving it in the pool made every generator classify
-        // the function as unsupported and drop it entirely. `on_event` is a
-        // representable function type and IS part of the SDK surface, on the
-        // function and its `@stream` companion only.
         for (bare, expected) in [
             ("extract_resume", &["resume", "on_event"][..]),
             ("extract_resume@spec", &["resume"][..]),
@@ -1107,9 +903,6 @@ class Extractor {
 
     #[test]
     fn test_user_on_event_params_are_never_marked_injected() {
-        // A user may name a parameter `on_event`; only the compiler-injected
-        // listener (function typed, on an LLM function or real companion)
-        // carries provenance.
         let root = Path::new("/tmp/user_on_event_params");
         let mut db = ProjectDatabase::new();
         db.workspace(root);
@@ -1175,10 +968,6 @@ function extract(client: string, text: string) -> string {
         );
     }
 
-    /// Smoke test: `///` on classes / fields / enums / variants must reach the
-    /// `SymbolPool`. Pre-existing failure mode here was that the symbol pool
-    /// was built but every `docstring` was `None` despite the AST carrying
-    /// it — hence the codegen produced bodies with no `"""…"""`.
     #[test]
     fn test_doc_comments_reach_symbol_pool() {
         let root = Path::new("/tmp/docstrings_repro");
@@ -1238,11 +1027,6 @@ function extract(client: string, text: string) -> string {
         );
     }
 
-    /// 32d: the inferred throws contract (`callable_throws`) must reach the
-    /// `SymbolPool` as `Function.throws`. Covers both a declared union clause
-    /// and a no-clause-but-throwing body (the inferred-contract case — the
-    /// whole reason for sourcing from `callable_throws`, not the syntactic
-    /// clause).
     #[test]
     fn test_throws_reaches_symbol_pool() {
         fn walk(ty: &cg::Ty, out: &mut Vec<String>) {
@@ -1289,14 +1073,11 @@ function extract(client: string, text: string) -> string {
             out
         };
 
-        // Declared union throws → both names, in declaration order.
         assert_eq!(
             throws_names("f"),
             vec!["E1".to_string(), "E2".to_string()],
             "declared union throws must reach pool in order",
         );
-        // No `throws` clause but a throwing body → the inferred contract still
-        // surfaces E1.
         assert_eq!(
             throws_names("g"),
             vec!["E1".to_string()],
@@ -1372,10 +1153,6 @@ function extract(client: string, text: string) -> string {
         );
     }
 
-    /// Verifies that user-package classes with static and instance methods
-    /// land on the owning class as `static_methods` / `instance_methods`,
-    /// the receiver is dropped from instance-method `arguments`, and free
-    /// functions on the same file route through the standard pool entry.
     #[test]
     fn test_user_class_methods_attach_to_class() {
         let root = Path::new("/tmp/12b_user_methods");
@@ -1409,16 +1186,11 @@ function extract(client: string, text: string) -> string {
         assert_eq!(static_names, vec!["zero"], "static methods mismatch");
         assert_eq!(instance_names, vec!["bump"], "instance methods mismatch");
 
-        // Instance method's `arguments` excludes the `self` receiver — it's
-        // a Python convention prepended at render time.
         let bump = &class.instance_methods[0];
         let bump_args: Vec<&str> = bump.arguments.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(bump_args, vec!["by"], "self should not be in arguments");
     }
 
-    /// `Self` must be resolved by the compiler-owned type lowering before any
-    /// host generator sees the signature. This pins bare and nested positions
-    /// for both instance and static class methods.
     #[test]
     fn test_class_method_self_lowers_to_owning_codegen_class() {
         let root = Path::new("/tmp/12c_method_self");
@@ -1546,10 +1318,6 @@ class GenericMirror<T> {
         assert!(is_instantiated_self(&identity.return_type));
     }
 
-    /// Verifies that a class in a namespaced folder gets `namespace_path` populated.
-    /// A type alias resolves within its own package: two packages each
-    /// declaring `Id` reach the pool with their own expansion, the caches
-    /// keyed by the packages' identity and never by what they are labelled.
     #[test]
     fn type_aliases_resolve_per_package_identity() {
         use baml_db::{SourceRootKind, SourceRootSpec};
@@ -1590,8 +1358,6 @@ class GenericMirror<T> {
         assert_eq!(id("lib"), cg::Ty::String);
     }
 
-    /// A file in the `foo` subdirectory should produce a class with
-    /// `namespace_path == ["foo"]` and `pkg == "user"`.
     #[test]
     fn test_namespaced_class_has_path() {
         let root = Path::new("/tmp/bep030_ns_path");
@@ -1617,11 +1383,6 @@ class GenericMirror<T> {
         );
     }
 
-    /// Pure-expression functions (no `llm` declarative meta) must reach the
-    /// pool as `Symbol::Function` entries so Python codegen emits a factory
-    /// binding for them. Regression for 18b §2 / 18c2: a non-LLM,
-    /// non-internal parent function used to be filtered out, leaving the
-    /// only emission path through synthetic class-field workarounds.
     #[test]
     fn test_pure_expression_function_reaches_pool() {
         let root = Path::new("/tmp/18c2_pure_expression_function");

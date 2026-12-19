@@ -1,5 +1,3 @@
-//! Typed, deterministic projection from BAML identities to C# identifiers.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -78,9 +76,6 @@ pub enum CSharpVisibility {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CSharpNameOrigin {
-    /// A member whose spelling is a contract: an interface implementation or
-    /// the generated wrapper's own surface. It always takes its base; anything
-    /// else in its scope that projects there is renamed.
     Fixed,
     Source,
     CompilerGenerated,

@@ -1,17 +1,8 @@
-// Codex CLI internals: how one turn's prompt reaches the process.
-
-/// (internal) One CLI run's prompt: the text the CLI reads on stdin, and the
-/// image files it attaches with --image.
 class PromptInput {
     text: string,
     images: string[],
 }
 
-/// (internal) The turn's input as stdin text plus attachments: text reads
-/// as given, and each image becomes `[image N]` and is written to `dir` as
-/// the Nth attachment. The CLI takes images only as files passed apart from
-/// the prompt, so the numbered placeholder is what ties each one to its place
-/// in the text.
 function prompt_input(parts: ai.internal.HarnessPart[], dir: string) -> PromptInput {
     let text = "";
     let images: string[] = [];
@@ -34,9 +25,6 @@ function prompt_input(parts: ai.internal.HarnessPart[], dir: string) -> PromptIn
     }
 }
 
-/// (internal) One image part written to `dir` as attachment `n`. A URL is
-/// fetched first, since the CLI reads files only. The CLI has no PDF, audio
-/// or video input, so those are a typed error, never a silent placeholder.
 function _write_image(media: ai.MediaPart, dir: string, n: int) -> string {
     let modality = ai.internal.modality(media);
     if (modality != "image") {
@@ -59,8 +47,6 @@ function _write_image(media: ai.MediaPart, dir: string, n: int) -> string {
     path
 }
 
-/// (internal) The file extension for the four image media types OpenAI's
-/// models accept, or null for any other.
 function _image_extension(mime: string) -> string? {
     match (mime) {
         "image/jpeg" => "jpg",

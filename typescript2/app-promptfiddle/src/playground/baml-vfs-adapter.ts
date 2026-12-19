@@ -1,8 +1,3 @@
-/**
- * BamlVfsAdapter — wraps BamlVfs.wasmVfs in the IFileSystem interface
- * expected by just-bash, so shell commands can read/write playground files.
- */
-
 import type {
   IFileSystem,
   FsStat,
@@ -17,11 +12,6 @@ type WasmVfsDirEntry = {
   is_symlink: boolean;
 };
 
-/**
- * The wasmVfs property shape exposed by BamlVfs.
- * We declare a minimal structural type here to avoid importing BamlVfs
- * directly (which would pull in the full WASM bootstrap in tests).
- */
 interface WasmVfsLike {
   readFile(path: string): Uint8Array;
   writeFile(path: string, data: Uint8Array): void;
@@ -51,12 +41,6 @@ interface WasmVfsLike {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-/**
- * Implements the just-bash IFileSystem interface backed by BamlVfs.wasmVfs.
- *
- * The underlying wasmVfs methods are synchronous; we wrap them in
- * Promise.resolve() to satisfy the async interface.
- */
 export class BamlVfsAdapter implements IFileSystem {
   constructor(private readonly vfs: WasmVfsLike) {}
 
@@ -139,7 +123,6 @@ export class BamlVfsAdapter implements IFileSystem {
   }
 
   async mv(src: string, dest: string): Promise<void> {
-    // Try file first, fall back to directory
     let meta: { file_type: string } | null = null;
     try {
       meta = this.vfs.metadata(src);
@@ -159,12 +142,10 @@ export class BamlVfsAdapter implements IFileSystem {
   }
 
   getAllPaths(): string[] {
-    // Not enumerable from the wasmVfs API without walking
     return [];
   }
 
   async chmod(_path: string, _mode: number): Promise<void> {
-    // No-op: wasmVfs doesn't track permissions
   }
 
   async symlink(_target: string, _linkPath: string): Promise<void> {
@@ -196,7 +177,6 @@ export class BamlVfsAdapter implements IFileSystem {
       this.vfs.setTime("modification", path, mtime.getTime());
       this.vfs.setTime("access", path, atime.getTime());
     } catch {
-      // Ignore if not supported
     }
   }
 }

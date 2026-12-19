@@ -132,8 +132,6 @@ test_deserializer!(
 
 test_deserializer!(
     test_literal_string_case_mismatch_upper,
-    // Came up with this example unintentionally but this causes ambiguity
-    // issues with unions ("two" | "one"), see the TODO at the end of this file.
     r#"The ansewr "TWO" is the correct one"#,
     baml_ty!("two"),
     baml_db! {},
@@ -178,10 +176,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// TODO: This one should fail because of ambiguity but we end up picking
-// the first option (TWO). For enums it does fail because they are treated
-// as one single type whereas unions of literals are treated as separate
-// types so the substring match strategy works here.
 test_deserializer!(
     test_union_literal_string_with_both,
     "TWO or THREE",
@@ -200,7 +194,6 @@ test_deserializer!(
     1
 );
 
-// Test with integer value
 test_deserializer!(
     test_union_literal_with_multiple_types_from_object_int,
     r#"{
@@ -211,7 +204,6 @@ test_deserializer!(
     1
 );
 
-// Test with boolean value
 test_deserializer!(
     test_union_literal_with_multiple_types_from_object_bool,
     r#"{
@@ -222,7 +214,6 @@ test_deserializer!(
     true
 );
 
-// Test with string value
 test_deserializer!(
     test_union_literal_with_multiple_types_from_object_string,
     r#"{
@@ -252,7 +243,6 @@ test_partial_none_deserializer!(
     baml_db! {}
 );
 
-// Test with object that has multiple keys (should fail)
 test_failing_deserializer!(
     test_union_literal_with_multiple_types_from_multi_key_object,
     r#"{
@@ -263,7 +253,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// Test with nested object (should fail)
 test_failing_deserializer!(
     test_union_literal_with_multiple_types_from_nested_object,
     r#"{
@@ -275,7 +264,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// Test with quoted string value
 test_deserializer!(
     test_union_literal_with_multiple_types_from_object_quoted_string,
     r#"{
@@ -286,7 +274,6 @@ test_deserializer!(
     "THREE"
 );
 
-// Test with string value and extra text
 test_deserializer!(
     test_union_literal_with_multiple_types_from_object_string_extra,
     r#"{
@@ -297,7 +284,6 @@ test_deserializer!(
     "THREE"
 );
 
-// Test with array value (should fail)
 test_failing_deserializer!(
     test_union_literal_with_multiple_types_from_object_array,
     r#"{
@@ -307,7 +293,6 @@ test_failing_deserializer!(
     baml_db! {}
 );
 
-// A pending literal field defaults to the literal itself.
 test_partial_deserializer!(
     test_partial_class_with_pending_literal,
     r#"{"#,

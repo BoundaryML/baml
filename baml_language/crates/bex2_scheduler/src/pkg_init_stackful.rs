@@ -1,8 +1,3 @@
-//! Stackful-only package initialization slow paths, naked worker-register
-//! bridges (`aarch64` / `x86_64` `SysV`), and Rust-task closure trampolines.
-//!
-//! Compiled only when `not(stackless)`; included as `pkg_init::stackful`.
-
 use std::{ffi::c_void, ptr::NonNull, sync::atomic::Ordering};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -25,8 +20,6 @@ use crate::{
 };
 
 impl PackageInitTable {
-    /// Tier-1 slow-path implementation for [`baml_rt_program_init_once`].
-    /// Returns the live (possibly post-migration) `*mut OSWorker`.
     unsafe fn run_program_init_once_slow(
         &self,
         mut worker: *mut OSWorker,
@@ -86,7 +79,6 @@ impl PackageInitTable {
             match action {
                 StaticBegin::Done => return worker,
                 StaticBegin::NeedAlloc => {
-                    // Allocate FutureObject OUTSIDE `self.state` mutex!
                     let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
@@ -110,13 +102,11 @@ impl PackageInitTable {
                             unsafe { task_await_future(worker, wait_future, false) };
                         worker = unsafe { reload_live_worker(current_task, new_worker) };
                     } else {
-                        // Raw non-task fallback: poll safepoint until static init finishes.
                         unsafe { self.wait_static_outside_task(worker) };
                     }
                     return worker;
                 }
                 StaticBegin::Run => {
-                    // We exclusively own static initialization for this Runtime.
                     worker = unsafe { call_program_init_in_task(worker, init_fn) };
                     worker = unsafe { reload_live_worker(current_task, worker) };
 
@@ -134,7 +124,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Fallback wait loop when a non-`BexTask` raw thread races with static init.
     pub(super) unsafe fn wait_static_outside_task(&self, worker: *mut OSWorker) {
         let worker_ref = unsafe { &mut *worker };
         loop {
@@ -158,7 +147,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Fallback wait loop when a non-`BexTask` raw thread races with dynamic package init.
     unsafe fn wait_dynamic_outside_task(&self, worker: *mut OSWorker, pkg_id: u32) {
         let static_count = self.static_pkg_count.load(Ordering::Acquire);
         if pkg_id < static_count {
@@ -191,8 +179,6 @@ impl PackageInitTable {
     }
 }
 
-/// Reloads the live `*mut OSWorker` from `task.current_worker` after any call
-/// that may have suspended and migrated the active [`BexTask`] to another [`OSWorker`].
 #[inline]
 unsafe fn reload_live_worker(task: *mut BexTask, fallback: *mut OSWorker) -> *mut OSWorker {
     if !task.is_null() {
@@ -204,9 +190,6 @@ unsafe fn reload_live_worker(task: *mut BexTask, fallback: *mut OSWorker) -> *mu
     fallback
 }
 
-/// Rust implementation backing [`baml_rt_program_init_once`], returning the live
-/// (possibly post-migration) `*mut OSWorkerHeader` so the `aarch64` naked wrapper
-/// updates the pinned `x21` register.
 unsafe extern "C" fn baml_rt_program_init_once_rust(
     worker: *mut OSWorkerHeader,
     init_fn: Option<ProgramInitFn>,
@@ -224,7 +207,6 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
         return worker;
     };
 
-    // Fast path: 1 Acquire atomic load, zero locks!
     if scheduler.pkg_init.is_static_init_done() {
         return worker;
     }
@@ -237,17 +219,6 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
     live.cast::<OSWorkerHeader>()
 }
 
-/// Tier-1 per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
-///
-/// - Fast path: `static_init_done.load(Acquire) == true` returns immediately with
-///   **zero locks**.
-/// - Slow path: guarantees `init_fn` runs at most once per [`bex2_abi::Runtime`];
-///   concurrent [`BexTask`]s await the static init [`bex2_heap_types::FutureObject`]
-///   without blocking their [`OSWorker`]; failures are recorded as `Failed` (GC-rooted)
-///   and propagated to waiters and subsequent callers.
-/// - On `aarch64` (`x21`) and `x86_64` `SysV` (`r15`), wrapped in a naked shim that
-///   updates the pinned `*mut OSWorker` register from the returned live post-migration
-///   worker so compiled callers never observe a stale pre-migration worker register.
 #[cfg(target_arch = "aarch64")]
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 #[unsafe(naked)]
@@ -295,21 +266,9 @@ pub unsafe extern "C" fn baml_rt_program_init_once(
     worker: *mut OSWorkerHeader,
     init_fn: Option<ProgramInitFn>,
 ) {
-    // SAFETY: Caller guarantees `worker` and `init_fn` are valid.
     let _ = unsafe { baml_rt_program_init_once_rust(worker, init_fn) };
 }
 
-/// Recursively ensures `pkg_id` and all its transitive dependencies are initialized
-/// on the active [`BexTask`], returning the live (possibly migrated) `*mut OSWorker`.
-///
-/// - Any package with `pkg_id < static_pkg_count` and `static_init_done == true`
-///   short-circuits immediately with **zero locks** and without calling `resolve`.
-/// - Dynamic packages (`pkg_id >= static_pkg_count`) run the full
-///   `baml_rt_pkg_init_begin` / `await` / dependency-recursion / `init_fn` /
-///   `baml_rt_pkg_init_end` protocol.
-/// - On failure or real `InitCycle`, transitions every active owning package on the
-///   call stack to `Failed`, wakes all waiting [`BexTask`]s with the error, and
-///   returns with `(*worker).has_exception() == true`.
 pub unsafe fn ensure_package_initialized<'a, F>(
     mut worker: *mut OSWorker,
     pkg_id: u32,
@@ -320,8 +279,6 @@ where
 {
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
 
-    // Tier-1 static package check BEFORE calling `resolve` so dynamic loaders never
-    // need to provide descriptors for statically compiled packages `0..static_pkg_count`.
     let static_count = Scheduler::from_worker(unsafe { &*worker })
         .map_or(0, |scheduler| scheduler.pkg_init.static_pkg_count());
     if pkg_id < static_count {
@@ -377,7 +334,6 @@ where
             worker
         }
         PKG_INIT_RUN => {
-            // 1. Initialize every dependency first (0-cost short-circuit for static deps).
             for &dep_id in desc.dependencies {
                 if let Some(scheduler) = Scheduler::from_worker(unsafe { &*worker })
                     && dep_id < scheduler.pkg_init.static_pkg_count()
@@ -395,13 +351,11 @@ where
                 }
             }
 
-            // 2. Run this package's own `$init` body (if any).
             if let Some(init_fn) = desc.init_fn {
                 worker = unsafe { call_program_init_in_task(worker, init_fn) };
                 worker = unsafe { reload_live_worker(task, worker) };
             }
 
-            // 3. Transition `Initializing -> Done | Failed` and wake all waiters.
             unsafe {
                 baml_rt_pkg_init_end(worker.cast::<OSWorkerHeader>(), desc.pkg_id);
             }
@@ -411,12 +365,6 @@ where
     }
 }
 
-// ============================================================================
-// Root Boot Payload & Migration-Safe BexTask Suspension / Call Bridges
-// ============================================================================
-
-/// Stack-local payload passed into [`root_init_and_run_entry`] by
-/// [`Scheduler::run_rust_root_task`].
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) struct RootBootPayload {
     pub(crate) entry: RustTaskTrampolineFn,
@@ -448,8 +396,6 @@ mod aarch64_bridges {
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
 
-    /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
-    /// in `args` (`x1`) with **ZERO** Rust frames on `BexTaskStack`.
     #[unsafe(naked)]
     pub(crate) unsafe extern "C" fn program_init_trampoline(
         _worker: *mut c_void,
@@ -462,12 +408,6 @@ mod aarch64_bridges {
         naked_asm!("br x1");
     }
 
-    /// Naked `TrampolineFn` adapter for [`Scheduler::run_rust_root_task`].
-    ///
-    /// Pushes a sentinel [`bex2_abi::AnchorSegment`] with
-    /// `stop_fp = x29, anchor_fp = 0` so Stop-The-World GC never walks through
-    /// un-framed Rust functions, updates `x21` to the post-migration `*mut OSWorker`
-    /// returned by `root_init_and_run_rust`, and pops the anchor from the live `x21`.
     #[unsafe(naked)]
     pub(crate) unsafe extern "C" fn root_init_and_run_entry(
         _worker: *mut c_void,
@@ -481,12 +421,6 @@ mod aarch64_bridges {
             "sub sp, sp, #64",
             "stp x29, x30, [sp, #0]",
             "mov x29, sp",
-            // Push closed sentinel AnchorSegment at [sp, #16..#56]:
-            //   prev = worker.anchor_head, stop_fp = x29,
-            //   anchor_sp = 0, anchor_pc = 0, anchor_fp = x29 (== stop_fp)
-            // Setting anchor_fp == stop_fp ensures both `walk_compiled_segment`
-            // (0 iterations) and re-entrant `push_anchor_segment` (sees non-zero
-            // anchor_fp) never walk Rust frames inside this root task.
             "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "str x9, [sp, #16]",
             "str x29, [sp, #24]",
@@ -496,7 +430,6 @@ mod aarch64_bridges {
             "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "bl {rust_impl}",
             "mov x21, x0",
-            // Pop sentinel AnchorSegment from live post-migration x21.
             "ldr x9, [sp, #16]",
             "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "ldp x29, x30, [sp, #0]",
@@ -507,8 +440,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes [`baml_rt_program_init_once`] with `x21 = worker` while preserving
-    /// the Rust caller's callee-saved `x21`, returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_program_init_once(
         _worker: *mut OSWorkerHeader,
@@ -530,10 +461,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes `baml_rt_await_slow` with `x21 = worker` and a sentinel
-    /// `AnchorSegment` (`stop_fp = x29`) so suspended-task GC never walks Rust
-    /// frames below this bridge, writes the result `Value` into `*out_res`, and
-    /// returns the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
@@ -549,7 +476,6 @@ mod aarch64_bridges {
             "mov x29, sp",
             "mov x19, x4",
             "mov x21, x0",
-            // Push sentinel AnchorSegment at [sp, #32..#72] with stop_fp = x29.
             "ldr x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "str x9, [sp, #32]",
             "str x29, [sp, #40]",
@@ -564,7 +490,6 @@ mod aarch64_bridges {
             "cbz x19, 1f",
             "stp x0, x1, [x19]",
             "1:",
-            // Pop sentinel AnchorSegment from live post-migration x21.
             "ldr x9, [sp, #32]",
             "str x9, [x21, #{ANCHOR_HEAD_OFF}]",
             "mov x0, x21",
@@ -577,8 +502,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes `baml_rt_sleep` with `x21 = worker` and sentinel `AnchorSegment`,
-    /// returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
@@ -615,8 +538,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes `baml_rt_yield` with `x21 = worker` and sentinel `AnchorSegment`,
-    /// returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_yield(_worker: *mut OSWorker) -> *mut OSWorker {
         naked_asm!(
@@ -645,8 +566,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Invokes `baml_rt_io_wait(op_ptr, shielded_flag)` with `x21 = worker` and
-    /// sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_io_wait(
         _worker: *mut OSWorker,
@@ -681,8 +600,6 @@ mod aarch64_bridges {
         );
     }
 
-    /// Calls a `ProgramInitFn(worker)` with `x21 = worker` (so compiled
-    /// `baml_program_init` preserves migrated `x21`) and returns the post-call `x21`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_call_program_init(
         _worker: *mut OSWorker,
@@ -718,8 +635,6 @@ mod x86_64_sysv_bridges {
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
 
-    /// Pure-assembly `TrampolineFn` tail-calling a `ProgramInitFn(worker)` passed
-    /// in `args` (`rsi`) with **ZERO** Rust frames on `BexTaskStack`.
     #[unsafe(naked)]
     pub(crate) unsafe extern "C" fn program_init_trampoline(
         _worker: *mut c_void,
@@ -732,12 +647,6 @@ mod x86_64_sysv_bridges {
         naked_asm!("jmp rsi");
     }
 
-    /// Naked `TrampolineFn` adapter for [`Scheduler::run_rust_root_task`].
-    ///
-    /// Pushes a sentinel [`bex2_abi::AnchorSegment`] with
-    /// `stop_fp = rbp, anchor_fp = 0` so Stop-The-World GC never walks through
-    /// un-framed Rust functions, updates `r15` to the post-migration `*mut OSWorker`
-    /// returned by `root_init_and_run_rust`, and pops the anchor from the live `r15`.
     #[unsafe(naked)]
     pub(crate) unsafe extern "C" fn root_init_and_run_entry(
         _worker: *mut c_void,
@@ -750,12 +659,6 @@ mod x86_64_sysv_bridges {
         naked_asm!(
             "push rbp",
             "mov rbp, rsp",
-            // 48B frame keeps rsp 16-byte aligned; closed sentinel AnchorSegment at [rsp + 0..+40]:
-            //   prev = worker.anchor_head, stop_fp = rbp,
-            //   anchor_sp = 0, anchor_pc = 0, anchor_fp = rbp (== stop_fp)
-            // Setting anchor_fp == stop_fp ensures both `walk_compiled_segment`
-            // (0 iterations) and re-entrant `push_anchor_segment` (sees non-zero
-            // anchor_fp) never walk Rust frames inside this root task.
             "sub rsp, 48",
             "mov r10, [rdi + {ANCHOR_HEAD_OFF}]",
             "mov [rsp + 0], r10",
@@ -766,7 +669,6 @@ mod x86_64_sysv_bridges {
             "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
             "call {rust_impl}",
             "mov r15, rax",
-            // Pop sentinel AnchorSegment from live post-migration r15.
             "mov r10, [rsp + 0]",
             "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
             "add rsp, 48",
@@ -777,8 +679,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes [`baml_rt_program_init_once`] with `r15 = worker` while preserving
-    /// the Rust caller's callee-saved `r15`, returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_program_init_once(
         _worker: *mut OSWorkerHeader,
@@ -800,10 +700,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes `baml_rt_await_slow` with `r15 = worker` and a sentinel
-    /// `AnchorSegment` (`stop_fp = rbp`) so suspended-task GC never walks Rust
-    /// frames below this bridge, writes the result `Value` into `*out_res`, and
-    /// returns the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
@@ -820,7 +716,6 @@ mod x86_64_sysv_bridges {
             "sub rsp, 48",
             "mov rbx, r8",
             "mov r15, rdi",
-            // Push sentinel AnchorSegment at [rsp + 0..+40] with stop_fp = rbp.
             "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
             "mov [rsp + 0], r10",
             "mov [rsp + 8], rbp",
@@ -837,7 +732,6 @@ mod x86_64_sysv_bridges {
             "mov [rbx + 0], rax",
             "mov [rbx + 8], rdx",
             "2:",
-            // Pop sentinel AnchorSegment from live post-migration r15.
             "mov r10, [rsp + 0]",
             "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
             "mov rax, r15",
@@ -851,8 +745,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes `baml_rt_sleep` with `r15 = worker` and sentinel `AnchorSegment`,
-    /// returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
@@ -891,8 +783,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes `baml_rt_yield` with `r15 = worker` and sentinel `AnchorSegment`,
-    /// returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_yield(_worker: *mut OSWorker) -> *mut OSWorker {
         naked_asm!(
@@ -923,8 +813,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Invokes `baml_rt_io_wait(op_ptr, shielded_flag)` with `r15 = worker` and
-    /// sentinel `AnchorSegment`, returning the post-migration `*mut OSWorker`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_io_wait(
         _worker: *mut OSWorker,
@@ -961,8 +849,6 @@ mod x86_64_sysv_bridges {
         );
     }
 
-    /// Calls a `ProgramInitFn(worker)` with `r15 = worker` (so compiled
-    /// `baml_program_init` preserves migrated `r15`) and returns the post-call `r15`.
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_call_program_init(
         _worker: *mut OSWorker,
@@ -997,9 +883,7 @@ pub(crate) unsafe extern "C" fn program_init_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    // SAFETY: Caller passes a valid `ProgramInitFn` pointer in `init_fn_as_args`.
     let init_fn: ProgramInitFn = unsafe { std::mem::transmute(init_fn_as_args) };
-    // SAFETY: Caller guarantees `worker` is valid.
     unsafe { init_fn(worker) };
 }
 
@@ -1013,26 +897,19 @@ pub(crate) unsafe extern "C" fn root_init_and_run_entry(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    // SAFETY: Caller guarantees `worker`, `args`, and `out` are valid.
     let _ = unsafe { root_init_and_run_rust(worker.cast::<OSWorker>(), args, arg_count, out) };
 }
 
-/// Migration-safe Rust wrapper around [`baml_rt_program_init_once`] that preserves
-/// the Rust caller's callee-saved pinned worker register (`x21` / `r15`) and
-/// returns the live post-migration `*mut OSWorker`.
 pub unsafe fn task_program_init_once(
     worker: *mut OSWorker,
     init_fn: ProgramInitFn,
 ) -> *mut OSWorker {
-    // SAFETY: Caller guarantees `worker` is valid.
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
     #[cfg(target_arch = "aarch64")]
-    // SAFETY: Invokes naked aarch64 bridge with valid `worker` and `init_fn`.
     let post = unsafe {
         aarch64_bridges::bridge_program_init_once(worker.cast::<OSWorkerHeader>(), Some(init_fn))
     };
     #[cfg(all(target_arch = "x86_64", not(windows)))]
-    // SAFETY: Invokes naked x86_64 SysV bridge with valid `worker` and `init_fn`.
     let post = unsafe {
         x86_64_sysv_bridges::bridge_program_init_once(
             worker.cast::<OSWorkerHeader>(),
@@ -1040,20 +917,13 @@ pub unsafe fn task_program_init_once(
         )
     };
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
-    // SAFETY: Fallback direct Rust call on unsupported targets.
     let post = unsafe {
         baml_rt_program_init_once_rust(worker.cast::<OSWorkerHeader>(), Some(init_fn))
             .cast::<OSWorker>()
     };
-    // SAFETY: `task` is non-moving; reload live worker if task migrated.
     unsafe { reload_live_worker(task, post) }
 }
 
-/// Awaits `future` inside the active [`BexTask`] without blocking its [`OSWorker`],
-/// returning `(post_migration_worker, settled_value)`.
-///
-/// If the awaited future settled with an error or cancellation, the exception is
-/// placed on the returned [`OSWorker`].
 pub unsafe fn task_await_future(
     worker: *mut OSWorker,
     future: Value,
@@ -1063,7 +933,6 @@ pub unsafe fn task_await_future(
     {
         let mut res = Value::NULL;
         let (hdr, pay) = value_to_parts(future);
-        // SAFETY: Invokes naked aarch64 await bridge with sentinel `AnchorSegment`.
         let new_worker = unsafe {
             aarch64_bridges::bridge_await_slow(
                 worker,
@@ -1079,7 +948,6 @@ pub unsafe fn task_await_future(
     {
         let mut res = Value::NULL;
         let (hdr, pay) = value_to_parts(future);
-        // SAFETY: Invokes naked x86_64 SysV await bridge with sentinel `AnchorSegment`.
         let new_worker = unsafe {
             x86_64_sysv_bridges::bridge_await_slow(
                 worker,
@@ -1098,19 +966,15 @@ pub unsafe fn task_await_future(
     }
 }
 
-/// Suspends the active [`BexTask`] for `delay_ns` nanoseconds via the [`Scheduler`]
-/// timer heap and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool) -> *mut OSWorker {
     #[cfg(target_arch = "aarch64")]
     {
         let (hdr, pay) = value_to_parts(Value::int(delay_ns));
-        // SAFETY: Invokes naked aarch64 sleep bridge with sentinel `AnchorSegment`.
         unsafe { aarch64_bridges::bridge_sleep(worker, hdr, pay, usize::from(shielded)) }
     }
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     {
         let (hdr, pay) = value_to_parts(Value::int(delay_ns));
-        // SAFETY: Invokes naked x86_64 SysV sleep bridge with sentinel `AnchorSegment`.
         unsafe { x86_64_sysv_bridges::bridge_sleep(worker, hdr, pay, usize::from(shielded)) }
     }
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -1120,17 +984,13 @@ pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool
     }
 }
 
-/// Cooperatively yields the active [`BexTask`] to the [`Scheduler`] global queue
-/// and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     #[cfg(target_arch = "aarch64")]
     {
-        // SAFETY: Invokes naked aarch64 yield bridge with sentinel `AnchorSegment`.
         unsafe { aarch64_bridges::bridge_yield(worker) }
     }
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     {
-        // SAFETY: Invokes naked x86_64 SysV yield bridge with sentinel `AnchorSegment`.
         unsafe { x86_64_sysv_bridges::bridge_yield(worker) }
     }
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -1139,8 +999,6 @@ pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     }
 }
 
-/// Parks the active [`BexTask`] on an IO wait (`baml_rt_io_wait`) and returns
-/// the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_io_wait(
     worker: *mut OSWorker,
     op_ptr: usize,
@@ -1148,12 +1006,10 @@ pub unsafe fn task_io_wait(
 ) -> *mut OSWorker {
     #[cfg(target_arch = "aarch64")]
     {
-        // SAFETY: Invokes naked aarch64 io_wait bridge with sentinel `AnchorSegment`.
         unsafe { aarch64_bridges::bridge_io_wait(worker, op_ptr, shielded_flag) }
     }
     #[cfg(all(target_arch = "x86_64", not(windows)))]
     {
-        // SAFETY: Invokes naked x86_64 SysV io_wait bridge with sentinel `AnchorSegment`.
         unsafe { x86_64_sysv_bridges::bridge_io_wait(worker, op_ptr, shielded_flag) }
     }
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
@@ -1163,43 +1019,30 @@ pub unsafe fn task_io_wait(
     }
 }
 
-/// Spawns a child [`BexTask`] executing callable `body` (`ClosureObject`,
-/// `RawFunctionObject`, or `BoundMethodObject`) via direct-call [`crate::baml_rt_spawn_closure`]
-/// (zero `SwitchFrame` stack switch!) and returns `(worker, future_value)`.
 pub unsafe fn task_spawn_simple(worker: *mut OSWorker, body: Value) -> (*mut OSWorker, Value) {
     let mut future = Value::NULL;
     let (hdr, pay) = bex2_abi::value_to_parts(body);
-    // SAFETY: Caller guarantees `worker` is valid and anchored.
     unsafe { crate::baml_rt_spawn_closure(worker, hdr, pay, &raw mut future) };
     (worker, future)
 }
 
-/// Invokes a [`ProgramInitFn`] inside the active [`BexTask`] and returns the live
-/// (possibly migrated) `*mut OSWorker`.
 pub unsafe fn call_program_init_in_task(
     worker: *mut OSWorker,
     init_fn: ProgramInitFn,
 ) -> *mut OSWorker {
-    // SAFETY: Caller guarantees `worker` is valid.
     let task = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
     #[cfg(target_arch = "aarch64")]
-    // SAFETY: Invokes naked aarch64 program init bridge with valid `worker` and `init_fn`.
     let post = unsafe { aarch64_bridges::bridge_call_program_init(worker, init_fn) };
     #[cfg(all(target_arch = "x86_64", not(windows)))]
-    // SAFETY: Invokes naked x86_64 SysV program init bridge with valid `worker` and `init_fn`.
     let post = unsafe { x86_64_sysv_bridges::bridge_call_program_init(worker, init_fn) };
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let post = {
-        // SAFETY: Fallback direct call on unsupported targets.
         unsafe { init_fn(worker.cast::<c_void>()) };
         worker
     };
-    // SAFETY: `task` is non-moving; reload live worker if task migrated.
     unsafe { reload_live_worker(task, post) }
 }
 
-/// Allocates a migration-safe `ClosureObject` backed by `target` (stored as an
-/// `int` in `captures[0]`) followed by user `captures` in `captures[1..]`.
 pub fn alloc_rust_task_closure(
     worker: &mut OSWorker,
     target: RustTaskTrampolineFn,
@@ -1208,49 +1051,15 @@ pub fn alloc_rust_task_closure(
     let mut all_caps = Vec::with_capacity(1 + captures.len());
     all_caps.push(Value::int(target as usize as i64));
     all_caps.extend_from_slice(captures);
-    // SAFETY: `baml_rt_rust_closure_trampoline` is a valid function pointer.
     let entry = unsafe {
         EntryPoint::from_ptr(
             NonNull::new(baml_rt_rust_closure_trampoline as *const () as *mut u8)
                 .expect("non-null trampoline fn ptr"),
         )
     };
-    // SAFETY: `all_caps` contains valid `Value`s rooted in the newly allocated closure.
     unsafe { worker.alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
-/// Wraps a [`RustTaskTrampolineFn`] for both compiled-BAML callers (via
-/// `lower_indirect_call`) and spawned-task roots (via `baml_rt_task_boot_trampoline`).
-///
-/// Protocol (matching `baml_cranelift`'s `push_anchor_segment` / `pop_anchor_segment`
-/// and `build_anchor_stub`'s `rust_depth` tracking):
-/// 1. Standard frame prologue (`[fp + 0] = caller_fp`, `[fp + 8] = caller_pc`,
-///    `fp + 16 = caller_sp`) so compiled-caller capture matches `build_anchor_stub`.
-/// 2. If `prev_head = worker.header.anchor_head` is non-null (i.e. invoked from
-///    compiled BAML or nested under an existing anchor, NOT as a spawned-task root):
-///    - Increments `worker.ext.rust_depth` by `1` (`NB-93`/`NB-94`) so parking or
-///      preempting across the Rust closure frame immediately hard-traps / is blocked.
-///    - If `prev_head.anchor_fp == 0`, populates `prev_head.{anchor_sp, anchor_pc,
-///      anchor_fp}` with our compiled caller's frame so STW GC walks the compiled
-///      caller if the Rust closure allocates.
-///
-///    When `prev_head == null` (a spawned-task root booted directly via
-///    `baml_rt_task_boot_trampoline`, analogous to `root_init_and_run_entry`),
-///    `rust_depth` is left untouched so migration-safe Rust task drivers in tests
-///    can intentionally call `task_yield` / `task_sleep_ns` / `task_await_future`.
-/// 3. Pushes a closed sentinel [`bex2_abi::AnchorSegment`] with `stop_fp = fp` and
-///    `anchor_fp = fp` (`== stop_fp`, non-zero) so:
-///    - `walk_compiled_segment` skips our Rust frames in 0 iterations (`fp == stop_fp`), and
-///    - any re-entrant compiled BAML callback invoked from inside the Rust closure sees
-///      `prev_head.anchor_fp != 0` and does NOT overwrite our sentinel with Rust frames.
-/// 4. On return from `dispatch_rust_closure_trampoline`, pops the sentinel from the live
-///    post-migration `*mut OSWorker`, restores `worker.ext.rust_depth` if `prev_head != 0`,
-///    clears `prev_head`'s anchor fields if step 2 wrote them, and updates the pinned worker
-///    register (`x21` / `r15`) iff entered with `pinned == entry_worker` (preserving
-///    callee-saved `x21` / `r15` for external callers).
-///
-/// The `ClosureObject`'s `captures[0]` stores a `CellObject` holding the [`RustTaskTrampolineFn`]
-/// address as `Value::int(fn_ptr as i64)`, and `captures[1..]` hold user capture cells.
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
@@ -1262,22 +1071,12 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _type_arg_count: usize,
 ) {
     core::arch::naked_asm!(
-        // Standard AAPCS64/Cranelift frame prologue:
-        //   [x29 + 0] = caller_fp, [x29 + 8] = caller_pc, x29 + 16 = caller_sp
         "stp x29, x30, [sp, #-16]!",
         "mov x29, sp",
-        // Local stack (64B, 16B aligned):
-        //   [sp, #0..#40] = sentinel AnchorSegment S1
-        //   [sp, #40]     = wrote_prev (u32: 0 or 1)
-        //   [sp, #44]     = prev_rust_depth (u32, valid iff prev_head != 0)
-        //   [sp, #48]     = entry_x21
-        //   [sp, #56]     = entry_worker (x0)
         "sub sp, sp, #64",
         "stp x21, x0, [sp, #48]",
         "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
         "mov w10, wzr",
-        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
-        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "cbz x9, 1f",
         "ldr w11, [x0, #{RUST_DEPTH_OFF}]",
         "str w11, [sp, #44]",
@@ -1293,7 +1092,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov w10, #1",
         "1:",
         "str w10, [sp, #40]",
-        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = x29).
         "str x9,  [sp, #{SEG_PREV_OFF}]",
         "str x29, [sp, #{SEG_STOP_FP_OFF}]",
         "str xzr, [sp, #{SEG_SP_OFF}]",
@@ -1301,12 +1099,9 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "str x29, [sp, #{SEG_FP_OFF}]",
         "mov x9, sp",
         "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
-        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in x0).
         "bl {dispatch}",
-        // Pop sentinel from live post-migration worker (x0).
         "ldr x9,  [sp, #{SEG_PREV_OFF}]",
         "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
-        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
         "cbz x9, 2f",
         "ldr w11, [sp, #44]",
         "str w11, [x0, #{RUST_DEPTH_OFF}]",
@@ -1316,7 +1111,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "str xzr, [x9, #{SEG_PC_OFF}]",
         "str xzr, [x9, #{SEG_FP_OFF}]",
         "2:",
-        // Update pinned x21 iff entered with x21 == entry_worker; else restore entry_x21.
         "ldp x11, x12, [sp, #48]",
         "cmp x11, x12",
         "csel x21, x0, x11, eq",
@@ -1345,23 +1139,13 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _type_arg_count: usize,
 ) {
     core::arch::naked_asm!(
-        // Standard System V / Cranelift frame prologue:
-        //   [rbp + 0] = caller_fp, [rbp + 8] = caller_pc, rbp + 16 = caller_sp
         "push rbp",
         "mov rbp, rsp",
-        // Local stack (64B, preserves 16B alignment):
-        //   [rsp + 0..40] = sentinel AnchorSegment S1
-        //   [rsp + 40]    = wrote_prev (u32: 0 or 1)
-        //   [rsp + 44]    = prev_rust_depth (u32, valid iff prev_head != 0)
-        //   [rsp + 48]    = entry_r15
-        //   [rsp + 56]    = entry_worker (rdi)
         "sub rsp, 64",
         "mov [rsp + 48], r15",
         "mov [rsp + 56], rdi",
         "mov rax, [rdi + {ANCHOR_HEAD_OFF}]",
         "xor r10d, r10d",
-        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
-        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "test rax, rax",
         "jz 2f",
         "mov r11d, dword ptr [rdi + {RUST_DEPTH_OFF}]",
@@ -1379,19 +1163,15 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov r10d, 1",
         "2:",
         "mov dword ptr [rsp + 40], r10d",
-        // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = rbp).
         "mov [rsp + {SEG_PREV_OFF}], rax",
         "mov [rsp + {SEG_STOP_FP_OFF}], rbp",
         "mov qword ptr [rsp + {SEG_SP_OFF}], 0",
         "mov qword ptr [rsp + {SEG_PC_OFF}], 0",
         "mov [rsp + {SEG_FP_OFF}], rbp",
         "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
-        // Dispatch to Rust closure (returns live post-migration *mut OSWorker in rax).
         "call {dispatch}",
-        // Pop sentinel from live post-migration worker (rax).
         "mov r10, [rsp + {SEG_PREV_OFF}]",
         "mov [rax + {ANCHOR_HEAD_OFF}], r10",
-        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
         "test r10, r10",
         "jz 3f",
         "mov r11d, dword ptr [rsp + 44]",
@@ -1402,7 +1182,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov qword ptr [r10 + {SEG_PC_OFF}], 0",
         "mov qword ptr [r10 + {SEG_FP_OFF}], 0",
         "3:",
-        // Update pinned r15 iff entered with r15 == entry_worker; else restore entry_r15.
         "mov r11, [rsp + 48]",
         "cmp r11, [rsp + 56]",
         "cmove r11, rax",
@@ -1430,7 +1209,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    // SAFETY: Caller guarantees `worker`, `args`, and `out` are valid.
     let w = worker.cast::<OSWorker>();
     let bumped = !unsafe { (&*w).header.anchor_head }.is_null();
     let prev_depth = if bumped {
@@ -1446,8 +1224,6 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     }
 }
 
-/// Dispatches a `ClosureObject` whose `captures[0]` stores a `CellObject` holding
-/// a [`RustTaskTrampolineFn`] as `Value::int(fn_ptr as i64)`.
 unsafe extern "C" fn dispatch_rust_closure_trampoline(
     worker: *mut OSWorker,
     args: *const Value,

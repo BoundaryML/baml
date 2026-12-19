@@ -1,5 +1,3 @@
-//! The functions each function calls, and the call graph built from them.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_base::{Name, SourceRoot};
@@ -15,10 +13,8 @@ use baml_compiler2_hir_ty::{
     infer::{InferenceResult, MemberResolution, MethodCallee, infer_body},
 };
 
-/// Every function one function calls, wherever declared.
 pub(crate) type Callees<'db> = HashSet<FunctionRef<'db>>;
 
-/// The calls in an ordinary function's body, lambdas included.
 pub(crate) fn body_callees<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -35,8 +31,6 @@ pub(crate) fn body_callees<'db>(
     )
 }
 
-/// The calls in an LLM function's prompt, read through its `@spec` companion,
-/// whose body the prompt's `ExprId`s index.
 pub(crate) fn prompt_callees<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     spec: FunctionLoc<'db>,
@@ -51,8 +45,6 @@ pub(crate) fn prompt_callees<'db>(
     collect(db, viewer, inference, body, exprs.into_iter())
 }
 
-/// Every expression reachable from `seeds`, nested lambda bodies included:
-/// a lambda the author wrote is their code too, as in `body_callees`.
 fn reachable_with_lambdas(body: &ExprBody, mut seeds: Vec<BodyNode>) -> HashSet<ExprId> {
     let mut exprs = HashSet::new();
     let mut children = Vec::new();
@@ -154,11 +146,6 @@ fn collect<'db>(
     callees
 }
 
-/// Every method that can answer a virtual call to `interface.method`: the
-/// implementations of it in the impl blocks `viewer` can see. Linking a
-/// virtual call to all of them is class hierarchy analysis; the interface's
-/// own declaration, which also covers an adopted default body, is the
-/// resolved callee itself.
 fn implementations<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: SourceRoot,
@@ -172,18 +159,12 @@ fn implementations<'db>(
         .collect()
 }
 
-/// Call-graph facts for one function.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Links {
     pub fan_in: u32,
     pub recursive: bool,
 }
 
-/// Fan-in and recursion for each of `functions`, from the calls among them.
-///
-/// A function is recursive when it calls itself or sits in a larger cycle,
-/// which is Sonar's rule: every function in a recursion cycle earns the
-/// increment.
 pub(crate) fn link<'db>(functions: &[(FunctionLoc<'db>, &Callees<'db>)]) -> Vec<Links> {
     let index: HashMap<FunctionLoc<'db>, usize> = functions
         .iter()

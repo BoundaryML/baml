@@ -3,17 +3,11 @@ import XCTest
 @testable import BamlBridge
 
 final class FFISmokeTests: XCTestCase {
-    /// Proves the full link chain: SwiftPM → BamlBridgeFFI.xcframework →
-    /// Rust staticlib → `version()` over the C ABI (including Buffer
-    /// ownership: bytes copied out, then `free_buffer`).
     func testNativeVersionNonEmpty() {
         let v = BamlRuntime.nativeVersion()
         XCTAssertFalse(v.isEmpty, "native version() returned an empty buffer")
     }
 
-    /// Sanity-check the checked-in swift-protobuf sources: a wire
-    /// round-trip through the inbound envelope. A scalar's arm implies its
-    /// type, so it carries no `value_type` (the decoder refuses one).
     func testProtoRoundTrip() throws {
         var value = BamlBridge_Cffi_V1_InboundValue()
         value.intValue = 42
@@ -32,8 +26,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertTrue(decoded.kwargs.first?.value.hasValueType == false)
     }
 
-    /// A generic call's type arguments ride `CallFunctionArgs.type_args`, in
-    /// the order given, beside the arguments encoded under the same types.
     func testCallArgsCarryTypeArguments() throws {
         let bytes = try encodeCallArgs(
             [BamlArgument("xs", [Int](), as: BamlSlots.list(BamlSlot<Int>.own))],
@@ -149,9 +141,6 @@ final class FFISmokeTests: XCTestCase {
         )
     }
 
-    /// A static Swift union knows which empty-list arm was constructed. The
-    /// selected child carries that exact list type while the payload stays a
-    /// bare list value; no recursive scan of runtime entries is needed.
     func testEmptyListUnionCarriesSelectedArmType() throws {
         let value: BamlUnion2<[Int], [String]> = .t1([])
         let encoded = try value._bamlEncode().raw
@@ -166,9 +155,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertTrue(list.values.isEmpty)
     }
 
-    /// A Swift array or dictionary knows its element type statically and
-    /// states it, so an empty container or one under an `unknown` or generic
-    /// parameter leaves the engine nothing to infer.
     func testContainersStateTheirStaticElementType() throws {
         let list = try [Int]()._bamlEncode().raw
         guard case .list(let listType)? = list.valueType.ty else {
@@ -199,8 +185,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(payload.fields.first?.value.intValue, 1)
     }
 
-    /// `("draft" | "sent")[]` is a `[String]` in Swift; the list still states
-    /// the literal union its slot declares, never `string[]`.
     func testLiteralListStatesTheDeclaredLiteralUnion() throws {
         let slot = BamlSlots.list(BamlSlot<String>.oneOf(.literal("draft"), .literal("sent")))
         let encoded = try ["draft"]._bamlEncode(as: slot).raw
@@ -217,8 +201,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertFalse(list.values[0].hasValueType)
     }
 
-    /// `Box<"a">` states its literal type argument, and the field typed by
-    /// that argument is encoded under it: a `T[]` field states `"a"[]`.
     func testClassStatesLiteralTypeArgumentsAndPassesThemToFields() throws {
         let slot = BamlSlot<ListBox<String>>._classType("user.ListBox", BamlSlot<String>.literal("a"))
         let encoded = try ListBox(items: ["a"])._bamlEncode(as: slot).raw
@@ -235,8 +217,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(fieldType.item.literal.stringValue, "a")
     }
 
-    /// Media is the type `image`/`audio`/..., in the descriptor numbering
-    /// (which orders `video` and `pdf` unlike the C ABI's media kinds).
     func testMediaDescriptorsSpellTheMediaType() {
         let kinds: [(BamlMedia.Kind, BamlBridge_Cffi_V1_BamlTyMediaKind)] = [
             (.image, .image), (.audio, .audio), (.video, .video), (.pdf, .pdf),
@@ -254,9 +234,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(any.kind, .generic)
     }
 
-    /// A null-bearing recursive alias (`json`) is referenced as `Alias?`; a
-    /// list of it states `json[]`, its `nil` elements being the alias's own
-    /// null, never `(json | null)[]`.
     func testNullBearingAliasListStatesTheAlias() throws {
         let encoded = try [JsonLike?.none, .number(1)]._bamlEncode().raw
         guard case .list(let listType)? = encoded.valueType.ty,
@@ -267,7 +244,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(alias.name, "baml.json.json")
     }
 
-    /// `int?[]` states its optional element type.
     func testOptionalElementsStateTheirNull() throws {
         let encoded = try [Int?.none, 1]._bamlEncode().raw
         guard case .list(let listType)? = encoded.valueType.ty,
@@ -278,9 +254,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(optional.inner.primitive.kind, .bamlTyPrimitiveInt)
     }
 
-    /// The raw engine union contains a null hole that the compact Swift wrapper
-    /// omits. Index 2 must first resolve through self_type to int[] and only then
-    /// select t1; applying index 2 directly to BamlUnion2 would be out of range.
     func testOutboundUnionResolvesSelectedTypeThroughSelfType() throws {
         var payload = BamlBridge_Cffi_V1_BamlOutboundValue()
         payload.listValue = BamlBridge_Cffi_V1_BamlValueList()
@@ -307,8 +280,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(ints, [])
     }
 
-    /// A type value has no Swift decodable: decoding one is a mismatch that
-    /// names it.
     func testTypeValueIsRefused() {
         var cls = BamlBridge_Cffi_V1_BamlTyClass()
         cls.name = "user.Box"
@@ -324,8 +295,6 @@ final class FFISmokeTests: XCTestCase {
         }
     }
 
-    /// Every `live` head is one reference, so each occurrence is found,
-    /// through every arm that nests a type; `name` heads are not references.
     func testLiveKeysFindsEveryOccurrence() {
         var param = BamlBridge_Cffi_V1_BamlTyFunctionParam()
         param.ty.classTy.head = .live(1)
@@ -345,11 +314,6 @@ final class FFISmokeTests: XCTestCase {
         XCTAssertEqual(liveKeys(ty), [1, 2, 3, 1])
     }
 
-    /// The encoder's own bound: lists, maps and classes nest at most
-    /// `BamlValueNesting.maxDepth` deep, and one level more is refused, as the
-    /// engine refuses an argument it cannot read, before the encoder descends
-    /// into it. The bound is only necessary: whether a value within it
-    /// crosses is the wire's exact measure (`ArgumentWireDepthTests`).
     func testValueNestedPastTheWireBoundIsRefused() throws {
         func nested(_ depth: Int) -> Nest {
             (0..<depth).reduce(Nest.leaf) { inner, _ in .list([inner]) }
@@ -374,8 +338,6 @@ final class FFISmokeTests: XCTestCase {
     }
 }
 
-/// Hand-written stand-ins for generated models, shaped as sdkgen_swift emits
-/// them.
 private struct Box<T: BamlCodableValue>: BamlTyped {
     var value: T
 
@@ -398,7 +360,6 @@ private struct ListBox<T: BamlCodableValue>: BamlTyped {
     }
 }
 
-/// A recursive alias of lists, shaped as sdkgen_swift emits one.
 private indirect enum Nest: BamlTyped, BamlLeafEncodable {
     case leaf
     case list([Nest])

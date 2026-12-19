@@ -1,33 +1,17 @@
-//! Per-function and per-let body queries.
-//!
-//! Reads from the `ItemTree` (full AST data) — no CST re-parsing needed.
-//! The semantic body (no spans) and the source map (spans) are split into
-//! separate queries for Salsa early-cutoff.
-
 use std::sync::Arc;
 
 use baml_compiler2_ast::{AstSourceMap, BuiltinKind, Expr, ExprBody, FunctionBodyDef};
 
 use crate::loc::{FunctionLoc, LetLoc};
 
-/// Semantic function body — either an expression body, a builtin, or missing.
-///
-/// No spans — those live in the companion `AstSourceMap` returned by
-/// `function_body_source_map`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBody {
-    /// Expression body (semantic arena, no spans).
     Expr(ExprBody),
-    /// Rust-bound builtin implementation (`rust function` or IO `rust function`).
     Builtin(BuiltinKind),
-    /// Body was omitted or could not be parsed.
     Missing,
 }
 
 impl FunctionBody {
-    /// Whether the body ends in a final expression, the value it evaluates
-    /// to. A body that ends in a statement has none, and neither has a
-    /// function with no expression body at all.
     pub fn has_final_expr(&self) -> bool {
         match self {
             FunctionBody::Expr(body) => body.root_expr.is_some_and(|root| {
@@ -44,10 +28,6 @@ impl FunctionBody {
     }
 }
 
-/// Salsa query: semantic function body (no source map).
-///
-/// Downstream type-checking queries depend on this and will NOT re-run on
-/// whitespace-only file changes (the `ExprBody` arena is span-free).
 #[salsa::tracked(returns(clone))]
 pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> Arc<FunctionBody> {
     let file = function.file(db);
@@ -70,9 +50,6 @@ pub fn function_body<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) ->
     Arc::new(body)
 }
 
-/// Whether the `builtin function` named `name` in `file` is
-/// `baml.spawn.__spawn`, which lowers to a task boundary rather than an
-/// operation in place.
 fn is_spawn(db: &dyn crate::Db, file: baml_base::SourceFile, name: &baml_base::Name) -> bool {
     let package = crate::file_package::file_package(db, file);
     name.as_str() == "__spawn"
@@ -80,10 +57,6 @@ fn is_spawn(db: &dyn crate::Db, file: baml_base::SourceFile, name: &baml_base::N
         && crate::package::lang_roots(db).is(baml_base::LangPackage::Baml, package.root)
 }
 
-/// Salsa query: function body source map (spans only).
-///
-/// Re-runs on any file change, but because downstream type queries only depend
-/// on `function_body`, they are unaffected by whitespace-only changes.
 #[salsa::tracked(returns(clone))]
 pub fn function_body_source_map<'db>(
     db: &'db dyn crate::Db,
@@ -99,19 +72,12 @@ pub fn function_body_source_map<'db>(
     }
 }
 
-/// Semantic let-binding body — the initializer expression, or missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LetBody {
-    /// Expression initializer (semantic arena, no spans).
     Expr(ExprBody),
-    /// Initializer was omitted or could not be parsed.
     Missing,
 }
 
-/// Salsa query: semantic let-binding body (no source map).
-///
-/// Downstream type-checking queries depend on this and will NOT re-run on
-/// whitespace-only file changes (the `ExprBody` arena is span-free).
 #[salsa::tracked(returns(clone))]
 pub fn let_body<'db>(db: &'db dyn crate::Db, let_binding: LetLoc<'db>) -> Arc<LetBody> {
     let file = let_binding.file(db);
@@ -126,10 +92,6 @@ pub fn let_body<'db>(db: &'db dyn crate::Db, let_binding: LetLoc<'db>) -> Arc<Le
     Arc::new(body)
 }
 
-/// Salsa query: let-binding body source map (spans only).
-///
-/// Re-runs on any file change, but because downstream type queries only depend
-/// on `let_body`, they are unaffected by whitespace-only changes.
 #[salsa::tracked(returns(clone))]
 pub fn let_body_source_map<'db>(
     db: &'db dyn crate::Db,
@@ -145,21 +107,10 @@ pub fn let_body_source_map<'db>(
         .map(|(_body, source_map)| source_map.clone())
 }
 
-/// A definition that owns an expression body - the key type for body queries
-/// and (in `baml_compiler2_hir_ty`) inference, mirroring rust-analyzer's
-/// `DefWithBodyId`.
-///
-/// Lambdas are deliberately not members: a lambda's body lives in its owner's
-/// arena and is typed by the owner's inference pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub enum BodyOwnerId<'db> {
     Function(FunctionLoc<'db>),
     Let(LetLoc<'db>),
-    /// A function's parameter-default expressions - ONE owner per
-    /// function because all its defaults share one arena
-    /// (`FunctionDefaults.exprs`). Small expression contexts as ordinary
-    /// body owners is rust-analyzer's shape (`DefWithBodyId::VariantId`
-    /// for enum discriminants, `AnonConstId` in the new solver).
     ParameterDefaults(FunctionLoc<'db>),
 }
 
@@ -185,8 +136,6 @@ impl<'db> From<LetLoc<'db>> for BodyOwnerId<'db> {
     }
 }
 
-/// A body owner's body, borrowing the per-kind query results without cloning
-/// the arenas out of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnerBody {
     Function(Arc<FunctionBody>),
@@ -195,8 +144,6 @@ pub enum OwnerBody {
 }
 
 impl OwnerBody {
-    /// The expression body, if the owner has one (`None` for builtin and
-    /// missing bodies).
     pub fn expr_body(&self) -> Option<&ExprBody> {
         match self {
             OwnerBody::Function(body) => match body.as_ref() {
@@ -212,7 +159,6 @@ impl OwnerBody {
     }
 }
 
-/// The body of any body owner (rust-analyzer's `DefWithBodyId` pattern).
 pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
     match owner {
         BodyOwnerId::Function(function) => OwnerBody::Function(function_body(db, function)),
@@ -223,7 +169,6 @@ pub fn body<'db>(db: &'db dyn crate::Db, owner: BodyOwnerId<'db>) -> OwnerBody {
     }
 }
 
-/// The body source map of any body owner (spans only).
 pub fn body_source_map<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
@@ -240,7 +185,6 @@ pub fn body_source_map<'db>(
     }
 }
 
-/// The scope opened for a body owner's body.
 pub fn body_scope<'db>(
     db: &'db dyn crate::Db,
     owner: BodyOwnerId<'db>,
@@ -248,14 +192,10 @@ pub fn body_scope<'db>(
     match owner {
         BodyOwnerId::Function(function) => crate::item_data::function_scope(db, function),
         BodyOwnerId::Let(let_binding) => crate::item_data::let_scope(db, let_binding),
-        // Defaults are keyed under the FUNCTION's scope (the semantic
-        // index walks them there, `ExprMetadataScope::ParameterDefault`).
         BodyOwnerId::ParameterDefaults(function) => crate::item_data::function_scope(db, function),
     }
 }
 
-/// Every body owner in `file`: functions (methods included), then top-level
-/// lets, each group in source order.
 pub fn file_body_owners(db: &dyn crate::Db, file: baml_base::SourceFile) -> Vec<BodyOwnerId<'_>> {
     let functions = crate::item_data::file_functions(db, file)
         .iter()

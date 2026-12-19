@@ -1,9 +1,6 @@
 #ifndef BAML_BAML_H_
 #define BAML_BAML_H_
 
-// Umbrella header for the BAML C++ bridge runtime. Generated baml_sdk code
-// includes this and refers to everything as ::baml::*.
-
 #include <baml/arg.h>
 #include <baml/bigint.h>
 #include <baml/box.h>
@@ -22,4 +19,4 @@
 #include <baml/spec.h>
 #include <baml/variant.h>
 
-#endif  // BAML_BAML_H_
+#endif

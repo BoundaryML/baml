@@ -1,6 +1,5 @@
 use crate::{baml_db, baml_ty};
 
-// test_union: union of two classes, Foo and Bar
 test_deserializer!(
     test_union,
     r#"{"hi": ["a", "b"]}"#,
@@ -16,9 +15,6 @@ test_deserializer!(
     {"hi": ["a", "b"]}
 );
 
-// test_union_full: skipped (uses old internal APIs like BamlValueWithFlags::Class, field_type())
-
-// test_union2: union of 3 classes with enum fields
 test_deserializer!(
     test_union2,
     r#"```json
@@ -64,7 +60,6 @@ test_deserializer!(
     }
 );
 
-// test_union3: complex schema with many classes and enums
 test_deserializer!(
     test_union3,
     r####"```json
@@ -224,12 +219,6 @@ test_deserializer!(
     baml_db! {},
     "1 cup unsalted butter, room temperature"
 );
-
-// test_try_cast_union_early_return_preserves_incomplete_flag: skipped (uses internal APIs)
-
-// ============================================================================
-// Multi-variant nullable union
-// ============================================================================
 
 test_deserializer!(
     test_union_multi_picks_int,

@@ -1,15 +1,3 @@
-//! Per-root diagnostics: computed on a snapshot, published by the owner.
-//!
-//! [`collect_root_candidate`] runs on the executor against one `Workspace`
-//! root and returns a fully owned [`DiagnosticCandidate`] (texts included).
-//! [`publish_candidate`] runs on the owner: it admits the candidate through
-//! the root's [`crate::state::DiagnosticsFence`], converts it once per
-//! distinct session encoding, and pushes `textDocument/publishDiagnostics`
-//! to every initialized session. Only `Workspace` roots are ever scheduled;
-//! stdlib and dependency files are never published (a shared root's
-//! mutation dirties every workspace root instead — see
-//! [`crate::state::GlobalState::apply`]).
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -29,13 +17,6 @@ use crate::{
     state::{CandidateFile, DiagnosticCandidate, GlobalState, ReferencedFile, SessionKey},
 };
 
-/// Check every file of `root` and bundle the results with the texts a
-/// publisher needs to convert spans, including spans into other roots.
-///
-/// A diagnostic is published under the file its primary span points into
-/// when that file belongs to the root; otherwise under the file whose check
-/// produced it. Package-level diagnostics (cross-file conflicts) are folded
-/// in for the root's files.
 pub fn collect_root_candidate(
     snap: &Snapshot,
     root: SourceRoot,
@@ -56,8 +37,6 @@ pub fn collect_root_candidate(
                 .primary_span()
                 .and_then(|span| index_by_id.get(&span.file_id).copied())
                 .unwrap_or(checked);
-            // Re-attributed diagnostics can be produced by more than one
-            // file's check; the same one is published once.
             if target != checked && buckets[target].contains(&diagnostic) {
                 continue;
             }
@@ -76,7 +55,6 @@ pub fn collect_root_candidate(
         }
     }
 
-    // Texts of files outside the root that any span points into.
     let mut referenced: HashMap<FileId, ReferencedFile> = HashMap::new();
     for diagnostic in buckets.iter().flatten() {
         let spans = diagnostic
@@ -123,16 +101,12 @@ pub fn collect_root_candidate(
     })
 }
 
-/// One publish-ready document in one encoding.
 #[derive(Debug, Clone)]
 pub struct PublishableDocument {
     pub path: PathBuf,
     pub diagnostics: Vec<lsp_types::Diagnostic>,
 }
 
-/// Convert a candidate with one encoding. Pure: no database, no owner
-/// state. Every file of the root is represented (possibly with no
-/// diagnostics) so stale editor markers clear.
 pub fn candidate_to_publishable(
     candidate: &DiagnosticCandidate,
     encoding: PositionEncoding,
@@ -191,9 +165,6 @@ fn to_lsp_diagnostic(
         })
     };
 
-    // The range in the published document. A diagnostic whose primary span
-    // lies in another file (or that has no span) is anchored at the
-    // document start, with the real location as related information.
     let range = match diagnostic.primary_span() {
         Some(span) if span.file_id == document => codecs
             .get(&document)
@@ -256,21 +227,11 @@ fn to_lsp_diagnostic(
     }
 }
 
-/// Publish an admitted candidate to every initialized session, each in its
-/// own encoding and with the exact version of the documents it has open;
-/// then clear markers for files the previous publication covered but this
-/// one does not. A stale candidate (a newer mutation touched the root) is
-/// discarded — its own tail is already scheduled.
-///
-/// Files whose text and diagnostics both match the last admitted
-/// publication are skipped for the sessions that received it; a session
-/// seeing this root for the first time gets every file.
 pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidate) {
     let admitted = match state.root_state_mut(candidate.root) {
         Some(root_state) => root_state
             .fence
             .admit(candidate.revision, root_state.last_mutated),
-        // The root was removed while the candidate computed.
         None => false,
     };
     if !admitted {
@@ -349,8 +310,6 @@ pub fn publish_candidate(state: &mut GlobalState, candidate: &DiagnosticCandidat
     publish_cleared(state, &vanished);
 }
 
-/// One empty publication per path to every initialized session, so markers
-/// for files that left the database (removed root, deleted file) clear.
 pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     for path in paths {
         let Some(uri) = publication_uri(state, path) else {
@@ -362,8 +321,6 @@ pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
     }
 }
 
-/// Show what is wrong with the layout on the manifests concerned, in every
-/// initialized session, and clear the manifests that are fine now.
 pub fn publish_problems(state: &mut GlobalState) {
     state.drop_dead_folders();
     let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
@@ -394,7 +351,6 @@ pub fn publish_problems(state: &mut GlobalState) {
         let diagnostics: Vec<lsp_types::Diagnostic> = messages
             .into_iter()
             .map(|(is_warning, message)| lsp_types::Diagnostic {
-                // The whole first line.
                 range: lsp_types::Range::new(
                     lsp_types::Position::new(0, 0),
                     lsp_types::Position::new(1, 0),
@@ -415,9 +371,6 @@ pub fn publish_problems(state: &mut GlobalState) {
     }
 }
 
-/// The URI a publication for `path` must carry: the client's own spelling
-/// while the document is open (editors match publications to buffers by
-/// exact URI), the canonical presentation otherwise.
 fn publication_uri(state: &GlobalState, path: &Path) -> Option<Url> {
     match state.open_document(path) {
         Some(doc) => Some(doc.uri.clone()),
@@ -449,8 +402,6 @@ fn send_publish(
     }
 }
 
-/// Flatten diagnostics into the playground's one-line messages, in input order.
-/// Hosts may sort the result before projecting into their wire types.
 pub fn playground_diagnostics(
     documents: &[PublishableDocument],
 ) -> impl Iterator<Item = (&'static str, String)> + '_ {

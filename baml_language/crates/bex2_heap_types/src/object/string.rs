@@ -9,7 +9,6 @@ use ptr_meta::Pointee;
 
 use crate::{ObjectHeader, ObjectLayout, ThinArc};
 
-/// If zero, the hash is considered unset and will be provided on first use
 #[repr(transparent)]
 pub struct StringHash(AtomicU32);
 
@@ -31,11 +30,9 @@ impl StringHash {
     }
 }
 
-/// A string short enough to hold its text itself.
 #[repr(C, align(16))]
 pub struct SmallStringObject {
     pub(crate) header: ObjectHeader,
-    /// How many bytes of `text` are the string.
     pub len: u8,
     pub text: [u8; 29],
 }
@@ -118,7 +115,6 @@ impl StringSliceObject {
     }
 }
 
-/// Immutable after creation.
 #[derive(Clone)]
 #[repr(transparent)]
 pub struct SharedStr(ThinArc<SharedStrInner>);
@@ -128,7 +124,6 @@ impl SharedStr {
         self.0.strong_count()
     }
 
-    /// Returns `true` if there are no other `SharedStr` references to the same backing.
     #[inline]
     pub fn is_unique(&self) -> bool {
         self.0.is_unique()
@@ -156,13 +151,9 @@ impl From<&str> for SharedStr {
     #[expect(unsafe_code)]
     fn from(text: &str) -> Self {
         let char_len = text.chars().count() as u64;
-        // What `repr(C)` gives a `SharedStrInner`: the count of characters,
-        // the text after it, then padding up to the alignment of the count.
         let (layout, _) = Layout::new::<u64>()
             .extend(Layout::for_value(text))
             .expect("an allocation is at most `isize::MAX` bytes");
-        // SAFETY: the layout is that of a `SharedStrInner` whose text is as
-        // long as `text`, and both of its fields are written.
         Self(unsafe {
             ThinArc::new_with(
                 text.len(),

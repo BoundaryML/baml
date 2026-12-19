@@ -1,9 +1,3 @@
-//! WASM HTTP implementation.
-//!
-//! `WasmHttp` holds the JS fetch function for regular HTTP requests and uses
-//! reqwest directly for SSE streaming. Each `BamlWasmRuntime` gets its own
-//! `WasmHttp` instance, so there are no globals.
-
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -25,15 +19,8 @@ use crate::{
     send_wrapper::SendFuture,
 };
 
-/// WASM HTTP implementation that holds the JS fetch function and response registry.
-///
-/// Regular HTTP uses the JS fetch callback. SSE streaming uses reqwest directly
-/// (its WASM backend calls browser fetch under the hood) with `SseParser` for
-/// parsing, matching the native implementation.
 pub(crate) struct WasmHttp {
-    /// The JS function to call for HTTP requests.
     fetch_fn: crate::send_wrapper::SendWrapper<Function>,
-    /// Registry for HTTP response bodies for this instance.
     registry: Arc<WasmRegistry>,
     run_store: Arc<InMemoryRunStore>,
     notification_callback: crate::send_wrapper::SendWrapper<Function>,
@@ -59,7 +46,6 @@ impl WasmHttp {
         self.fetch_fn.inner()
     }
 
-    /// Shared implementation for both `fetch` (GET) and `send` (arbitrary method).
     fn do_send(
         &self,
         call_id: CallId,
@@ -153,14 +139,6 @@ impl WasmHttp {
                 .ok_or_else(|| VmBamlError::Io {
                     message: "Response 'status' is not a number".into(),
                 })?;
-            // `as i64` for f64 is saturating: NaN → 0, +inf → i64::MAX,
-            // -inf → i64::MIN, fractionals → truncated toward zero. None
-            // of those make sense for an HTTP status code, and downstream
-            // consumers (the stdlib's 2xx success check, auth's
-            // `u16::try_from`) would misclassify them as success / 0.
-            // `FromPrimitive::from_f64` returns `None` exactly when the
-            // value is non-finite, out of `i64` range, or non-integer —
-            // the precise set we want to reject.
             let status =
                 <i64 as num_traits::FromPrimitive>::from_f64(status_f64).ok_or_else(|| {
                     VmBamlError::Io {
@@ -238,9 +216,6 @@ impl HttpBodyResource for WasmResponseBody {
             let promise = self
                 .registry
                 .take_body_promise(self.key)
-                // `Response.text`/`bytes` declare `throws root.errors.Io`,
-                // and the native transport reports a re-read of an
-                // already-consumed body the same way.
                 .ok_or_else(|| VmBamlError::Io {
                     message: "Response body has already been consumed".into(),
                 })?;
@@ -270,9 +245,6 @@ impl HttpBodyResource for WasmResponseBody {
             let promise = self
                 .registry
                 .take_body_promise(self.key)
-                // `Response.text`/`bytes` declare `throws root.errors.Io`,
-                // and the native transport reports a re-read of an
-                // already-consumed body the same way.
                 .ok_or_else(|| VmBamlError::Io {
                     message: "Response body has already been consumed".into(),
                 })?;
@@ -310,7 +282,6 @@ impl HttpBodyResource for WasmResponseBody {
     }
 
     fn measure(&self, _: &mut sys_types::Meter) {
-        // The body is a promise the registry holds on the host's behalf.
     }
 }
 
@@ -345,7 +316,6 @@ impl IoClassHttpResponse for WasmHttp {
     }
 }
 
-// The HTTP server primitives are native-only; a browser cannot bind a listener.
 impl io::IoClassHttpTlsConfig for WasmHttp {
     fn _new(
         &self,
@@ -364,7 +334,6 @@ impl io::IoClassHttpTlsConfig for WasmHttp {
     }
 }
 
-// The HTTP server primitives are native-only; a browser cannot bind a listener.
 impl io::IoClassHttpServer for WasmHttp {
     fn bind(
         &self,
@@ -412,7 +381,6 @@ impl SseStreamResource for WasmSseStreamHandle {
             return OpOutput::ok(None);
         }
 
-        // Try to drain available events synchronously first (no async needed).
         match drain_receiver(&handle) {
             DrainResult::Events(events) => {
                 return match serialize_sse_events(events) {
@@ -429,13 +397,9 @@ impl SseStreamResource for WasmSseStreamHandle {
                 return OpOutput::ok(None);
             }
             DrainResult::Empty => {
-                // No events available — need to await.
             }
         }
 
-        // No events ready — await the next one. We use poll_fn to borrow
-        // the receiver only during poll (not across await points), so there
-        // is no take/return pattern that could break on re-entrant calls.
         OpOutput::async_op(SendFuture(async move {
             use futures::stream::StreamExt;
 
@@ -452,7 +416,6 @@ impl SseStreamResource for WasmSseStreamHandle {
                 Some(Ok(first)) => {
                     handle.received(&first);
                     let mut events = vec![first];
-                    // Drain any additional events that arrived while we were awaiting.
                     match drain_receiver(&handle) {
                         DrainResult::Events(more) => events.extend(more),
                         DrainResult::Error(e) => {
@@ -480,7 +443,6 @@ impl SseStreamResource for WasmSseStreamHandle {
     }
 
     fn close(self: Arc<Self>) -> OpOutput<()> {
-        // Drop the receiver, which signals the background task to exit.
         self.mark_done();
         OpOutput::ok(())
     }
@@ -490,19 +452,13 @@ impl SseStreamResource for WasmSseStreamHandle {
     }
 }
 
-/// Result of a synchronous drain attempt on the receiver.
 enum DrainResult {
-    /// Got one or more events.
     Events(Vec<sys_types::sse::SseEvent>),
-    /// Background task sent an error.
     Error(String),
-    /// Channel closed — stream is done.
     Done,
-    /// No events available yet (channel still open).
     Empty,
 }
 
-/// Drain all currently available events from the handle's receiver without blocking.
 fn drain_receiver(handle: &WasmSseStreamHandle) -> DrainResult {
     let mut guard = handle.receiver_ref().borrow_mut();
     let Some(receiver) = guard.as_mut() else {
@@ -517,7 +473,6 @@ fn drain_receiver(handle: &WasmSseStreamHandle) -> DrainResult {
                 events.push(event);
             }
             Ok(Err(e)) => {
-                // Drop receiver to signal background task.
                 guard.take();
                 return DrainResult::Error(e);
             }
@@ -538,7 +493,6 @@ fn drain_receiver(handle: &WasmSseStreamHandle) -> DrainResult {
     }
 }
 
-/// Serialize a batch of SSE events to JSON.
 fn serialize_sse_events(events: Vec<sys_types::sse::SseEvent>) -> Result<String, VmRustFnError> {
     let json_events: Vec<serde_json::Value> = events
         .into_iter()
@@ -558,10 +512,6 @@ fn serialize_sse_events(events: Vec<sys_types::sse::SseEvent>) -> Result<String,
     })
 }
 
-/// Background task that reads from a byte stream, parses SSE events (or AWS
-/// event-stream frames, by `content_type`), and sends them through the
-/// channel. Exits when the stream ends, errors, or the receiver is dropped
-/// (channel closed).
 async fn sse_background_task(
     byte_stream: crate::registry::ByteStream,
     content_type: Option<String>,
@@ -586,7 +536,6 @@ async fn sse_background_task(
                 for event in events {
                     let bytes = event.retained_bytes();
                     if sender.unbounded_send(Ok(event)).is_err() {
-                        // Receiver dropped — stream was closed.
                         return;
                     }
                     retained.add(bytes);
@@ -597,7 +546,6 @@ async fn sse_background_task(
                 return;
             }
             None => {
-                // Stream ended. Flush any buffered event without a trailing blank line.
                 let final_events = match parser.finish() {
                     Ok(events) => events,
                     Err(e) => {
@@ -619,10 +567,6 @@ async fn sse_background_task(
 }
 
 impl IoNamespaceHttp for WasmHttp {
-    // `timeout_nanos` and `connect_timeout_nanos` are accepted for parity with
-    // the native ops but not yet honored: the browser `fetch` backend behind
-    // reqwest's wasm client has no straightforward per-request timeout hook, so
-    // requests on the playground/wasm path run without the `baml.http` limits.
     fn _fetch(
         &self,
         _heap: &Arc<BexHeap>,
@@ -711,7 +655,6 @@ impl IoNamespaceHttp for WasmHttp {
                 .map(str::to_owned);
             let byte_stream = Box::pin(response.bytes_stream());
 
-            // Create channel and spawn background task to parse SSE events.
             let (sender, receiver) = futures::channel::mpsc::unbounded();
             let retained = Arc::new(sys_types::RetainedBytes::new(0));
             wasm_bindgen_futures::spawn_local(sse_background_task(

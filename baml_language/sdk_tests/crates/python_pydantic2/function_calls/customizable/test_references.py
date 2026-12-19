@@ -1,7 +1,3 @@
-"""Instances the runtime keeps to itself (`baml.hash.DefaultHasher`) cross as
-references: one passed back is the same instance, wherever a class can sit.
-Its state shows which instance a call reached: one hasher fed "a" and then
-"b" hashes as a fresh one fed "ab"."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.baml.hash import DefaultHasher
@@ -25,7 +21,6 @@ def test_references_a_returned_instance_passed_back_is_the_same_instance():
     hash_after_sync(hasher, "a")
     fed_twice = hash_after_sync(hasher, "b")
     assert fed_twice == hash_after_sync(make_hasher_sync(), "ab")
-    # Negative control: a fresh hasher fed only "b" differs.
     assert fed_twice != hash_after_sync(make_hasher_sync(), "b")
 
 

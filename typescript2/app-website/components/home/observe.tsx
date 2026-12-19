@@ -15,12 +15,6 @@ import { section } from './analytics';
 import { RED } from './story';
 import { Cmd } from './ui';
 
-// What you do with the data: a board of saved queries. Each one is something a team wants flagged
-// (spend, a security issue, slow calls, errors, drifting output, a side effect that ran twice). The
-// list on the left reads like an inbox, with each query's number beside it; the panel shows that
-// number large, a chart of what the query found, and the SQL that found it. The queries use the
-// columns `baml local recordings schema spans` lists. The results are example data.
-
 const CLOVER = 'var(--color-clover)';
 const LIGHT = 'var(--color-clover-100)';
 const AMBER = '#f5c451';
@@ -34,27 +28,22 @@ const TONES: Record<Tone, { color: string; label: string }> = {
   watch: { color: AMBER, label: 'Over threshold' },
 };
 
-/** Noise in [0, 1) for point i, so the charts draw the same way on every render. */
 function noise(i: number, seed = 1) {
   const x = Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453;
   return x - Math.floor(x);
 }
 
-/** Rounded to a hundredth. The server and the browser can disagree in the last digits of a sine,
- *  and a number drawn straight from one would differ between the two renders. */
 const round = (v: number) => Math.round(v * 100) / 100;
 
 const W = 360;
 const H = 132;
 
-/** Bars across the chart, one per day. `hot` days are drawn in the tone's color. */
 function Days({
   color,
   days,
   labels,
 }: {
   color: string;
-  // Each day as [the part in grey, the part in color], as shares of the chart's height.
   days: [base: number, hot: number][];
   labels: [left: string, right: string];
 }) {
@@ -106,19 +95,16 @@ function Days({
   );
 }
 
-// Two weeks of input tokens. write_reply's share is the colored part, and it grows this week.
 const TOKEN_DAYS: [number, number][] = Array.from({ length: 14 }, (_, i) => [
   round(0.2 + 0.05 * noise(i, 5)),
   round(i < 7 ? 0.12 + 0.03 * noise(i, 6) : 0.2 + 0.085 * (i - 7)),
 ]);
 
-// Ten days of errors. issue_refund's are the colored part, from Monday on.
 const ERROR_DAYS: [number, number][] = Array.from({ length: 10 }, (_, i) => [
   round(0.1 + 0.05 * noise(i, 7)),
   round(i < 6 ? 0 : 0.35 + 0.14 * (i - 6)),
 ]);
 
-/** Small labelled values under a chart. */
 function Legend({ items }: { items: [name: string, value: string][] }) {
   return (
     <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[12px]">
@@ -132,7 +118,6 @@ function Legend({ items }: { items: [name: string, value: string][] }) {
   );
 }
 
-/** The path a call took: the agent, the tool it called, and the host that isn't on the list. */
 function Flow() {
   const node =
     'flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 font-mono text-[12.5px]';
@@ -140,7 +125,6 @@ function Flow() {
     <div>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`${node} border-rule text-ink-2`}>support_agent</span>
-        {/* Each arrow stays with the step it points to, so a wrapped row never ends on one. */}
         <span className="flex min-w-0 items-center gap-2">
           <ArrowRight aria-hidden className="size-4 shrink-0 text-muted" />
           <span className={`${node} border-rule text-ink-2`}>http.get</span>
@@ -196,7 +180,6 @@ const SLOWEST: [name: string, seconds: number, input: string][] = [
   ['lookup_customer', 6.1, '{ email: "j@acme.com" }'],
 ];
 
-/** The slowest calls as bars to one scale, each with the input that caused it. */
 function Slowest() {
   return (
     <ul className="grid grid-cols-1 gap-2.5 font-mono text-[12px]">
@@ -208,8 +191,6 @@ function Slowest() {
             >
               {name}
             </span>
-            {/* The input is the part that gives way: it shortens to an ellipsis on a narrow
-                phone, where the row would otherwise push the page wider than the screen. */}
             <span className="min-w-0 truncate text-muted">{input}</span>
           </p>
           <p className="mt-1 flex items-center gap-2.5">
@@ -232,7 +213,6 @@ function Slowest() {
   );
 }
 
-// The share labelled other, hour by hour, against a 2% threshold. The y axis runs to 8%.
 const SHARE = Array.from({ length: 16 }, (_, i) =>
   i < 11
     ? (0.012 + 0.006 * noise(i, 2)) / 0.08
@@ -248,7 +228,6 @@ const toPath = (ys: number[], from = 0, to = ys.length - 1) =>
     )
     .join('');
 
-/** The share of tickets labelled other, crossing its threshold in the last few hours. */
 function Drift() {
   const ty = H - THRESHOLD * H;
   const cross = SHARE.findIndex((s) => s > THRESHOLD);
@@ -285,7 +264,6 @@ function Drift() {
   );
 }
 
-// One agent run as a trace: where each span starts and how long it runs, as shares of the run.
 const RUN: [name: string, from: number, width: number, second?: boolean][] = [
   ['support_agent', 0, 1],
   ['classify', 0.02, 0.14],
@@ -294,7 +272,6 @@ const RUN: [name: string, from: number, width: number, second?: boolean][] = [
   ['write_reply', 0.82, 0.16],
 ];
 
-/** One of the runs the query found: issue_refund starts again while the first call is still open. */
 function Twice() {
   return (
     <ul className="grid gap-2 font-mono text-[12px]">
@@ -320,8 +297,6 @@ function Twice() {
                 width: `${width * 100}%`,
               }}
             />
-            {/* The label sits in the row, ending where the bar starts: the bar is near the right
-                edge, so text after or above it ran into the query beside the chart. */}
             {second && (
               <span
                 className="absolute inset-y-0 flex items-center whitespace-nowrap pr-2 text-[11px] leading-none"
@@ -339,11 +314,9 @@ function Twice() {
 
 const QUERIES: {
   chart: ReactNode;
-  // What the number is, said after it.
   counts: string;
   finding: string;
   Icon: LucideIcon;
-  // The one number the query comes down to.
   number: string;
   sql: string;
   title: string;
@@ -465,7 +438,6 @@ HAVING count(*) > 1`,
 
 type Query = (typeof QUERIES)[number];
 
-/** The query's icon on a tile tinted with its tone. */
 function Mark({ q, small }: { q: Query; small?: boolean }) {
   const color = TONES[q.tone].color;
   return (
@@ -481,15 +453,12 @@ function Mark({ q, small }: { q: Query; small?: boolean }) {
   );
 }
 
-/** One query in full: its number, what it found, the chart, and the SQL. */
 function Detail({ q }: { q: Query }) {
   const tone = TONES[q.tone];
   return (
     <>
       <div className="flex items-center gap-3">
         <Mark q={q} />
-        {/* On a phone the status sits under the title: side by side, the title broke onto three
-            lines and the status ran past the card's padding. */}
         <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-3">
           <h3 className="font-display text-[20px] font-medium leading-snug tracking-[-0.02em] text-head">
             {q.title}
@@ -520,17 +489,11 @@ function Detail({ q }: { q: Query }) {
   );
 }
 
-// How many queries a phone shows in full. Six stacked ran to three thousand pixels.
 const PHONE = 3;
 
-/** The board: the six queries listed on the left and the picked one in full on the right. On a
- *  phone there is no room for both, so the first three are shown in full, one under the other, and
- *  the rest are named. */
 function Board() {
   const [at, setAt] = useState(0);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
-  // The tab list is one stop in the Tab order, and the arrow keys move through it: picking a
-  // query also moves focus to its tab.
   const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const last = QUERIES.length - 1;
     const next =
@@ -594,7 +557,6 @@ function Board() {
           id="query-panel"
           role="tabpanel"
         >
-          {/* Keyed by the query, so the panel's entrance plays again each time one is picked. */}
           <div className="query-in" key={at}>
             <Detail q={QUERIES[at]} />
           </div>

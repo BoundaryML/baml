@@ -1,25 +1,3 @@
-//! Typed naming system for the C++ emitter, following the Go generator's
-//! reference architecture:
-//!
-//! - BAML identity stays structured ([`BamlFqn`]), never a preformatted
-//!   string: segment boundaries remain available for hashing and scoping.
-//! - The canonical C++ identifier and the wire name live together on
-//!   [`CppName`] and neither is reconstructed from the other: renaming the
-//!   C++ identifier cannot change a runtime argument key.
-//! - Collisions resolve within lexical scopes ([`NameScope`]) and receive
-//!   deterministic typed-hash suffixes (4 chars, base36) — never
-//!   allocation-order numbering.
-//! - Generator-owned identifiers ([`GeneratorIdent`]) participate in
-//!   reservation, so a BAML parameter named `args` or `w` cannot shadow the
-//!   generated body locals.
-//! - Emitters consume allocated names; casing, keyword escaping,
-//!   qualification, and collision handling all live here.
-//!
-//! Rendering policy (decision 2a): namespace-scoped identifiers always
-//! render fully qualified (`::baml_sdk::ns::X`), which is immune to
-//! shadowing and ADL; owner-scoped identifiers (parameters, fields, enum
-//! variants) render bare.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
@@ -27,9 +5,6 @@ use std::{
 
 use baml_sdkgen_types::Name;
 
-/// The source namespace path a symbol routes to, pkg-aware: `user` symbols
-/// live at the generated root, `baml` under `baml/`, any other package under
-/// `vendor/<pkg>/` (mirroring the Python generator's routing rules).
 pub(crate) fn source_ns(symbol: &Name) -> Vec<Box<str>> {
     let mut out: Vec<Box<str>> = Vec::new();
     match symbol.package().as_str() {
@@ -49,12 +24,6 @@ pub(crate) fn source_ns(symbol: &Name) -> Vec<Box<str>> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Typed BAML identity
-// ---------------------------------------------------------------------------
-
-/// A BAML identity: the owning symbol plus member path (parameter, field,
-/// variant, or synthesized member such as an opts struct).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct BamlFqn {
     pub(crate) symbol: Name,
@@ -85,8 +54,6 @@ impl BamlFqn {
         }
     }
 
-    /// The scope this identity's *own* name competes in: the parent
-    /// namespace for top-level symbols, the owning identity otherwise.
     fn scope(&self) -> NameScope {
         if self.members.is_empty() {
             NameScope::Namespace(source_ns(&self.symbol))
@@ -97,7 +64,6 @@ impl BamlFqn {
         }
     }
 
-    /// The source token this identity prefers as its C++ name.
     fn source_token(&self) -> &str {
         self.members
             .last()
@@ -120,16 +86,10 @@ impl PartialOrd for BamlFqn {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Name requests
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum CppNameKind {
     Namespace,
     Function,
-    /// A static or instance method (class-scoped callable). Wire identity
-    /// is the class symbol; the emitter appends `.member` for dispatch.
     Method,
     Class,
     Enum,
@@ -137,15 +97,11 @@ pub(crate) enum CppNameKind {
     TypeAlias,
     Field,
     Parameter,
-    /// Synthesized per-callable opts struct (no wire identity).
     OptsStruct,
-    /// Synthesized opts-struct setter (no wire identity).
     Setter,
 }
 
 impl CppNameKind {
-    /// Owner-scoped kinds render bare; everything else renders fully
-    /// qualified (decision 2a).
     fn renders_bare(self) -> bool {
         matches!(
             self,
@@ -169,8 +125,6 @@ impl CppNameKind {
             CppNameKind::Parameter => 7,
             CppNameKind::OptsStruct => 8,
             CppNameKind::Setter => 9,
-            // New kinds append (typed-hash suffixes embed the tag; existing
-            // numbers must never move).
             CppNameKind::Method => 10,
         }
     }
@@ -180,8 +134,6 @@ impl CppNameKind {
 pub(crate) struct NameRequest {
     pub(crate) fqn: BamlFqn,
     pub(crate) kind: CppNameKind,
-    /// Preferred token override for synthesized names (opts structs,
-    /// setters); `None` uses the identity's source token.
     pub(crate) preferred: Option<Box<str>>,
 }
 
@@ -203,17 +155,9 @@ impl NameRequest {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Canonical and wire identities
-// ---------------------------------------------------------------------------
-
-/// The wire identity a name encodes as at the FFI boundary. Stored, never
-/// derived from the canonical C++ identifier.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum BamlWireName {
-    /// A symbol identity: renders as the full BAML FQN (`user.ns.fn`).
     Symbol(Name),
-    /// A member key (parameter name, field name, enum variant value).
     Key(Box<str>),
 }
 
@@ -228,15 +172,10 @@ impl fmt::Display for BamlWireName {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct CppIdent {
-    /// Allocated namespace path under `baml_sdk` (already collision-free).
     pub(crate) ns: Vec<Box<str>>,
     pub(crate) name: Box<str>,
 }
 
-/// An allocated name: the canonical C++ identifier plus the wire identity.
-/// There is deliberately no `as_str()`; render sites choose
-/// [`CppName::identifier`] (C++ source position) or [`CppName::wire`]
-/// (FFI boundary), and declaration sites use [`CppName::declared`].
 #[derive(Clone, Debug)]
 pub(crate) struct CppName {
     canonical: CppIdent,
@@ -245,20 +184,14 @@ pub(crate) struct CppName {
 }
 
 impl CppName {
-    /// The identifier as spelled at a C++ *use* site: fully qualified for
-    /// namespace-scoped kinds, bare for owner-scoped kinds.
     pub(crate) fn identifier(&self) -> CppIdentifier<'_> {
         CppIdentifier(self)
     }
 
-    /// The bare token for a *declaration* position (`struct <here> {`,
-    /// field/parameter declarations, enumerators).
     pub(crate) fn declared(&self) -> &str {
         &self.canonical.name
     }
 
-    /// The wire identity for the FFI boundary. Panics on synthesized names,
-    /// which must never reach the wire.
     pub(crate) fn wire(&self) -> &BamlWireName {
         self.wire
             .as_ref()
@@ -281,21 +214,12 @@ impl fmt::Display for CppIdentifier<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Lexical scopes and reservations
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum NameScope {
-    /// Top-level declarations sharing one namespace (source-segment path).
     Namespace(Vec<Box<str>>),
-    /// Members sharing one owner (parameters of a callable, fields and
-    /// methods of a class, enumerators of an enum, ...).
     Owner(BamlFqn),
 }
 
-/// Generator-owned identifiers. Centralized so the reservation sets cannot
-/// drift from the tokens the render code actually emits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum GeneratorIdent {
     ArgsLocal,
@@ -314,7 +238,6 @@ pub(crate) enum GeneratorIdent {
     InvokeAsync,
     EnsureRuntime,
     DetailNamespace,
-    /// An opaque class's private engine-handle member.
     OpaqueState,
 }
 
@@ -342,8 +265,6 @@ impl GeneratorIdent {
     }
 }
 
-/// Tokens reserved in *callable* scopes (parameters share the body with the
-/// generated locals).
 const CALLABLE_RESERVED: &[GeneratorIdent] = &[
     GeneratorIdent::ArgsLocal,
     GeneratorIdent::WriterParam,
@@ -352,7 +273,6 @@ const CALLABLE_RESERVED: &[GeneratorIdent] = &[
     GeneratorIdent::BamlParam,
 ];
 
-/// Tokens reserved in *namespace* scopes.
 const NAMESPACE_RESERVED: &[GeneratorIdent] = &[
     GeneratorIdent::EnsureRuntime,
     GeneratorIdent::DetailNamespace,
@@ -367,8 +287,6 @@ const NAMESPACE_RESERVED: &[GeneratorIdent] = &[
     GeneratorIdent::InvokeAsync,
 ];
 
-/// Tokens reserved in *class* scopes (members share the struct body with
-/// the generated private state).
 const CLASS_RESERVED: &[GeneratorIdent] = &[GeneratorIdent::OpaqueState];
 
 fn reserved_in(scope_kind: CppNameKind, token: &str) -> bool {
@@ -386,15 +304,9 @@ fn reserved_in(scope_kind: CppNameKind, token: &str) -> bool {
     set.iter().any(|ident| ident.token() == token)
 }
 
-// ---------------------------------------------------------------------------
-// Projection (clean-name normalization)
-// ---------------------------------------------------------------------------
-
 const CPP_KEYWORDS: &[&str] = &[
     "alignas",
     "alignof",
-    // Alternative operator tokens ([lex.key] — `or` et al. are full keywords;
-    // a method named `or` fails to parse, which `baml.env.Ref.or` proved).
     "and",
     "and_eq",
     "bitand",
@@ -471,9 +383,6 @@ const CPP_KEYWORDS: &[&str] = &[
     "while",
 ];
 
-/// Projects a BAML token to its preferred C++ identifier: keywords take a
-/// trailing underscore, characters C++ cannot spell become underscores.
-/// Collision handling happens later in allocation, not here.
 pub(crate) fn project(token: &str) -> String {
     let mut out: String = token
         .chars()
@@ -494,22 +403,12 @@ pub(crate) fn project(token: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Stable hashing (collision suffixes)
-// ---------------------------------------------------------------------------
-
-/// Plain FNV-1a-64 of a string. Enum enumerator values derive from this
-/// (hash of the variant's wire value), so they are stable across variant
-/// reordering; the framed [`ComponentHash`] below shares the constants.
 pub(crate) fn fnv1a64(s: &str) -> u64 {
     let mut hash = ComponentHash::new();
     hash.bytes(s.as_bytes());
     hash.0
 }
 
-/// FNV-1a with explicit component framing: lengths and tags are hashed so
-/// distinct typed requests cannot collapse onto one digest the way a joined
-/// display string could.
 struct ComponentHash(u64);
 
 impl ComponentHash {
@@ -538,7 +437,6 @@ impl ComponentHash {
     }
 }
 
-/// 4-character base36 suffix from the request's typed identity (decision 1a).
 fn collision_suffix(request: &NameRequest) -> String {
     const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut hash = ComponentHash::new();
@@ -564,19 +462,9 @@ fn collision_suffix(request: &NameRequest) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Allocation
-// ---------------------------------------------------------------------------
-
-/// The allocation table: every emitted identifier, keyed by its typed
-/// request. Built once per generation from the full request set.
 pub(crate) struct CppNames {
     allocations: HashMap<NameRequest, CppName>,
-    /// Source namespace path -> allocated C++ namespace path.
     ns_paths: HashMap<Vec<Box<str>>, Vec<Box<str>>>,
-    /// Source namespace path -> allocated child namespace segment names.
-    /// Namespaces allocate first; phase 2 consults this so a symbol cannot
-    /// take the name of a sibling namespace (a C++ redefinition error).
     ns_children: HashMap<Vec<Box<str>>, BTreeSet<Box<str>>>,
 }
 
@@ -589,8 +477,6 @@ impl CppNames {
         };
         names.ns_paths.insert(Vec::new(), Vec::new());
 
-        // Phase 1: namespace segments (every other allocation renders its
-        // qualification through these).
         let namespace_requests: BTreeSet<&NameRequest> = requests
             .iter()
             .filter(|r| r.kind == CppNameKind::Namespace)
@@ -599,7 +485,6 @@ impl CppNames {
             names.allocate_group(group);
         }
 
-        // Phase 2: everything else.
         let other_requests: BTreeSet<&NameRequest> = requests
             .iter()
             .filter(|r| r.kind != CppNameKind::Namespace)
@@ -616,7 +501,6 @@ impl CppNames {
         })
     }
 
-    /// The allocated C++ namespace path for a source namespace path.
     pub(crate) fn ns_path(&self, source: &[Box<str>]) -> &[Box<str>] {
         self.ns_paths
             .get(source)
@@ -642,9 +526,6 @@ impl CppNames {
         }
     }
 
-    /// `true` when a non-namespace symbol's preferred name matches an
-    /// allocated sibling namespace segment (C++ rejects a namespace and any
-    /// other entity sharing a name in one scope).
     fn collides_with_namespace(&self, request: &NameRequest, preferred: &str) -> bool {
         if request.kind == CppNameKind::Namespace {
             return false;
@@ -661,7 +542,6 @@ impl CppNames {
     fn insert(&mut self, request: &NameRequest, name: Box<str>) {
         let source_ns: Vec<Box<str>> = source_ns(&request.fqn.symbol);
         if request.kind == CppNameKind::Namespace {
-            // Record the allocated path for this source path + segment.
             let mut source_path = source_ns.clone();
             source_path.push(Box::from(request.fqn.symbol.name().as_str()));
             let mut allocated = self.ns_paths.get(&source_ns).cloned().unwrap_or_default();
@@ -704,8 +584,6 @@ fn preferred_token(request: &NameRequest) -> String {
     }
 }
 
-/// Deterministic grouping: (scope, preferred identifier) -> requests, via
-/// ordered maps so allocation is independent of hash iteration.
 fn group_by_scope_and_preferred<'a>(
     requests: impl Iterator<Item = &'a NameRequest>,
 ) -> Vec<Vec<&'a NameRequest>> {
@@ -740,7 +618,6 @@ mod tests {
 
     #[test]
     fn test_fnv1a64_known_vectors() {
-        // Published FNV-1a 64-bit test vectors.
         assert_eq!(fnv1a64(""), 0xcbf2_9ce4_8422_2325);
         assert_eq!(fnv1a64("a"), 0xaf63_dc4c_8601_ec8c);
         assert_eq!(fnv1a64("foobar"), 0x8594_4171_f739_67e8);
@@ -765,7 +642,6 @@ mod tests {
 
     #[test]
     fn test_colliding_projections_get_stable_typed_suffixes() {
-        // `void` and `void_` both project to `void_` within one callable.
         let owner = BamlFqn::symbol(&name(&[], "f"));
         let a = NameRequest::new(owner.child("void"), CppNameKind::Parameter);
         let b = NameRequest::new(owner.child("void_"), CppNameKind::Parameter);
@@ -778,10 +654,8 @@ mod tests {
         assert_ne!(named_a, named_b);
         assert!(named_a.starts_with("void__"));
         assert!(named_b.starts_with("void__"));
-        // Wire keys keep the source spellings.
         assert_eq!(names.get(&a).wire().to_string(), "void");
         assert_eq!(names.get(&b).wire().to_string(), "void_");
-        // Determinism: reallocation yields identical names.
         let again = CppNames::allocate(&set);
         assert_eq!(again.get(&a).declared(), named_a);
         assert_eq!(again.get(&b).declared(), named_b);

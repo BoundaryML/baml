@@ -1,15 +1,7 @@
-//! BEP-066 Scenarios 2 and 3: runtime classes and composites flow
-//! through offline LLM companions, keep pointing at their declarations, and
-//! remain usable through the dynamic access/JSON surfaces.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 use bex_external_types::{BexExternalAdt, TaggedHeapHandleKind};
 
-/// A runtime-created class has no spelling a host can resolve, and its bare
-/// item name collides with a *compiled* class of the same name — an echoed
-/// value would rebind to that declaration and violate its contract. So its
-/// instance crosses as an opaque handle rather than structurally.
 #[tokio::test]
 async fn an_anonymous_class_instance_crosses_as_an_opaque_handle() {
     let output = baml_test!(
@@ -55,13 +47,6 @@ async fn an_anonymous_class_instance_crosses_as_an_opaque_handle() {
     }
 }
 
-/// The same for a *runtime-compiled package* member, which is the case a
-/// name-based guard misses: it is a `Declared` name like any static class, and
-/// emit qualifies it identically (`user.ExtractedRecord`), so it collides with
-/// the statically compiled declaration below — whose fields even match, which
-/// is what would make the rebind silent. Only the compile-time heap section is
-/// host-addressable; a runtime-compiled member lives on the moving heap and has
-/// no codegen entry, exactly like an anonymous one.
 #[tokio::test]
 async fn a_runtime_compiled_class_instance_crosses_as_an_opaque_handle() {
     let output = baml_test!(

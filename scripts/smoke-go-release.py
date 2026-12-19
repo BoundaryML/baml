@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Prove a published BAML release works from a clean external Go module."""
 
 from __future__ import annotations
 
@@ -285,8 +284,6 @@ def main() -> None:
             "CGO_ENABLED": "1",
             "GOCACHE": str(root / "go-build-cache"),
             "GOMODCACHE": str(root / "go-module-cache"),
-            # No `direct` fallback: channel promotion must prove the immutable
-            # mirror tag has propagated through the public Go module proxy.
             "GOPROXY": "https://proxy.golang.org",
             "GOSUMDB": "sum.golang.org",
             "GOWORK": "off",
@@ -298,8 +295,6 @@ def main() -> None:
     if "replace " in (consumer / "go.mod").read_text(encoding="utf-8"):
         fail("external consumer unexpectedly contains a Go replace directive")
     run(
-        # Reconcile the generated imports into the consumer's go.mod and go.sum.
-        # A named download does not add transitive requirements to the main module.
         ["go", "mod", "tidy"],
         cwd=consumer,
         env=env,

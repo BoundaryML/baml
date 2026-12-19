@@ -1,22 +1,3 @@
-//! Packages with Rust that are not a part of the project.
-//!
-//! Their `Cargo.toml` cannot be used as it is, because `workspace = true` in it
-//! means the author's workspace, and baml never changes their folder. So each
-//! one gets a folder in the project, with a `Cargo.toml` that works there and
-//! links to all other files:
-//!
-//! ```text
-//! .baml/rust/outside/auth_7f3a91c2e05b64d8/
-//!   Cargo.toml
-//!   baml_src/        link
-//!   build.rs         link
-//! ```
-//!
-//! The project's `Cargo.lock` has the versions of the libraries that they use.
-//! For that, `.baml/rust/versions/` has an empty crate per package that names
-//! the same libraries. It is a member of the user's Cargo workspace. The real
-//! one is not, because `cargo fmt` would change the author's files.
-
 use std::{
     cell::OnceCell,
     collections::BTreeSet,
@@ -37,9 +18,7 @@ use super::{
     read_toml, real_path, relative, resolve_inside, sdk::resolve_rust_sdk, slashes, write_inside,
 };
 
-/// The project that a command is about.
 pub(crate) struct Home {
-    /// The top of the workspace, or the folder of the only package.
     pub(crate) dir: PathBuf,
     outside: OnceCell<Vec<OutsidePackage>>,
 }
@@ -52,9 +31,6 @@ impl Home {
         }
     }
 
-    /// The packages with Rust that any package of this project uses, and that
-    /// are not a part of it. Always all of them, so that the `Cargo.lock` does
-    /// not depend on which package is built.
     pub(super) fn outside(&self) -> &[OutsidePackage] {
         self.outside.get_or_init(|| {
             let files = NativeFiles;
@@ -79,33 +55,24 @@ impl Home {
     }
 }
 
-/// A package with Rust that is not a part of the project.
 pub(super) struct OutsidePackage {
     name: String,
     dir: PathBuf,
-    /// The top of its author's workspace, or `dir`.
     home: PathBuf,
     suffix: String,
     manifest: PackageManifest,
 }
 
-/// What a `path` in the `Cargo.toml` of an outside package leads to.
 enum Target {
-    /// The types or the Rust of a BAML package.
     Baml {
-        /// The folder of the package.
         package: PathBuf,
-        /// The crate that stands for it in the project.
         path: PathBuf,
         name: String,
     },
-    /// A crate that has nothing to do with BAML.
     Other(PathBuf),
 }
 
 impl OutsidePackage {
-    /// `None` if the package in `dir` is a part of the project at `home`, or has
-    /// no `Cargo.toml`.
     pub(super) fn read(home: &Path, dir: &Path, name: &str) -> Result<Option<Self>> {
         let Some(suffix) = outside_suffix_of_folder(home, dir) else {
             return Ok(None);
@@ -119,27 +86,22 @@ impl OutsidePackage {
         }))
     }
 
-    /// Such as `auth_7f3a91c2e05b64d8`.
     fn folder_name(&self) -> String {
         suffixed(&self.name, Some(&self.suffix))
     }
 
-    /// The name of its crate in the project.
     pub(super) fn crate_name(&self) -> String {
         suffixed(&self.manifest.name, Some(&self.suffix))
     }
 
-    /// The name of the crate with its types.
     pub(super) fn types_crate(&self) -> String {
         suffixed(&types_crate_name(&self.name), Some(&self.suffix))
     }
 
-    /// Where its crate is in the project at `home`.
     pub(super) fn folder(&self, home: &Path) -> PathBuf {
         RustDirs::of(home).outside().join(self.folder_name())
     }
 
-    /// Writes its folder in the project at `home`.
     pub(super) fn write(&self, home: &Path) -> Result<()> {
         let folder = own_crate(home, &self.folder(home))?;
         let manifest = format!(
@@ -151,8 +113,6 @@ impl OutsidePackage {
             .with_context(|| format!("cannot link the files of `{}`", self.name))
     }
 
-    /// Makes `folder` have a link to everything next to the `Cargo.toml` of the
-    /// package.
     fn link_files(&self, folder: &Path) -> Result<()> {
         let is_linked = |name: &std::ffi::OsStr| {
             let others = [
@@ -182,8 +142,6 @@ impl OutsidePackage {
         Ok(())
     }
 
-    /// The author's `Cargo.toml`, with everything that it takes from their
-    /// workspace written out, and paths that start in its new folder.
     fn cargo_toml(&self, home: &Path) -> Result<toml::Table> {
         let mut table = self.manifest.table.clone();
         for section in [
@@ -220,7 +178,6 @@ impl OutsidePackage {
             package.insert(kind.into(), false.into());
         }
         let lib = section(&mut table, "lib")?;
-        // Its code may call itself by name.
         lib.entry("name")
             .or_insert_with(|| self.manifest.name.replace('-', "_").into());
         for kind in ["test", "doctest", "bench"] {
@@ -241,7 +198,6 @@ impl OutsidePackage {
             dependency.insert("path".into(), path.into());
             Ok(Some(dependency))
         })?;
-        // The compiler says nothing about code that the user cannot change.
         table.insert(
             "lints".into(),
             toml::toml! {
@@ -253,9 +209,6 @@ impl OutsidePackage {
         Ok(table)
     }
 
-    /// An empty crate that names the libraries of this one. All are optional, so
-    /// nothing compiles them. Its feature [`USED_FEATURE`] turns on those that
-    /// the package uses unless someone asks for more.
     fn versions_toml(&self, home: &Path, folder: &Path) -> Result<toml::Table> {
         let shared = self.shared()?;
         let mut table = toml::Table::new();
@@ -277,7 +230,6 @@ impl OutsidePackage {
         each_dependency(&mut table, &mut |name, dependency| {
             let (mut dependency, target) = self.written_out(home, &shared, name, dependency)?;
             match target {
-                // Other BAML packages have a crate like this of their own.
                 Some(Target::Baml { .. }) => return Ok(None),
                 Some(Target::Other(path)) => {
                     let path = slashes(&relative(folder, &path));
@@ -308,7 +260,6 @@ impl OutsidePackage {
         Ok(manifest)
     }
 
-    /// The folders of the BAML packages that its Rust uses.
     pub(super) fn uses(&self, home: &Path) -> Result<Vec<PathBuf>> {
         let shared = self.shared()?;
         let mut uses = Vec::new();
@@ -322,7 +273,6 @@ impl OutsidePackage {
         Ok(uses)
     }
 
-    /// `[workspace]` in the root `Cargo.toml` of the author.
     fn shared(&self) -> Result<toml::Table> {
         let root = self.home.join(CARGO_TOML);
         if !root.is_file() {
@@ -335,7 +285,6 @@ impl OutsidePackage {
         })
     }
 
-    /// A dependency without `workspace = true`, and where its `path` leads.
     fn written_out(
         &self,
         home: &Path,
@@ -431,15 +380,11 @@ impl OutsidePackage {
     }
 }
 
-/// What turns on the libraries of a package with these `features`, when all of
-/// them are optional: those in `required`, and what its default features need.
 fn used_by_default(
     features: Option<&toml::Table>,
     required: &BTreeSet<String>,
     optional: &BTreeSet<String>,
 ) -> Vec<String> {
-    // A name can be optional in one section and required in another, such as
-    // `[build-dependencies]`. A feature would turn on both.
     let mut used: BTreeSet<String> = required.difference(optional).cloned().collect();
     let mut seen = BTreeSet::new();
     let mut next = vec!["default"];
@@ -451,11 +396,9 @@ fn used_by_default(
             next.extend(needs.iter().filter_map(toml::Value::as_str));
             continue;
         }
-        // `library`, `dep:library`, `library/feature` or `library?/feature`.
         let name = name.strip_prefix("dep:").unwrap_or(name);
         let library = name.split('/').next().unwrap_or(name);
         let library = library.strip_suffix('?').unwrap_or(library);
-        // Other BAML packages are not among them.
         if required.contains(library) || optional.contains(library) {
             used.insert(name.to_owned());
         }
@@ -463,9 +406,6 @@ fn used_by_default(
     used.into_iter().collect()
 }
 
-/// Writes the crates that put the libraries of all outside packages into a
-/// `Cargo.lock`, and deletes the folders of packages that are no longer used.
-/// With `is_root`, they are a Cargo workspace of their own.
 pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
     let packages = home.outside();
     let versions = RustDirs::of(&home.dir).versions();
@@ -489,8 +429,6 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         if is_root {
             manifest.insert("workspace".into(), toml::Table::new().into());
         }
-        // The folder is baml's from its first file on, also if the build
-        // stops before the others are written.
         own_versions(&home.dir, &versions)?;
         write_crate(&home.dir, &versions, &manifest)?;
         for (manifest, folder) in crates {
@@ -506,7 +444,6 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             let is_used = names.iter().any(|name| entry.file_name() == **name);
-            // Does not follow the links in there.
             if !is_used && entry.file_type()?.is_dir() && is_written_by_baml(&entry.path()) {
                 fs::remove_dir_all(entry.path())
                     .with_context(|| format!("cannot delete {}", entry.path().display()))?;
@@ -516,8 +453,6 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
     Ok(())
 }
 
-/// `folder`, where baml writes and deletes files. An error if it may be something
-/// else: if a link leads there, or if it has files that are not from baml.
 fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = resolve_inside(home, folder)?;
     let rust = RustDirs::of(home).rust();
@@ -546,8 +481,6 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// [`own_folder`] for the folder of a crate that baml writes: it is new, empty
-/// or from baml.
 fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = own_folder(home, folder)?;
     let is_empty = fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none());
@@ -561,9 +494,6 @@ fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-/// [`own_crate`] for `.baml/rust/versions`, which is also baml's if it has
-/// only crates and lockfiles from baml: a build may have stopped before it
-/// wrote the rest.
 fn own_versions(home: &Path, folder: &Path) -> Result<PathBuf> {
     let only_from_baml = fs::read_dir(folder).is_ok_and(|entries| {
         entries.flatten().all(|entry| {
@@ -623,7 +553,6 @@ fn section<'t>(table: &'t mut toml::Table, name: &str) -> Result<&'t mut toml::T
         .with_context(|| format!("`{name}` is not a table"))
 }
 
-/// A dependency may be only a version.
 fn as_table(dependency: &toml::Value) -> toml::Table {
     match dependency {
         toml::Value::Table(table) => table.clone(),
@@ -631,7 +560,6 @@ fn as_table(dependency: &toml::Value) -> toml::Table {
     }
 }
 
-/// Replaces every dependency in a `Cargo.toml`, or removes it.
 fn each_dependency(
     manifest: &mut toml::Table,
     change: &mut dyn FnMut(&str, &toml::Value) -> Result<Option<toml::Table>>,
@@ -657,9 +585,6 @@ fn each_dependency(
     Ok(())
 }
 
-// ── Links ────────────────────────────────────────────────────────────────────
-
-/// Makes `link` lead to `target`.
 fn link(target: &Path, link: &Path) -> Result<()> {
     if fs::symlink_metadata(link).is_ok() {
         if canonicalize_lossy(link) == canonicalize_lossy(target) {
@@ -679,8 +604,6 @@ fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
-/// Windows allows links only to some users. Everyone can create a junction,
-/// which is a link to a folder. Files are copied.
 #[cfg(windows)]
 fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
     if target.is_file() {
@@ -692,13 +615,11 @@ fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
     junction::create(target, link)
 }
 
-/// Deletes a link, and never what it leads to.
 fn remove_link(path: &Path) -> Result<()> {
     let is_folder = fs::symlink_metadata(path)?.is_dir();
     let removed = if is_folder {
         fs::remove_dir_all(path)
     } else {
-        // A link to a folder is a folder for Windows.
         fs::remove_file(path).or_else(|error| fs::remove_dir(path).map_err(|_| error))
     };
     removed.with_context(|| format!("cannot delete {}", path.display()))
@@ -716,7 +637,6 @@ mod tests {
             extra = ["dep:unused"]
         };
         let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        // `both` is also optional in another section.
         let required = names(&["json", "both"]);
         let optional = names(&["simd", "tool", "weak", "unused", "both"]);
         assert_eq!(
@@ -739,7 +659,6 @@ mod tests {
         remove_link(&made).unwrap();
         assert!(!made.exists());
 
-        // What Windows uses for people who may not create other links.
         #[cfg(windows)]
         {
             junction::create(&target, &made).unwrap();
@@ -758,7 +677,6 @@ mod tests {
         own_crate(&home, &folder).unwrap();
         fs::create_dir_all(&folder).unwrap();
         own_crate(&home, &folder).unwrap();
-        // The lockfiles of baml count only in `versions`.
         fs::write(folder.join("copied.lock"), "mine").unwrap();
         let error = own_crate(&home, &folder).unwrap_err().to_string();
         assert!(error.contains("files that are not from baml"), "{error}");
@@ -772,7 +690,6 @@ mod tests {
         let error = own_folder(&home, &folder).unwrap_err().to_string();
         assert!(error.contains("not from baml"), "{error}");
 
-        // What a build that stopped leaves in `versions`.
         let versions = RustDirs::of(&home).versions();
         let inner = versions.join("auth");
         fs::create_dir_all(&inner).unwrap();
@@ -786,7 +703,6 @@ mod tests {
         assert!(error.contains("files that are not from baml"), "{error}");
         fs::remove_dir_all(&versions).unwrap();
 
-        // A link to another folder in the project.
         fs::remove_dir_all(RustDirs::of(&home).outside()).unwrap();
         fs::create_dir_all(home.join("crates/auth")).unwrap();
         make_link(&home.join("crates"), &RustDirs::of(&home).outside()).unwrap();

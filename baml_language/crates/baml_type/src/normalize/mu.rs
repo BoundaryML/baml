@@ -1,98 +1,8 @@
-//! μ-canonicalization: the automaton stage that makes canonical forms unique
-//! representatives of the **equirecursive** equivalence class.
-//!
-//! A recursive type is a regular tree; a canonical `NormalTy` with μ-binders is
-//! one finite spelling of it, and different spellings of the same tree (alias
-//! renamings, partial unfoldings, mutually recursive definitions) differ
-//! structurally. This module quotients those differences away, as a typestate
-//! pipeline — each stage's invariant is carried by its type:
-//!
-//! [`Builder`] → [`Built`] → [`Closed`] → [`Minimal`] → read-back / render
-//!
-//! 1. **Build** ([`Builder::build`]) — intern the term as a term-graph
-//!    automaton: one state per node, a μ-binder is the knot (its state *is* its
-//!    body's state, carrying the alias name), a recursion variable is a
-//!    back-edge.
-//! 2. **ε-closure** ([`Built::epsilon_close`]) — a union member that is itself a
-//!    union state is an ε-edge; per ε-SCC, members become the
-//!    constructor-successors of the component. This is union flattening
-//!    generalized through recursion, and it implements the productivity ruling
-//!    for unguarded self-references: a member reachable only through ε-cycles
-//!    contributes nothing (`type A = A | A[]` ≡ `μX.X[]`), and a
-//!    constructor-free ε-component is uninhabited (`μX.X` ≡ `never`). After
-//!    this step every μ body is constructor-headed (contractive) — the
-//!    precondition of the assumption-set subtype algorithm.
-//! 3. **Minimization + per-state algebra** ([`Closed::minimize_and_absorb`]) —
-//!    Moore-style partition refinement merges bisimilar states (equal unravelled
-//!    trees — every spelling of one tree at any unfolding depth), interleaved to
-//!    a fixpoint with the union algebra per state: members *materialized as
-//!    closed read-backs* feed the real subtype checker (full context), so the
-//!    absorptions the bottom-up pass deferred for open members complete here,
-//!    and completeness collapses apply across merged members.
-//! 4. **Read-back / render** ([`Minimal::read_back`], [`Minimal::render_root`])
-//!    — a deterministic DFS emits the canonical μ-term: a back edge to an
-//!    on-path state becomes a de Bruijn `RecVar`, the revisited state is wrapped
-//!    in `Mu`, off-path revisits re-expand, union members sort by the canonical
-//!    `Ord`. Each emitted binder's [`MuDisplay`] carries the **named-cut**
-//!    rendering of its subterm (recursion folded to alias names at named cycle
-//!    states), computed here while the automaton — which knows the names — is
-//!    in scope.
-//!
-//! # Representation: borrow the input, compare by id
-//!
-//! The automaton borrows from the input term (lifetime `'a`) and interns every
-//! heavy payload — qualified type names, member names, leaf terms — into dense
-//! ids at build time ([`Interner`]). All downstream phases (ε-closure,
-//! refinement, absorption bookkeeping) are pure integer work; a string is
-//! compared only at its single intern probe, and owned values are cloned only at
-//! output emission. The id seam is also where a future runtime identity handle
-//! (a heap pointer standing for a class/interface/enum) slots in: only the
-//! intern boundary knows what a [`NameId`] refers to.
-//!
-//! # Determinism
-//!
-//! The result must be a function of the input term alone. Every collection whose
-//! iteration order can reach the output is a `Vec`, `BTreeSet`, or `BTreeMap` —
-//! never a hash map — state ids follow the input walk, and intern ids follow
-//! first encounter. Any hash-iteration order feeding the output is a bug.
-//!
-//! # Termination
-//!
-//! ε-closure and refinement are fixpoint passes over finitely many states. The
-//! canonicalization loop only merges states, removes union members, redirects to
-//! existing states, or rewrites a complete variant set to its enum (which
-//! nothing can reintroduce) — all monotone — so it reaches a fixpoint.
-//!
-//! # Names, covers, and the bail
-//!
-//! At build time every cycle passes through a named state: the only back-edges
-//! the named intermediate contains are alias re-encounters, so every
-//! cycle-closing edge targets a binder state carrying its alias name; redirects
-//! transfer names and merges union them. ε-splicing, however, can *bypass* the
-//! named state — splicing named `u_A` (`type A = int | (A | null)[]`) into the
-//! inner union leaves the surviving cycle nameless. The renderer therefore cuts
-//! cycles two ways: at named cyclic states (`Ty::TypeAlias`), and at **subset
-//! covers** — an unnamed cyclic union containing everything a named cyclic
-//! union holds renders as `name | extras`, which is exact by union semantics.
-//! Absorption is withheld from unnamed cyclic unions so covers survive
-//! ([`algebra_pass`]). A cycle neither names nor covers can cut has no finite
-//! alias-based `Ty` spelling at all; rather than hand a wrong display to a fact
-//! oracle, the renderer **bails** and the pipeline degrades to the sound
-//! pre-automaton form (see [`canonicalize_mu`]).
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{Head, MuDisplay, NormalParam, NormalTy, TypeContext, WrittenOrder};
 use crate::{FunctionParamMode, Name, Ty};
 
-/// Canonicalize a term containing at least one μ-binder.
-///
-/// Falls back to the (already sound, bottom-up-canonicalized) input when the
-/// automaton's rendering bails — see [`Renderer`]: an exotic cycle that no
-/// alias name or subset cover can cut has no exact `Ty` spelling, and a wrong
-/// display must never reach a fact oracle. The fallback degrades only
-/// *completeness* (two such spellings may miss an equivalence), never
-/// soundness.
 pub(super) fn canonicalize_mu<H: Head, C: TypeContext<H>>(
     term: NormalTy<H>,
     ctx: &C,
@@ -106,11 +16,6 @@ pub(super) fn canonicalize_mu<H: Head, C: TypeContext<H>>(
     out.unwrap_or(term)
 }
 
-/// [`canonicalize_mu`] plus the root rendering for `normalize`: root-unfold-once
-/// (a recursive alias exposes its head constructor; nested recursion folds to
-/// alias names). The bail fallback renders the input term via its interim
-/// (legacy) displays — a correct, merely less-canonical spelling, in the
-/// order `ctx` writes unions in.
 pub(super) fn canonicalize_mu_with_render<H: Head, C: TypeContext<H>>(
     term: NormalTy<H>,
     ctx: &C,
@@ -124,33 +29,19 @@ pub(super) fn canonicalize_mu_with_render<H: Head, C: TypeContext<H>>(
         return (t, r);
     }
     drop(minimal);
-    // The displays spell the recursion as its source did, aliases by name.
-    // Normalized with those names left alone, the spelling keeps its
-    // meaning and its unions come out in the order `ctx` writes.
     let rendered = NormalTy::render_unaliased(&term.clone().into_ty(), ctx);
     (term, rendered)
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// INTERNING
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// A qualified type name, interned. Downstream phases compare and store these
-/// as integers; the value is recovered only at output emission. (The seam for a
-/// future runtime identity handle: only the interner knows the referent.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct NameId(u32);
 
-/// A member/parameter/variant name, interned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct StrId(u32);
 
-/// A childless canonical leaf term, interned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct LeafId(u32);
 
-/// First-encounter interning of borrowed values: one ordered probe per
-/// occurrence at build time buys integer comparison everywhere after.
 struct Interner<'a, T: ?Sized + Ord> {
     ids: BTreeMap<&'a T, u32>,
     values: Vec<&'a T>,
@@ -181,17 +72,8 @@ impl<'a, T: ?Sized + Ord> Interner<'a, T> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// AUTOMATON CORE
-// ═══════════════════════════════════════════════════════════════════════════
-
 type StateId = usize;
 
-/// One term-graph node. Children are state ids (resolve through
-/// [`Automaton::resolve`] before use); payloads are interned ids. `Leaf` holds
-/// the childless canonical variants *except* enums, which get their own
-/// id-based kinds so the enum-completeness collapse can synthesize an enum
-/// state without owning a term.
 enum Node {
     Leaf(LeafId),
     Enum(NameId),
@@ -218,19 +100,9 @@ enum Node {
 
 struct State {
     node: Node,
-    /// Alias names denoting this state (μ-binder origins; unioned on merge,
-    /// transferred on redirect). Ordered by id — ties in rendering are broken by
-    /// the *name* ordering below, not id order.
     names: BTreeSet<NameId>,
 }
 
-/// The special leaves, interned first by [`Automaton::new`] so the hot
-/// special-case probes are id compares.
-///
-/// Owned by the entry point that runs the automaton and borrowed for the
-/// automaton's whole life, exactly like the term being canonicalized: the
-/// [`Interner`] borrows rather than clones, and nothing here asks a head to be
-/// `'static` (the runtime's head is branded by the heap epoch it was read in).
 struct Specials<H: Head> {
     never: NormalTy<H>,
     unknown_top: NormalTy<H>,
@@ -253,19 +125,15 @@ impl<H: Head> Specials<H> {
 
 struct Automaton<'a, H: Head> {
     states: Vec<State>,
-    /// Redirect chains from ε singleton collapses, minimization merges, and
-    /// binder knot-tying; [`Self::resolve`] follows them to the live state.
     redirect: Vec<StateId>,
     names: Interner<'a, H>,
     strs: Interner<'a, Name>,
     leaves: Interner<'a, NormalTy<H>>,
-    /// Pre-interned specials, so the hot special-case probes are id compares.
     never: LeafId,
     unknown_top: LeafId,
     bool_leaf: LeafId,
     lit_true: LeafId,
     lit_false: LeafId,
-    /// The order the context writes heads in; see [`Self::cmp_heads`].
     head_order: Option<&'a dyn WrittenOrder<H>>,
 }
 
@@ -292,9 +160,6 @@ impl<'a, H: Head> Automaton<'a, H> {
         }
     }
 
-    /// Two heads in the order a rendering shows them in: the context's, or
-    /// the heads' own when the context has none. Only what is rendered asks;
-    /// the automaton's own tables stay in the heads' own order.
     fn cmp_heads(&self, a: &H, b: &H) -> std::cmp::Ordering {
         match self.head_order {
             Some(order) => order.ordering(a, b),
@@ -319,7 +184,6 @@ impl<'a, H: Head> Automaton<'a, H> {
         s
     }
 
-    /// Redirect `from` to `to`, transferring names.
     fn redirect_to(&mut self, from: StateId, to: StateId) {
         debug_assert_ne!(self.resolve(from), self.resolve(to));
         let names = std::mem::take(&mut self.states[from].names);
@@ -340,9 +204,6 @@ impl<'a, H: Head> Automaton<'a, H> {
         matches!(self.node(s), Node::Leaf(l) if *l == self.unknown_top)
     }
 
-    /// The least alias name of `s` in [rendering order](Self::cmp_heads), if
-    /// any — the deterministic representative for rendering. (State name sets
-    /// are keyed by id; representative selection orders by the *names*.)
     fn representative_name(&self, s: StateId) -> Option<&'a H> {
         self.states[self.resolve(s)]
             .names
@@ -351,8 +212,6 @@ impl<'a, H: Head> Automaton<'a, H> {
             .min_by(|a, b| self.cmp_heads(a, b))
     }
 
-    /// All states reachable from `root` (resolved ids, ascending — the
-    /// deterministic processing order).
     fn reachable(&self, root: StateId) -> Vec<StateId> {
         let mut seen = BTreeSet::new();
         let mut stack = vec![self.resolve(root)];
@@ -368,7 +227,6 @@ impl<'a, H: Head> Automaton<'a, H> {
     }
 }
 
-/// The child state ids of a node, in canonical child order.
 fn children(node: &Node) -> Vec<StateId> {
     match node {
         Node::Leaf(_) | Node::Enum(_) | Node::EnumVariant(..) => Vec::new(),
@@ -396,12 +254,6 @@ fn children(node: &Node) -> Vec<StateId> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// STAGE 1: BUILD
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Interns a canonical term into a fresh automaton. Owns the binder stack the
-/// walk needs; consumed by [`Builder::build`].
 #[derive(Default)]
 struct Builder {
     binders: Vec<StateId>,
@@ -420,11 +272,6 @@ impl Builder {
         Built { auto, root }
     }
 
-    /// A μ-binder ties the knot: its reserved state either receives the body's
-    /// node (when the body is a direct self-reference this is the ε-self-loop
-    /// `Union([s])`, resolved to `never` by closure) or redirects to the body's
-    /// state, carrying the alias name either way. A recursion variable is an
-    /// edge to the binder state `index` levels up the stack.
     fn intern_term<'a, H: Head>(
         &mut self,
         auto: &mut Automaton<'a, H>,
@@ -441,8 +288,6 @@ impl Builder {
                 let b = self.intern_term(auto, body);
                 self.binders.pop();
                 if auto.resolve(b) == s {
-                    // `μX.X`: the body is the back-reference itself — an
-                    // ε-self-loop (constructor-free, hence `never` after closure).
                     auto.states[s].node = Node::Union(vec![s]);
                     s
                 } else {
@@ -565,9 +410,6 @@ impl Builder {
     }
 }
 
-/// Stage invariant: a faithful term-graph of the input — knots tied (every
-/// back-edge targets its binder's state, which carries the alias name), no
-/// transformation applied yet.
 struct Built<'a, H: Head> {
     auto: Automaton<'a, H>,
     root: StateId,
@@ -583,19 +425,12 @@ impl<'a, H: Head> Built<'a, H> {
     }
 }
 
-/// Stage invariant: ε-closed — no union has a union member, a `never` member,
-/// or an unguarded spine; every μ body is constructor-headed (contractive), so
-/// the assumption-set subtype algorithm's precondition holds for anything read
-/// back from here.
 struct Closed<'a, H: Head> {
     auto: Automaton<'a, H>,
     root: StateId,
 }
 
 impl<'a, H: Head> Closed<'a, H> {
-    /// Interleave partition refinement with the per-state union algebra to a
-    /// fixpoint (an absorption redirect can resurface ε-edges, hence the
-    /// re-closure inside the loop).
     fn minimize_and_absorb<C: TypeContext<H>>(mut self, ctx: &C) -> Minimal<'a, H> {
         loop {
             minimize(&mut self.auto, self.root);
@@ -611,9 +446,6 @@ impl<'a, H: Head> Closed<'a, H> {
     }
 }
 
-/// Stage invariant: the canonical automaton — coarsest bisimulation, union
-/// algebra at fixpoint. Its read-back is the unique canonical μ-term of the
-/// input's equivalence class; its renders are the canonical spellings.
 struct Minimal<'a, H: Head> {
     auto: Automaton<'a, H>,
     root: StateId,
@@ -624,12 +456,6 @@ impl<H: Head> Minimal<'_, H> {
         read_back(&self.auto, self.root)
     }
 
-    /// The `normalize` rendering of the whole type: a *named* recursive root is
-    /// unfolded once (callers rely on `normalize` exposing the head
-    /// constructor — impl-subject classification, dispatch-target resolution,
-    /// pattern-matrix specialization), with nested recursion folded to alias
-    /// names; every other root renders by named-cut directly. `None` when the
-    /// renderer bails (see [`Renderer`]).
     fn render_root(&self) -> Option<Ty<H>> {
         let auto = &self.auto;
         let cyclic = cyclic_states(auto, self.root);
@@ -647,14 +473,6 @@ impl<H: Head> Minimal<'_, H> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// STAGE 2: ε-CLOSURE
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Close every union state over its ε-edges (members that are themselves union
-/// states). Tarjan yields ε-SCCs successors-first, so by the time a component is
-/// processed every union it can still reach through ε is already closed; the
-/// component's final members are the constructor-successors gathered across it.
 fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
     let sccs = epsilon_sccs(auto, root);
     for scc in sccs {
@@ -662,8 +480,6 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
         let mut members: BTreeSet<StateId> = BTreeSet::new();
         for &u in &scc {
             let Node::Union(ms) = auto.node(u) else {
-                // A prior component's processing may have redirected this state
-                // (nested singleton collapse); nothing left to close.
                 continue;
             };
             for m in ms.clone() {
@@ -672,7 +488,6 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
                     continue;
                 }
                 match auto.node(r) {
-                    // An already-closed union: splice its (constructor) members.
                     Node::Union(inner) => {
                         let inner = inner.clone();
                         members.extend(inner.into_iter().map(|x| auto.resolve(x)));
@@ -683,7 +498,6 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
                 }
             }
         }
-        // `never` contributes nothing; `unknown` absorbs everything.
         members.retain(|&m| !auto.is_never(m));
         let has_top = members.iter().any(|&m| auto.is_unknown_top(m));
         for &u in &scc {
@@ -693,8 +507,6 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
             if has_top {
                 auto.states[u].node = Node::Leaf(auto.unknown_top);
             } else if members.is_empty() {
-                // A constructor-free ε-component: only non-productive circular
-                // derivations exist, so nothing inhabits it (`μX.X` ≡ `never`).
                 auto.states[u].node = Node::Leaf(auto.never);
             } else if members.len() == 1 {
                 let m = *members
@@ -710,7 +522,6 @@ fn epsilon_close<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
     }
 }
 
-/// ε-SCCs over union states, in Tarjan completion order (successors first).
 fn epsilon_sccs<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Vec<Vec<StateId>> {
     struct Tarjan<'x, 'a, H: Head> {
         auto: &'x Automaton<'a, H>,
@@ -781,17 +592,9 @@ fn epsilon_sccs<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Vec<Vec<Stat
     t.sccs
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// STAGE 3: MINIMIZATION + PER-STATE ALGEBRA
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Moore-style partition refinement to the coarsest bisimulation, then merge
-/// each block into its smallest member. Union members refine as a *set* of
-/// blocks (duplicates within a block are one member of the tree).
 fn minimize<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
     let reach = auto.reachable(root);
 
-    // Initial partition by local shape — pure id comparisons.
     let mut block: BTreeMap<StateId, usize> = BTreeMap::new();
     {
         let mut groups: BTreeMap<LocalKey, Vec<StateId>> = BTreeMap::new();
@@ -805,7 +608,6 @@ fn minimize<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
         }
     }
 
-    // Refine by child blocks until stable.
     loop {
         let mut groups: BTreeMap<(usize, Vec<usize>), Vec<StateId>> = BTreeMap::new();
         for &s in &reach {
@@ -837,10 +639,9 @@ fn minimize<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
         }
     }
 
-    // Merge each block into its smallest state id.
     let mut rep: BTreeMap<usize, StateId> = BTreeMap::new();
     for &s in &reach {
-        rep.entry(block[&s]).or_insert(s); // reach is ascending
+        rep.entry(block[&s]).or_insert(s);
     }
     for &s in &reach {
         let r = rep[&block[&s]];
@@ -850,9 +651,6 @@ fn minimize<H: Head>(auto: &mut Automaton<'_, H>, root: StateId) {
     }
 }
 
-/// The local (childless) shape of a state — everything about a node except its
-/// children, as interned ids. Two states can only ever merge if their local
-/// keys are equal.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum LocalKey {
     Leaf(LeafId),
@@ -895,20 +693,6 @@ fn local_key<H: Head>(auto: &Automaton<'_, H>, s: StateId) -> LocalKey {
     }
 }
 
-/// Re-run the union algebra per state over the merged automaton: dedup members
-/// that became one state, collapse complete enums, and absorb subtype members —
-/// with each member materialized as its **closed** read-back so the real subtype
-/// checker (full context) decides, completing the absorptions the bottom-up pass
-/// deferred for open members. Returns whether anything changed.
-///
-/// Two classes of union state skip the pairwise absorption (collapses and dedup
-/// still apply):
-/// - a **cyclic unnamed** state: its rendering depends on a named subset cover
-///   ([`Renderer`]), and absorbing a covered member would break the only exact
-///   spelling of the cycle — conservative, spelling-invariant (the decision is a
-///   function of the minimal automaton);
-/// - a state with a member whose materialization **bailed**: no sound `Ty`
-///   spelling exists to hand the fact oracles.
 fn algebra_pass<H: Head, C: TypeContext<H>>(
     auto: &mut Automaton<'_, H>,
     root: StateId,
@@ -916,10 +700,6 @@ fn algebra_pass<H: Head, C: TypeContext<H>>(
 ) -> bool {
     let cyclic = cyclic_states(auto, root);
     let mut changed = false;
-    // Member read-backs are pure in the automaton and members recur across
-    // union states (a shared leaf sits in many unions), so memoize them while
-    // the automaton is unmutated: any node rewrite or redirect below clears
-    // the memo (a stale read-back would change absorption decisions).
     let mut read_backs: BTreeMap<StateId, Option<NormalTy<H>>> = BTreeMap::new();
     for s in auto.reachable(root) {
         let Node::Union(raw) = auto.node(s) else {
@@ -933,7 +713,6 @@ fn algebra_pass<H: Head, C: TypeContext<H>>(
         collapse_complete_bools(auto, &mut members);
 
         let absorb = !(cyclic.contains(&s) && auto.representative_name(s).is_none());
-        // Materialize members as closed terms; canonical order = term order.
         let materialized: Option<Vec<(NormalTy<H>, StateId)>> = if absorb {
             members
                 .iter()
@@ -951,7 +730,6 @@ fn algebra_pass<H: Head, C: TypeContext<H>>(
         let members: BTreeSet<StateId> = if let Some(mut items) = materialized {
             items.sort();
 
-            // The pairwise absorption rule of `absorb_subtypes`, over closed terms.
             let n = items.len();
             let mut keep = vec![true; n];
             for i in 0..n {
@@ -1000,17 +778,11 @@ fn algebra_pass<H: Head, C: TypeContext<H>>(
                     .unwrap_or_else(|| unreachable!("len checked"));
                 if auto.resolve(m) != s {
                     auto.redirect_to(s, m);
-                    // The redirect may point other unions' members at a union —
-                    // force another closure/refinement round.
                     changed = true;
                     read_backs.clear();
                 }
             }
             _ => {
-                // The write normalizes the stored member Vec (resolved, sorted,
-                // deduped); with the member set unchanged that is
-                // read-back-invariant (read-back resolves and sorts members
-                // itself), so cached read-backs stay valid.
                 auto.states[s].node = Node::Union(members.into_iter().collect());
                 if state_changed {
                     read_backs.clear();
@@ -1021,8 +793,6 @@ fn algebra_pass<H: Head, C: TypeContext<H>>(
     changed
 }
 
-/// Replace a complete set of an enum's variant states with the enum state
-/// (`E.A | E.B | … == E`), finding or allocating it.
 fn collapse_complete_enums<H: Head, C: TypeContext<H>>(
     auto: &mut Automaton<'_, H>,
     members: &mut BTreeSet<StateId>,
@@ -1036,7 +806,7 @@ fn collapse_complete_enums<H: Head, C: TypeContext<H>>(
     }
     for e in enums {
         let Some(all) = ctx.enum_variants(auto.names.get(e.0)) else {
-            continue; // unknown enum → no collapse (fail-safe)
+            continue;
         };
         let present: BTreeSet<&Name> = members
             .iter()
@@ -1045,9 +815,6 @@ fn collapse_complete_enums<H: Head, C: TypeContext<H>>(
                 _ => None,
             })
             .collect();
-        // ≥2 variants only — mirrors the bottom-up pass: collapsing a
-        // single-variant enum would split one value set into two canonical
-        // spellings (the union spelling collapses, a bare variant cannot).
         if all.len() >= 2 && all.iter().all(|v| present.contains(v)) {
             members.retain(|&m| !matches!(auto.node(m), Node::EnumVariant(en, _) if *en == e));
             let enum_state = (0..auto.states.len())
@@ -1060,10 +827,6 @@ fn collapse_complete_enums<H: Head, C: TypeContext<H>>(
     }
 }
 
-/// Replace the complete pair of bool literal states with the `bool` state
-/// (`true | false == bool` — the bool analogue of enum completeness,
-/// context-free because the variant family is closed). Mirrors the bottom-up
-/// pass; pre-interned leaf ids make the probes integer compares.
 fn collapse_complete_bools<H: Head>(auto: &mut Automaton<'_, H>, members: &mut BTreeSet<StateId>) {
     let is_leaf = |auto: &Automaton<'_, H>, m: StateId, leaf: LeafId| matches!(auto.node(m), Node::Leaf(l) if *l == leaf);
     let has_true = members.iter().any(|&m| is_leaf(auto, m, auto.lit_true));
@@ -1080,13 +843,6 @@ fn collapse_complete_bools<H: Head>(auto: &mut Automaton<'_, H>, members: &mut B
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// STAGE 4: READ-BACK & RENDERING
-// ═══════════════════════════════════════════════════════════════════════════
-/// An expansion of the automaton into a tree with explicit back-references —
-/// the intermediate between the graph and the μ-term. `needs_binder` marks the
-/// occurrences whose subtree references them (computed on the way back up, which
-/// is what makes single-pass de Bruijn emission impossible directly).
 enum Rb {
     Ref(StateId),
     Node {
@@ -1120,25 +876,13 @@ enum RbShape {
     },
 }
 
-/// The canonical μ-term rooted at `root`, or `None` when the display renderer
-/// bails (see [`Renderer`]). Three passes: expand the automaton to a tree with
-/// back-references; convert once with placeholder displays to fix the canonical
-/// union member orders; render every binder state's display; convert again with
-/// the real displays. Also used by the algebra pass to materialize union
-/// members as closed terms (every back-reference is wrapped on the way out, so
-/// the result is always closed).
 fn read_back<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Option<NormalTy<H>> {
     let cyclic = cyclic_states(auto, root);
     let (rb, _) = expand(auto, root, &mut Vec::new());
 
-    // Pass A: canonical member orders (and the binder set). Displays are
-    // placeholders — equality-transparent, so they cannot affect the sort — and
-    // the pass-A term is dropped.
     let mut rec = Recorder::default();
     convert(auto, &rb, &mut Vec::new(), None, &mut rec);
 
-    // Render every binder state's display while the automaton (which knows the
-    // names, cycles, and covers) is in scope.
     let mut renderer = Renderer::new(auto, &cyclic, &rec.union_orders);
     let mut displays: BTreeMap<StateId, Ty<H>> = BTreeMap::new();
     for &s in &rec.binder_states {
@@ -1146,7 +890,6 @@ fn read_back<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Option<NormalTy
         displays.insert(s, rendered);
     }
 
-    // Pass B: the real term.
     let mut rec_b = Recorder::default();
     Some(convert(
         auto,
@@ -1157,9 +900,6 @@ fn read_back<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> Option<NormalTy
     ))
 }
 
-/// The canonical union member orders of every union state in the expansion,
-/// computed by a placeholder-display read-back — the shared prerequisite of
-/// [`Renderer`] for callers that do not otherwise read back (the root render).
 fn union_orders<H: Head>(
     auto: &Automaton<'_, H>,
     root: StateId,
@@ -1170,9 +910,6 @@ fn union_orders<H: Head>(
     Some(rec.union_orders)
 }
 
-/// Expand state `s` into a tree, cutting at on-path revisits. Returns the tree
-/// and the set of states it references freely (used to decide `needs_binder`
-/// bottom-up).
 fn expand<H: Head>(
     auto: &Automaton<'_, H>,
     s: StateId,
@@ -1299,23 +1036,12 @@ fn expand<H: Head>(
     )
 }
 
-/// What a convert pass records for the passes after it: the canonical member
-/// order of every union state (fixed by pass A's term sort, consumed by the
-/// renderer), and the set of states that emit binders (whose displays pass B
-/// needs).
 #[derive(Default)]
 struct Recorder {
     union_orders: BTreeMap<StateId, Vec<StateId>>,
     binder_states: BTreeSet<StateId>,
 }
 
-/// Convert the expansion to the canonical μ-term: binder-emitting ancestors form
-/// the de Bruijn context, union members sort by the canonical `Ord`, and each
-/// emitted binder gets its [`MuDisplay`]. With `displays: None` (pass A) the
-/// display payload is a placeholder — [`MuDisplay`] is equality-transparent, so
-/// placeholders cannot affect the member sort — and only the [`Recorder`]
-/// output matters. Owned values are cloned out of the interners here — the
-/// single clone point of the pipeline.
 fn convert<H: Head>(
     auto: &Automaton<'_, H>,
     rb: &Rb,
@@ -1409,9 +1135,6 @@ fn convert<H: Head>(
                         .collect();
                     converted.sort();
                     converted.dedup_by(|a, b| a.0 == b.0);
-                    // The term keeps the algebra's order, which is what makes
-                    // equal terms equal. What is rendered follows the
-                    // context's.
                     rec.union_orders.entry(*state).or_insert_with(|| {
                         let mut rendered: Vec<&(NormalTy<H>, StateId)> = converted.iter().collect();
                         if let Some(order) = auto.head_order {
@@ -1460,10 +1183,6 @@ fn convert<H: Head>(
                         .get(state)
                         .cloned()
                         .unwrap_or_else(|| unreachable!("pass A recorded every binder state")),
-                    // Pass A placeholder: never escapes (the pass-A term is
-                    // dropped), and equality-transparency keeps it out of the
-                    // member sort. `Error` is the honest sentinel for "not a
-                    // real rendering".
                     None => Ty::Error,
                 };
                 NormalTy::Mu {
@@ -1480,8 +1199,6 @@ fn convert<H: Head>(
     }
 }
 
-/// States on a cycle (in a nontrivial SCC of the full edge graph, or carrying a
-/// self-edge) — the states whose alias names cut recursion in the rendering.
 fn cyclic_states<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> BTreeSet<StateId> {
     struct Tarjan<'x, 'a, H: Head> {
         auto: &'x Automaton<'a, H>,
@@ -1556,29 +1273,10 @@ fn cyclic_states<H: Head>(auto: &Automaton<'_, H>, root: StateId) -> BTreeSet<St
     t.cyclic
 }
 
-/// The named-cut display renderer: recursion folds to an alias name at every
-/// *named cyclic* state, and — when ε-closure has spliced the named union
-/// through, leaving its cycle nameless — to a **subset cover**: an unnamed
-/// cyclic union `v` whose members include everything a named cyclic union `u`
-/// holds renders as `u | (members(v) − members(u))`, which is exact (union
-/// semantics) and cuts every cycle through `v`. Renders are memoized per state
-/// (completed renders are path-independent: every cycle cut is by name or
-/// cover, never by position).
-///
-/// **Bail (`None`)** when an on-path state re-enters with no exact cut — an
-/// exotic cycle (e.g. covers broken by absorption interleavings) whose tree has
-/// no finite alias-based `Ty` spelling. A wrong display must never reach a fact
-/// oracle, so the caller degrades to the pre-automaton form instead
-/// (sound, less canonical).
 struct Renderer<'x, 'a, H: Head> {
     auto: &'x Automaton<'a, H>,
     cyclic: &'x BTreeSet<StateId>,
     orders: &'x BTreeMap<StateId, Vec<StateId>>,
-    /// Named union states — the cover candidates — with their resolved member
-    /// sets, in representative-name order (deterministic cover choice). NOT
-    /// restricted to cyclic states: the splice-bypass case leaves the named
-    /// union *off* the surviving cycle, and its name denotes its tree either
-    /// way.
     candidates: Vec<(StateId, BTreeSet<StateId>)>,
     memo: BTreeMap<StateId, Ty<H>>,
 }
@@ -1589,9 +1287,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
         cyclic: &'x BTreeSet<StateId>,
         orders: &'x BTreeMap<StateId, Vec<StateId>>,
     ) -> Self {
-        // The whole automaton, not the reachable cone: an ε-splice bypasses the
-        // named binder union, leaving it *unreachable* from the root — and that
-        // orphaned state is exactly the cover the surviving cycle needs.
         let mut candidates: Vec<(StateId, BTreeSet<StateId>)> = (0..auto.states.len())
             .filter(|&s| {
                 auto.redirect[s] == s
@@ -1633,9 +1328,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
             return Some(t);
         }
         if path.contains(&r) {
-            // On-path re-entry with no name: only a union fully covered by
-            // named states can still cut the cycle exactly; anything else has
-            // no finite alias-based spelling — bail.
             return self.cover_only(r);
         }
         path.push(r);
@@ -1647,8 +1339,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
         out
     }
 
-    /// The named covers of union state `r`: candidates whose member sets are
-    /// subsets of `r`'s, plus the members they leave uncovered.
     fn covers_of(&self, r: StateId) -> (Vec<StateId>, BTreeSet<StateId>) {
         let Node::Union(members) = self.auto.node(r) else {
             return (Vec::new(), BTreeSet::new());
@@ -1666,8 +1356,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
         (covers, uncovered)
     }
 
-    /// Render an on-path unnamed state via covers alone: exact only when the
-    /// covers leave nothing uncovered.
     fn cover_only(&mut self, r: StateId) -> Option<Ty<H>> {
         if !matches!(self.auto.node(r), Node::Union(_)) {
             return None;
@@ -1679,7 +1367,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
         self.cover_union(&covers, &[], &mut Vec::new())
     }
 
-    /// Assemble a union `Ty` from cover names plus rendered extras.
     fn cover_union(
         &mut self,
         covers: &[StateId],
@@ -1704,10 +1391,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
         })
     }
 
-    /// Render `r`'s node one level, children through [`Self::render`]. Public
-    /// to the module so the root render can unfold a *named* root once
-    /// (exposing its head constructor) while nested occurrences fold to the
-    /// name.
     fn structural(&mut self, r: StateId, path: &mut Vec<StateId>) -> Option<Ty<H>> {
         let auto = self.auto;
         Some(match auto.node(r) {
@@ -1775,14 +1458,8 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
                 Ty::Tuple(out.into())
             }
             Node::Union(_) => {
-                // Cyclic unnamed unions fold their covered members to alias
-                // names — the splice-bypass case (`type A = int | (A | null)[]`
-                // renders the inner union as `A | null`). Everything else
-                // renders member-wise in the canonical order fixed by pass A.
                 let ordered: Vec<StateId> = match self.orders.get(&r) {
                     Some(o) => o.clone(),
-                    // Defensive: a union outside the recorded expansion —
-                    // resolved, deduplicated, id-ordered (deterministic).
                     None => {
                         let Node::Union(members) = auto.node(r) else {
                             unreachable!("matched Union above")
@@ -1806,9 +1483,6 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
                         .filter(|m| !covered.contains(m))
                         .collect();
                     if covers.is_empty() {
-                        // No name and no cover: the members render structurally
-                        // only if no cycle re-enters this state (the `render`
-                        // on-path check catches re-entry and bails).
                         let mut parts = Vec::with_capacity(ordered.len());
                         for m in ordered {
                             parts.push(self.render(m, path)?);

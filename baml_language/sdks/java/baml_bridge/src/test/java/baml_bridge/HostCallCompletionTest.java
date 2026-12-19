@@ -18,13 +18,7 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-/**
- * The callback completion contract ({@code ABI.md}): what a host call completes
- * with for each thing a callback can do. Pure: no native library, so no value
- * here holds an engine handle.
- */
 class HostCallCompletionTest {
-    // HostCallCompletion outcome fields (baml_inbound.proto).
     private static final int RETURNED = 1;
     private static final int THROWN = 2;
     private static final int RAISED = 3;
@@ -35,10 +29,8 @@ class HostCallCompletionTest {
     private static final String PANIC_FQN = "user.completion.Broken";
     private static final BamlType ERROR = BamlType.classByFqn(ERROR_FQN);
 
-    /** A declared error class, as the generator emits one. */
     public record Rejected(String message) {}
 
-    /** A panic class: any class other than the declared error. */
     public record Broken(String message) {}
 
     @BeforeAll
@@ -49,7 +41,6 @@ class HostCallCompletionTest {
                 PANIC_FQN, Broken.class.getName(), new String[] {"message"}, new BamlType[] {BamlType.STRING});
     }
 
-    /** The outcome field a completion sets. */
     private static int outcome(HostCalls.Completion completion) {
         WireReader r = new WireReader(completion.bytes());
         int field = WireReader.fieldOf(r.readTag());
@@ -58,14 +49,12 @@ class HostCallCompletionTest {
         return field;
     }
 
-    /** The payload of a completion's one outcome. */
     private static byte[] payload(HostCalls.Completion completion) {
         WireReader r = new WireReader(completion.bytes());
         r.readTag();
         return r.readBytes();
     }
 
-    /** {@code levels} lists nested around a {@code 1}. */
     private static Object nested(int levels) {
         Object value = 1L;
         for (int i = 0; i < levels; i++) {
@@ -84,7 +73,6 @@ class HostCallCompletionTest {
     @Test
     void a_returned_value_the_bridge_can_see_does_not_fit_is_a_contract_violation() {
         assertEquals(CONTRACT_VIOLATION, outcome(HostCalls.returnedCompletion(new Object(), BamlType.UNKNOWN)));
-        // An instance of another class than the declared one.
         HostCalls.Completion done = HostCalls.returnedCompletion(new Broken("x"), ERROR);
         assertEquals(CONTRACT_VIOLATION, outcome(done));
         assertTrue(!done.carriesReferences());
@@ -92,9 +80,6 @@ class HostCallCompletionTest {
 
     @Test
     void a_returned_value_nested_deeper_than_the_wire_is_a_bridge_failure() {
-        // 48 lists cross under the completion; one more cannot, whatever the
-        // declared type, and that is the bridge's limit, not the callable's
-        // breach of contract.
         assertEquals(RETURNED, outcome(HostCalls.returnedCompletion(nested(48), BamlType.UNKNOWN)));
         for (int levels : new int[] {49, 60, 200}) {
             HostCalls.Completion done = HostCalls.returnedCompletion(nested(levels), BamlType.UNKNOWN);
@@ -108,10 +93,8 @@ class HostCallCompletionTest {
         HostCalls.Completion done =
                 HostCalls.failedCompletion(new BamlError(new Rejected("no")), ERROR);
         assertEquals(THROWN, outcome(done));
-        // The value states the declared class.
         assertArrayEquals(
                 baml_bridge.internal.ProtoWriter.encodeResult(new Rejected("no"), ERROR), payload(done));
-        // A value the declared type does not have is the callable's breach.
         assertEquals(
                 CONTRACT_VIOLATION,
                 outcome(HostCalls.failedCompletion(new BamlError(new Broken("no")), ERROR)));
@@ -119,8 +102,6 @@ class HostCallCompletionTest {
 
     @Test
     void a_forwarded_panic_is_thrown_against_unknown_whatever_the_callable_declares() {
-        // A panic is a panic whatever the callable declares: under a
-        // single-class `throws Rejected` it is still thrown as itself.
         HostCalls.Completion done =
                 HostCalls.failedCompletion(new BamlPanic(new Broken("boom"), List.of(), PANIC_FQN), ERROR);
         assertEquals(THROWN, outcome(done));
@@ -157,7 +138,6 @@ class HostCallCompletionTest {
         HostCalls.Completion done = HostCalls.failedCompletion(mine, ERROR);
         assertEquals(RAISED, outcome(done));
         assertTrue(done.carriesReferences());
-        // HostException.handle = 5: the registry key of the original object.
         WireReader exception = new WireReader(payload(done));
         long key = 0;
         while (exception.hasRemaining()) {
@@ -173,8 +153,6 @@ class HostCallCompletionTest {
 
     @Test
     void a_request_that_is_never_sent_retires_the_callables_it_registered() {
-        // Keys are minted in order: the callable the refused request registers
-        // takes the next one.
         BamlTypedCallable probe = new BamlTypedCallable((Supplier<Long>) () -> 1L, function(List.of()));
         long before = HostCalls.registerCallable(probe);
         BamlTypedCallable callable =
@@ -187,13 +165,11 @@ class HostCallCompletionTest {
             assertSame(callable, HostCalls.lookup(before + 1));
         }
         assertNull(HostCalls.lookup(before + 1));
-        // A registration outside any request stays until the engine releases it.
         assertSame(probe, HostCalls.lookup(before));
         HostCalls.release(before, 1);
         assertNull(HostCalls.lookup(before));
     }
 
-    /** A callable registered for one send, as the encoder registers one. */
     private static long registered(Object callable) {
         return HostCalls.registerCallable(new BamlTypedCallable(callable, function(List.of())));
     }
@@ -210,7 +186,6 @@ class HostCallCompletionTest {
         HostCalls.release(key, 1);
         assertTrue(!HostCalls.holds(callable), "the last reference removes the key");
         assertNull(HostCalls.lookup(key));
-        // A release of a key that is gone is ignored.
         HostCalls.release(key, 1);
     }
 
@@ -232,18 +207,15 @@ class HostCallCompletionTest {
         long key = registered(callable);
         BamlHandle received = new BamlHandle(key, BamlHandle.HOST_VALUE_CALLABLE);
         try (baml_bridge.internal.EncodingScope encoding = new baml_bridge.internal.EncodingScope()) {
-            // Two occurrences in one refused request: two counts taken, two given back.
             assertThrows(
                     IllegalArgumentException.class,
                     () -> baml_bridge.internal.ProtoWriter.encodeCallFunctionArgs(
                             new String[] {"a", "b", "c"}, new Object[] {received, received, nested(5000)}, 1L));
         }
-        // The registration's own reference is still out: the key stays.
         assertTrue(HostCalls.holds(callable));
         HostCalls.release(key, 1);
         assertTrue(!HostCalls.holds(callable));
 
-        // A request that reaches the engine keeps its counts for the engine to give back.
         long sent = registered(callable);
         BamlHandle again = new BamlHandle(sent, BamlHandle.HOST_VALUE_CALLABLE);
         try (baml_bridge.internal.EncodingScope encoding = new baml_bridge.internal.EncodingScope()) {
@@ -258,9 +230,6 @@ class HostCallCompletionTest {
 
     @Test
     void a_release_racing_sends_of_a_held_key_never_loses_it() throws Exception {
-        // The engine holds one reference throughout (as a pin does); a sender
-        // re-sends the key while the engine gives each send back. Every send
-        // succeeds, and the key outlives them all.
         Supplier<Long> callable = () -> 1L;
         long key = registered(callable);
         BamlHandle received = new BamlHandle(key, BamlHandle.HOST_VALUE_CALLABLE);
@@ -290,7 +259,6 @@ class HostCallCompletionTest {
     void a_host_value_the_engine_sent_releases_its_pin_and_never_its_key() {
         Supplier<Long> callable = () -> 1L;
         long key = registered(callable);
-        // Pin 0: no engine row behind it, so nothing native is touched.
         BamlHandle received = BamlHandle.hostValue(key, BamlHandle.HOST_VALUE_CALLABLE, null, 0);
         received.close();
         assertTrue(HostCalls.holds(callable), "closing the handle gives back no count of the key");
@@ -298,7 +266,6 @@ class HostCallCompletionTest {
         HostCalls.release(key, 1);
     }
 
-    /** A {@code BamlToHostCall} passing {@code positional} ints, then each named optional int. */
     private static byte[] call(long[] positional, String... optional) {
         WireWriter w = new WireWriter();
         for (long value : positional) {
@@ -312,7 +279,7 @@ class HostCallCompletionTest {
 
     private static byte[] arg(long value, String optionalName) {
         WireWriter outbound = new WireWriter();
-        outbound.writeInt64(4, value); // BamlOutboundValue.int_value
+        outbound.writeInt64(4, value);
         WireWriter arg = new WireWriter();
         arg.writeMessage(1, outbound.toByteArray());
         if (optionalName != null) {
@@ -337,7 +304,6 @@ class HostCallCompletionTest {
         assertEquals(List.of(1L, 2L), bound.args().positional);
     }
 
-    /** The bridge failure a call that cannot be bound completes with. */
     private static String refusal(BamlTypedCallable typed, byte[] call) {
         HostCalls.Bound.Refused refused =
                 assertInstanceOf(HostCalls.Bound.Refused.class, HostCalls.bind(typed, call));
@@ -350,7 +316,6 @@ class HostCallCompletionTest {
     void arguments_the_bridge_cannot_decode_are_a_bridge_failure() {
         BamlTypedCallable typed =
                 new BamlTypedCallable((Function<Long, Long>) x -> x, function(List.of(INT_PARAM)));
-        // An argument message whose declared length runs past the payload.
         String message = refusal(typed, new byte[] {0x0A, 0x05, 0x0A});
         assertTrue(message.contains("could not decode the callback's arguments"), message);
     }
@@ -368,7 +333,6 @@ class HostCallCompletionTest {
         String unknown = refusal(withOptional, call(new long[] {1}, "z"));
         assertTrue(unknown.contains("no optional parameter `z`"), unknown);
 
-        // A java.util.function shape bound to a type of another arity.
         BamlTypedCallable mismatched = new BamlTypedCallable(
                 (Function<Long, Long>) x -> x, function(List.of(INT_PARAM, INT_PARAM)));
         String shape = refusal(mismatched, call(new long[] {1, 2}));

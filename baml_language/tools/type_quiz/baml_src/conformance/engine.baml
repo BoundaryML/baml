@@ -1,18 +1,7 @@
-// Conformance suite for the engine: determinism of seeds and items (I1) and
-// the verifier's own contract, exercised on inline sources so a regression in
-// `verify` cannot hide behind a bank item.
-//
-// Test-block locals are boxed by the VM, so every case body is a function and
-// the `test` blocks only assert.
-
-// ─── seeds ───────────────────────────────────────────────────────────────────
-
 function same_state_same_draw() -> bool throws never {
     root.engine.next(root.engine.seed_from(42)) == root.engine.next(root.engine.seed_from(42))
 }
 
-/// Every `int` denotes a stream: the state is read modulo 2^32 and zero reads
-/// as one, so the multiples of 2^32 and the negatives are all valid.
 function every_int_is_a_stream() -> bool throws never {
     let one = root.engine.next(root.engine.Seed { state: 1 });
     root.engine.next(root.engine.Seed { state: 0 }) == one
@@ -22,8 +11,6 @@ function every_int_is_a_stream() -> bool throws never {
         && root.engine.next(root.engine.Seed { state: 4294967296 }).value != 0
 }
 
-/// Known answers for the hash primitives every seed passes through, so a
-/// typo in a magic constant cannot silently change every case in the tool.
 function hash_primitives_match_references() -> bool throws never {
     root.engine.mul32(4294967295, 4294967295) == 1
         && root.engine.mul32(65536, 65536) == 0
@@ -34,7 +21,6 @@ function hash_primitives_match_references() -> bool throws never {
         && root.engine.fnv1a32("foobar".to_utf8()) == 3214735720
 }
 
-/// Neighbouring small seeds must not start neighbouring streams.
 function seed_from_mixes() -> bool throws never {
     let a = root.engine.next(root.engine.seed_from(1)).value;
     let b = root.engine.next(root.engine.seed_from(2)).value;
@@ -116,10 +102,6 @@ test "seed: seed_for is stable and distinct" {
     assert.is_true(seed_for_is_stable_and_distinct())
 }
 
-// ─── verifier ────────────────────────────────────────────────────────────────
-
-/// The region `needle` first occupies in `source`, in bytes: the character
-/// index BAML's string methods use is converted through the prefix's UTF-8.
 function region_of(file: string, source: string, needle: string) -> root.engine.Region
     throws never
 {
@@ -170,7 +152,6 @@ function verify_failing_test() -> root.engine.Outcome throws never {
     root.engine.verify(compiling_case("assert.equal(double(2), 5)"))
 }
 
-/// A failing test the key does not list still fails the case.
 function verify_unlisted_failing_test() -> root.engine.Outcome throws never {
     root.engine.verify(root.engine.Case {
         files: root.engine.one_file("case.baml", `
@@ -206,7 +187,6 @@ function verify_wrong_code() -> root.engine.Outcome throws never {
     )
 }
 
-/// A region the compiler does not point inside: the function's name.
 function verify_wrong_region() -> root.engine.Outcome throws never {
     root.engine.verify(rejected_case(
         "E0001",
@@ -214,7 +194,6 @@ function verify_wrong_region() -> root.engine.Outcome throws never {
     ))
 }
 
-/// A key that says the case compiles when the compiler rejects it.
 function verify_unexpected_diagnostics() -> root.engine.Outcome throws never {
     root.engine.verify(root.engine.Case {
         files: root.engine.one_file("case.baml", mismatch_source()),
@@ -223,8 +202,6 @@ function verify_unexpected_diagnostics() -> root.engine.Outcome throws never {
     })
 }
 
-/// Multi-byte characters before the offending expression: byte offsets and
-/// character indices diverge, and the region must be in bytes.
 function multibyte_source() -> string throws never {
     `
         // 🐑🐑🐑
@@ -247,8 +224,6 @@ function verify_region_after_multibyte() -> root.engine.Outcome throws never {
     })
 }
 
-/// The multibyte case is only a test of bytes if the character index and
-/// the byte offset differ.
 function multibyte_offsets_differ() -> bool throws never {
     let source = multibyte_source();
     let index = source.index_of("\"s\"") ?? -1;
@@ -395,8 +370,6 @@ test "verify: rejected key on compiling case is unexpected compile" {
     )
 }
 
-// ─── conformance of a report to a status ─────────────────────────────────────
-
 function report_of(outcomes: root.engine.Outcome[]) -> root.engine.ItemReport throws never {
     let checked: root.engine.Checked[] = baml.iter.Range.new(0, outcomes.length())
         .map((i) -> {
@@ -480,8 +453,6 @@ test "conforms: spec-only means every produced case disagrees" {
     assert.is_true(spec_only_needs_every_case_to_disagree())
 }
 
-// ─── items ───────────────────────────────────────────────────────────────────
-
 function item_is_deterministic(item: root.engine.Item) -> bool throws never {
     let id = item.id();
     baml.iter.Range.new(0, 3).every((i) -> {
@@ -500,22 +471,6 @@ function nondeterministic_items() -> string[] throws never {
     })
 }
 
-/// Two seeds of every item, each of which puts both of the item's programs
-/// to the compiler where it has two.
-///
-/// Two rather than four because a seed now costs two compilations instead of
-/// one, and it buys more: the direction a case flows is a coin flip per
-/// seed, so four seeds left an item's other direction unchecked about one
-/// time in eight, while a foil is the other direction by construction and is
-/// checked every time.
-///
-/// That reasoning is about the direction and not about the member. Which
-/// fact of a shape an item serves is a second coin, and two seeds leave one
-/// of them unasked here about half the time. This gate is for the status an
-/// item declares — a divergence that has been mended, a verified item that
-/// has not. Holding every fact a learner can be shown to the compiler is
-/// `unverified_facts` in the bank suite, which enumerates the members of a
-/// shape rather than drawing them.
 function nonconforming_items() -> string[] throws never {
     root.bank.items().filter_map((item) -> {
         let report = root.engine.verify_item(item, 2);
@@ -567,13 +522,6 @@ test "rules: names are unique" {
     assert.equal(duplicate_rule_names().join("\n"), "")
 }
 
-// ─── how a case is put ───────────────────────────────────────────────────────
-//
-// A candidate with a foil can be put two ways, and which way is a draw
-// against a knob. What must hold either way: the pair really contrasts, the
-// order of the two carries nothing, and an answer is judged against the
-// question that was asked rather than the program that was shown.
-
 function claim_of(name: string) -> root.engine.Claim throws never {
     root.engine.Claim {
         bearing: true,
@@ -589,7 +537,6 @@ function claim_of(name: string) -> root.engine.Claim throws never {
     }
 }
 
-/// A case with a trace, so a pair can be told to part where it should.
 function traced(compiles: bool, source: string, names: string[]) -> root.engine.Case throws never {
     root.engine.Case {
         files: root.engine.one_file("case.baml", source),
@@ -610,7 +557,6 @@ function traced(compiles: bool, source: string, names: string[]) -> root.engine.
     }
 }
 
-/// A candidate whose item has a second program to offer.
 function paired(compiles: bool) -> root.engine.Candidate throws never {
     let served = root.engine.Casting {
         rules: ["axiom", "one-way"],
@@ -622,7 +568,6 @@ function paired(compiles: bool) -> root.engine.Candidate throws never {
     ])
 }
 
-/// The foil that answers the other way.
 function opposing(compiles: bool) -> root.engine.Foil throws never {
     root.engine.Foil {
         case: traced(!compiles, "two", ["axiom", "other-way"]),
@@ -631,7 +576,6 @@ function opposing(compiles: bool) -> root.engine.Foil throws never {
     }
 }
 
-/// A foil that answers the same way: not a pair at all.
 function agreeing() -> root.engine.Foil throws never {
     root.engine.Foil {
         case: traced(true, "two", ["axiom", "other-way"]),
@@ -648,10 +592,6 @@ function put_with(
     root.engine.put(paired(true), () -> { foil }, knobs, seed)
 }
 
-/// How often the foil is asked for over a sweep at a rate of a third, and
-/// how many choices came of it. Building one means rendering a second whole
-/// program, and most candidates are drawn only to be thrown away, so the two
-/// numbers must agree.
 function builds_only_when_needed() -> string throws never {
     let asked: map<string, int> = { "count": 0 };
     let choices = baml.iter.Range.new(0, 200)
@@ -682,8 +622,6 @@ function is_choice(put: root.engine.Put) -> bool throws never {
     put.posed is root.engine.Choice
 }
 
-/// Over a sweep of seeds: how often each kind of candidate is put as a
-/// choice, and whether putting one twice puts it the same way.
 function putting_report() -> string throws never {
     let seeds = baml.iter.Range.new(0, 200)
         .map((i) -> { root.engine.seed_for("putting", i) })
@@ -710,12 +648,9 @@ function putting_report() -> string throws never {
         put_with(opposing(true), root.engine.default_knobs(), seed)
             == put_with(opposing(true), root.engine.default_knobs(), seed)
     });
-    // A foil is built only when the draw calls for one, so a candidate put
-    // as a verdict never asks its item for a second program.
     `never=${never_} always=${always} unpaired=${unpaired} agreeing_foil=${same_way} stable=${stable} asked=${builds_only_when_needed()}`
 }
 
-/// The knob is the share: at 0.35, 68 of 200 draws are choices.
 function contrast_share() -> string throws never {
     let choices = baml.iter.Range.new(0, 200)
         .filter((i) -> {
@@ -729,8 +664,6 @@ function contrast_share() -> string throws never {
     `choices=${choices}`
 }
 
-/// Which of the two is shown first is the only thing `compiles_first` says,
-/// and both halves of the question follow from it.
 function order_report() -> string throws never {
     let first = root.engine.contrast(paired(true).case, opposing(true), true) ?? return "no choice";
     let second =
@@ -743,8 +676,6 @@ function order_report() -> string throws never {
     `shown=${sources} second_compiles=${[first.second_compiles(), second.second_compiles()]}`
 }
 
-/// A question of two programs turns on what they agree about, and its reveal
-/// keeps that apart from what tells them apart.
 function shared_report() -> string throws never {
     let choice =
         root.engine.contrast(paired(true).case, opposing(true), true) ?? return "no choice";
@@ -766,16 +697,6 @@ test "put: the knob is the share of the draws it takes" {
     assert.equal(contrast_share(), "choices=68")
 }
 
-/// Which of the two programs is shown first, over a sweep of draws.
-///
-/// `put` says the side is an even draw, so that a learner reading nothing but
-/// position is right half the time and no more, and until now nothing held it
-/// to that — the test below pins only that `compiles_first` CONTROLS the
-/// order once drawn. A model that sat the quiz noticed the gap before we did:
-/// six of its seven choices put the compiling program first, which one
-/// sitting cannot tell from chance but which nothing was measuring either.
-/// It is a fair coin — 1003 of 2000 — so the six were chance; the point is
-/// that the claim is now held to.
 function side_report() -> string throws never {
     let draws = 2000;
     let first = baml.iter.Range.new(0, draws)
@@ -796,9 +717,6 @@ function side_report() -> string throws never {
 }
 
 test "choice: the compiling program is shown first half the time" {
-    // Within two points of a half over two thousand draws: the share, not an
-    // exact split, because an exact one would mean the side of the last draw
-    // could be read off the others.
     let share = side_report();
     assert.equal(share, "first=1003 of 2000")
 }
@@ -810,20 +728,10 @@ test "choice: the order of the two is all that `compiles_first` decides" {
     )
 }
 
-/// The rule names of a rubric, which is all a pin needs of it.
 function rules_in(claims: root.engine.Claim[]) -> string[] throws never {
     claims.map((claim) -> { claim.rule.name })
 }
 
-/// What a reason is marked against follows the answer it was given for.
-///
-/// A learner who picks one of two programs is asked why the OTHER one fails,
-/// so the rubric is what the two agree about plus what is true of the one
-/// they say is rejected — the part that actually decides it. Marking that
-/// reason against the agreed part alone would credit a learner for the setup
-/// and ask nothing about the difference, which is the whole question. The two
-/// answers therefore draw different rubrics, and the one that commits to
-/// nothing draws none.
 function rubric_report() -> string throws never {
     let choice =
         root.engine.contrast(paired(true).case, opposing(true), true) ?? return "no choice";
@@ -845,8 +753,6 @@ test "choice: a question turns on what its programs agree about" {
         `rules=["axiom"] tails=[1, 1] difference=true alone_rules=["axiom", "one-way"] alone_tail=0`,
     )
 }
-
-// ─── judging what was asked ──────────────────────────────────────────────────
 
 function choice_question() -> root.engine.Question throws never {
     let choice =
@@ -873,7 +779,6 @@ function chose(second: bool) -> root.engine.Answer throws never {
     }
 }
 
-/// A judgement in a word, since it has three outcomes and not two.
 function judged_word(verdict_correct: bool?) -> string throws never {
     match (verdict_correct) {
         let right: bool => {
@@ -887,8 +792,6 @@ function judged_word(verdict_correct: bool?) -> string throws never {
     }
 }
 
-/// The first of the two compiles, so saying the first is right and saying
-/// the second is wrong; withholding is neither.
 function judging_a_choice() -> string throws never {
     let question = choice_question();
     let no_answer = root.engine.Answer {
@@ -901,8 +804,6 @@ function judging_a_choice() -> string throws never {
     `marks=${marks}`
 }
 
-/// An answer of the wrong kind for the question is a defect in whatever
-/// asked it, and says so rather than being read as an answer.
 function crossed_answers() -> string throws never {
     let verdict_on_choice = {
         let judgement = root.engine.judge(
@@ -937,16 +838,12 @@ test "judge: an answer of the wrong kind for the question is refused" {
     )
 }
 
-// ─── the normal bound ────────────────────────────────────────────────────────
-
 function thousandths(x: float) -> int throws never {
     (x * 1000.0).iround() catch (e) {
         baml.errors.InvalidArgument => 0,
     }
 }
 
-/// The bounds a table of the normal distribution gives, to three places.
-/// Every claim the model makes about how sure it is rests on these.
 function normal_bounds() -> string throws never {
     [0.5, 0.1, 0.05, 0.025, 0.01, 0.001, 0.004]
         .map((tail) -> { `${thousandths(root.engine.z_for(tail))}` })

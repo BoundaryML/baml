@@ -18,7 +18,6 @@ function extractMetadata(logs: MetadataFetchLog[]) {
   let processingMs: number | null = null;
 
   for (const log of logs) {
-    // Try response headers first (works in native/Rust transport where CORS doesn't apply)
     const h = log.responseHeaders;
     if (h) {
       if (!model && h['openai-model']) model = h['openai-model'];
@@ -30,7 +29,6 @@ function extractMetadata(logs: MetadataFetchLog[]) {
       if (!totalTokens && tokenHeader) totalTokens = parseInt(tokenHeader, 10);
     }
 
-    // Parse response body for metadata (works in browser/WASM where CORS strips custom headers)
     if (log.responseBody && (!model || totalTokens == null)) {
       try {
         const body = JSON.parse(log.responseBody);
@@ -46,7 +44,6 @@ function extractMetadata(logs: MetadataFetchLog[]) {
           }
         }
       } catch {
-        // Not JSON or doesn't have expected fields — skip
       }
     }
   }

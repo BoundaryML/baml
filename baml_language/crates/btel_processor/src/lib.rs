@@ -1,15 +1,3 @@
-//! Chunk-backed processing: combine all function completions and forward spans.
-//! Captures must be independently owned before publication; this crate never
-//! accesses VM heaps. One bound worker scans original storage, with no event
-//! cloning or dynamic dispatch. Producers never wait forever: out of storage,
-//! they wait a bounded time for some to come back and then take more
-//! ([`btel_settings::overage`]).
-//!
-//! The default publisher has zero sinks: it merges bounded aggregate windows and
-//! releases spans. It neither exports nor retains telemetry beyond those windows.
-//! Close admission, let producers finish, then drain and explicitly flush before
-//! joining the worker. No outcome-sensitive completion relies on Drop.
-
 use std::{
     cell::RefCell,
     fmt,
@@ -46,8 +34,6 @@ const _: () =
 struct Processing<P> {
     publisher: P,
     cache: CombiningCache,
-    /// One per producer index, grown as threads beyond the pool's table
-    /// bind producers of their own.
     contexts: Vec<DecoderContext>,
 }
 
@@ -128,9 +114,6 @@ impl<P> Processing<P> {
         P: Publisher<I, V>,
     {
         self.publisher.before_span_chunk(records.as_slice().len());
-        // The chunk is the processor's now, its captures with it: they stop
-        // counting against the producers' budget before anything downstream
-        // can hold them up.
         for record in records.as_slice() {
             record.uncharge_captures();
         }
@@ -163,8 +146,6 @@ impl<P> Processing<P> {
                 return;
             }
             SpanRecord::ManualSpanCompletion(done) => {
-                // Neutral closure measures resource lifetime, not a completed
-                // request. Include only terminal success/error in latency stats.
                 if let Some(outcome) = done.outcome {
                     self.sample::<I, V>(
                         done.call_path,
@@ -176,8 +157,6 @@ impl<P> Processing<P> {
                     );
                 }
             }
-            // Every function completion form is one population invocation. Its
-            // variant fixes the outcome; thread completions are not invocations.
             SpanRecord::FunctionSpanCompletionOk {
                 call_path,
                 entered_at,
@@ -448,8 +427,6 @@ mod runtime;
 pub use runtime::{
     ExecutionScope, FutureErrorLinks, RecordingControl, RuntimeError, SpanOwner, TelemetryRuntime,
 };
-/// What [`TelemetryRuntime::diagnostics`] reads, and the transport readings
-/// it is made of, so a reader need not name the transport crate.
 #[cfg(all(not(target_arch = "wasm32"), feature = "diagnostics"))]
 pub use {
     bex_chunkedringbuffer::{PoolDiagnostics as LaneDiagnostics, Stats as TransportStats},
@@ -458,7 +435,6 @@ pub use {
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProcessorError {
-    /// The pool is terminal; producers must stop rather than omit telemetry.
     TransportFailed,
 }
 
@@ -482,15 +458,10 @@ type DeferredSpans<I, V> = std::sync::Arc<
     >,
 >;
 
-/// One exclusive consumer of a chunk pool, bound to the current OS thread.
-/// No SPSC backend, heap access, record cloning, or dynamic dispatch.
 pub struct Processor<InputCapture, ValueCapture, P = NoSinkPublisher> {
     consumer: Consumer<TimingRecord, SpanRecord<InputCapture, ValueCapture>>,
     max_chunks: NonZeroUsize,
     processing: Processing<P>,
-    // Two capacity-sized buffers for opted-in publishers, with one live chunk
-    // at a time. Their captures are the processor's, uncharged from the
-    // producers' budget, until the publisher takes or drops them.
     detached: Vec<SpanRecord<InputCapture, ValueCapture>>,
     detached_timing: Vec<TimingRecord>,
     next_flush: Instant,
@@ -556,22 +527,14 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
         &self.processing.publisher
     }
 
-    /// Flush already consumed input. This is not a barrier for private producer
-    /// chunks or unread input. Deadlines are checked per processing batch, never
-    /// per function or record. Final drain invokes this before returning complete.
     pub fn flush(&mut self) {
         self.consumer
             .guard_processing(|| self.processing.flush::<I, V>());
         self.next_flush = Instant::now() + CACHE_FLUSH_INTERVAL_DURATION;
     }
 
-    /// Consume at most the configured chunk budget without waiting. A callback
-    /// panic fails the transport and prevents producers from silently proceeding.
-    /// No partially accepted batch is retried after failure.
     pub fn process_available(&mut self) -> Progress {
         if self.consumer.is_disabled() {
-            // Abandon pending reductions/encoding; shutdown must not manufacture
-            // successful completion after a storage failure.
             return Progress {
                 complete: true,
                 ..Progress::default()
@@ -586,8 +549,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                 );
             }
         });
-        // Both callbacks share worker-local state. Borrow once per chunk, not
-        // once per record, and never across a callback or user suspension.
         let processing = RefCell::new(&mut self.processing);
         let mut timing_producer = None;
         let progress = self.consumer.drain_chunks(
@@ -626,10 +587,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                     self.processing.cache.flush(|delta| {
                         publisher::publish_aggregate(&mut self.processing.publisher, delta);
                     });
-                    // Destructors cannot bind producers under GC locks, and
-                    // shutdown must not reserve another OS-worker slot. Once
-                    // producers have drained, publish the remaining owned
-                    // completions directly on the consumer before sealing.
                     if let Some(deferred) = &self.deferred_spans {
                         let pending = std::mem::take(
                             &mut *deferred
@@ -638,7 +595,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                         );
                         for (thread, context, record) in pending {
                             use btel_records::ContextReference;
-                            // Deferred records never went through a chunk.
                             record.uncharge_captures();
                             let marker = match context {
                                 ContextReference::Empty => SpanRecord::ContextCleared,
@@ -680,8 +636,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
                         publisher::publish_aggregate(&mut self.processing.publisher, delta);
                     });
                     self.next_flush = now + CACHE_FLUSH_INTERVAL_DURATION;
-                    // Publishers without their own deadline retain the original
-                    // periodic flush behavior (including zero-sink windows).
                     if !self.processing.publisher.manages_flush_deadline() {
                         self.processing.publisher.flush();
                     }
@@ -692,7 +646,6 @@ impl<I: Capture, V: Capture, P: Publisher<I, V>> Processor<I, V, P> {
         progress
     }
 
-    /// Only idle consumers wait. Failure conversion is outside the run loop.
     pub fn run(self) -> Result<(), ProcessorError> {
         match catch_unwind(AssertUnwindSafe(move || self.run_loop())) {
             Ok(()) => Ok(()),

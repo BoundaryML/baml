@@ -1,9 +1,3 @@
-//! Thread-locality classification (`baml_compiler2_mir::escape`).
-//!
-//! Each test lowers one function and checks, per named local, whether every
-//! object it can hold is thread-local. A wrong `true` is a data race once a
-//! backend drops the lock, so most cases pin down a way an object leaves.
-
 use baml_compiler2_hir::item_data::{file_functions, function_data};
 use baml_compiler2_mir::{
     BcuLookup, BcuResolver, MirFunctionKind, OptLevel, escape, func_id_for_function, lower_package,
@@ -50,8 +44,6 @@ function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
 }
 "#;
     let (locals, _) = needs(source, "consume");
-    // The incoming iterator may run user code and retain its receiver. Its
-    // single body assignment must not make either next call an array step.
     for name in ["it", "xs"] {
         assert_eq!(
             locals.iter().find(|(n, _)| n == name).unwrap().1,
@@ -61,11 +53,6 @@ function consume(it: baml.iter.Iterator<Item = int, Error = never>) -> int {
     }
 }
 
-/// `(local name, thread-local)` for each named local of `function`, in
-/// declaration order. A shadowed name reports its first declaration.
-///
-/// Lowered at `OptLevel::One`: at `Two` an instance that stays in its
-/// function is replaced by locals, which leaves no object to classify.
 fn classify(source: &str, function: &str) -> Vec<(String, bool)> {
     let mut db = make_db();
     let file = db.file("test.baml", source);
@@ -118,9 +105,6 @@ fn classify_file_at_opt(
         .collect()
 }
 
-/// For each named local of `function`, the parameters it is thread-local
-/// given (`EscapeFacts::object_needs`); and for each call to a source
-/// function, in block order, its arguments' needs.
 fn needs(source: &str, function: &str) -> (Vec<(String, u64)>, Vec<Vec<u64>>) {
     let mut db = make_db();
     let file = db.file("test.baml", source);
@@ -130,8 +114,6 @@ fn needs(source: &str, function: &str) -> (Vec<(String, u64)>, Vec<Vec<u64>>) {
         .iter()
         .find(|&&loc| function_data(&db, loc).name.as_str() == function)
         .unwrap_or_else(|| panic!("no function `{function}`"));
-    // At `One`, where a call to a small function is still a call: what a
-    // caller proves about its arguments is the subject here.
     let module = lower_package(&db, root, OptLevel::One)
         .as_ref()
         .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
@@ -228,7 +210,6 @@ function main() -> int {
     );
 }
 
-/// A `for` loop passes the array to `iter`, whose iterator holds it.
 #[test]
 fn iterated_array_is_shared() {
     assert_locality(
@@ -274,9 +255,6 @@ function main(ys: int[]) -> int {
     );
 }
 
-/// Leaks its argument: `reverse` is a builtin the analysis does not know.
-/// A callee that hands its argument to another task: a leak however precise
-/// the analysis of builtins becomes.
 const LEAK: &str =
     "function keep(xs: int[]) -> int { let child = spawn { xs.length() }; await child }";
 
@@ -635,10 +613,6 @@ function main() -> int {{
     );
 }
 
-/// Coverage of the classification over real programs: what share of
-/// container and field accesses are thread-local, and why the rest are not.
-///
-/// `cargo test -p baml_tests --lib escape_coverage -- --ignored --nocapture`
 #[test]
 #[ignore = "report, not a check"]
 fn escape_coverage() {
@@ -655,21 +629,15 @@ fn escape_coverage() {
         sites: BTreeMap<AccessKind, (usize, usize)>,
         functions: Vec<(String, usize, usize)>,
         reasons: BTreeMap<String, usize>,
-        /// Shared today, thread-local given some parameters.
         conditional: usize,
-        /// Of those, accesses some in-package call chain can make local.
         realizable: usize,
-        /// Of the rest: in a function with no static caller in scope.
         no_caller: usize,
     }
 
-    /// A body's accesses and its static calls, for the locality-mask estimate.
     struct Body<'db> {
-        /// `None` for a lambda: its callers are indirect, so its mask is 0.
         loc: Option<FunctionLoc<'db>>,
         name: String,
         accesses: Vec<escape::Access>,
-        /// Per static call: the callee and each value argument's needs.
         calls: Vec<(FunctionLoc<'db>, Vec<u64>)>,
     }
 
@@ -756,8 +724,6 @@ fn escape_coverage() {
                     }
                 }
             }
-            // The parameters some in-package call chain passes a thread-local
-            // argument: least fixed point, seeded by unconditional arguments.
             let mut passed: std::collections::HashMap<FunctionLoc<'_>, u64> =
                 std::collections::HashMap::new();
             loop {
@@ -955,7 +921,6 @@ fn escape_coverage() {
         );
     }
 
-    // Discover tracked programs, avoiding build products and other worktrees.
     let repo = manifest.join("../../..");
     let listing = std::process::Command::new("git")
         .args(["ls-files", "-z", "--", "*.baml"])
@@ -1084,8 +1049,6 @@ function main() -> int {{
 "#
         ),
         "main",
-        // Iterator dispatch can conservatively share its source and cursor;
-        // the child's sharing must survive collection through either adapter.
         &[("xs", false)],
     );
 }
@@ -1239,7 +1202,6 @@ fn a_parameter_is_thread_local_given_its_own_bit() {
     let of = |name: &str| locals.iter().find(|(n, _)| n == name).unwrap().1;
     assert_eq!(of("xs"), 0b01);
     assert_eq!(of("shared"), 0b10);
-    // Stored into `shared`'s contents: as thread-local as `shared` is.
     assert_eq!(of("mine"), 0b10);
 }
 
@@ -1254,11 +1216,8 @@ fn a_parameter_the_body_leaks_is_never_thread_local() {
 
 #[test]
 fn callers_pass_what_they_prove_about_each_argument() {
-    // `total(xs, [2])`: `xs` given the caller's first bit, a fresh array always.
     let (_, calls) = needs(MASKED, "forward");
     assert_eq!(calls, vec![vec![0b01, 0]]);
-    // `forward(xs, outside)`: a fresh array always, a parameter given its bit.
-    // `leaky([3])` passes no mask at all: the callee leaks its argument.
     let (_, calls) = needs(MASKED, "main");
     assert_eq!(calls, vec![vec![0, 0b1]]);
 }
@@ -1299,7 +1258,6 @@ function walk(xs: int[]) -> int {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
     }
     let walk = body("walk");
-    // A lock-free instruction's name ends in `_local`.
     let lock_free = walk.split_whitespace().any(|word| word.ends_with("_local"));
     assert!(!lock_free, "a parameter's array keeps its locks:\n{walk}");
 }
@@ -1583,7 +1541,6 @@ function main() -> int {
 
 #[test]
 fn sysop_arguments_are_shared() {
-    // A sys-op receives its object arguments as heap handles.
     assert_locality(
         r#"
 function main() -> int {
@@ -1616,8 +1573,6 @@ function main() -> int {
 
 #[test]
 fn fields_of_a_finalized_instance_are_shared() {
-    // The collector runs `cleanup` in a VM of its own once the instance is
-    // garbage, while `main` may still hold the array.
     assert_locality(
         r#"
 class Resource {
@@ -1677,8 +1632,6 @@ function main() -> int {
 
 #[test]
 fn dependency_classes_may_finalize() {
-    // Whether a dependency's class has a finalizer must not depend on whether
-    // its source is mounted: assume it may.
     let mut db = make_db();
     db.dependency("dep");
     db.file(

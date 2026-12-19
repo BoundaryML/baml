@@ -1,10 +1,3 @@
-// Cancellation coverage. Port of function_calls/test_cancellation.py.
-// Deviations: the asyncio task/TaskGroup/timeout idioms and BamlCallContext
-// have no C++ analog (sync calls are uncancellable; there is no ambient
-// call context) - the portable core is the null-return baseline and
-// engine-side cancellation of an in-flight call via Future::Cancel. The
-// trailing future-semantics cases are C++-specific (python awaitables are
-// single-consume by construction).
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -72,8 +65,6 @@ BAML_TEST(cancellation_future_wait_for_times_out_while_in_flight) {
 }
 
 BAML_TEST(cancellation_future_destruction_detaches) {
-  // The temporary future is dropped at the end of the statement: neither
-  // blocks nor cancels, and later calls are unaffected.
   (void)throws_test::SleepMs_async(1);
   throws_test::SleepMs(1);
 }

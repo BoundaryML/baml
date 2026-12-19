@@ -1,11 +1,3 @@
-/**
- * Monaco Monarch grammar for the BAML language.
- *
- * Provides syntax highlighting for BAML files in the Monaco editor.
- * This grammar covers keywords, strings, comments, type annotations,
- * template interpolations, and attributes.
- */
-
 import type * as monaco from 'monaco-editor';
 
 export const BAML_LANGUAGE_ID = 'baml';
@@ -46,7 +38,6 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
   defaultToken: '',
   tokenPostfix: '.baml',
 
-  // BAML keywords
   keywords: [
     'function', 'class', 'enum', 'client', 'generator', 'test',
     'retry_policy', 'template_string', 'type_builder',
@@ -56,7 +47,6 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
     'true', 'false', 'null',
   ],
 
-  // Primitive types
   typeKeywords: [
     'int', 'float', 'string', 'bool', 'null', 'image', 'audio',
   ],
@@ -75,21 +65,16 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
 
   tokenizer: {
     root: [
-      // Comments
       [/\/\/.*$/, 'comment'],
       [/\/\*/, 'comment', '@blockComment'],
 
-      // Raw strings (#"..."#)
       [/#+/, { token: 'string.delim', next: '@rawStringPrefix' }],
 
-      // Attributes (@@dynamic, @alias, etc.)
       [/@@[a-zA-Z_]\w*/, 'annotation'],
       [/@[a-zA-Z_]\w*/, 'annotation'],
 
-      // Template interpolations {{ }}
       [/\{\{/, { token: 'delimiter.bracket', next: '@interpolation' }],
 
-      // Identifiers & keywords
       [/[a-zA-Z_]\w*/, {
         cases: {
           '@keywords': 'keyword',
@@ -98,20 +83,15 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
         },
       }],
 
-      // $-prefixed identifiers (builtins like $watch)
       [/\$[a-zA-Z_]\w*/, 'variable.predefined'],
 
-      // Numbers
       [/\d*\.\d+([eE][-+]?\d+)?/, 'number.float'],
       [/\d+/, 'number'],
 
-      // Strings
       [/"/, 'string', '@string'],
 
-      // Whitespace
       [/[ \t\r\n]+/, 'white'],
 
-      // Delimiters and operators
       [/[{}()[\]]/, '@brackets'],
       [/->/, 'operator'],
       [/=>/, 'operator'],
@@ -122,7 +102,6 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
         },
       }],
 
-      // Comma, semicolons
       [/[;,]/, 'delimiter'],
     ],
 
@@ -139,17 +118,13 @@ export const bamlMonarchLanguage: monaco.languages.IMonarchLanguage = {
       [/"/, 'string', '@pop'],
     ],
 
-    // After seeing '#', check for '"' to start a raw string
     rawStringPrefix: [
       [/"/, { token: 'string.delim', next: '@rawStringBody' }],
-      // If not followed by ", pop back and treat the # as punctuation
       [/./, { token: 'delimiter', next: '@pop', goBack: 1 }],
     ],
 
     rawStringBody: [
-      // Template interpolation inside raw strings
       [/\{\{/, { token: 'delimiter.bracket', next: '@interpolation' }],
-      // End of raw string: "# (simplified — doesn't count hashes)
       [/"#+/, { token: 'string.delim', next: '@popall' }],
       [/[^"{}]+/, 'string'],
       [/./, 'string'],

@@ -1,6 +1,3 @@
-//! The Cargo files that belong to the user. baml creates each one once, and
-//! after that only reads it and adds new packages to the list in the root file.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -23,10 +20,6 @@ use crate::reporter::print_warning_once;
 const TOOLCHAIN_TOML: &str = "rust-toolchain.toml";
 const LIB_PATH: &str = "baml_src/lib.rs";
 
-// ── Creating ─────────────────────────────────────────────────────────────────
-
-/// Creates the files of the package's own crate that are not there yet, and
-/// lists the package in the root `Cargo.toml` of a workspace.
 pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result<()> {
     let is_in_workspace = package.home != package.dir;
     let types = types_crate_name(&package.name);
@@ -57,8 +50,6 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
     create(project_source_root(&package.dir).join(LIB_RS), starter)
 }
 
-/// Lists `files`, which are the other `.rs` files of the package, in its
-/// `lib.rs`.
 pub(super) fn list_modules(package: &mut RustPackage, files: &[PathBuf]) -> Result<()> {
     let source_dir = project_source_root(&package.dir);
     let lib_rs = source_dir.join(LIB_RS);
@@ -66,7 +57,6 @@ pub(super) fn list_modules(package: &mut RustPackage, files: &[PathBuf]) -> Resu
     let lines = update_mod_lines(&source_dir, files)?;
     if lines.lib_rs != before {
         if read(&lib_rs)? != before {
-            // An editor saved it in the meantime.
             return list_modules(package, files);
         }
         write_inside(&package.home, &lib_rs, &lines.lib_rs)?;
@@ -135,8 +125,6 @@ fn toolchain_toml() -> String {
     )
 }
 
-/// Adds a package to the root `Cargo.toml` if it is not there. Everything else
-/// in the file stays as it is. A new package also needs the lints to be there.
 fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Result<String> {
     let mut document: toml_edit::DocumentMut = text.parse()?;
     let workspace = document
@@ -156,7 +144,6 @@ fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Res
     if !is_listed {
         members.push(member);
     }
-    // A member that is written out stays one, as in Cargo.
     let paths = |list: &toml_edit::Array| -> Vec<PathBuf> {
         let paths = list.iter().filter_map(toml_edit::Value::as_str);
         paths.map(plain).collect()
@@ -184,24 +171,18 @@ fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Res
     Ok(document.to_string())
 }
 
-/// `*` in `workspace.members` stays in one folder.
 const CARGO_GLOB: glob::MatchOptions = glob::MatchOptions {
     case_sensitive: true,
     require_literal_separator: true,
     require_literal_leading_dot: false,
 };
 
-// ── Reading ──────────────────────────────────────────────────────────────────
-
-/// The `Cargo.toml` of a home.
 pub(super) struct HomeManifest {
     pub(super) table: toml::Table,
-    /// The generated crates it lists, such as `baml_auth`.
     pub(super) generated: Vec<String>,
 }
 
 impl HomeManifest {
-    /// Empty if there is none, as in a project without Rust of its own.
     pub(super) fn read(home: &Path) -> Result<Self> {
         let path = home.join(CARGO_TOML);
         let table = if path.is_file() {
@@ -216,7 +197,6 @@ impl HomeManifest {
         let generated = dependencies(&table)
             .chain(shared.into_iter().flatten())
             .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
-            // An absolute path replaces `home`.
             .map(|path| without_dots(&home.join(path)))
             .filter_map(|path| path.strip_prefix(&folder).ok().map(slashes))
             .collect();
@@ -224,15 +204,12 @@ impl HomeManifest {
     }
 }
 
-/// The `Cargo.toml` next to a package's `baml.toml`.
 pub(super) struct PackageManifest {
     pub(super) name: String,
     pub(super) table: toml::Table,
 }
 
 impl PackageManifest {
-    /// `None` if there is none, or if it is for something else than the BAML
-    /// package.
     pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join(CARGO_TOML);
         if !path.is_file() {
@@ -248,8 +225,6 @@ impl PackageManifest {
     }
 }
 
-/// Every library that the package of a `Cargo.toml` uses, also those for tests,
-/// build scripts and single platforms.
 fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml::Value)> {
     let for_targets = manifest.get("target").and_then(toml::Value::as_table);
     for_targets
@@ -265,14 +240,10 @@ fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml:
         .flatten()
 }
 
-/// Without the `.` in `./baml_src/lib.rs`.
 fn plain(path: &str) -> PathBuf {
     without_dots(Path::new(path))
 }
 
-// ── Checks ───────────────────────────────────────────────────────────────────
-
-/// Stops if the project asks for another Rust version than this baml needs.
 pub(super) fn check_toolchain(home: &Path) -> Result<()> {
     let path = home.join(TOOLCHAIN_TOML);
     if !path.is_file() {
@@ -294,9 +265,6 @@ pub(super) fn check_toolchain(home: &Path) -> Result<()> {
     );
 }
 
-/// Stops if the package's `Cargo.toml` and the rest of the project do not fit
-/// together, and says what to change. `uses` has the folders of the packages
-/// in its `baml.toml`.
 pub(super) fn check_dependencies(
     package: &RustPackage,
     manifest: &PackageManifest,
@@ -411,7 +379,6 @@ pub(super) fn check_dependencies(
     Ok(())
 }
 
-/// Stops if `other` is the folder of a BAML package outside the project.
 fn check_is_ours(package: &RustPackage, name: &str, other: &Path) -> Result<()> {
     if !other.join(BAML_TOML).is_file() || outside_suffix_of_folder(&package.home, other).is_none()
     {
@@ -426,7 +393,6 @@ fn check_is_ours(package: &RustPackage, name: &str, other: &Path) -> Result<()> 
     );
 }
 
-/// What a package says about a library, as the root `Cargo.toml` has to say it.
 fn for_root(
     dependency: &toml::Value,
     shared: Option<&toml::Value>,
@@ -444,7 +410,6 @@ fn for_root(
         *path = slashes(&relative(&package.home, &target));
     }
     let mut table = shared.map(as_table).unwrap_or_default();
-    // Other packages may need the features that are in the root already.
     let mut features: Vec<toml::Value> = Vec::new();
     for from in [&table, &own] {
         for feature in from

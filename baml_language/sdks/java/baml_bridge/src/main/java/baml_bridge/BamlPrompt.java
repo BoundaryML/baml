@@ -4,14 +4,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-/**
- * Portable host representation of {@code ai.Prompt}.
- *
- * <p>The payload is the canonical prompt tree copied from the protobuf boundary,
- * not an engine handle. Every method passes a fresh copy back through the
- * ordinary BAML call path, so one prompt can be reused for repeated calls or by
- * another runtime.
- */
 public final class BamlPrompt {
     private static final String[] SELF_NAMES = {"self"};
     private static final BamlType MESSAGE_LIST =
@@ -26,12 +18,10 @@ public final class BamlPrompt {
         this.wire = Arrays.copyOf(wire, wire.length);
     }
 
-    /** Internal wire-decoder entry point. */
     public static BamlPrompt fromWire(byte[] wire) {
         return new BamlPrompt(wire);
     }
 
-    /** Internal wire-encoder entry point. */
     public byte[] bamlWireCopy() {
         return Arrays.copyOf(wire, wire.length);
     }
@@ -60,10 +50,6 @@ public final class BamlPrompt {
                         "ai.Prompt.text", SELF_NAMES, new Object[] {this}, BamlType.STRING, ctx);
     }
 
-    /**
-     * Return generated {@code ai.PromptMessage} values when that class is
-     * registered by the SDK, or the bridge's structural fallback otherwise.
-     */
     @SuppressWarnings("unchecked")
     public <T> List<T> messages() {
         return (List<T>)

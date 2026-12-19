@@ -1,4 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.optional` — optional Ty variants."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.optional import (

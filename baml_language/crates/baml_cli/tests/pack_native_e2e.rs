@@ -1,6 +1,3 @@
-//! End-to-end tests for `baml pack --native` (Cranelift AOT compilation +
-//! static linking against `libbex2_runtime.a` / `bex2_runtime.lib`).
-
 mod common;
 
 #[path = "common/native.rs"]
@@ -24,10 +21,6 @@ fn run_native_binary(bin: &Path, args: &[&str]) -> Output {
         .output()
         .expect("spawn native packed binary")
 }
-
-// ============================================================================
-// 1. Single-entry project: --flag, defaults, --json-args (sibling discovery)
-// ============================================================================
 
 #[test]
 fn pack_native_single_entry_project_flags_defaults_and_json_args() {
@@ -67,7 +60,6 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     );
     assert!(out_bin.is_file(), "native binary was not created");
 
-    // 1a. Defaults (`times = 2`, `excited = false`).
     let out = run_native_binary(&out_bin, &["--name", "Ada"]);
     assert!(
         out.status.success(),
@@ -76,7 +68,6 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Adax2.");
 
-    // 1b. Explicit flags (`--times`, boolean `--excited`).
     let out = run_native_binary(&out_bin, &["--name", "Grace", "--times", "4", "--excited"]);
     assert!(
         out.status.success(),
@@ -85,7 +76,6 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Gracex4!");
 
-    // 1c. `--json-args`.
     let out = run_native_binary(
         &out_bin,
         &["--json-args", r#"{"name":"Lin","times":3,"excited":true}"#],
@@ -133,10 +123,6 @@ fn pack_native_parameterless_main_owns_argv() {
     }
 }
 
-// ============================================================================
-// 2. Standalone `--file` mode + explicit `--runtime-lib`
-// ============================================================================
-
 #[test]
 fn pack_native_standalone_file_with_explicit_runtime_lib() {
     let built = ensure_native_built();
@@ -152,8 +138,6 @@ function greet(who: string = "world") -> string throws never {
     )
     .unwrap();
 
-    // Copy the static runtime into a separate temp path to verify explicit
-    // `--runtime-lib` works independently of sibling auto-discovery.
     let copied_lib = tmp.path().join(runtime_lib_filename());
     fs::copy(&built.runtime_lib, &copied_lib).unwrap();
 
@@ -204,10 +188,6 @@ function greet(who: string = "world") -> string throws never {
         "hello, cranelift"
     );
 }
-
-// ============================================================================
-// 3. Multi-subcommand mode (`-f add -f mul` + `--help`)
-// ============================================================================
 
 #[test]
 fn pack_native_multi_subcommand_mode() {
@@ -296,10 +276,6 @@ function echo() -> string {
     );
 }
 
-// ============================================================================
-// 4. Complex class with `implements baml.FromJson` + JSON output
-// ============================================================================
-
 #[test]
 fn pack_native_class_with_custom_from_json_and_json_output() {
     let built = ensure_native_built();
@@ -372,10 +348,6 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
         })
     );
 }
-
-// ============================================================================
-// 5. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
-// ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
@@ -467,10 +439,6 @@ function main() -> int throws never {
     );
 }
 
-// ============================================================================
-// 6. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
-// ============================================================================
-
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
@@ -488,7 +456,6 @@ fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
     let io_dir = project.path().join("io_scratch");
     fs::create_dir_all(&io_dir).unwrap();
 
-    // 1. In-process localhost HTTP server supporting `/item/<id>` (5 KiB payload) and `/slow`.
     let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost HTTP");
     let http_port = http_listener.local_addr().unwrap().port();
     let stop_servers = Arc::new(AtomicBool::new(false));
@@ -512,7 +479,6 @@ fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
                             .and_then(|l| l.split_whitespace().nth(1))
                             .unwrap_or("/");
                         if path == "/slow" {
-                            // Hold connection open so BAML cancellation interrupts the in-flight fetch!
                             for _ in 0..100 {
                                 if stop_conn.load(Ordering::Acquire) {
                                     break;
@@ -539,7 +505,6 @@ fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
         }
     });
 
-    // 2. In-process localhost TCP echo server.
     let tcp_listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost TCP");
     let tcp_port = tcp_listener.local_addr().unwrap().port();
     let stop_tcp = Arc::clone(&stop_servers);
@@ -677,7 +642,6 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
     let tcp_port_s = tcp_port.to_string();
     let dir_s = io_dir.to_str().unwrap();
 
-    // 1. Normal multi-worker run.
     let run_normal = Command::new(&out_bin)
         .args([
             "--dir",
@@ -702,7 +666,6 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
         "6000|true|true|true|false::true::9:echo:ping-bex2::true"
     );
 
-    // 2. Same packed binary under `BAML_GC_STRESS=1`!
     let run_gc = Command::new(&out_bin)
         .args([
             "--dir",
@@ -732,10 +695,6 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
     let _ = http_thread.join();
     let _ = tcp_thread.join();
 }
-
-// ============================================================================
-// 7. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
-// ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
@@ -798,13 +757,11 @@ function main(path: string) -> bool throws baml.errors.Io {
     let symbols = String::from_utf8_lossy(&nm_out.stdout);
     let symbols_lower = symbols.to_ascii_lowercase();
 
-    // `std_fs` + `bex2_io_core` must be linked.
     assert!(
         symbols_lower.contains("std_fs") || symbols_lower.contains("bex2_io_core"),
         "expected `std_fs` or `bex2_io_core` symbols in fs-only binary"
     );
 
-    // HTTP / TLS / WebSocket crates must NOT be linked into a `baml.fs`-only binary.
     for forbidden in [
         "reqwest",
         "rustls",
@@ -825,10 +782,6 @@ function main(path: string) -> bool throws baml.errors.Io {
         );
     }
 }
-
-// ============================================================================
-// 8. BigInt JSON serialization & `class Timing { millis: bigint }` return
-// ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -912,7 +865,6 @@ function echo_bigint(n: bigint) -> bigint throws never {
         String::from_utf8_lossy(&pack_out.stderr),
     );
 
-    // 9a. `measure` returns `Timing` containing `elapsed().to_milliseconds()` and huge bigints.
     let out = run_native_binary(&out_bin, &["measure"]);
     assert!(
         out.status.success(),
@@ -921,7 +873,6 @@ function echo_bigint(n: bigint) -> bigint throws never {
         String::from_utf8_lossy(&out.stderr),
     );
     let raw_json = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    // Verify exact unquoted arbitrary-precision JSON integers appear verbatim in stdout!
     assert!(
         raw_json.contains(r#""zero":0,"#),
         "expected unquoted `\"zero\":0` in stdout: {raw_json}"
@@ -955,7 +906,6 @@ function echo_bigint(n: bigint) -> bigint throws never {
     assert_eq!(parsed["stringified_zero"], "0");
     assert_eq!(parsed["decoded_ok"], true);
 
-    // 9b. `echo_bigint` accepts a huge bigint CLI arg and outputs the exact unquoted integer.
     let echo_out = run_native_binary(
         &out_bin,
         &["echo_bigint", "--n", "123456789012345678901234567890"],
@@ -1015,7 +965,6 @@ test "unreachable test using unimplemented builtin" {
         String::from_utf8_lossy(&pack_out.stderr),
     );
 
-    // 1. Default invocation succeeds (test block excluded; guarded unimplemented branch not taken).
     let ok_out = run_native_binary(&out_bin, &[]);
     assert!(
         ok_out.status.success(),
@@ -1025,7 +974,6 @@ test "unreachable test using unimplemented builtin" {
     );
     assert_eq!(String::from_utf8_lossy(&ok_out.stdout).trim(), "42");
 
-    // 2. Taking the unimplemented builtin branch panics loudly at runtime.
     let panic_out = run_native_binary(&out_bin, &["--call_unimplemented"]);
     assert!(
         !panic_out.status.success(),
@@ -1043,7 +991,6 @@ test "unreachable test using unimplemented builtin" {
 fn test_native_baml_url_suite_and_tree_shaking() {
     let built = ensure_native_built();
 
-    // 1. Smoke-test `baml test --native` with `baml.url` end-to-end (full API matrix lives in `cranelift_e2e.rs`).
     let project = tempfile::tempdir().unwrap();
     common::write_project(
         project.path(),
@@ -1080,7 +1027,6 @@ test "url_smoke" {
     let stdout = String::from_utf8_lossy(&test_out.stdout);
     assert!(stdout.contains("PASS root::url_smoke"), "{stdout}");
 
-    // 2. Verify a plain-string `baml.http.Request.from_url` packed binary does NOT link `std_url`.
     let plain_proj = tempfile::tempdir().unwrap();
     common::write_project(
         plain_proj.path(),
@@ -1141,7 +1087,6 @@ function main() -> string throws never {
 fn pack_native_reflect_package_compile_e2e() {
     let built = ensure_native_built();
 
-    // 1. Dynamic binary calling `reflect.Package.compile` with mounted static root package.
     let dyn_proj = tempfile::tempdir().unwrap();
     common::write_project(
         dyn_proj.path(),
@@ -1194,7 +1139,6 @@ function main() -> int {
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "42");
 
-    // 2. Plain binary does NOT link `baml_native_compiler`.
     #[cfg(unix)]
     {
         let plain_proj = tempfile::tempdir().unwrap();
@@ -1238,10 +1182,6 @@ function main() -> int throws never { 123 }
     }
 }
 
-/// SEED-02: `baml test --native` with an active `--test-timeout` must not hang
-/// when a test lazily initializes `BexNetPoller::global()` via `baml.sys.run`.
-/// SEED-03: spawned native test fibers on 64-bit Unix have enough virtual stack
-/// headroom for deep recursion (`depth = 1500`) without hitting `StackOverflow`.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
@@ -1304,12 +1244,6 @@ test "spawn deep recursion" {{
     );
 }
 
-/// SEED-06: Specialized or conditionally-bounded `baml.ToString` impls on a
-/// generic class (e.g. `implements baml.ToString for Boxed<PkgA>` and
-/// `implements<H extends HeadDisplay> baml.ToString for Outer<H>`) must NOT
-/// be attached as unconditional `ClassObject` `$hook.to_string` entries —
-/// otherwise formatting a non-matching instantiation (`Outer<Boxed<PkgB>>`)
-/// calls the specialized method with the wrong field layout and segfaults.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn test_native_specialized_generic_to_string_does_not_crash_non_matching_instantiation() {

@@ -1,10 +1,3 @@
-//! Measure parallel vs sequential scaling of `spawn`.
-//!
-//! Bench-real-world shows only ~1.19x speedup for 4-way parallel sum vs
-//! sequential, despite tokio being multi-threaded by default. This test
-//! isolates *execution* time (compile + engine init excluded) so we can
-//! see how much speedup the runtime actually delivers.
-
 use std::{sync::Arc, time::Instant};
 
 use baml_tests::engine::{OptLevel, compile_source_with_opt};
@@ -15,9 +8,6 @@ const TOTAL_WORK: i64 = 1_000_000;
 const RUNS: usize = 10;
 
 async fn time_fn(engine: &Arc<BexEngine>, fn_name: &str) -> std::time::Duration {
-    // Every config sums the same range [0..TOTAL_WORK); validate the answer
-    // each time so a silently-broken scheduler or container path doesn't
-    // produce convincing-but-wrong timing numbers.
     let expected = (TOTAL_WORK - 1) * TOTAL_WORK / 2;
     let start = Instant::now();
     let result = engine
@@ -88,7 +78,6 @@ async fn parallel_sum_scaling() {
         BexEngine::new(program, Arc::new(sys_ops::SysOps::native()), Vec::new()).expect("engine"),
     );
 
-    // Warm up
     for fn_name in [
         "user.sequential",
         "user.parallel_2",
@@ -98,7 +87,6 @@ async fn parallel_sum_scaling() {
         let _ = time_fn(&engine, fn_name).await;
     }
 
-    // Measure
     let metrics = tokio::runtime::Handle::current().metrics();
     eprintln!("\ntokio worker threads: {}", metrics.num_workers());
     eprintln!("total work: sum(0..{})", TOTAL_WORK);

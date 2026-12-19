@@ -1,33 +1,11 @@
-//! Span-free type references — the HIR's own type-expression representation.
-//!
-//! `ast::TypeExpr` carries a `TextRange` on every node. That is correct for the
-//! AST (spans are the syntax layer's job) but fatal for anything the HIR stores:
-//! Salsa only overwrites a memoized value when it compares unequal, so a value
-//! whose `PartialEq` ignores spans keeps the *old* spans forever after a
-//! whitespace-only edit. A value cannot simultaneously be span-carrying,
-//! compared semantically, and span-fresh.
-//!
-//! So the HIR stores `TypeRef` instead: the same tree, flattened into a
-//! per-owner arena, with no spans anywhere. Spans live in a parallel
-//! [`TypeRefSourceMap`] keyed by [`TypeRefId`], and are only reachable through
-//! it.
-//!
-//! The arena is scoped to **one item**. A file-wide arena would renumber every
-//! later item's ids whenever an item was added, which would defeat the per-item
-//! early cutoff this representation exists to enable.
-
 use std::ops::Index;
 
 use baml_base::{Literal, Name, Path};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
-/// Identity of a type-reference node within its owning item's [`TypeRefStore`].
 pub type TypeRefId = Idx<TypeRef>;
 
-/// A type reference before name resolution — structurally identical to
-/// `ast::TypeExprKind`, but with children addressed by [`TypeRefId`] and with
-/// every span removed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeRef {
     pub kind: TypeRefKind,
@@ -35,17 +13,11 @@ pub struct TypeRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeRefKind {
-    /// Named type path: `User`, `baml.http.Request`, `Stream<T>`. The path
-    /// carries who wrote it, which decides how its first segment is read
-    /// (`hir::package::path_head_for`).
     Path {
         path: Path,
-        /// Generic type arguments (`<T>` in `Stream<T>`). Empty for non-generic paths.
         generic_args: Box<[TypeRefId]>,
-        /// Named associated type bindings, e.g. `Iterator<Item = int>`.
         associated_type_bindings: Box<[AssociatedTypeBindingRef]>,
     },
-    /// Associated type projection: `Base.Item` or `(Base as Interface).Item`.
     AssociatedTypeProjection {
         base: TypeRefId,
         interface: Option<TypeRefId>,
@@ -58,52 +30,38 @@ pub enum TypeRefKind {
     Bool,
     Null,
     Never,
-    /// `Uint8Array` (binary data).
     Uint8Array,
-    /// `T?`
     Optional {
         inner: TypeRefId,
     },
-    /// `T[]`
     List {
         inner: TypeRefId,
     },
-    /// `map<K, V>`
     Map {
         key: TypeRefId,
         value: TypeRefId,
     },
-    /// `A | B | C`
     Union {
         variants: Box<[TypeRefId]>,
     },
     Tuple {
         elements: Box<[TypeRefId]>,
     },
-    /// Literal types in unions: `"user"`, `200`, `3.14`, `true`.
     Literal {
         value: Literal,
     },
-    /// Function type: `(params) -> return throws E`.
     Function {
         params: Box<[FunctionTypeParamRef]>,
         ret: TypeRefId,
         throws: Option<TypeRefId>,
     },
-    /// The `unknown` keyword type.
     Unknown,
-    /// The `type` meta-type keyword.
     Type,
-    /// Error-recovery sentinel.
     Error,
-    /// No type was written at this slot (an omitted annotation), as distinct
-    /// from the written `unknown` keyword above.
     Missing,
-    /// The wildcard `_` — an inference hole.
     Infer,
 }
 
-/// A parameter of a function type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FunctionTypeParamRef {
     pub name: Option<Name>,
@@ -111,14 +69,12 @@ pub struct FunctionTypeParamRef {
     pub ty: TypeRefId,
 }
 
-/// A named associated-type binding inside a type application.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssociatedTypeBindingRef {
     pub name: Name,
     pub ty: TypeRefId,
 }
 
-/// The span-free type-reference arena owned by a single item.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypeRefStore {
     types: Arena<TypeRef>,
@@ -138,25 +94,11 @@ impl TypeRefStore {
         self.types.len()
     }
 
-    /// A [`Display`](std::fmt::Display) view of `id`, rendering BAML source-like text.
-    ///
-    /// Byte-identical to [`ast::TypeExpr`](baml_compiler2_ast::ast::TypeExpr)'s
-    /// `Display`. The arena split moved impl/interface *targets* from spanned
-    /// `TypeExpr`s (which formatted directly) to [`TypeRefId`]s, but the mangled
-    /// `Interface$for$Target` / `Target.method` names built from those targets
-    /// are a cross-module contract — MIR, emit, and the runtime must agree on the
-    /// exact string. Rendering the target here, rather than re-deriving it from
-    /// resolved types, keeps those names identical to the pre-split output.
     pub fn display(&self, id: TypeRefId) -> TypeRefDisplay<'_> {
         TypeRefDisplay { store: self, id }
     }
 }
 
-/// A [`Display`](std::fmt::Display) view of one [`TypeRef`] node, resolving child ids through its
-/// owning [`TypeRefStore`]. Built by [`TypeRefStore::display`].
-///
-/// The formatting mirrors `ast::TypeExprKind`'s `Display` arm-for-arm; the two
-/// must stay in lockstep so mangled names survive the arena split unchanged.
 pub struct TypeRefDisplay<'a> {
     store: &'a TypeRefStore,
     id: TypeRefId,
@@ -319,35 +261,17 @@ impl Index<TypeRefId> for TypeRefStore {
     }
 }
 
-/// Spans for one item's [`TypeRefStore`], allocated in lockstep with it, so the
-/// two arenas share indices. Deliberately kept out of `TypeRefStore` — see the
-/// module docs.
-///
-/// Unlike the store, this *does* compare spans: it is meant to invalidate on a
-/// whitespace edit, precisely so the store doesn't have to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypeRefSourceMap {
     spans: Arena<TextRange>,
 }
 
 impl TypeRefSourceMap {
-    /// The source span of `id`.
-    ///
-    /// Synthesized nodes (which have no source text) are allocated with an empty
-    /// range; callers that need a user-visible anchor should fall back to the
-    /// owning item's span.
     pub fn span(&self, id: TypeRefId) -> TextRange {
-        // The two arenas are filled in lockstep by `TypeRefBuilder::alloc`, so a
-        // `TypeRefId` indexes both. O(1) — do not reintroduce a scan here.
         self.spans[Idx::from_raw(id.into_raw())]
     }
 }
 
-/// Lowers `ast::TypeExpr` trees into one item's [`TypeRefStore`], recording each
-/// node's span in the parallel [`TypeRefSourceMap`].
-///
-/// One builder per item: ids are only meaningful relative to the store they were
-/// allocated in.
 #[derive(Debug, Default)]
 pub struct TypeRefBuilder {
     store: TypeRefStore,
@@ -359,8 +283,6 @@ impl TypeRefBuilder {
         Self::default()
     }
 
-    /// Allocate a node and its span together. The lockstep is the invariant that
-    /// makes `TypeRefSourceMap::span` a plain index rather than a lookup.
     fn alloc(&mut self, ty: TypeRef, span: TextRange) -> TypeRefId {
         let id = self.store.types.alloc(ty);
         let span_id = self.source_map.spans.alloc(span);
@@ -372,9 +294,6 @@ impl TypeRefBuilder {
         id
     }
 
-    /// Lower a type expression and all of its children. Children are allocated
-    /// before their parent (post-order), so ids are a pure function of tree
-    /// shape — stable under whitespace edits.
     pub fn lower(&mut self, te: &baml_compiler2_ast::ast::TypeExpr) -> TypeRefId {
         use baml_compiler2_ast::ast::TypeExprKind;
 
@@ -458,8 +377,6 @@ impl TypeRefBuilder {
         self.alloc(TypeRef { kind }, te.span)
     }
 
-    /// Allocate a node that has no source text (a compiler-synthesized type).
-    /// Its span is empty; diagnostics should anchor to the owning item instead.
     pub fn alloc_synthetic(&mut self, kind: TypeRefKind) -> TypeRefId {
         self.alloc(TypeRef { kind }, TextRange::default())
     }
@@ -480,7 +397,6 @@ mod tests {
         TextRange::new(TextSize::from(start), TextSize::from(end))
     }
 
-    /// `map<string, int[]>`, with every node's span offset by `shift`.
     fn map_of_string_to_int_list(shift: u32) -> TypeExpr {
         let s = |a: u32, b: u32| span(a + shift, b + shift);
         TypeExprKind::Map {
@@ -506,10 +422,8 @@ mod tests {
     fn children_are_allocated_before_parents() {
         let (store, _, root) = lower(&map_of_string_to_int_list(0));
 
-        // Post-order: the root is allocated last.
         assert_eq!(root, store.iter().last().expect("non-empty store").0);
 
-        // string, int, int[], map — post-order.
         assert_eq!(store.len(), 4);
         let kinds: Vec<_> = store.iter().map(|(_, t)| t.kind.clone()).collect();
         assert!(matches!(kinds[0], TypeRefKind::String));
@@ -518,9 +432,6 @@ mod tests {
         assert!(matches!(kinds[3], TypeRefKind::Map { .. }));
     }
 
-    /// The property the whole firewall rests on: shifting every span (a
-    /// whitespace-only edit) must leave the semantic value byte-for-byte equal,
-    /// so Salsa cuts off — while the source map still reports the *new* spans.
     #[test]
     fn shifting_spans_does_not_change_the_store() {
         let (unshifted, map_a, root_a) = lower(&map_of_string_to_int_list(0));
@@ -539,8 +450,6 @@ mod tests {
         );
     }
 
-    /// A real structural change must still compare unequal, or we would cut off
-    /// edits that actually matter.
     #[test]
     fn structural_changes_do_change_the_store() {
         let (int_keyed, _, _) = lower(&map_of_string_to_int_list(0));
@@ -560,12 +469,6 @@ mod tests {
         assert_ne!(int_keyed, bool_keyed);
     }
 
-    /// `TypeRefStore::display` exists so the mangled `Interface$for$Target` /
-    /// `Target.method` names built from impl/interface targets survive the arena
-    /// split unchanged. That only holds if it renders byte-for-byte the same text
-    /// as `ast::TypeExpr`'s `Display` — assert exactly that over the paren- and
-    /// recursion-sensitive shapes (the primitive/literal/media arms are verbatim
-    /// copies, so they need no separate guard).
     #[test]
     fn display_is_byte_identical_to_ast() {
         use baml_compiler2_ast::ast::{AssociatedTypeBinding, FunctionTypeParam};
@@ -592,7 +495,6 @@ mod tests {
             prim(TypeExprKind::String),
             path("User"),
             path("baml.http.Request"),
-            // `Stream<int, Item = string>` — generic args plus an assoc binding.
             TypeExprKind::Path {
                 path: baml_base::Path::new(vec![Name::new("Stream")]),
                 generic_args: vec![prim(TypeExprKind::Int)],
@@ -602,7 +504,6 @@ mod tests {
                 }],
             }
             .at(sp),
-            // `int?`, `int[]`, `map<string, int[]>`.
             TypeExprKind::Optional {
                 inner: Box::new(prim(TypeExprKind::Int)),
             }
@@ -612,7 +513,6 @@ mod tests {
             }
             .at(sp),
             map_of_string_to_int_list(0),
-            // `int | string`, and `int | (() -> null)` (union parenthesizes fns).
             TypeExprKind::Union {
                 variants: vec![prim(TypeExprKind::Int), prim(TypeExprKind::String)],
             }
@@ -624,7 +524,6 @@ mod tests {
                 ],
             }
             .at(sp),
-            // `(a: int, b?: string) -> bool throws MyError`.
             func(
                 vec![
                     FunctionTypeParam {
@@ -641,9 +540,7 @@ mod tests {
                 prim(TypeExprKind::Bool),
                 Some(Box::new(path("MyError"))),
             ),
-            // `() -> (() -> null)` — a function return parenthesizes a function.
             func(vec![], func(vec![], prim(TypeExprKind::Null), None), None),
-            // `T.Item` and `(T as Iterator).Item`.
             TypeExprKind::AssociatedTypeProjection {
                 base: Box::new(path("T")),
                 interface: None,

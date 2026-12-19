@@ -1,4 +1,3 @@
-"""Synthetic renderer tests; never launches benchmark processes."""
 
 import csv
 from pathlib import Path

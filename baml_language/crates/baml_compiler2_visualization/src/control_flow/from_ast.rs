@@ -1,10 +1,3 @@
-//! Build a control flow visualization graph directly from a compiler2 AST.
-//!
-//! This is the AST-based counterpart of `super::build_control_flow_graph` which
-//! walks VIR expressions. The advantage of building from the AST is resilience:
-//! the compiler2 AST uses `Expr::Missing` / `Stmt::Missing` sentinels for error
-//! recovery, so the CFG survives parse and type errors.
-
 use std::fmt::Write;
 
 use baml_compiler2_ast as ast;
@@ -14,22 +7,12 @@ use super::{
     PathSegment, encode_segments, slugify,
 };
 
-/// Tag bit used to distinguish statement-based source IDs from expression-based ones.
-/// The cursor context code in `baml_project::db` uses the same tag when searching
-/// `stmt_spans` so both sides agree on the encoding.
 pub const STMT_SOURCE_EXPR_TAG: u32 = 1 << 31;
 
-/// Convert a `StmtId` to a `source_expr` value with the high bit set to
-/// distinguish it from expression-based IDs.
 fn stmt_id_to_source_expr(id: ast::StmtId) -> u32 {
     STMT_SOURCE_EXPR_TAG | id.into_raw().into_u32()
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-/// Build a control flow visualization graph from a compiler2 AST expression body.
 pub fn build_control_flow_graph_from_ast(
     function_name: &str,
     body: &ast::ExprBody,
@@ -37,16 +20,12 @@ pub fn build_control_flow_graph_from_ast(
     build_control_flow_graph_from_expr(function_name, body, body.root_expr)
 }
 
-/// [`build_control_flow_graph_from_ast`] rooted at an arbitrary expression of
-/// `body`, for callables whose body is an expression *inside* another body —
-/// a lambda, which owns no `ExprBody` of its own.
 pub fn build_control_flow_graph_from_expr(
     function_name: &str,
     body: &ast::ExprBody,
     root: Option<ast::ExprId>,
 ) -> ControlFlowGraph {
     let Some(root_expr) = root else {
-        // No root expression — return a graph with just the root node.
         let mut graph = GraphAccumulator::default();
         let root_id = graph.allocate_id();
         let root_segment = PathSegment::FunctionRoot { ordinal: 0 };
@@ -59,10 +38,6 @@ pub fn build_control_flow_graph_from_expr(
     builder.visit_expr(root_expr);
     builder.finish()
 }
-
-// ---------------------------------------------------------------------------
-// AST graph builder — walks compiler2 AST ExprBody
-// ---------------------------------------------------------------------------
 
 struct AstGraphBuilder<'a> {
     body: &'a ast::ExprBody,
@@ -94,8 +69,6 @@ impl<'a> AstGraphBuilder<'a> {
     fn finish(self) -> ControlFlowGraph {
         self.graph.finish()
     }
-
-    // -- Frame helpers (same logic as GraphBuilder) --
 
     fn current_parent_index(&self) -> usize {
         self.frames
@@ -146,8 +119,6 @@ impl<'a> AstGraphBuilder<'a> {
         }
     }
 
-    // -- Main dispatch --
-
     fn visit_expr(&mut self, id: ast::ExprId) {
         let expr = self.body.exprs[id].clone();
         match &expr {
@@ -184,12 +155,10 @@ impl<'a> AstGraphBuilder<'a> {
             }
 
             ast::Expr::Call { .. } | ast::Expr::OptionalCall { .. } => {
-                // Emit an OtherScope node for function calls so they appear in the graph.
                 let label = render_expr_compact_ast(self.body, id);
                 self.emit_call_scope(id, &label);
             }
 
-            // All other expressions don't create graph nodes.
             _ => {}
         }
     }
@@ -210,9 +179,6 @@ impl<'a> AstGraphBuilder<'a> {
                 self.visit_loop(*condition, *body, *origin);
             }
 
-            // `while let` renders as a loop node gated on its scrutinee. We
-            // reuse `visit_loop` (with the `While` keyword) so the loop frame
-            // is present and nested `break`/`continue` render under it.
             ast::Stmt::WhileLet {
                 scrutinee, body, ..
             } => {
@@ -228,12 +194,6 @@ impl<'a> AstGraphBuilder<'a> {
                 let needs_scope =
                     matches!(init_expr, ast::Expr::If { .. } | ast::Expr::Match { .. });
                 if needs_scope {
-                    // `format_pattern` prefixes top-level `Bind` patterns
-                    // with `let ` so they don't collapse with bare path arms;
-                    // for non-Bind patterns (`_`, type patterns, class
-                    // destructures, …) we still need the keyword to render
-                    // the let-statement as a declaration rather than an
-                    // assignment.
                     let pat_name = self.format_pattern(*pattern);
                     let label = if pat_name.starts_with("let ") {
                         format!("{pat_name} = ...")
@@ -272,8 +232,6 @@ impl<'a> AstGraphBuilder<'a> {
             ast::Stmt::Return(Some(expr_id)) => {
                 let label = format!("return {}", render_expr_compact_ast(self.body, *expr_id));
                 self.emit_return_leaf(Some(*expr_id), None, &label);
-                // Control flow leaves the function here: statements after an
-                // early return must not receive an edge from the return node.
                 self.mark_flow_terminal();
             }
 
@@ -286,12 +244,9 @@ impl<'a> AstGraphBuilder<'a> {
                 self.visit_expr(*value);
             }
 
-            // Break, Continue, Assert, Missing — no graph nodes.
             _ => {}
         }
     }
-
-    // -- If/else chain flattening --
 
     fn visit_if(
         &mut self,
@@ -336,11 +291,9 @@ impl<'a> AstGraphBuilder<'a> {
         self.frames
             .push(Frame::new(FrameEntry::BranchGroup, node_id, Some(segment)));
 
-        // First arm: "if (condition)"
         let arm_label = format!("if ({})", render_expr_compact_ast(self.body, condition));
         self.visit_branch_arm(arm_label, then_branch);
 
-        // Flatten else-if chains
         let mut has_final_else = false;
         let mut current_else = else_branch;
         while let Some(else_id) = current_else {
@@ -366,8 +319,6 @@ impl<'a> AstGraphBuilder<'a> {
             }
         }
 
-        // Synthetic "else" arm when the if — or the last else-if in a chain —
-        // has no explicit else branch, so the fall-through path stays visible.
         if !has_final_else {
             self.emit_synthetic_branch_arm("else".to_string());
         }
@@ -443,8 +394,6 @@ impl<'a> AstGraphBuilder<'a> {
         self.register_child_with_parent(parent_index, node_id);
     }
 
-    // -- Match expressions --
-
     fn visit_match(
         &mut self,
         match_expr: ast::ExprId,
@@ -501,8 +450,6 @@ impl<'a> AstGraphBuilder<'a> {
         self.pop_frames_to(parent_depth);
     }
 
-    // -- While / for loops --
-
     fn visit_loop(&mut self, condition: ast::ExprId, body: ast::ExprId, origin: ast::LoopOrigin) {
         let keyword = match origin {
             ast::LoopOrigin::While => "while",
@@ -515,9 +462,6 @@ impl<'a> AstGraphBuilder<'a> {
         self.visit_loop_with_label(label, condition, body);
     }
 
-    /// Emit a loop node with a pre-rendered label. `condition` is the
-    /// expression shown in the loop header (while-condition or for-in
-    /// collection); it provides the node's source span and embedded calls.
     fn visit_loop_with_label(&mut self, label: String, condition: ast::ExprId, body: ast::ExprId) {
         let parent_depth = self.frames.len();
         let ordinal = {
@@ -554,8 +498,6 @@ impl<'a> AstGraphBuilder<'a> {
         self.visit_expr(body);
         self.pop_frames_to(parent_depth);
     }
-
-    // -- Headers --
 
     #[allow(clippy::cast_possible_truncation)]
     fn enter_header(&mut self, title: &str, level: usize, stmt_id: ast::StmtId) {
@@ -599,8 +541,6 @@ impl<'a> AstGraphBuilder<'a> {
         ));
     }
 
-    // -- Call scope (leaf node — no recursion into the call's arguments) --
-
     fn emit_call_scope(&mut self, call_expr: ast::ExprId, label: &str) {
         let callee_name = call_callee_name(self.body, call_expr);
         let ordinal = {
@@ -633,10 +573,7 @@ impl<'a> AstGraphBuilder<'a> {
         self.graph.add_node(node);
         let parent_index = self.current_parent_index();
         self.register_child_with_parent(parent_index, node_id);
-        // Note: no frame push / recursion — call nodes are leaves.
     }
-
-    // -- Return leaf (terminal node for return statements) --
 
     fn emit_return_leaf(
         &mut self,
@@ -673,8 +610,6 @@ impl<'a> AstGraphBuilder<'a> {
             NodeType::Return,
         );
         if let Some(expr) = return_expr {
-            // `return Foo(...)` — keep the callee visible so the call can be
-            // expanded / recognized as an LLM call like any other call node.
             if matches!(
                 self.body.exprs[expr],
                 ast::Expr::Call { .. } | ast::Expr::OptionalCall { .. }
@@ -688,16 +623,11 @@ impl<'a> AstGraphBuilder<'a> {
         self.register_child_with_parent(parent_index, node_id);
     }
 
-    /// Stop linear-flow edge chaining in the current frame: the next sibling
-    /// node will not receive an incoming edge from the node just emitted.
-    /// Used after `return`, which exits the function.
     fn mark_flow_terminal(&mut self) {
         if let Some(frame) = self.frames.last_mut() {
             frame.last_linear_child = None;
         }
     }
-
-    // -- OtherScope --
 
     fn emit_other_scope(&mut self, inner_expr: ast::ExprId, label: Option<String>) {
         let parent_depth = self.frames.len();
@@ -738,14 +668,10 @@ impl<'a> AstGraphBuilder<'a> {
         self.pop_frames_to(parent_depth);
     }
 
-    // -- Pattern formatting --
-
     fn format_pattern(&self, pat_id: ast::PatId) -> String {
         let pat = &self.body.patterns[pat_id];
         match pat {
             ast::Pattern::Wildcard => "_".to_string(),
-            // Render as `let x` so it doesn't collapse into a path/type label
-            // (the new grammar requires the keyword for bindings).
             ast::Pattern::Bind { name, subpat } => match subpat {
                 Some(sp) => format!("let {name}: {}", self.format_pattern(*sp)),
                 None => format!("let {name}"),
@@ -818,8 +744,6 @@ impl<'a> AstGraphBuilder<'a> {
         }
     }
 
-    /// Format a child pattern, parenthesizing when its variant has lower or
-    /// equal precedence than the parent combinator.
     fn format_pattern_child(&self, pat_id: ast::PatId, parent: ChildContext) -> String {
         let s = self.format_pattern(pat_id);
         let needs_parens = matches!(
@@ -839,10 +763,6 @@ fn call_callee_name(body: &ast::ExprBody, id: ast::ExprId) -> String {
     }
 }
 
-/// Render the display name of a call's callee expression.
-///
-/// Generic instantiations (`foo<int>(x)`) unwrap to the base path so the
-/// name stays a plain identifier instead of the renderer's `...` fallback.
 fn callee_display_name(body: &ast::ExprBody, callee: ast::ExprId) -> String {
     match &body.exprs[callee] {
         ast::Expr::GenericApply { base, .. } => render_expr_compact_ast(body, *base),
@@ -850,17 +770,6 @@ fn callee_display_name(body: &ast::ExprBody, callee: ast::ExprId) -> String {
     }
 }
 
-/// Collect the names of ALL functions called anywhere within the expression
-/// subtree rooted at `id` — nested calls, call arguments, binary operands,
-/// block statements, match arms, catch arms, etc.
-///
-/// This generalizes [`call_callee_name`] (which only inspects the top-level
-/// expression) so that calls embedded inside another node's expression — for
-/// example `if (Abs(LineTotal(items) - total) > 0.02)` — become visible on
-/// the CFG node for that expression.
-///
-/// Names are rendered exactly as written in source (`LineTotal` stays bare;
-/// `utils.Abs` stays qualified), deduplicated, in first-encounter order.
 fn collect_callee_names(body: &ast::ExprBody, id: ast::ExprId) -> Vec<String> {
     let mut names = Vec::new();
     collect_callee_names_expr(body, id, &mut names);
@@ -989,9 +898,6 @@ fn collect_callee_names_expr(body: &ast::ExprBody, id: ast::ExprId, names: &mut 
         }
         ast::Expr::OptionalChain { expr } => collect_callee_names_expr(body, *expr, names),
 
-        // Backtick template (BEP-049): walk the desugared realization, where
-        // the real calls live — `elaborated` for an untagged `` `…` ``, and the
-        // tag expression plus its closure `body` for a tagged `` tag`…` ``.
         ast::Expr::Template { tag, .. } => match tag {
             ast::TemplateTag::Default { elaborated } => {
                 collect_callee_names_expr(body, *elaborated, names);
@@ -1005,17 +911,10 @@ fn collect_callee_names_expr(body: &ast::ExprBody, id: ast::ExprId, names: &mut 
             }
         },
 
-        // Leaves for this walk. A lambda's body is an expression in this same
-        // arena, but it is deliberately not followed: a lambda is a separate
-        // callable, so the calls it makes are its own graph's edges, not this
-        // one's.
         ast::Expr::Literal(_)
         | ast::Expr::ByteStringLiteral(_)
         | ast::Expr::Null
         | ast::Expr::Path(_)
-        // A qualified item reference names a callee but holds no callee
-        // EXPRESSION — the enclosing `Call` records the name, exactly as it
-        // does for the `Path` spellings of the same reference.
         | ast::Expr::QualifiedPath { .. }
         | ast::Expr::Lambda(_)
         | ast::Expr::Missing => {}
@@ -1099,10 +998,6 @@ fn collect_callee_names_stmt(body: &ast::ExprBody, id: ast::StmtId, names: &mut 
 enum ChildContext {
     Or,
 }
-
-// ---------------------------------------------------------------------------
-// Compact expression renderer for AST Expr (for labels)
-// ---------------------------------------------------------------------------
 
 fn render_expr_compact_ast(body: &ast::ExprBody, id: ast::ExprId) -> String {
     let expr = &body.exprs[id];
@@ -1209,8 +1104,6 @@ fn render_expr_compact_ast(body: &ast::ExprBody, id: ast::ExprId) -> String {
             type_args,
             ..
         } => {
-            // Include generic args so different instantiations (`Box<int>` vs
-            // `Box<string>`) get distinct labels.
             if type_args.is_empty() {
                 format!("{type_name} {{ ... }}")
             } else {
@@ -1240,9 +1133,6 @@ fn render_expr_compact_ast(body: &ast::ExprBody, id: ast::ExprId) -> String {
             }
         }
         ast::Expr::OptionalChain { expr } => render_expr_compact_ast(body, *expr),
-        // Rendered in full, as the `Path` spelling of the same reference is:
-        // this is a callee name, and eliding it to `...` would leave the CFG
-        // node blank for the one call form that must be written out.
         ast::Expr::QualifiedPath {
             qself,
             interface,
@@ -1261,10 +1151,6 @@ fn format_literal_ast(lit: &ast::Literal) -> String {
         ast::Literal::Bool(b) => b.to_string(),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1343,7 +1229,7 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        assert_eq!(graph.nodes.len(), 2); // root + header
+        assert_eq!(graph.nodes.len(), 2);
         let header = graph.nodes.get(&NodeId::new(1)).unwrap();
         assert!(matches!(header.node_type, NodeType::HeaderContextEnter));
         assert_eq!(header.label, "Setup");
@@ -1362,7 +1248,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + BranchGroup + 2 BranchArms
         assert_eq!(graph.nodes.len(), 4);
     }
 
@@ -1383,7 +1268,7 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        assert_eq!(graph.nodes.len(), 2); // root + loop
+        assert_eq!(graph.nodes.len(), 2);
         let loop_node = graph.nodes.get(&NodeId::new(1)).unwrap();
         assert!(matches!(loop_node.node_type, NodeType::Loop));
     }
@@ -1422,7 +1307,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + BranchGroup + 2 BranchArms (then + synthetic else)
         assert_eq!(graph.nodes.len(), 4);
         let else_arm = graph
             .nodes
@@ -1454,7 +1338,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + 1 BranchGroup + 3 BranchArms (if, else if, else)
         assert_eq!(graph.nodes.len(), 5);
         let groups: Vec<_> = graph
             .nodes
@@ -1466,7 +1349,6 @@ mod tests {
 
     #[test]
     fn else_if_chain_without_final_else_gets_synthetic_else() {
-        // if (a) {} else if (b) {}  — no trailing else
         let body = make_ast_body(|exprs, _, _, _| {
             let cond1 = exprs.alloc(ast::Expr::Literal(ast::Literal::Bool(true)));
             let then1 = exprs.alloc(ast::Expr::Null);
@@ -1486,7 +1368,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + BranchGroup + 3 arms (if, else if, synthetic else)
         assert_eq!(graph.nodes.len(), 5);
         let else_arm = graph
             .nodes
@@ -1532,7 +1413,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + BranchGroup + 2 BranchArms
         assert_eq!(graph.nodes.len(), 4);
         let groups: Vec<_> = graph
             .nodes
@@ -1559,7 +1439,6 @@ mod tests {
 
     #[test]
     fn format_pattern_bind_with_ascription_renders_chain() {
-        // `let x: int` is now Bind { name: x, subpat: Some(Type(int)) }.
         let body = make_ast_body(|_, _, patterns, _| {
             let int_ty = ast::TypeExprKind::Path {
                 path: baml_base::Path::bare("int".into()),
@@ -1596,13 +1475,11 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        assert_eq!(graph.nodes.len(), 3); // root + 2 headers
-        // Both headers should have root as parent
+        assert_eq!(graph.nodes.len(), 3);
         let h1 = graph.nodes.get(&NodeId::new(1)).unwrap();
         let h2 = graph.nodes.get(&NodeId::new(2)).unwrap();
         assert_eq!(h1.parent_node_id, Some(NodeId::new(0)));
         assert_eq!(h2.parent_node_id, Some(NodeId::new(0)));
-        // And they should be connected by an edge
         let h1_edges = graph.edges_by_src.get(&NodeId::new(1));
         assert!(h1_edges.is_some());
         assert!(h1_edges.unwrap().iter().any(|e| e.dst == NodeId::new(2)));
@@ -1625,9 +1502,8 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        assert_eq!(graph.nodes.len(), 3); // root + 2 headers
+        assert_eq!(graph.nodes.len(), 3);
         let inner = graph.nodes.get(&NodeId::new(2)).unwrap();
-        // Inner should be child of Outer
         assert_eq!(inner.parent_node_id, Some(NodeId::new(1)));
     }
 
@@ -1665,7 +1541,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + OtherScope("let x = ...") + BranchGroup + 2 BranchArms
         assert_eq!(graph.nodes.len(), 5);
         let scope = graph
             .nodes
@@ -1677,12 +1552,6 @@ mod tests {
 
     #[test]
     fn let_with_wildcard_pattern_keeps_let_keyword() {
-        // Non-Bind let-stmt patterns (Wildcard, Type, Class destructure)
-        // need the explicit `let ` keyword in CFG labels — without it the
-        // node renders like an assignment (`_ = ...`) instead of a
-        // declaration. Regression: previously `format_pattern` was assumed
-        // to prefix every let pattern with `let `, but it only does so for
-        // top-level Binds.
         let body = make_ast_body(|exprs, stmts, patterns, _| {
             let cond = exprs.alloc(ast::Expr::Literal(ast::Literal::Bool(true)));
             let then_b = exprs.alloc(ast::Expr::Literal(ast::Literal::Int(1)));
@@ -1726,7 +1595,7 @@ mod tests {
             Some(call)
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        assert_eq!(graph.nodes.len(), 2); // root + call
+        assert_eq!(graph.nodes.len(), 2);
         let call_node = graph
             .nodes
             .values()
@@ -1902,7 +1771,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + return leaf
         assert_eq!(graph.nodes.len(), 2);
         let ret_node = graph
             .nodes
@@ -1938,7 +1806,6 @@ mod tests {
             }))
         });
         let graph = build_control_flow_graph_from_ast("Func", &body);
-        // Root + a single Return node that doubles as the call site.
         assert_eq!(graph.nodes.len(), 2);
         let call_node = graph
             .nodes
@@ -1980,8 +1847,6 @@ mod tests {
 
     #[test]
     fn early_return_has_no_outgoing_edges() {
-        // { return 1; Cleanup() } — the statement after the return must not
-        // receive an edge from the return node.
         let body = make_ast_body(|exprs, stmts, _, _| {
             let one = exprs.alloc(ast::Expr::Literal(ast::Literal::Int(1)));
             let ret = stmts.alloc(ast::Stmt::Return(Some(one)));
@@ -2011,7 +1876,6 @@ mod tests {
 
     #[test]
     fn for_in_loop_creates_loop_node_and_visits_body() {
-        // for (let item in items) { //# Inside }
         let body = make_ast_body(|exprs, stmts, patterns, _| {
             let collection = exprs.alloc(ast::Expr::Path(baml_base::Path::bare("items".into())));
             let binding = patterns.alloc(ast::Pattern::Bind {
@@ -2130,33 +1994,9 @@ mod tests {
         assert_eq!(rendered, "Resp { ... }");
     }
 
-    // Calls embedded inside another node's expression must surface via
-    // `callee_names` even though they don't get CFG nodes of their own.
-    //
-    // Fixture mirrors:
-    // ```baml
-    // function ValidateInvoice(inv: Invoice) -> ValidationIssue[] {
-    //     if (Abs(LineTotal(inv.line_items) - inv.total) > 0.02) {
-    //         // ...
-    //     }
-    // }
-    // ```
-    //
-    // Resulting nodes (documented here as the contract):
-    // - `[0]` FunctionRoot "ValidateInvoice"            - calleeNames: []
-    // - `[1]` BranchGroup  "if (Abs(LineTotal(inv.line_items) - inv.total) > 0.02)"
-    //                                                    - calleeNames: ["Abs", "LineTotal"]
-    // - `[2]` BranchArm    "if (...)" (then branch)      - calleeNames: []
-    // - `[3]` Header       "Flag mismatch"               - calleeNames: []
-    // - `[4]` BranchArm    "else" (synthetic)            - calleeNames: []
-    //
-    // Names come out exactly as written in source: bare `"Abs"` /
-    // `"LineTotal"`, not qualified (`main.Abs`), in first-encounter order
-    // (outermost call first).
     #[test]
     fn embedded_calls_in_if_condition_surface_in_callee_names() {
         let body = make_ast_body(|exprs, stmts, _, _| {
-            // LineTotal(inv.line_items)
             let line_total_callee =
                 exprs.alloc(ast::Expr::Path(baml_base::Path::bare("LineTotal".into())));
             let line_items = exprs.alloc(ast::Expr::Path(baml_base::Path::new(vec![
@@ -2168,7 +2008,6 @@ mod tests {
                 type_args: vec![],
                 args: vec![ast::CallArg::positional(line_items)],
             });
-            // LineTotal(inv.line_items) - inv.total
             let inv_total = exprs.alloc(ast::Expr::Path(baml_base::Path::new(vec![
                 "inv".into(),
                 "total".into(),
@@ -2178,22 +2017,18 @@ mod tests {
                 lhs: line_total_call,
                 rhs: inv_total,
             });
-            // Abs(...)
             let abs_callee = exprs.alloc(ast::Expr::Path(baml_base::Path::bare("Abs".into())));
             let abs_call = exprs.alloc(ast::Expr::Call {
                 callee: abs_callee,
                 type_args: vec![],
                 args: vec![ast::CallArg::positional(diff)],
             });
-            // Abs(...) > 0.02
             let threshold = exprs.alloc(ast::Expr::Literal(ast::Literal::Float("0.02".into())));
             let cond = exprs.alloc(ast::Expr::Binary {
                 op: ast::BinaryOp::Gt,
                 lhs: abs_call,
                 rhs: threshold,
             });
-            // A header inside the then-branch keeps the if rendered through
-            // the visualization prep pruning.
             let header = stmts.alloc(ast::Stmt::HeaderComment {
                 name: "Flag mismatch".into(),
                 level: 1,
@@ -2210,7 +2045,6 @@ mod tests {
         });
         let graph = build_control_flow_graph_from_ast("ValidateInvoice", &body);
 
-        // Root + BranchGroup + then arm + header + synthetic else arm.
         assert_eq!(graph.nodes.len(), 5);
         let if_node = graph
             .nodes
@@ -2226,10 +2060,8 @@ mod tests {
             vec!["Abs".to_string(), "LineTotal".to_string()],
             "if-condition node must expose embedded calls, bare and outermost-first"
         );
-        // `callee_name` (singular) stays reserved for nodes that ARE a call.
         assert!(if_node.callee_name.is_none());
 
-        // The field must survive the visualization prep pipeline.
         let prepared = super::super::prepare_control_flow_graph_for_visualization(&graph);
         let prepared_if = prepared
             .nodes
@@ -2347,9 +2179,6 @@ mod tests {
         );
     }
 
-    // Nested calls in call arguments surface on the call's own node too:
-    // `Process(Helper(x))` yields calleeNames ["Process", "Helper"] while
-    // `callee_name` (singular) remains just "Process".
     #[test]
     fn nested_call_arguments_surface_in_callee_names() {
         let body = make_ast_body(|exprs, _, _, _| {

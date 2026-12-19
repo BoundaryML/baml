@@ -1,13 +1,3 @@
-//! Shared `PackageInterface`-mounting dynamic compiler driver for both
-//! Native (`baml_native_compiler`) and WebAssembly (`baml_wasm_compiler`).
-//!
-//! Zero source replay, zero stdlib source parsing (uses
-//! [`ProjectDatabase::ensure_precompiled_stdlib`] whenever stdlib surfaces are
-//! provided), and zero mounted dependency MIR lowering: only the newly
-//! compiled package is parsed, typechecked, and lowered to [`BcuModule`], then
-//! linked against stub [`BcuModule`]s synthesized from mounted [`BcuMeta`]
-//! interfaces via [`baml_mir_linker::link_dynamic`].
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -26,38 +16,23 @@ use crate::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRootSpec};
 const VIRTUAL_WORKSPACE_ROOT: &str = "<runtime>";
 const VIRTUAL_MOUNT_PREFIX: &str = "<builtin>/mounts";
 
-/// One live package node in the mounted dependency graph passed from the
-/// runtime to the compiler (`baml_wasm_compiler` or `baml_native_compiler`).
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct MountedPackageNode {
-    /// Opaque unique package identity (e.g. live `ThinPtr<PackageObject>` address).
     pub id: u64,
-    /// Display / claimed name of the package.
     pub name: String,
-    /// `Some(lang_name)` if this is a built-in language package (`"baml"`, `"reflect"`, ...).
     pub lang_name: Option<String>,
-    /// Serialized `baml_artifact::ArtifactKind::PackageInterface` bytes from
-    /// `PackageObject::surface`.
     pub interface_bytes: Vec<u8>,
-    /// Declared outgoing dependency edges `(edge_name, target_id)`.
     pub edges: Vec<(String, u64)>,
 }
 
-/// Complete input to [`compile_dynamic_package`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct DynamicCompileInput {
-    /// Package name for the newly compiled package.
     pub package_name: String,
-    /// Source files: `(package_relative_path, content)`.
     pub files: Vec<(String, String)>,
-    /// All reachable live packages (built-in stdlib packages + user/dynamic
-    /// packages reachable from `direct_mounts`).
     pub nodes: Vec<MountedPackageNode>,
-    /// Caller's direct mount edges `(alias, node_id)`.
     pub direct_mounts: Vec<(String, u64)>,
 }
 
-/// Structured compilation diagnostic returned when [`compile_dynamic_package`] fails.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct DynamicCompileDiagnostic {
     pub code: String,
@@ -71,35 +46,23 @@ pub struct DynamicCompileDiagnostic {
     pub is_error: bool,
 }
 
-/// How an external `PackageIdx` in [`CompiledDynamicPackage::linked`] is
-/// reached from the newly compiled package's direct mounts (or stdlib).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DynamicPackageOrigin {
-    /// Built-in language package (`baml`, `reflect`, etc.).
     Language(LangPackage),
-    /// Direct mount edge on the newly compiled package (`alias`).
     Direct { edge: String },
-    /// Transitive dependency reached by walking `edge` out of `parent_pkg`.
     Transitive {
         parent_pkg: PackageIdx,
         edge: String,
     },
 }
 
-/// Output of [`compile_dynamic_package`]: the linked dynamic MIR program
-/// (root package MIR + interface-only stubs), the new package's own serialized
-/// `PackageInterface` artifact, and the exact dependency-chain origin of every
-/// external `PackageIdx`.
 #[derive(Debug, Clone)]
 pub struct CompiledDynamicPackage {
     pub linked: LinkedDynamicProgram,
     pub root_meta: BcuMeta,
     pub root_bcu: BcuModule,
-    /// `root_meta.encode_artifact()` bytes to bake into `PackageObject::surface`.
     pub surface_bytes: Vec<u8>,
-    /// Exact dependency origin for every mounted `PackageIdx` (`0..root_package`).
     pub origins: Vec<DynamicPackageOrigin>,
-    /// Non-error diagnostics (warnings) collected during compilation.
     pub warnings: Vec<DynamicCompileDiagnostic>,
 }
 
@@ -133,10 +96,6 @@ fn mount_error(msg: impl Into<String>) -> Vec<DynamicCompileDiagnostic> {
     }]
 }
 
-/// Compiles a single dynamic package against mounted `PackageInterface` blobs
-/// using `ProjectDatabase::ensure_precompiled_stdlib` (when stdlib surfaces are
-/// provided) + `SourceRootSpec::served_from` + `lower_package` +
-/// `baml_mir_linker::link_dynamic`.
 #[allow(clippy::too_many_lines)]
 pub fn compile_dynamic_package(
     input: &DynamicCompileInput,
@@ -145,7 +104,6 @@ pub fn compile_dynamic_package(
     let node_by_id: HashMap<u64, &MountedPackageNode> =
         input.nodes.iter().map(|n| (n.id, n)).collect();
 
-    // 1. Collect precompiled stdlib interfaces (decoding artifact envelope -> raw borsh(BcuMeta)).
     let mut stdlib_raw: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut stdlib_metas: BTreeMap<String, (LangPackage, BcuMeta)> = BTreeMap::new();
     for node in &input.nodes {
@@ -177,7 +135,6 @@ pub fn compile_dynamic_package(
     if have_all_stdlib {
         db.ensure_precompiled_stdlib(&stdlib_raw);
     } else {
-        // Fallback when a caller/unit test did not pass precompiled stdlib surfaces.
         db.ensure_stdlib_sources();
         for (name, raw) in crate::stdlib_prefix::stdlib_interfaces(&db) {
             if let Some(lang) = lang_package_from_name(&name)
@@ -188,9 +145,6 @@ pub fn compile_dynamic_package(
         }
     }
 
-    // 2. Validate & sort direct mounts (order-independent, cannot shadow stdlib or `root`),
-    //    then collect reachable non-stdlib mounted nodes via BFS from `direct_mounts`,
-    //    recording the shortest `(parent_id, edge_name)` discovery path for each.
     let mut direct_mounts = input.direct_mounts.clone();
     direct_mounts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     for (alias, _) in &direct_mounts {
@@ -237,10 +191,8 @@ pub fn compile_dynamic_package(
         }
     }
 
-    // Topological sort of reachable non-stdlib nodes (dependencies before dependents).
     let topo_ordinary = topo_sort_nodes(&reachable_order, &node_by_id)?;
 
-    // 3. Mount each reachable ordinary package into `db` via `SourceRootSpec::served_from`.
     let mut mount_roots: HashMap<u64, SourceRoot> = HashMap::new();
     let mut ordinary_metas: HashMap<u64, BcuMeta> = HashMap::new();
 
@@ -281,7 +233,6 @@ pub fn compile_dynamic_package(
         ordinary_metas.insert(id, meta);
     }
 
-    // 4. Create the new Workspace root with direct mount edges and ONLY the new package's files.
     let mut workspace_spec = SourceRootSpec::new(VIRTUAL_WORKSPACE_ROOT, SourceRootKind::Workspace);
     if !input.package_name.is_empty() {
         workspace_spec = workspace_spec.named(Name::new(input.package_name.as_str()));
@@ -293,7 +244,6 @@ pub fn compile_dynamic_package(
     for (alias, target_id) in &direct_mounts {
         let node = node_by_id[target_id];
         let target_root = if let Some(lang_name) = node.lang_name.as_deref() {
-            // Mounting a stdlib package under a custom alias (e.g. `packages = { "std": baml_pkg }`).
             db.source_roots()
                 .into_iter()
                 .find(|r| {
@@ -343,7 +293,6 @@ pub fn compile_dynamic_package(
             .map_err(|err| mount_error(format!("invalid source file path `{rel_path}`: {err}")))?;
     }
 
-    // 5. Typecheck ONLY the new package against mounted interfaces.
     let collected = ProjectDiagnostics::collect(&db);
     let mut diagnostics: Vec<DynamicCompileDiagnostic> = Vec::new();
     for diag in collected.iter() {
@@ -395,7 +344,6 @@ pub fn compile_dynamic_package(
         return Err(diagnostics);
     };
 
-    // 6. Export the new package's `PackageInterface` and lower ONLY the new package to `BcuModule`.
     let root_meta = world.export_interface();
     let surface_bytes = root_meta
         .encode_artifact()
@@ -406,8 +354,6 @@ pub fn compile_dynamic_package(
         .as_ref()
         .clone();
 
-    // 7. Build mounted package table (stdlib in layout order, then ordinary in topological order)
-    //    and link against stub `BcuModule`s via `baml_mir_linker::link_dynamic`.
     let mut pkg_idx_by_lang: HashMap<LangPackage, PackageIdx> = HashMap::new();
     let mut pkg_idx_by_node: HashMap<u64, PackageIdx> = HashMap::new();
     let mut mounted_owned: Vec<(
@@ -445,14 +391,9 @@ pub fn compile_dynamic_package(
         ));
     }
 
-    // Add ordinary mounted packages in BFS discovery order? Wait: `link_dynamic` allows
-    // any index order for `edges`, and `origins` requires parent `Transitive` indices to
-    // precede children — BFS `reachable_order` guarantees every parent appears BEFORE
-    // every child discovered through it!
     for &id in &reachable_order {
         let idx = PackageIdx::new(u32::try_from(mounted_owned.len()).expect("pkg count fits u32"));
         pkg_idx_by_node.insert(id, idx);
-        // Placeholder pushed; edges filled right after all indices are assigned.
         let node = node_by_id[&id];
         let meta = ordinary_metas.remove(&id).expect("meta decoded");
         let origin = match &discovery[&id] {
@@ -472,7 +413,6 @@ pub fn compile_dynamic_package(
             origin,
         ));
     }
-    // Populate outgoing edges for ordinary mounted packages.
     for &id in &reachable_order {
         let pkg_idx = pkg_idx_by_node[&id];
         let node = node_by_id[&id];
@@ -614,7 +554,6 @@ mod tests {
 
     #[test]
     fn compile_dynamic_package_mounts_cross_namespace_and_transitive_interfaces() {
-        // 1. Compile stdlib once to get precompiled stdlib interfaces (like host `PackageObject::surface`).
         let mut std_db = ProjectDatabase::new();
         std_db.ensure_stdlib_sources();
         let mut std_nodes = Vec::new();
@@ -631,7 +570,6 @@ mod tests {
             next_id += 1;
         }
 
-        // 2. Compile `leaf_a` with namespaced `sub/point.baml` (zero stdlib source parsing!).
         let leaf_a = compile_dynamic_package(
             &DynamicCompileInput {
                 package_name: "leaf".to_owned(),
@@ -649,7 +587,6 @@ mod tests {
         let leaf_a_id = next_id;
         next_id += 1;
 
-        // 3. Compile `mid` mounting `leaf_a` under edge `"inner"`.
         let mut nodes_mid = std_nodes.clone();
         nodes_mid.push(MountedPackageNode {
             id: leaf_a_id,
@@ -674,7 +611,6 @@ mod tests {
         .expect("mid compiles");
         let mid_id = next_id;
 
-        // 4. Compile `consumer` mounting `mid` (accesses transitive `leaf_a.sub.Point`!).
         let mut nodes_consumer = nodes_mid;
         nodes_consumer.push(MountedPackageNode {
             id: mid_id,
@@ -697,7 +633,6 @@ mod tests {
         )
         .expect("consumer compiles");
 
-        // Verify `consumer`'s root package has ONLY its own functions (zero stdlib/dep MIR bodies!).
         let root_pkg = consumer
             .linked
             .program
@@ -707,7 +642,6 @@ mod tests {
             "consumer should only compile its own functions, got {:?}",
             root_pkg.func_range
         );
-        // Verify transitive origin recorded for `leaf_a`!
         assert!(
             consumer.origins.iter().any(
                 |o| matches!(o, DynamicPackageOrigin::Transitive { edge, .. } if edge == "inner")

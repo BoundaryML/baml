@@ -123,9 +123,6 @@ func TestOutboundHandlesAreOwnedOncePerOccurrence(t *testing.T) {
 			{Key: "map", Value: mapValue},
 		},
 	}}}
-	// The engine transfers one reference per occurrence, and an identity-
-	// bearing row repeats its key, so a repeated key is owned once per
-	// occurrence.
 	keys := appendOutboundHandles(nil, root)
 	if !reflect.DeepEqual(keys, []uint64{41, 41, 41}) {
 		t.Fatalf("owned keys = %v, want [41 41 41]", keys)
@@ -215,8 +212,6 @@ func TestDecodeMediaValidatesActualNativeKeyKindBeforeClone(t *testing.T) {
 	if cloneCalls != 1 || image.media.handle.key != 103 {
 		t.Fatalf("valid key clone = %d / %#v", cloneCalls, image)
 	}
-	// The injected clone key is not registered in the real native table.
-	// Disable its production finalizer before the test value becomes unreachable.
 	runtime.SetFinalizer(image.media.handle, nil)
 }
 

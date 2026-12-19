@@ -1,44 +1,20 @@
-// Facts: seeded generators of a pair of types with a derived relation.
-//
-// Each fact is one spec rule applied to seeded types, or a context rule
-// applied to another fact. A fact never decides a relation; it applies rules
-// whose transfer functions live in the algebra, and the compiler checks the
-// result through the items built on it.
-
-/// A derivation drawn from a seed.
 type Derived = root.engine.Rolled<root.algebra.Derivation>;
 
-/// A named fact generator. `name` must equal the generating function's name,
-/// which the conformance suite checks by reflection so no fact can be
-/// written and left out of `facts()`.
 class Fact {
     name: string,
     generate: (root.engine.Seed) -> Derived throws never,
 }
 
-/// Facts a learner cannot tell apart by looking, served as one item: a coin
-/// the learner never sees chooses which of them a draw is.
-///
-/// A fact that answers the same way wherever it flows — an equivalence
-/// always compiles, an unrelated pair never does — stands in a shape beside
-/// one that wears its shape and answers the other way. The item then answers
-/// both ways, and since selection reads the whole lottery rather than the
-/// member it drew (`root.engine.Candidate`), nothing that re-weights items —
-/// the learner's own progress included — can make a kind of question lean.
-/// A strict fact answers both ways on its own, by direction, and stands
-/// alone.
 class Shape {
     name: string,
     first: Fact,
     rest: Fact[],
 
-    /// Every fact of the shape, in order.
     function members(self) -> Fact[] throws never {
         [self.first].concat(self.rest)
     }
 }
 
-/// A fact that is a shape on its own, under its own name.
 function alone(fact: Fact) -> Shape throws never {
     Shape {
         name: fact.name,
@@ -47,7 +23,6 @@ function alone(fact: Fact) -> Shape throws never {
     }
 }
 
-/// Two facts of one shape that answer opposite ways.
 function beside(name: string, one: Fact, other: Fact) -> Shape throws never {
     Shape {
         name,
@@ -56,10 +31,6 @@ function beside(name: string, one: Fact, other: Fact) -> Shape throws never {
     }
 }
 
-// ─── seeded pools ────────────────────────────────────────────────────────────
-
-/// The leaf types facts are built from: distinct concrete builtins, which
-/// the spec says are pairwise unrelated.
 function leaves() -> root.algebra.Ty[] throws never {
     [
         root.algebra.Prim.int(),
@@ -70,31 +41,21 @@ function leaves() -> root.algebra.Ty[] throws never {
     ]
 }
 
-/// `n` distinct leaves; the pool holds five.
 function pick_leaves(seed: root.engine.Seed, n: int) -> root.engine.Rolled<root.algebra.Ty[]>
     throws never
 {
     root.engine.pick_distinct(seed, leaves(), n)
 }
 
-/// A literal type and the concrete type it belongs to.
 class LiteralPair {
     literal: root.algebra.Ty,
     concrete: root.algebra.Ty,
 }
 
-/// The strings literal types are drawn from. One is multi-byte, so a
-/// generated case exercises the byte arithmetic that locates a rejection
-/// just as the fixed corpus does.
 function literal_words() -> string[] throws never {
     ["sheep", "🐑"]
 }
 
-/// A literal type and the concrete type it belongs to.
-///
-/// The pool is built before the draw that indexes it, so the draw is bounded
-/// by the pool's own size: a literal kind cannot be added and left
-/// unreachable, as it could when the bound was written out beside the arms.
 function pick_literal(seed: root.engine.Seed) -> root.engine.Rolled<LiteralPair> throws never {
     let n = root.engine.below(seed, 100);
     let words = literal_words();
@@ -119,9 +80,6 @@ function pick_literal(seed: root.engine.Seed) -> root.engine.Rolled<LiteralPair>
     }
 }
 
-/// A type name that is not one of `reserved`. Every draw says what it must
-/// avoid, so a declaration drawn beside others cannot take a name one of them
-/// already has — which the case assembly rejects as a generator bug.
 function pick_type_name(seed: root.engine.Seed, reserved: string[]) -> root.engine.Rolled<string>
     throws never
 {
@@ -133,7 +91,6 @@ function pick_type_name(seed: root.engine.Seed, reserved: string[]) -> root.engi
     }
 }
 
-/// `class Name<T> { value: T }` with a seeded name, avoiding `reserved`.
 function box_decl(
     seed: root.engine.Seed,
     reserved: string[],
@@ -168,7 +125,6 @@ function variant_names() -> string[] throws never {
     ]
 }
 
-/// An enum with a seeded name and two or three seeded variants.
 function pick_enum(seed: root.engine.Seed) -> root.engine.Rolled<root.algebra.EnumDecl>
     throws never
 {
@@ -184,8 +140,6 @@ function pick_enum(seed: root.engine.Seed) -> root.engine.Rolled<root.algebra.En
         next: variants.next,
     }
 }
-
-// ─── pair-introducing facts ──────────────────────────────────────────────────
 
 function derived(d: root.algebra.Derivation, next: root.engine.Seed) -> Derived throws never {
     root.engine.Rolled<root.algebra.Derivation> {
@@ -273,8 +227,6 @@ function literal_subtype(seed: root.engine.Seed) -> Derived throws never {
 }
 
 function concrete_atomic(seed: root.engine.Seed) -> Derived throws never {
-    // Half the seeds pit the two numeric types against each other, so the
-    // TypeScript intuition that they are one `number` is exercised often.
     let choice = root.engine.below(seed, 2);
     let l = if (choice.value == 0) {
         let order = root.engine.below(choice.next, 2);
@@ -321,7 +273,6 @@ function bool_true_false(seed: root.engine.Seed) -> Derived throws never {
 
 function enum_variants(seed: root.engine.Seed) -> Derived throws never {
     let e = pick_enum(seed);
-    // Arrays are invariant, so the variants are widened to `Ty` as they are made.
     let members = e.value.variants.map((v) -> {
         let ty: root.algebra.Ty = root.algebra.EnumLit.new(e.value, v);
         ty
@@ -408,16 +359,6 @@ function union_associates(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-// ─── near misses ─────────────────────────────────────────────────────────────
-//
-// Each fact above that concludes an equivalence reads the same both ways, so
-// every case it makes compiles, and a learner who has noticed which shapes
-// those are answers them without reasoning. Each fact below wears one of
-// those shapes and concludes something else: the shape is no longer the
-// answer, and the members have to be read.
-
-/// `A | B` against `B | C`: the members of one are not the members of the
-/// other, so reordering is not what happened. Beside `union_commutes`.
 function union_member_swapped(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 3);
     derived(
@@ -431,8 +372,6 @@ function union_member_swapped(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `A | (B | C)` against `A | B | D`: regrouped, and one member changed.
-/// Beside `union_associates`.
 function union_regrouped_differs(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 4);
     derived(
@@ -446,9 +385,6 @@ function union_regrouped_differs(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// A literal of one type beside another: `int` against `"sheep" | int`. The
-/// literal belongs to no `int`, so nothing absorbs it, and the member is a
-/// strict subtype of the union. Beside `literal_absorbed_fact`.
 function foreign_literal_beside(seed: root.engine.Seed) -> Derived throws never {
     let lit = pick_literal(seed);
     let l = pick_leaves(lit.next, 2);
@@ -474,8 +410,6 @@ function foreign_literal_beside(seed: root.engine.Seed) -> Derived throws never 
     )
 }
 
-/// `int` against `int | unknown`: the union is `unknown`, which holds more
-/// than `int` does. Beside `unknown_absorbs_fact`.
 function unknown_beside_member(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 1);
     derived(
@@ -489,13 +423,6 @@ function unknown_beside_member(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `true | int` against `bool`: a `bool` literal beside a type that holds no
-/// `bool` does not make `bool`. Beside `bool_true_false`.
-///
-/// The other member is a whole type rather than a literal of one: an `int`
-/// or `string` literal here would sit in a case that always rejects, with
-/// nothing that answers the other way to set against it, and a learner would
-/// come to read a literal in a union as a rejection.
 function bool_beside_other_type(seed: root.engine.Seed) -> Derived throws never {
     let which = root.engine.below(seed, 2);
     let others = leaves().filter((leaf) -> { leaf != root.algebra.Prim.bool() });
@@ -517,8 +444,6 @@ function bool_beside_other_type(seed: root.engine.Seed) -> Derived throws never 
     )
 }
 
-/// One variant against its enum: a literal below its concrete type. Beside
-/// `enum_variants`.
 function enum_variant_below_enum(seed: root.engine.Seed) -> Derived throws never {
     let e = pick_enum(seed);
     let pick = root.engine.below(e.next, e.value.variants.length());
@@ -533,9 +458,6 @@ function enum_variant_below_enum(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// A variant of one enum beside a variant of another, against the first
-/// enum: `Side.Left | Shade.Red` is not `Side`, which holds its other
-/// variants and no `Shade`. Beside `enum_variants`.
 function variants_of_two_enums(seed: root.engine.Seed) -> Derived throws never {
     let first = pick_enum(seed);
     let name = pick_type_name(first.next, [first.value.name]);
@@ -563,8 +485,6 @@ function variants_of_two_enums(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A literal against a concrete type it does not belong to: `1` is an `int`
-/// and no `string`. Beside `literal_subtype`.
 function literal_of_another_type(seed: root.engine.Seed) -> Derived throws never {
     let lit = pick_literal(seed);
     let l = pick_leaves(lit.next, 2);
@@ -584,8 +504,6 @@ function literal_of_another_type(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// `A | never` against `B`: `never` adds nothing to `A`, so this is `A`
-/// against a different type. Beside `never_omitted`.
 function never_beside_other(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let order = root.engine.below(l.next, 2);
@@ -624,7 +542,6 @@ function alias_is_transparent(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `type A = leaf | A[]` under a seeded name.
 function list_alias(name: string, leaf: root.algebra.Ty) -> root.algebra.AliasDecl throws never {
     root.algebra.AliasDecl.recursive(name, (self) -> {
         root.algebra.Union.new([leaf, root.algebra.Array.new(self)])
@@ -687,8 +604,6 @@ function unguarded_member_is_vacuous(seed: root.engine.Seed) -> Derived throws n
     )
 }
 
-/// `type Id = int` against `string`: the alias is `int`, and that is not
-/// `string`. Beside `alias_is_transparent`.
 function alias_of_another_leaf(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let none: string[] = [];
@@ -708,8 +623,6 @@ function alias_of_another_leaf(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `type Id = int` against `int | string`: the alias is the member. Beside
-/// `alias_is_transparent`, and strict, so it answers both ways.
 function alias_below_union(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let none: string[] = [];
@@ -729,8 +642,6 @@ function alias_below_union(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `type A = int | A[]` against `type B = string | B[]`: the same recursion
-/// over different leaves. Beside `equirecursive`.
 function recursive_leaves_differ(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let names = root.engine.pick_distinct(l.next, type_names(), 2);
@@ -749,8 +660,6 @@ function recursive_leaves_differ(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// `A` against `string | A[]` for `type A = int | A[]`: an unfolding keeps
-/// the leaf, and this one did not. Beside `unfolds_once`.
 function unfolded_with_wrong_leaf(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let none: string[] = [];
@@ -770,17 +679,6 @@ function unfolded_with_wrong_leaf(seed: root.engine.Seed) -> Derived throws neve
     )
 }
 
-/// `type A = A | int[]` against `type B = B[]`: the unguarded member is
-/// vacuous, so the first is `int[]` and the second every nesting of empty
-/// arrays. `[1]` is an `A` and no `B`, `[[]]` a `B` and no `A`, so neither
-/// holds the other. Beside `unguarded_member_is_vacuous`, from which it
-/// differs by one token: the array holds a leaf rather than the alias.
-///
-/// That token is what lets the subset reading decide. Where both sides recur
-/// on themselves — `type A = A | A[]` against `type L = int | L[]` — the
-/// empty nestings inhabit both, so the first IS a subset of the second and
-/// the pair is unrelated by array invariance alone. A near miss spelled that
-/// way would cite a rule that hands the learner the wrong answer.
 function vacuous_beside_guarded(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 1);
     let names = root.engine.pick_distinct(l.next, type_names(), 2);
@@ -846,9 +744,6 @@ function positional_count(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// Two function types with the same positional parameters: the same count,
-/// and each a subtype of the other, so each is a subtype of the other.
-/// Beside `positional_count`, where the count differs and nothing else does.
 function same_positional_count(seed: root.engine.Seed) -> Derived throws never {
     let l = pick_leaves(seed, 2);
     let count = root.engine.below(l.next, 2);
@@ -870,8 +765,6 @@ function same_positional_count(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// Two classes with identical fields are still two types: concrete types are
-/// nominal.
 function distinct_classes_same_shape(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 2);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -909,14 +802,6 @@ function distinct_classes_same_shape(seed: root.engine.Seed) -> Derived throws n
     )
 }
 
-// ─── interfaces and generics ─────────────────────────────────────────────────
-
-/// An interface that asks for nothing.
-///
-/// The bank's interfaces declare no members, which the language admits. Every
-/// case here turns on WHICH types implement an interface and never on what it
-/// asks of them, so a method would be text a learner has to read past before
-/// reaching the question. Members arrive with the cases that are about them.
 function iface_decl(name: string) -> root.algebra.IfaceDecl throws never {
     root.algebra.IfaceDecl {
         name,
@@ -926,7 +811,6 @@ function iface_decl(name: string) -> root.algebra.IfaceDecl throws never {
     }
 }
 
-/// A one-field class, implementing `impls`.
 function thing_decl(
     name: string,
     field: string,
@@ -941,11 +825,6 @@ function thing_decl(
     }
 }
 
-/// A bounded type variable against itself: one type. Not a fact of its own —
-/// on its own it could only compile — but a member of `equivalent_pair`, so
-/// that an invariant container carries a variable to either answer: without
-/// it `Box<S>` against `Box<Base>` would be the only variable a container
-/// held, and a bounded variable in a container would mean "rejected".
 function typevar_is_itself(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 1);
     let param = root.engine.pick_distinct(names.next, param_names(), 1);
@@ -964,9 +843,6 @@ function typevar_is_itself(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A class with an `implements` block, against the interface it implements:
-/// the existential stands for exactly the types that implement it, and this
-/// is one of them.
 function implementor_below_iface(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 2);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -986,9 +862,6 @@ function implementor_below_iface(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// An interface that requires another, against the one it requires. Every
-/// implementor of the first implements the second, so the first existential
-/// stands for fewer types.
 function requires_widens(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 2);
     let base = iface_decl(names.value[0]);
@@ -1009,10 +882,6 @@ function requires_widens(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A type variable bounded by an interface, against that interface. The
-/// variable stands for one implementor, so its values fit the existential;
-/// the existential does not fit the variable, which is the half of this
-/// people most often have backwards.
 function typevar_below_its_bound(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 1);
     let param = root.engine.pick_distinct(names.next, param_names(), 1);
@@ -1028,10 +897,6 @@ function typevar_below_its_bound(seed: root.engine.Seed) -> Derived throws never
     )
 }
 
-/// A union of two implementors, against the interface both implement. The
-/// union fits where the existential is expected without being an implementor
-/// itself, and the existential does not fit the union: another package may
-/// implement the interface too.
 function union_of_implementors(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 3);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -1054,9 +919,6 @@ function union_of_implementors(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A class with no `implements` block, against an interface that asks for
-/// nothing: implementation is nominal, so an empty contract is still not
-/// satisfied by a type that never declared it.
 function non_implementor(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 2);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -1075,9 +937,6 @@ function non_implementor(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// One class against itself. Beside `distinct_classes_same_shape`, where the
-/// fields are as alike and the names are not: what makes two class types one
-/// type is the declaration, so the names are what there is to read.
 function same_class(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 1);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -1095,14 +954,6 @@ function same_class(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// An implementor beside its own interface, against the interface: the
-/// existential already stands for every implementor, so naming one of them
-/// beside it adds nothing, as `1 | int` adds nothing to `int`. Beside
-/// `non_implementor`.
-///
-/// Kept out of `equivalent_pair`: that pool reaches the coherence site
-/// through a class argument, and whether the overlap check reads
-/// `Box<Thing | Base>` as `Box<Base>` is a question of its own.
 function implementor_beside_iface(seed: root.engine.Seed) -> Derived throws never {
     let names = root.engine.pick_distinct(seed, type_names(), 2);
     let field = root.engine.pick_distinct(names.next, binding_names(), 1);
@@ -1130,19 +981,10 @@ function implementor_beside_iface(seed: root.engine.Seed) -> Derived throws neve
     )
 }
 
-// ─── context facts ───────────────────────────────────────────────────────────
-
-/// The declarations a fact's pair already names, which a wrapper's own
-/// declaration must not collide with.
 function inner_names(d: root.algebra.Derivation) -> string[] throws never {
     root.algebra.decl_names_of([root.algebra.left_of(d), root.algebra.right_of(d)])
 }
 
-/// A seeded strict-subtype pair from one of the pair-introducing facts, so
-/// context facts vary in what they wrap. Not a fact of its own.
-///
-/// The generators are a pool the draw is bounded by, rather than match arms
-/// beside a written-out count that has to be kept in step with them.
 function strict_pair(seed: root.engine.Seed) -> Derived throws never {
     let pool: ((root.engine.Seed) -> Derived throws never)[] = [
         never_bottom,
@@ -1159,11 +1001,6 @@ function strict_pair(seed: root.engine.Seed) -> Derived throws never {
     pool[choice.value](choice.next)
 }
 
-/// A strict pair as the argument of a generic class. Invariance collapses a
-/// strict relation, so the two class types are unrelated whichever way the
-/// pair ran. Beside `class_arg_of_equivalence`, where invariance carries an
-/// equivalence through: whether `Box<S>` is `Box<T>` turns on whether `S`
-/// is `T`, and the two facts are the two answers.
 function class_arg_invariant(seed: root.engine.Seed) -> Derived throws never {
     let inner = strict_pair(seed);
     let b = box_decl(inner.next, inner_names(inner.value));
@@ -1173,14 +1010,6 @@ function class_arg_invariant(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// Two types the spec calls one type, as the argument of a generic class.
-///
-/// Invariance carries an equivalence through, so the two class types are one
-/// type as well. That matters twice over: a flow site accepts it in both
-/// directions, and a class type may be named by an `implements` block where
-/// a union or a literal may not, so this is what carries the equivalence
-/// facts to the site where being one type is the objection rather than the
-/// permission.
 function class_arg_of_equivalence(seed: root.engine.Seed) -> Derived throws never {
     let inner = equivalent_pair(seed);
     let b = box_decl(inner.next, inner_names(inner.value));
@@ -1190,8 +1019,6 @@ function class_arg_of_equivalence(seed: root.engine.Seed) -> Derived throws neve
     )
 }
 
-/// A strict pair as an array's element: unrelated arrays. Beside
-/// `array_of_equivalence`.
 function array_invariant(seed: root.engine.Seed) -> Derived throws never {
     let inner = strict_pair(seed);
     derived(
@@ -1200,7 +1027,6 @@ function array_invariant(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// Two types the spec calls one type as an array's element: one array type.
 function array_of_equivalence(seed: root.engine.Seed) -> Derived throws never {
     let inner = equivalent_pair(seed);
     derived(
@@ -1209,11 +1035,6 @@ function array_of_equivalence(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `T[]` against `unknown[]`: every `T` is an `unknown`, and an array of one
-/// is still not an array of the other. The case of `array_invariant` people
-/// are surest of, and the one fact in which `unknown` is rejected both ways —
-/// everything flows into `unknown` itself, so without it a learner could
-/// read `unknown` as "compiles".
 function array_of_unknown(seed: root.engine.Seed) -> Derived throws never {
     let inner = unknown_top(seed);
     derived(
@@ -1222,8 +1043,6 @@ function array_of_unknown(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A strict pair as a map's value: unrelated maps. Beside
-/// `map_value_of_equivalence`.
 function map_value_invariant(seed: root.engine.Seed) -> Derived throws never {
     let inner = strict_pair(seed);
     derived(
@@ -1232,7 +1051,6 @@ function map_value_invariant(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// Two types the spec calls one type as a map's value: one map type.
 function map_value_of_equivalence(seed: root.engine.Seed) -> Derived throws never {
     let inner = equivalent_pair(seed);
     derived(
@@ -1267,10 +1085,6 @@ function error_covariant(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// A seeded pair the spec calls one type, from one of the facts that conclude
-/// an equivalence. Not a fact of its own.
-///
-/// The generators are a pool the draw is bounded by, as `strict_pair`'s are.
 function equivalent_pair(seed: root.engine.Seed) -> Derived throws never {
     let pool: ((root.engine.Seed) -> Derived throws never)[] = [
         identity,
@@ -1301,8 +1115,6 @@ function double_contravariance(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-/// `never | X` against `T | X` for a leaf `X` distinct from `T`: the algebra
-/// declines the step when the extra member could absorb the difference.
 function bottom_beside_member(seed: root.engine.Seed) -> Derived throws never {
     let inner = never_bottom(seed);
     let extra = pick_leaves(inner.next, 2);
@@ -1317,16 +1129,6 @@ function bottom_beside_member(seed: root.engine.Seed) -> Derived throws never {
     )
 }
 
-// ─── depth ───────────────────────────────────────────────────────────────────
-
-/// The context wraps that CARRY a relation rather than collapsing it.
-///
-/// Depth is only a question through transfers that preserve what went in: a
-/// covariant step keeps the relation and a contravariant one turns it round,
-/// so a learner has to track it through every layer and count the turns.
-/// Invariance screens off everything below it (`root.algebra.screens`), so
-/// stacking it adds text and no question — a reader who knows only that the
-/// two types are written differently answers it. That is why it is not here.
 function carrying_wraps() -> ((root.algebra.Derivation, root.engine.Seed) -> Derived throws never)[]
     throws never
 {
@@ -1355,14 +1157,6 @@ function wrap_in_error(d: root.algebra.Derivation, seed: root.engine.Seed) -> De
     )
 }
 
-/// A strict pair carried through `depth` function positions.
-///
-/// Every layer keeps the relation, so no layer can be skipped: the verdict
-/// turns on the parity of the contravariant ones, and a learner who loses
-/// count anywhere gets it wrong. This is the deep end of the bank, and the
-/// one place a case cannot be answered by a single reflex. Not a fact of its
-/// own: the facts below fix the depth, so that each depth is an item the
-/// sampler can tell apart and selection can reach for by name.
 function carried(depth: int, seed: root.engine.Seed) -> Derived throws never {
     let inner = strict_pair(seed);
     let pool = carrying_wraps();
@@ -1387,8 +1181,6 @@ function carried_4(seed: root.engine.Seed) -> Derived throws never {
     carried(4, seed)
 }
 
-// ─── registry ────────────────────────────────────────────────────────────────
-
 function fact(name: string, generate: (root.engine.Seed) -> Derived throws never) -> Fact
     throws never
 {
@@ -1398,14 +1190,8 @@ function fact(name: string, generate: (root.engine.Seed) -> Derived throws never
     }
 }
 
-/// Every shape the bank serves, one item each.
-///
-/// A strict fact stands alone: its direction is its coin. Every other fact
-/// stands beside one of its own shape that answers the other way, so no
-/// item answers one way, which the bank suite holds to.
 function shapes() -> Shape[] throws never {
     [
-        // Strict: the direction a pair flows decides the answer.
         alone(fact("never_bottom", never_bottom)),
         alone(fact("unknown_top", unknown_top)),
         alone(fact("union_member", union_member)),
@@ -1428,7 +1214,6 @@ function shapes() -> Shape[] throws never {
         alone(fact("carried_3", carried_3)),
         alone(fact("carried_4", carried_4)),
         alone(fact("bottom_beside_member", bottom_beside_member)),
-        // One type, beside a near miss of its shape that is not.
         beside(
             "union_reordered",
             fact("union_commutes", union_commutes),
@@ -1504,7 +1289,6 @@ function shapes() -> Shape[] throws never {
             fact("implementor_beside_iface", implementor_beside_iface),
             fact("non_implementor", non_implementor),
         ),
-        // Invariance carries an equivalence and collapses a strict relation.
         beside(
             "class_arg",
             fact("class_arg_of_equivalence", class_arg_of_equivalence),
@@ -1523,13 +1307,10 @@ function shapes() -> Shape[] throws never {
     ]
 }
 
-/// Every fact, as the shapes hold them.
 function facts() -> Fact[] throws never {
     shapes().flat_map((shape) -> { shape.members() })
 }
 
-/// Helpers that share a fact's signature but are not facts. The registry
-/// check excludes them by name.
 function fact_helpers() -> string[] throws never {
     [
         "strict_pair",

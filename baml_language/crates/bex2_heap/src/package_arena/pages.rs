@@ -1,7 +1,3 @@
-//! The pages a [`bex2_heap_types::PackageArena`] is: mapped from the
-//! operating system as zero-filled read/write pages, given per-section access
-//! once the arena is built, and unmapped when the arena is released.
-
 use std::{
     alloc::{Layout, handle_alloc_error},
     io,
@@ -10,18 +6,12 @@ use std::{
 
 use crate::space::os_page_size;
 
-/// The access a section of a finished arena is left with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protection {
-    /// Readable only.
     Read,
-    /// Readable and executable, not writable.
     ReadExecute,
 }
 
-/// Maps `len` bytes (a non-zero whole number of pages) of zero-filled,
-/// readable and writable memory, aligned to a page. Aborts if the operating
-/// system refuses, like any other allocation failure.
 pub(super) fn map(len: usize) -> NonNull<u8> {
     debug_assert!(len != 0 && len.is_multiple_of(os_page_size()));
     imp::map(len).unwrap_or_else(|| {
@@ -31,37 +21,19 @@ pub(super) fn map(len: usize) -> NonNull<u8> {
     })
 }
 
-/// Unmaps memory returned by [`map`].
-///
-/// # Safety
-/// `base` and `len` must be exactly those of one [`map`] call, and nothing may
-/// read, write or execute the memory afterwards.
 pub(super) unsafe fn unmap(base: NonNull<u8>, len: usize) {
-    // SAFETY: forwarded contract.
     unsafe { imp::unmap(base, len) }
 }
 
-/// Changes the access of `addr..addr + len`.
-///
-/// # Safety
-/// The range must be a whole number of pages inside memory returned by
-/// [`map`], and no live reference may rely on the access being removed.
 pub(super) unsafe fn protect(
     addr: NonNull<u8>,
     len: usize,
     protection: Protection,
 ) -> io::Result<()> {
-    // SAFETY: forwarded contract.
     unsafe { imp::protect(addr, len, protection) }
 }
 
-/// Makes instructions written at `addr..addr + len` visible to instruction
-/// fetch on every processor.
-///
-/// # Safety
-/// The range must be mapped and readable.
 pub(super) unsafe fn flush_instruction_cache(addr: NonNull<u8>, len: usize) -> io::Result<()> {
-    // SAFETY: forwarded contract.
     unsafe { imp::flush_instruction_cache(addr, len) }
 }
 
@@ -105,8 +77,6 @@ mod imp {
     const MAP_ANON: c_int = 0x0020;
 
     pub(super) fn map(len: usize) -> Option<NonNull<u8>> {
-        // SAFETY: an anonymous private mapping at a kernel-chosen address
-        // aliases no existing memory.
         let base = unsafe {
             mmap(
                 std::ptr::null_mut(),
@@ -117,7 +87,6 @@ mod imp {
                 0,
             )
         };
-        // `MAP_FAILED` is all ones.
         if base.addr() == usize::MAX {
             return None;
         }
@@ -125,8 +94,6 @@ mod imp {
     }
 
     pub(super) unsafe fn unmap(base: NonNull<u8>, len: usize) {
-        // SAFETY: the caller guarantees this is exactly one mapping from
-        // `map` that nothing uses any more.
         let result = unsafe { munmap(base.as_ptr().cast::<c_void>(), len) };
         debug_assert_eq!(result, 0, "munmap of a package arena failed");
     }
@@ -140,8 +107,6 @@ mod imp {
             Protection::Read => PROT_READ,
             Protection::ReadExecute => PROT_READ | PROT_EXEC,
         };
-        // SAFETY: the caller guarantees a page-aligned range inside a
-        // mapping it owns.
         if unsafe { mprotect(addr.as_ptr().cast::<c_void>(), len, prot) } == 0 {
             Ok(())
         } else {
@@ -149,7 +114,6 @@ mod imp {
         }
     }
 
-    // x86 keeps its instruction and data caches coherent on its own.
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     #[expect(
         clippy::unnecessary_wraps,
@@ -171,7 +135,6 @@ mod imp {
         unsafe extern "C" {
             fn sys_icache_invalidate(start: *mut c_void, len: usize);
         }
-        // SAFETY: the caller guarantees the range is mapped and readable.
         unsafe { sys_icache_invalidate(addr.as_ptr().cast::<c_void>(), len) };
         Ok(())
     }
@@ -183,12 +146,9 @@ mod imp {
     )]
     pub(super) unsafe fn flush_instruction_cache(addr: NonNull<u8>, len: usize) -> io::Result<()> {
         unsafe extern "C" {
-            // Provided by the compiler's run-time support library.
             fn __clear_cache(start: *mut c_void, end: *mut c_void);
         }
         let start = addr.as_ptr().cast::<c_void>();
-        // SAFETY: the caller guarantees the range is mapped and readable, so
-        // its one-past-the-end pointer is in bounds.
         unsafe { __clear_cache(start, start.byte_add(len)) };
         Ok(())
     }
@@ -241,8 +201,6 @@ mod imp {
     const PAGE_EXECUTE_READ: u32 = 0x20;
 
     pub(super) fn map(len: usize) -> Option<NonNull<u8>> {
-        // SAFETY: a fresh reservation at a system-chosen address aliases no
-        // existing memory.
         let base = unsafe {
             VirtualAlloc(
                 std::ptr::null_mut(),
@@ -255,8 +213,6 @@ mod imp {
     }
 
     pub(super) unsafe fn unmap(base: NonNull<u8>, _len: usize) {
-        // SAFETY: the caller guarantees this is exactly one region from
-        // `map` that nothing uses any more. `MEM_RELEASE` takes a size of 0.
         let result = unsafe { VirtualFree(base.as_ptr().cast::<c_void>(), 0, MEM_RELEASE) };
         debug_assert_ne!(result, 0, "VirtualFree of a package arena failed");
     }
@@ -271,8 +227,6 @@ mod imp {
             Protection::ReadExecute => PAGE_EXECUTE_READ,
         };
         let mut old_protect = 0u32;
-        // SAFETY: the caller guarantees a page-aligned range inside a region
-        // it owns.
         let result = unsafe {
             VirtualProtect(
                 addr.as_ptr().cast::<c_void>(),
@@ -289,7 +243,6 @@ mod imp {
     }
 
     pub(super) unsafe fn flush_instruction_cache(addr: NonNull<u8>, len: usize) -> io::Result<()> {
-        // SAFETY: the caller guarantees the range is mapped and readable.
         let result = unsafe {
             FlushInstructionCache(GetCurrentProcess(), addr.as_ptr().cast::<c_void>(), len)
         };
@@ -301,8 +254,6 @@ mod imp {
     }
 }
 
-// A target with no virtual-memory interface: an arena is ordinary allocated
-// memory, and it cannot carry machine code.
 #[cfg(not(any(unix, windows)))]
 mod imp {
     use std::{alloc::Layout, io, ptr::NonNull};
@@ -315,14 +266,11 @@ mod imp {
     }
 
     pub(super) fn map(len: usize) -> Option<NonNull<u8>> {
-        // SAFETY: `len` is non-zero (checked by the caller of `map`).
         NonNull::new(unsafe { std::alloc::alloc_zeroed(layout(len)?) })
     }
 
     pub(super) unsafe fn unmap(base: NonNull<u8>, len: usize) {
         let layout = layout(len).unwrap_or_else(|| unreachable!("the layout `map` allocated"));
-        // SAFETY: the caller guarantees this is exactly one allocation from
-        // `map` that nothing uses any more.
         unsafe { std::alloc::dealloc(base.as_ptr(), layout) };
     }
 
@@ -339,8 +287,6 @@ mod imp {
         protection: Protection,
     ) -> io::Result<()> {
         match protection {
-            // There is no access to take away here. Every arena asks for
-            // this, for its own fields, so it cannot be refused.
             Protection::Read => Ok(()),
             Protection::ReadExecute => Err(unsupported()),
         }

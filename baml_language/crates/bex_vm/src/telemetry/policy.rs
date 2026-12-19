@@ -1,4 +1,3 @@
-//! Engine-owned immutable policies. Publication is cold; reads never lock.
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use btel_clock::{ClockDomainId, ClockThreshold};
@@ -24,15 +23,11 @@ pub(super) fn promotes(
 
 type Page = [OnceLock<TelemetryPolicy>; PAGE_SIZE];
 
-/// Shared by every VM over the same engine's function objects. IDs are scoped
-/// to this table. Published slots never move, change, or get reused, so readers
-/// can safely finish using an old ID while a function's policy is updated.
 pub struct TelemetryPolicies {
     auto_level: btel_settings::mode::AutoTelemetryLevel,
     http_bodies: bool,
     pages: [OnceLock<Box<Page>>; PAGE_COUNT],
     interned: Mutex<FxHashMap<TelemetryPolicy, u16>>,
-    // Only owned spans subscribe. Ordinary calls keep their existing atomic read.
     owned_watchers: Mutex<FxHashMap<btel_types::FunctionId, Weak<TelemetryPolicyId>>>,
 }
 
@@ -57,7 +52,6 @@ impl TelemetryPolicies {
         }
     }
 
-    /// Whether network spans record request and response bodies. On by default.
     #[must_use]
     pub fn with_http_bodies(mut self, http_bodies: bool) -> Self {
         self.http_bodies = http_bodies;
@@ -114,7 +108,6 @@ impl TelemetryPolicies {
         target: &TelemetryPolicyId,
         policy: TelemetryPolicy,
     ) -> Result<(), &'static str> {
-        // Serialize subscription with publication so no new watcher can miss an update.
         let mut watchers = self
             .owned_watchers
             .lock()
@@ -128,8 +121,6 @@ impl TelemetryPolicies {
         Ok(())
     }
 
-    // No external setter yet. Publish the immutable contents before releasing
-    // the function's ID; its existing acquire load observes the matching slot.
     pub(super) fn publish(
         &self,
         target: &TelemetryPolicyId,
@@ -162,7 +153,6 @@ impl TelemetryPolicies {
     }
 }
 
-/// A GC-independent policy subscription that may outlive the creating VM frame.
 #[derive(Clone)]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -251,7 +241,6 @@ mod tests {
             u16::MAX,
             "failure must not change the function"
         );
-        // Reuse and reset still work when the ID namespace is full.
         policies.publish(&target, policy(1)).unwrap();
         assert_eq!(target.load(), retained_id);
         policies.publish(&target, TelemetryPolicy::NONE).unwrap();

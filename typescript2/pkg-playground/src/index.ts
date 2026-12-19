@@ -1,6 +1,5 @@
 'use client';
 
-// Execution panel + transport abstraction
 export { ExecutionPanel } from './ExecutionPanel';
 export type { ExecutionPanelProps } from './ExecutionPanel';
 export type { RuntimePort } from './runtime-port';
@@ -56,7 +55,6 @@ export type {
   SerializedTestSet,
 } from './serialized-test-tree';
 
-// Result renderers: register custom React components per BAML type
 export {
   registerResultRenderer,
   getBamlType,
@@ -74,7 +72,6 @@ export {
   isHttpRequest,
 } from './renderers/HttpRequestCurl';
 
-// Worker protocol types (needed by worker implementations and consumers)
 export type {
   WorkerOutMessage,
   WorkerInMessage,
@@ -101,10 +98,8 @@ export type {
   SourceNavigationTarget,
 } from './worker-protocol';
 
-// Utility
 export { cn } from './lib/utils';
 
-// WASM panic detection
 export {
   installWasmPanicHook,
   onWasmPanic,

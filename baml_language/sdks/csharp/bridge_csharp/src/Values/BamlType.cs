@@ -7,20 +7,11 @@ using Google.Protobuf;
 
 namespace Baml;
 
-/// <summary>
-/// A portable reflected BAML type. A declaration compiled with the program is
-/// named; one the runtime created is held by a reference of this value's own,
-/// released when it is disposed or collected.
-/// </summary>
 public sealed class BamlType : IEquatable<BamlType>, IDisposable
 {
     private readonly BamlTy type;
     private readonly LiveRows rows;
 
-    /// <summary>
-    /// Adopts <paramref name="rows"/>, the references <paramref name="type"/>'s
-    /// <c>live</c> heads arrived with, one per occurrence in visit order.
-    /// </summary>
     internal BamlType(BamlTy type, LiveRows rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
@@ -39,14 +30,9 @@ public sealed class BamlType : IEquatable<BamlType>, IDisposable
         this.rows = rows;
     }
 
-    /// <summary>The structural root descriptor for this reflected type.</summary>
     public BamlTypeDescriptor Descriptor =>
         BamlTypeDescriptor.FromMetadata(type.ToByteArray());
 
-    /// <summary>
-    /// This type as the host states it again: each <c>live</c> head carries a
-    /// fresh reference the request transfers, so this value keeps its own.
-    /// </summary>
     internal BamlTy Restate(EncodedCallArguments? ownership)
     {
         BamlTy wire = type.Clone();
@@ -74,9 +60,6 @@ public sealed class BamlType : IEquatable<BamlType>, IDisposable
 
     public void Dispose() => rows.Dispose();
 
-    // A `live` head is compared by its key: the engine keeps one key per
-    // declaration while a reference to it is alive, and this value holds one,
-    // so equal keys are the same declaration and distinct keys distinct ones.
     public bool Equals(BamlType? other) =>
         other is not null
         && type.ToByteArray().AsSpan().SequenceEqual(other.type.ToByteArray());
@@ -93,10 +76,6 @@ public sealed class BamlType : IEquatable<BamlType>, IDisposable
     public override string ToString() => Descriptor.ToString();
 }
 
-/// <summary>
-/// The engine references a reflected type's runtime declarations are held by,
-/// one per <c>live</c> head occurrence, released together exactly once.
-/// </summary>
 internal sealed class LiveRows : IDisposable
 {
     internal static readonly LiveRows None = new([]);

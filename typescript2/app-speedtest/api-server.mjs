@@ -1,10 +1,3 @@
-/**
- * Tiny API server — reads ~/.speedtest/ and serves run data.
- * Vite proxies /api/* here during dev.
- *
- * GET /api/runs   — all runs + baselines with ref paths
- */
-
 import { readdir, readFile, lstat, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve, relative } from "node:path";
@@ -21,10 +14,9 @@ function findResultsDir() {
 const RESULTS_DIR = findResultsDir();
 
 async function loadRuns() {
-  const runs = new Map(); // run_id -> data (dedup since baselines are symlinks)
-  const refs = [];        // {ref, branch, tag, run_id, type}
+  const runs = new Map();
+  const refs = [];
 
-  // Load all actual runs
   const runsDir = join(RESULTS_DIR, "runs");
   if (existsSync(runsDir)) {
     const items = await readdir(runsDir, { withFileTypes: true });
@@ -35,11 +27,10 @@ async function loadRuns() {
       try {
         const data = JSON.parse(await readFile(metaPath, "utf-8"));
         runs.set(item.name, { ...data, run_id: item.name });
-      } catch { /* skip */ }
+      } catch {  }
     }
   }
 
-  // Scan baselines — each is baselines/<branch>/<tag> -> symlink to run
   const blDir = join(RESULTS_DIR, "baselines");
   if (existsSync(blDir)) {
     const branches = await readdir(blDir, { withFileTypes: true });
@@ -50,16 +41,13 @@ async function loadRuns() {
       const tags = await readdir(branchPath, { withFileTypes: true });
       for (const tagEntry of tags) {
         const tagPath = join(branchPath, tagEntry.name);
-        // Resolve symlink to find the actual run
         let runId = null;
         try {
           const stat = await lstat(tagPath);
           if (stat.isSymbolicLink()) {
             const real = await realpath(tagPath);
-            // Extract run ID from the resolved path (last segment)
             runId = real.split("/").pop();
           } else if (tagEntry.isDirectory()) {
-            // Not a symlink — standalone baseline dir
             const metaPath = join(tagPath, "meta.json");
             if (existsSync(metaPath)) {
               const data = JSON.parse(await readFile(metaPath, "utf-8"));
@@ -83,7 +71,6 @@ async function loadRuns() {
     }
   }
 
-  // Build response: runs array + refs array
   const runsArray = [...runs.values()].sort((a, b) =>
     (b.timestamp ?? "").localeCompare(a.timestamp ?? "")
   );

@@ -1,40 +1,5 @@
-// Reliability composes at the client boundary: wrapper clients.
-// Mirrors _planv2/pages/02_guides/03_clients/04_reliability.md.
-
-// ---------------------------------------------------------------------------
-// Dynamic client selection.
-//
-// A `client:` position accepts more than a constructed client: the same
-// "provider/model" shorthand the compiler understands, and a late-bound
-// `baml.env.Ref` so a deployment can pick its model with an environment
-// variable that is read at CALL time rather than snapshotted during `$init`.
-
-/// What a `client:` position accepts: an already-built client, a
-/// `"provider/model"` shorthand string, or a `baml.env.Ref` naming a variable
-/// that holds one. `ai.clients.resolve` turns any of them into a `ai.Client`.
 type Selector = root.Client | string | baml.env.Ref;
 
-/// Resolve a `Selector` to the client to call, at CALL time.
-///
-///   * a `ai.Client` is returned unchanged (identity);
-///   * a string is the `"provider/model"` shorthand, constructed through
-///     `providers` — the runtime twin of the compiler's literal-`client:`
-///     lowering. An unknown prefix throws `ai.errors.InvalidRequest` listing
-///     the valid ones;
-///   * a `baml.env.Ref` is read now and its value takes the string path. An
-///     UNSET variable is a typed `ai.errors.InvalidRequest` naming it — not
-///     a panic, so a `catch_all` at the call boundary can still fall back.
-///
-/// Write it as `ai.clients.resolve(selector)`: the call is compiler-assisted.
-/// Only the compiler knows every provider (each provider package depends on
-/// this one, so this package cannot name them), so at every call site it
-/// appends `providers` — constructing the client for a prefix and model, or
-/// `null` for a prefix it does not know — and `prefixes`, the prefixes it
-/// knows, both synthesized from the one provider table the literal
-/// `client "provider/model"` lowering reads.
-///
-/// This is what makes `client: env.MODEL.get() ?? "openai/gpt-4o-mini"` work:
-/// nothing about the selection is decided until the call happens.
 function resolve(
     selector: Selector,
     providers: (string, string) -> root.Client?,
@@ -58,19 +23,8 @@ function resolve(
     }
 }
 
-/// What a reliability wrapper may try again after: a typed failure, or a
-/// member's own deadline.
 type Retryable = root.errors.Failure | baml.errors.Timeout;
 
-/// (internal) The safety gate shared by Retry and Fallback, streaming or not.
-/// A typed failure passes only when replaying it is safe. A `baml.errors.Timeout`
-/// always passes: a member raises it for its own deadline (any of the four in
-/// its `ai.LlmTimeoutOptions`, or a `baml.future.with_timeout` it applies
-/// itself), which is a failed attempt like a transport failure, and legacy
-/// clients retried and failed over on it too. A caller's deadline never reaches
-/// this gate: it cancels the members, and every wrapper re-throws
-/// `baml.panics.Cancelled`. When no attempt or member is left, the original
-/// `Timeout` propagates unchanged.
 function _may_try_again(cause: Retryable) -> bool {
     match (cause) {
         let failure: root.errors.Failure => failure.retry_safety() == root.errors.RetrySafety.Safe,
@@ -78,11 +32,6 @@ function _may_try_again(cause: Retryable) -> bool {
     }
 }
 
-/// The default judgment. An `InvalidRequest` with an HTTP status is retried:
-/// the provider answered with an error status, and providers do return
-/// transient 4xx responses (the legacy BAML DSL's retry policy repeated these
-/// too). One without a status is not: BAML refused to build the request, so
-/// resending the identical request cannot help.
 function default_retry_judgment(f: root.errors.Failure) -> bool {
     match (f) {
         let r: root.errors.Refused => false,
@@ -94,8 +43,6 @@ function default_retry_judgment(f: root.errors.Failure) -> bool {
     }
 }
 
-// Provider-reported failures have no reliable HTTP status. Keep the native
-// code/type so policy does not infer retryability from the human message.
 function _provider_error_retryable(error: root.errors.ProviderError) -> bool {
     let code = ((error.error_code ?? "") + " " + (error.error_type ?? "")).to_lower_case();
     let native_code = error.error_code ?? "";
@@ -127,8 +74,6 @@ function _provider_error_retryable(error: root.errors.ProviderError) -> bool {
     ) {
         return false;
     }
-    // Responses API codes (including quota/billing, which previously used
-    // RateLimited) and matching OpenAI-compatible provider codes.
     code.includes("rate_limit")
         || code.includes("quota")
         || code.includes("credit_balance")
@@ -153,8 +98,6 @@ class Backoff {
         }
     }
 
-    /// The delay before attempt N (first retry is attempt 1). A
-    /// `ai.errors.RateLimited.retry_after_ms` hint overrides the computed value.
     function delay_ms(self, attempt: int, f: Retryable) -> int {
         let hinted = match (f) {
             let r: root.errors.RateLimited => r.retry_after_ms,
@@ -178,12 +121,6 @@ class Backoff {
     }
 }
 
-// Streaming retries use the same safety judgment and backoff as invoke, but a
-// new stream may be opened only before the first text delta is returned.
-/// (internal) Map a classified failure or a member timeout to a failed attempt
-/// of `member`. It holds the call only when a response arrived. No response
-/// named a model and the call's timing was never measured, so both are null,
-/// never fabricated.
 function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
     let status: int? = match (f) {
         let e: root.errors.RateLimited => e.status_code,
@@ -236,8 +173,6 @@ function _failed_attempt(member: root.Client, f: Retryable) -> root.ModelTurn {
     }
 }
 
-/// (internal) A wrapper's turn over its member `attempts`, oldest first: it
-/// answers as the last one, which succeeded, and makes no call itself.
 function _wrapper_turn(attempts: root.ModelTurn[]) -> root.ModelTurn {
     let answered = attempts[attempts.length() - 1];
     root.ModelTurn {
@@ -248,32 +183,18 @@ function _wrapper_turn(attempts: root.ModelTurn[]) -> root.ModelTurn {
     }
 }
 
-/// One `Retry` attempt, as a span of its own: `attempt` counts from 1 and
-/// `client` is the member's `requested_model()`. Run with `$trace = _attempt_trace()`, which
-/// captures those inputs (`body` is recorded as an opaque closure) and never
-/// the client or the prompt. An attempt that fails records the error it ended
-/// with, as any span does, so a failed attempt says why it failed; a recording
-/// made with HTTP bodies withheld records none. The attempt's requests are
-/// network spans under it, and each attempt's span ends before the next starts.
 function retry_attempt<T, E>(attempt: int, client: string, body: () -> T throws E) -> T throws E {
     body()
 }
 
-/// One `Fallback` member try, as a span of its own: `member` is the member's
-/// index in `members`, from 0, and `client` its `requested_model()`. Captured like
-/// `retry_attempt`.
 function fallback_attempt<T, E>(member: int, client: string, body: () -> T throws E) -> T throws E {
     body()
 }
 
-/// (internal) The tracing options of an attempt span: its inputs, and the
-/// error it ends with, as every span records it.
 function _attempt_trace() -> trace.Options throws never {
     trace.span(inputs = true, output = false)
 }
 
-/// (internal) An attempt that failed and may be tried again: kept apart from
-/// the turn it would have returned.
 class RetryCause {
     cause: Retryable,
 }
@@ -306,8 +227,6 @@ class Retry {
     ) -> root.ModelTurn {
         let attempt = self.max_attempts - remaining + 1;
         let inner = self.inner;
-        // The attempt's span ends here, before the backoff and the next
-        // attempt, so attempts are siblings.
         let result: root.ModelTurn | RetryCause = retry_attempt(
             attempt,
             inner.requested_model(),
@@ -321,7 +240,7 @@ class Retry {
                     throw e;
                 }
             },
-            _ => throw e, // untyped failures are never retried
+            _ => throw e,
         };
         match (result) {
             let turn: root.ModelTurn => {
@@ -338,8 +257,6 @@ class Retry {
         }
     }
 
-    /// The safety gate is not overridable; the judgment is. `retry_if` judges
-    /// typed failures; a member timeout passes the gate and is always retried.
     function _wants_retry(self, cause: Retryable) -> bool {
         _may_try_again(cause) && match (cause) {
             let failure: root.errors.Failure => (self.retry_if)(failure),
@@ -356,8 +273,6 @@ class Retry {
             self.inner.provider()
         }
 
-        /// Rendering is a pure preview of the inner client. It deliberately
-        /// does not apply retry policy or backoff because no request is sent.
         function render(self, input: root.ModelTurnInput) -> baml.http.Request {
             self.inner.render(input) catch_all (e) {
                 _ => throw root.errors.normalize(e),
@@ -374,8 +289,6 @@ class Retry {
     implements root.stream.StreamingClient {
         function invoke_stream(self, input: root.ModelTurnInput) -> root.stream.TurnStream {
             let remaining = self.max_attempts;
-            // Each open is an attempt span. It ends when the stream is open;
-            // the request's network span stays open while the stream is read.
             let open = () -> root.stream.TurnStream {
                 match (self.inner) {
                     let streaming: root.stream.StreamingClient => {
@@ -417,19 +330,12 @@ class Retry {
                 child_turns: [],
             };
             let stream = root.stream.TurnStream.from_event_source(relay.next_event);
-            // one list, two holders: the relay appends, final_turn() reads
             stream._child_turns = relay.child_turns;
             stream
         }
     }
 }
 
-/// Rotates invocations across members. Replaces the legacy round-robin
-/// provider: distribution is a client-boundary concern, exactly like Retry
-/// and Fallback. The counter mutates on the shared value, so every call
-/// site holding this client participates in one rotation. A streaming call
-/// selects and advances the counter exactly once; a failure from that selected
-/// stream never rotates again within the same call.
 class RoundRobin {
     members: root.Client[],
     counter: int,
@@ -450,7 +356,6 @@ class RoundRobin {
     }
 
     implements root.Client {
-        /// The member the next call goes to.
         function requested_model(self) -> string {
             if (self.members.length() == 0) {
                 return "round-robin";
@@ -462,7 +367,6 @@ class RoundRobin {
             }
         }
 
-        /// The member the next call goes to.
         function provider(self) -> string {
             if (self.members.length() == 0) {
                 return "round-robin";
@@ -474,8 +378,6 @@ class RoundRobin {
             }
         }
 
-        /// Rendering is deterministic and side-effect free: preview the first
-        /// member rather than mutating the invocation rotation counter.
         function render(self, input: root.ModelTurnInput) -> baml.http.Request {
             match (self.members.at(0)) {
                 let c: root.Client => c.render(input),
@@ -494,8 +396,6 @@ class RoundRobin {
 
         function invoke(self, input: root.ModelTurnInput) -> root.ModelTurn {
             {
-                // Guard before the modulo: an empty rotation would otherwise
-                // panic with DivisionByZero, which bypasses every catch.
                 if (self.members.length() == 0) {
                     throw root.errors.InvalidRequest {
                         provider: "roundrobin",
@@ -561,9 +461,6 @@ class RoundRobin {
     }
 }
 
-/// Streaming fallback advances in member order only for a typed, safely
-/// retryable failure or a member timeout that occurs before the first text
-/// delta is returned.
 class Fallback {
     members: root.Client[],
 
@@ -575,7 +472,6 @@ class Fallback {
     ) -> root.ModelTurn {
         match (self.members.at(index)) {
             let c: root.Client => {
-                // The try's span ends here, before the next member's.
                 let result: root.ModelTurn | RetryCause = fallback_attempt(
                     index,
                     c.requested_model(),
@@ -615,8 +511,6 @@ class Fallback {
 
     implements root.Client {
         function requested_model(self) -> string {
-            // NOTE: `?.method()` on an interface-typed optional trips a VM bug;
-            // if-let is the reliable form.
             if let c: root.Client = self.members.at(0) {
                 c.requested_model()
             } else {
@@ -632,8 +526,6 @@ class Fallback {
             }
         }
 
-        /// Rendering previews the first fallback member. It never probes later
-        /// members because request construction itself must remain pure.
         function render(self, input: root.ModelTurnInput) -> baml.http.Request {
             match (self.members.at(0)) {
                 let c: root.Client => c.render(input),
@@ -660,7 +552,6 @@ class Fallback {
     implements root.stream.StreamingClient {
         function invoke_stream(self, input: root.ModelTurnInput) -> root.stream.TurnStream {
             let index = 0;
-            // Each open is a member try span, as for Retry.
             let open = () -> root.stream.TurnStream {
                 match (self.members.at(index)) {
                     let streaming: root.stream.StreamingClient => {
@@ -705,7 +596,6 @@ class Fallback {
                 member: () -> root.Client {
                     match (self.members.at(index)) {
                         let member: root.Client => member,
-                        // A stream is current only once `open` found its member.
                         null => baml.sys.panic("a fallback stream relayed without a member"),
                     }
                 },
@@ -721,9 +611,6 @@ class Fallback {
     }
 }
 
-/// (internal) `stream`, from `member`, relayed
-/// without retrying, so its turn is a child of the relay's, as a wrapper's
-/// turn has its member's.
 function _relayed(stream: root.stream.TurnStream, member: root.Client) -> root.stream.TurnStream {
     let relay = StreamRelay {
         open: () -> root.stream.TurnStream { stream },
@@ -739,27 +626,13 @@ function _relayed(stream: root.stream.TurnStream, member: root.Client) -> root.s
     relayed
 }
 
-/// Pulls one selected stream through a reliability policy. A typed, safely
-/// retryable failure or a member timeout may replace the selected stream only
-/// before the first text delta has been returned. Once any delta is visible,
-/// every later failure is terminal: replaying would duplicate a prefix and
-/// there is no resumable-stream contract at the client boundary.
 class StreamRelay {
     open: () -> root.stream.TurnStream throws root.errors.InvokeError,
     retry: (Retryable) -> bool throws root.errors.InvokeError,
-    // The member whose stream is current; read before `retry` moves past it.
     member: () -> root.Client throws never,
     current: root.stream.TurnStream?,
-    // Set once a batch has been handed out: from then on nothing may replace
-    // the current stream. Each batch is relayed intact, one TextDelta per
-    // member delta, so a consumer that falls behind still gets its backlog
-    // in one `next()`.
     emitted: bool,
     finished: bool,
-    // Member attempts, oldest first: failed ones pushed on retry, the
-    // winning member's final turn appended at terminal time. Shared by
-    // reference with the outer TurnStream's _child_turns so final_turn()
-    // surfaces them.
     child_turns: root.ModelTurn[],
 
     function close_current(self) -> void {
@@ -813,8 +686,6 @@ class StreamRelay {
             };
             match (next) {
                 let batch: string[] => {
-                    // `TurnStream.next()` never returns an empty batch, and
-                    // one would wrongly mark the relay as emitted.
                     if (batch.length() == 0) {
                         baml.sys.panic("StreamRelay received an empty batch");
                     }
@@ -835,7 +706,6 @@ class StreamRelay {
                         self.finished = true;
                         self.child_turns.push(turn);
                         let terminal: root.stream.Event[] = [
-                            // The member's usage is on its turn's calls.
                             root.stream.TurnMeta {
                                 stop_reason: turn.stop_reason,
                                 usage: null,

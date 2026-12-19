@@ -1,8 +1,3 @@
-//! The per-package emitter and the static linker reach every declaration by
-//! identity. These gates keep the rendered-name lane from growing back: no
-//! spelling is split or prefixed, no name-keyed table is consulted, and the
-//! legacy string-keyed unit format has no reader.
-
 const EMIT: &[(&str, &str)] = &[
     (
         "lib.rs",
@@ -62,8 +57,6 @@ const NEEDLES: &[&str] = &[
     "obj_by_name",
 ];
 
-/// A source file's production text: everything before its first
-/// `#[cfg(test)]` — a test module is not a production path.
 fn production(source: &str) -> &str {
     source
         .find("#[cfg(test)]")

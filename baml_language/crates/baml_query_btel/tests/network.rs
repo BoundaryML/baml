@@ -1,6 +1,3 @@
-//! Network spans on hand-built recording files: their rows, their events,
-//! payloads read lazily, and evidence that arrives out of order or in
-//! conflict. One tick is one nanosecond, from 2026-09-21T14:13:20Z.
 use std::path::{Path, PathBuf};
 
 use baml_query_btel::{Index, IndexOptions, QueryRequest, QueryResult, Status};
@@ -14,7 +11,6 @@ const ROOT: u64 = 1;
 const CHILD: u64 = 2;
 const A: u64 = 10;
 const B: u64 = 11;
-/// A retained call of `user.A` on the root thread.
 const CALL: u64 = 50;
 const REQUEST: u64 = 100;
 const OTHER: u64 = 101;
@@ -24,7 +20,6 @@ struct Recording {
     project: PathBuf,
     dir: PathBuf,
     id: [u8; 16],
-    /// 7 records network spans; 3 is a recording from before them.
     minor: u32,
 }
 
@@ -60,7 +55,6 @@ impl Recording {
         std::fs::rename(part, self.dir.join(format!("{sequence:020}.btel"))).unwrap();
     }
 
-    /// Store `value` in the CAS, as a recording does, and return its ID.
     fn cas(&self, value: &Json) -> proto::CasId {
         let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let mut builder = pool.try_acquire().unwrap();
@@ -100,7 +94,6 @@ impl Recording {
     }
 }
 
-/// Strings, integers, null and string-keyed maps.
 fn build(b: &mut btel_snapshot::Builder, value: &Json) -> SnapshotValue {
     match value {
         Json::Null => SnapshotValue::Null,
@@ -160,8 +153,6 @@ fn thread(id: u64, parent: Option<u64>) -> proto::ThreadDefinition {
     }
 }
 
-/// The root thread runs `user.A` (path 1), which calls `user.B` (path 2);
-/// a child thread shares the clock.
 fn definitions() -> proto::Definitions {
     proto::Definitions {
         functions: vec![function(A, "user.A"), function(B, "user.B")],
@@ -265,7 +256,6 @@ fn call() -> Event {
     })
 }
 
-/// `2026-09-21T14:13:20Z` plus `ticks` nanoseconds, as timestamps render.
 fn at(ticks: u64) -> Json {
     json!(format!("2026-09-21T14:13:20.{:06}Z", ticks / 1_000))
 }
@@ -340,7 +330,6 @@ fn network_spans_are_spans_with_their_request_and_events() {
                     }),
                 ],
             )])),
-            // The recording is folded: only the paths spans read remain.
             end: Some(proto::RecordingEnd {
                 process_end: Some(proto::ProcessEnd {
                     status: proto::ProcessStatus::Success as i32,
@@ -396,7 +385,6 @@ fn network_spans_are_spans_with_their_request_and_events() {
             ],
         ]
     );
-    // The node of the function that made the request, kept by the fold.
     assert_eq!(
         rows(
             &mut index,
@@ -424,8 +412,6 @@ fn network_spans_are_spans_with_their_request_and_events() {
             {"event_name": "await", "payload": null, "timestamp": at(31_000)},
         ])]]
     );
-    // Function and future spans have no events; a request without any has
-    // an empty list.
     assert_eq!(
         rows(
             &mut index,
@@ -491,7 +477,6 @@ fn an_event_payload_loads_only_its_own_blob() {
     );
     let mut index = index(project.path());
     let network = "FROM spans WHERE span_type = 'network_span'";
-    // Rows, and the blobs the query read.
     let loads = |index: &mut Index, select: &str| {
         let result = run(index, &format!("{select} {network}"));
         (result.rows, result.outcome.query.values.cas_loads)
@@ -533,7 +518,6 @@ fn an_event_payload_loads_only_its_own_blob() {
         (filtered.rows, filtered.outcome.query.values.cas_loads),
         (vec![vec![json!(1)]], 1)
     );
-    // COUNT of a value inside counts where it IS NOT NULL.
     assert_eq!(
         loads(
             &mut index,
@@ -546,8 +530,6 @@ fn an_event_payload_loads_only_its_own_blob() {
     assert_eq!(whole_loads, 3, "the whole list reads every payload");
     assert_eq!(whole[0][0].as_array().unwrap().len(), 5);
 
-    // A payload whose blob is gone: that event's payload, and any value
-    // holding it, cannot be read; the others still can.
     recording.remove(&second);
     let result = run(
         &mut index,
@@ -581,7 +563,6 @@ fn an_event_payload_loads_only_its_own_blob() {
 fn events_with_the_same_payload_each_show_it() {
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path());
-    // One blob, named by both events.
     let ping = recording.cas(&json!({"event": "ping", "data": "{}", "id": null}));
     let again = recording.cas(&json!({"event": "ping", "data": "{}", "id": null}));
     assert_eq!(ping, again);
@@ -624,8 +605,6 @@ fn events_with_the_same_payload_each_show_it() {
 fn a_body_stored_as_a_blob_of_its_own_is_read_through_its_payload() {
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path());
-    // Long enough for the capture to store each as its own blob: the request
-    // body inside its payload, and one event's data inside its.
     let long = "x".repeat(64 * 1024);
     let body = json!({"model": "claude-opus-5-5", "prompt": long}).to_string();
     let request = recording.cas(&json!({"request": {
@@ -696,8 +675,6 @@ fn two_event_lists_are_compared_each_by_its_own_content() {
     const THIRD: u64 = 102;
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path());
-    // Each request has one event, whose data is long enough to be a blob of
-    // its own: comparing the lists reads through both.
     let payload = |letter: &str| {
         recording.cas(&json!({
             "event": "message_delta", "data": letter.repeat(64 * 1024), "id": null,
@@ -789,7 +766,6 @@ fn an_unfinished_request_shows_its_events_so_far() {
     let completed = "SELECT COUNT(*) FROM spans WHERE span_type = 'network_span'";
     assert_eq!(rows(&mut index, completed), vec![vec![json!(0)]]);
 
-    // The rest arrives in a later file, applied row by row.
     recording.write(
         2,
         proto::RecordingFile {
@@ -817,10 +793,6 @@ fn an_unfinished_request_shows_its_events_so_far() {
     assert_eq!(rows(&mut index, completed), vec![vec![json!(1)]]);
 }
 
-/// A network span has the context of the frame that sent its request: the
-/// context its announcement was recorded in. Its events and its completion,
-/// which can be read under another context, do not change it. Both ingest
-/// paths agree.
 #[test]
 fn network_spans_have_the_context_they_were_sent_in() {
     let project = tempfile::tempdir().unwrap();
@@ -840,7 +812,6 @@ fn network_spans_have_the_context_they_were_sent_in() {
         ],
     );
     finished.context = Some(proto::thread_section::Context::ContextCasId(read));
-    // No context recorded with this one: unavailable, not empty.
     let unknown = section(
         ROOT,
         vec![
@@ -903,8 +874,6 @@ fn events_before_their_announcement_wait_for_it_and_keep_time_order() {
     let project = tempfile::tempdir().unwrap();
     let recording = Recording::new(project.path());
     let request = recording.cas(&json!({"request": {"method": "GET", "url": URL}}));
-    // Another thread's section reads the stream; its events come first, and
-    // the connection is recorded after the data it preceded.
     recording.write(
         1,
         proto::RecordingFile {
@@ -940,8 +909,6 @@ fn events_before_their_announcement_wait_for_it_and_keep_time_order() {
             ..Default::default()
         },
     );
-    // Completed but not announced: the request is still due, and without
-    // the announcing thread there is no clock.
     assert_eq!(
         rows(
             &mut index,
@@ -967,7 +934,6 @@ fn events_before_their_announcement_wait_for_it_and_keep_time_order() {
                 ROOT,
                 vec![
                     announce(REQUEST, "GET", URL, 10_000, Some(request)),
-                    // Same time as the data: recording order decides.
                     event(REQUEST, "end", 30_000, None),
                     event(REQUEST, "await", 31_000, None),
                 ],
@@ -1024,7 +990,6 @@ fn the_first_network_evidence_wins_and_invalid_evidence_is_skipped() {
                 CHILD,
                 vec![
                     announce(REQUEST, "POST", URL, 10_000, None),
-                    // A repeat of the same evidence is no conflict.
                     complete(REQUEST, 20_000, proto::InvocationOutcome::Ok, None),
                     complete(REQUEST, 25_000, proto::InvocationOutcome::Errored, None),
                     event(0, "data", 21_000, None),

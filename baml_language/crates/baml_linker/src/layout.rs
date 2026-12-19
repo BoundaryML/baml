@@ -1,6 +1,3 @@
-//! Where things land: the bucket vocabulary, each object's placement, and
-//! the slot and object layouts of one unit or tail.
-
 use std::collections::HashMap;
 
 use baml_base::Name;
@@ -10,7 +7,6 @@ use bex_vm_types::{DeclPath, Object, RealizedTy, TypeHead};
 
 use super::{LinkError, LinkPackageId, resolve::PathKey};
 
-/// The per-kind object buckets of a unit, in pool order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Bucket {
     Class,
@@ -49,8 +45,6 @@ impl Bucket {
         }
     }
 
-    /// The number of objects in the type buckets — the unit-convention
-    /// operands below it name declarations, the ones from it code.
     pub(super) fn type_count(unit: &CompilationUnit) -> usize {
         unit.classes.len()
             + unit.enums.len()
@@ -59,8 +53,6 @@ impl Bucket {
     }
 }
 
-/// Refuse a unit whose buckets hold objects of another kind, or a tail
-/// holding what only a unit's type buckets may.
 pub(super) fn validate_objects(
     name: &Name,
     unit: &CompilationUnit,
@@ -80,13 +72,9 @@ pub(super) fn validate_objects(
     }
 }
 
-/// Where one pooled object of a unit or tail landed.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Placed {
-    /// At this image index.
     Own(usize),
-    /// A duplicate generic value: not placed; references go to the canonical
-    /// copy at this image index.
     Shadow(usize),
 }
 
@@ -102,16 +90,8 @@ impl Placed {
     }
 }
 
-/// What each head operand of one unit or tail names: the declaration's
-/// `(package, path)` identity, for the local type buckets and the import
-/// table. Heads are unit-convention operands until relocation, so anything
-/// keyed on a type before then keys on this instead.
 pub(super) struct HeadKeys {
-    /// By unit-convention object index over the type buckets; `None` where
-    /// no export names the object (a malformed unit).
     objects: Vec<Option<PathKey>>,
-    /// By import ordinal; `None` where the import is not of a type, or
-    /// names a dependency slot the table lacks (a malformed unit).
     imports: Vec<Option<PathKey>>,
 }
 
@@ -171,7 +151,6 @@ impl HeadKeys {
             .collect()
     }
 
-    /// The declaration `head` names.
     fn key(&self, name: &Name, head: &TypeHead) -> Result<PathKey, LinkError> {
         let Some(operand) = head.try_operand() else {
             return Err(LinkError::invalid(format!(
@@ -191,20 +170,13 @@ impl HeadKeys {
     }
 }
 
-/// Interns generic-function values across the whole image by `(base
-/// function's absolute slot, type args)`, with each type argument's heads
-/// compared by declaration identity.
 #[derive(Default)]
 pub(super) struct Interner {
     values: HashMap<(usize, Vec<RealizedTy>), usize>,
-    /// A link-local number per declaration, standing in for the tag the
-    /// link has not assigned yet.
     declarations: HashMap<PathKey, usize>,
 }
 
 impl Interner {
-    /// Lay out one run of code objects from `cursor`; returns each object's
-    /// placement and the number actually placed (shadows are not).
     pub(super) fn place(
         &mut self,
         name: &Name,
@@ -235,8 +207,6 @@ impl Interner {
         Ok((out, placed))
     }
 
-    /// `ty` with every head replaced by a link-local stand-in for its
-    /// declaration, so two units' spellings of one type compare equal.
     fn canonical(
         &mut self,
         name: &Name,
@@ -260,7 +230,6 @@ impl Interner {
     }
 }
 
-/// A unit's global slots: functions and interface bodies first, then `let`s.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SlotLayout {
     pub(super) func_base: usize,
@@ -270,9 +239,6 @@ pub(super) struct SlotLayout {
 }
 
 impl SlotLayout {
-    /// The partition a unit's export table declares, validated: every
-    /// function or body at `[0, F)`, every `let` at `[F, F + L)`, no slot
-    /// twice.
     pub(super) fn partition(name: &Name, unit: &CompilationUnit) -> Result<Self, LinkError> {
         let mut layout = Self::default();
         for (path, _) in &unit.exports.globals {
@@ -318,7 +284,6 @@ impl SlotLayout {
     }
 }
 
-/// Where a tail's global slots start.
 #[derive(Clone, Copy, Default)]
 pub(super) struct TailSlots {
     pub(super) base: usize,
@@ -330,7 +295,6 @@ impl TailSlots {
     }
 }
 
-/// The base of each of a unit's type buckets, and each code object's place.
 #[derive(Default)]
 pub(super) struct UnitObjects {
     pub(super) class_base: usize,
@@ -341,7 +305,6 @@ pub(super) struct UnitObjects {
 }
 
 impl UnitObjects {
-    /// The image index of the `k`-th object of `bucket`, if the unit has one.
     fn at(&self, unit: &CompilationUnit, bucket: Bucket, k: usize) -> Option<usize> {
         if k >= bucket.objects(unit).len() {
             return None;
@@ -355,7 +318,6 @@ impl UnitObjects {
         })
     }
 
-    /// A unit-local object operand: the buckets laid end to end.
     pub(super) fn local(&self, unit: &CompilationUnit, raw: usize) -> Option<usize> {
         let mut offset = raw;
         for bucket in Bucket::ALL {
@@ -368,8 +330,6 @@ impl UnitObjects {
         None
     }
 
-    /// An exported object. Generic values are never exported, so an exported
-    /// code object is never a shadow.
     pub(super) fn export(&self, unit: &CompilationUnit, local: LocalRef) -> Option<usize> {
         let (bucket, k) = Bucket::of(local);
         if bucket == Bucket::Code && self.code.get(k).is_some_and(|placed| placed.is_shadow()) {

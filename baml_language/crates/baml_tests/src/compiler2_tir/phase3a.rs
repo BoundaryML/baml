@@ -1,22 +1,8 @@
-//! Phase 3A must-fix gap tests.
-//!
-//! Each test documents a gap from the Phase 3A checklist. Snapshots capture
-//! the current (possibly incorrect) behavior so regressions are visible
-//! as the gaps get fixed.
-//!
-//! Successful shorthand lookup under pattern binders is exercised by
-//! `baml_src/property_shorthand_binders`; keep diagnostic checks here.
-
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
 
 #[test]
 fn backtick_llm_function_compiles_to_agent_loop() {
-    // Single-path world: a backtick prompt in an LLM function desugars to the
-    // ai Agent loop — the direct-call body runs
-    // `ai.Agent<Out>.new(client = client).run(Greet@spec(...))` and the
-    // `Greet@spec` companion builds the bound `ai.FunctionSpec`. The `${name}`
-    // interp captures the function param inside the spec's prompt closure.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -76,9 +62,6 @@ function main() -> string {
         ),
         "the direct-call companion must name the defaulted spec argument and thread on_event:\n{tir}"
     );
-    // Bind the argument tuple to the from_spec call itself: the tuple must
-    // appear right after this marker's generic args, not just anywhere in the
-    // rendered TIR.
     let stream_call = tir
         .split("ai.stream.from_spec<")
         .nth(1)
@@ -93,17 +76,7 @@ function main() -> string {
 
 #[test]
 fn new_mode_failures_have_good_diagnostics() {
-    // BEP-049 M5: every way a new-mode (backtick) `prompt` can go wrong must
-    // surface a diagnostic that points at the user's `${…}` source with a
-    // user-facing message — never a `0..0` span and never a leaked internal
-    // desugaring type. The prompt body is lowered into a synthesized
-    // `(ctx: ai.Context) -> PromptAst` closure, so the risk is that
-    // errors land on compiler-generated nodes. These cases pin that they don't.
-    //
-    // `expect_substr` is asserted; the span column is checked to be non-`0..0`
-    // for every emitted diagnostic.
     let cases = [
-        // (label, client clause, prompt body, a phrase the diagnostic must contain)
         (
             "undef_var",
             "client: C",
@@ -122,8 +95,6 @@ fn new_mode_failures_have_good_diagnostics() {
             r#"prompt: `${1 + "a"}`"#,
             "operator `+`",
         ),
-        // `ctx.output_format_with` is removed surface: only `output_format`
-        // exists on the spec ctx, so this is a member error now.
         (
             "removed_ctx_method",
             "client: C",
@@ -142,9 +113,6 @@ fn new_mode_failures_have_good_diagnostics() {
             "prompt: `Hi ${name}!`",
             "unresolved name: Nope",
         ),
-        // Block-tag interps (`${for}`) must also report at the user's
-        // source. (A non-bool `${if}` condition is intentionally NOT an error —
-        // it matches plain `if`/`while`, which BAML does not bool-check.)
         (
             "for_non_iterable",
             "client: C",
@@ -169,8 +137,6 @@ fn new_mode_failures_have_good_diagnostics() {
         let src = format!(
             "const C = openai.ResponsesClient.new(model = \"m\", api_key = \"k\");\n\nfunction Greet(name: string) -> string {{\n  {client}\n  {body}\n}}\n"
         );
-        // Keep every case in its own namespace so one database can share the
-        // stdlib setup without duplicate C/Greet declarations.
         let file = db.file(format!("new_mode_{label}/test.baml"), &src);
         let tir = render_tir(&db, file);
         let diags: Vec<&str> = tir
@@ -226,12 +192,6 @@ function stringified(render_ctx: ai.Context) -> string {
 
 #[test]
 fn nested_lambda_diagnostic_has_real_span() {
-    // Regression: a type error inside a nested lambda body must point at the
-    // offending expression, not collapse to a `0..0` span. The lambda body is
-    // inferred *inline* in the enclosing scope, so its diagnostics carry the
-    // lambda's arena IDs; their spans are frozen against the lambda's source
-    // map (see `InferContext::freeze_diagnostic_spans_from`). Before the fix
-    // this rendered as `!! 0..0: operator `+` ...`.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -248,8 +208,6 @@ fn nested_lambda_diagnostic_has_real_span() {
         "nested-lambda binary-op error must have a real span, got: {diag}"
     );
 }
-
-// ── 3A-1. Union normalization ────────────────────────────────────────────
 
 #[test]
 fn union_normalization_deduplicates() {
@@ -282,8 +240,6 @@ fn union_normalization_alias() {
     ");
 }
 
-// ── 3A-2. UnknownType diagnostic ─────────────────────────────────────────
-
 #[test]
 fn unknown_type_in_param() {
     let mut db = make_db();
@@ -314,8 +270,6 @@ fn unknown_type_in_return() {
     }
     ");
 }
-
-// ── 3A-3. UnresolvedName diagnostic ──────────────────────────────────────
 
 #[test]
 fn unresolved_variable() {
@@ -378,9 +332,6 @@ function build(option: string) -> Config {
     );
 }
 
-/// Shorthand-ness is the parser's fact, not key text: a WRITTEN
-/// `{ "key": key }` is an ordinary entry, so an unbound value reports the
-/// generic unresolved-name diagnostic, never the shorthand rewrite hint.
 #[test]
 fn quoted_key_matching_value_name_is_not_property_shorthand() {
     let mut db = make_db();
@@ -403,8 +354,6 @@ function build(v: string?) -> map<string, string> {
     );
 }
 
-/// Near-match candidates come from the EXPRESSION's scope, so a pattern
-/// binder is offered as the explicit-mapping suggestion.
 #[test]
 fn class_property_shorthand_suggests_a_pattern_binder() {
     let mut db = make_db();
@@ -665,8 +614,6 @@ testset "invoice pipeline" {
     );
 }
 
-// ── Optional function parameters ─────────────────────────────────────────
-
 #[test]
 fn optional_params_accept_omission_and_named_override() {
     let mut db = make_db();
@@ -696,10 +643,6 @@ function f() -> string {
 
 #[test]
 fn llm_client_override_argument_is_callable_on_function() {
-    // The compiler injects a `client: ai.Client? = null` override parameter on
-    // every LLM function; a call site can pass any ai.Client value for it.
-    // The generated `@build_request` companion shares the client override with
-    // the parent LLM function.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -876,8 +819,6 @@ class Counter {
     );
 }
 
-// ── 3A-4. ArgumentCountMismatch diagnostic ───────────────────────────────
-
 #[test]
 fn too_many_args() {
     let mut db = make_db();
@@ -922,8 +863,6 @@ fn too_few_args() {
     ");
 }
 
-// ── 3A-5. NotCallable diagnostic ─────────────────────────────────────────
-
 #[test]
 fn calling_non_function() {
     let mut db = make_db();
@@ -962,8 +901,6 @@ fn calling_class_as_function() {
     ");
 }
 
-// ── 3A-6. MissingReturnExpression diagnostic ─────────────────────────────
-
 #[test]
 fn missing_return() {
     let mut db = make_db();
@@ -991,8 +928,6 @@ fn block_ending_in_stmt() {
     }
     "#);
 }
-
-// ── 3A-7. InvalidBinaryOp / InvalidUnaryOp diagnostics ──────────────────
 
 #[test]
 fn invalid_binary_op_string_minus_int() {
@@ -1086,9 +1021,6 @@ fn invalid_binary_op_float_lt_bigint() {
 
 #[test]
 fn bigint_eq_float_permitted() {
-    // `==` is valid for any operand pair, so `bigint == float` type-checks to `bool` with
-    // no diagnostic. The always-false lint (a warning on provably-disjoint operands) lands
-    // with `==` lowering in Phase 3B, where it matches the concrete-equality runtime.
     let mut db = make_db();
     let file = db.file("test.baml", "function f() -> bool { return 100n == 1.5; }");
     insta::assert_snapshot!(render_tir(&db, file), @"
@@ -1102,7 +1034,6 @@ fn bigint_eq_float_permitted() {
 
 #[test]
 fn ordering_unrelated_classes_is_error() {
-    // `<` `>` `<=` `>=` are exact-type; two different classes can't be ordered.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1118,8 +1049,6 @@ fn ordering_unrelated_classes_is_error() {
 
 #[test]
 fn ordering_subtype_related_is_error() {
-    // Exact-type: even though `int <: int?`, ordering requires the *same* type — only
-    // `==` may span a subtype relationship.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1134,8 +1063,6 @@ fn ordering_subtype_related_is_error() {
 
 #[test]
 fn ordering_non_compare_class_is_error() {
-    // A common type is found (both `Widget`), but `Widget` does not implement `Compare`,
-    // so it has no ordering.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1151,9 +1078,6 @@ fn ordering_non_compare_class_is_error() {
 
 #[test]
 fn equality_disjoint_types_warns_always_false() {
-    // `==` is valid for any pair, but provably-disjoint operands (here `int` vs
-    // `string` — distinct concrete types) make it always false, so it warns
-    // (`ComparisonAlwaysDisjoint`) rather than erroring.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1208,8 +1132,6 @@ fn array_filled_with_primitive_value_has_no_aliasing_warning() {
 #[test]
 #[ignore = "`Array.filled` mutable-literal aliasing warning is not yet implemented. Un-ignore when the warning lands."]
 fn array_filled_with_map_literal_warns_aliasing() {
-    // A map literal (`Expr::Map`) is a reference type: every slot would alias
-    // the same map, so it warns like the array-literal case.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1232,8 +1154,6 @@ fn array_filled_with_map_literal_warns_aliasing() {
 #[test]
 #[ignore = "`Array.filled` mutable-literal aliasing warning is not yet implemented. Un-ignore when the warning lands."]
 fn array_filled_with_class_instance_literal_warns_aliasing() {
-    // A class-instance literal (`Expr::Object`) is a reference type too, so the
-    // same object is shared across every slot: warn.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1257,8 +1177,6 @@ function f() -> int {
 #[test]
 #[ignore = "`Array.filled` mutable-literal aliasing warning is not yet implemented. Un-ignore when the warning lands."]
 fn array_filled_named_value_arg_warns_aliasing() {
-    // The fill value can be passed by name (`value = ...`) rather than
-    // positionally; the mutable-literal detection must handle that path too.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1280,8 +1198,6 @@ fn array_filled_named_value_arg_warns_aliasing() {
 
 #[test]
 fn aliased_float_plus_bigint_is_rejected() {
-    // Aliases on either side must still trip the float×bigint reject —
-    // `infer_binary_op` peels them at entry before classifying.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1296,9 +1212,6 @@ fn aliased_float_plus_bigint_is_rejected() {
 
 #[test]
 fn aliased_int_arithmetic_resolves_to_int() {
-    // Plain aliased arithmetic must not get rejected just because the alias
-    // wraps the primitive — `infer_arithmetic` should classify aliased
-    // operands the same as bare ones after entry-level peeling.
     let mut db = make_db();
     let file = db.file(
         "test.baml",
@@ -1329,8 +1242,6 @@ fn invalid_unary_op_neg_string() {
     "#);
 }
 
-// ── 3A-8. NotIndexable diagnostic ────────────────────────────────────────
-
 #[test]
 fn indexing_bool() {
     let mut db = make_db();
@@ -1359,8 +1270,6 @@ fn indexing_int() {
     ");
 }
 
-// ── 3A-9. FloatLiteral in TypeExpr ───────────────────────────────────────
-
 #[test]
 fn float_literal_in_annotation() {
     let mut db = make_db();
@@ -1376,8 +1285,6 @@ fn float_literal_in_annotation() {
     }
     ");
 }
-
-// ── 3A-10. if-without-else is the unit value, never Optional(T) ─────────
 
 #[test]
 fn if_without_else_is_refused_where_optional_is_expected() {
@@ -1425,8 +1332,6 @@ fn if_without_else_branch_cannot_produce_a_value() {
     }
     ");
 }
-
-// ── 3A-11. Match expression: pattern binding + scrutinee narrowing ───────
 
 #[test]
 fn match_enum_variants() {
@@ -1483,8 +1388,6 @@ fn match_catch_all() {
     }
     ");
 }
-
-// ── 3A-12. Union member field access ─────────────────────────────────────
 
 #[test]
 fn union_field_access_without_interface_is_rejected() {
@@ -1554,7 +1457,6 @@ class B { name string }
 class C { age int }
 function f(x: A | B | C) -> string { return x.name; }"#,
     );
-    // C has no `name` field → error on the whole union
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.A {
       name: string
@@ -1584,7 +1486,6 @@ class B { age string }
 class C { age int }
 function f(x: A | B | C) -> string { return x.name; }"#,
     );
-    // C has no `name` field → error on the whole union
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.A {
       name: string
@@ -1659,7 +1560,6 @@ fn union_field_access_optional_member() {
 class B { name string }
 function f(x: A | B | null) -> string { return x.name; }"#,
     );
-    // null in union → can't access field (needs narrowing first)
     insta::assert_snapshot!(render_tir(&db, file), @"
     class user.A {
       name: string
@@ -1675,8 +1575,6 @@ function f(x: A | B | null) -> string { return x.name; }"#,
     }
     ");
 }
-
-// ── Null coalescing operator (??) ──────────────────────────────────────────
 
 #[test]
 fn null_coalesce_unwraps_optional() {
@@ -1720,8 +1618,6 @@ fn null_coalesce_with_string() {
     }
     "#);
 }
-
-// ── Optional chaining (?.) ─────────────────────────────────────────────────
 
 #[test]
 fn optional_field_access() {
@@ -1820,8 +1716,6 @@ function f(xs: MaybeInts) -> int? { xs?.[0] }
     );
     insta::assert_snapshot!(render_tir(&db, file));
 }
-
-// ── Void return type ───────────────────────────────────────────────────────
 
 #[test]
 fn void_function_basic() {
@@ -2041,12 +1935,6 @@ function main() -> void {
 
 #[test]
 fn explicit_unknown_list_annotation_pins_element_type() {
-    // Regression (BEP-049 M5): `let xs: unknown[] = []` must honour the
-    // explicit `unknown[]` annotation instead of starting an evolving
-    // `never[]` that pins to the first pushed value's type. The built-in
-    // `prompt` tag's `values` accumulator depends on this to hold a
-    // heterogeneous mix (a `Role`, then a string), so a regression here
-    // surfaces as a bogus "expected Role, got string" on the second push.
     let mut db = make_db();
     let file = db.file(
         "test.baml",

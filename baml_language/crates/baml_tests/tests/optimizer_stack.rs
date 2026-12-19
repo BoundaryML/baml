@@ -23,7 +23,6 @@ fn optimized_instruction_and_local_counts() {
         ("and_value", 10, 0),
         ("or_value", 10, 0),
         ("coalesce", 7, 0),
-        // Its two calls are inlined, leaving three constants.
         ("array_mixed", 6, 0),
         ("virtual_result", 5, 0),
         ("constants", 2, 0),

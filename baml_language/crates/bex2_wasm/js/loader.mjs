@@ -1,12 +1,3 @@
-// Pure browser/bundler-safe ESM host loader for BAML WebAssembly modules.
-//
-// Zero `node:*` imports and zero top-level `await`: works unchanged in
-// browsers, Vite, Webpack, Rollup, esbuild, Deno, Bun, and Node 22+.
-//
-//   import { BamlRuntime, createMemoryFs } from "./loader.mjs";
-//   const rt = await BamlRuntime.instantiate(bytes, { env: { KEY: "v" } });
-//   const result = await rt.call("my_function", { arg: 1 });
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -23,13 +14,6 @@ function isWasmModule(val) {
   }
 }
 
-/**
- * Serializes JS call arguments to JSON following ECMA-262 `SerializeJSONProperty`
- * (`toJSON(key)` invoked at most once per property/element with its string key,
- * `undefined`/function/symbol omission in objects and `null` in arrays), while
- * emitting JS `bigint` values as exact unquoted JSON integer tokens (matching
- * the Wasm lean JSON decoder) and leaving ordinary strings quoted.
- */
 function stringifyJsonWithBigInts(rawValue, key = "", seen = new Set()) {
   let value = rawValue;
   if (value !== null && (typeof value === "object" || typeof value === "bigint")) {
@@ -71,11 +55,6 @@ function stringifyJsonWithBigInts(rawValue, key = "", seen = new Set()) {
   }
 }
 
-/**
- * Parses a JSON result string while preserving integer tokens outside
- * `±Number.MAX_SAFE_INTEGER` as exact decimal strings instead of rounding them
- * to IEEE-754 doubles.
- */
 function parseJsonPreservingBigInts(src) {
   if (!/\d{16}/.test(src)) return JSON.parse(src);
   let out = "";
@@ -84,7 +63,6 @@ function parseJsonPreservingBigInts(src) {
   while (i < n) {
     const ch = src.charCodeAt(i);
     if (ch === 34) {
-      // Quoted string: copy verbatim (handling escapes).
       const start = i++;
       while (i < n) {
         const c = src.charCodeAt(i++);
@@ -124,7 +102,6 @@ function parseJsonPreservingBigInts(src) {
             continue;
           }
         } catch {
-          // Let `JSON.parse` surface any malformed number syntax.
         }
       }
       out += tok;
@@ -135,10 +112,8 @@ function parseJsonPreservingBigInts(src) {
   return JSON.parse(out);
 }
 
-/** Completion status codes (`baml_wasm_complete`). */
 export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
 
-/** Thin host-delegated filesystem opcodes matching `baml_native_rt::host::fs_proto`. */
 export const FsOp = Object.freeze({
   READ_FILE: 1,
   WRITE_FILE: 2,
@@ -177,7 +152,6 @@ export const FsErr = Object.freeze({
 
 export const FsKind = Object.freeze({ FILE: 0, DIR: 1, SYMLINK: 2, OTHER: 3 });
 
-/** A BAML call failed: uncaught exception/panic, Exit, usage error, or init failure. */
 export class BamlError extends Error {
   constructor(outcome) {
     const text =
@@ -192,7 +166,6 @@ export class BamlError extends Error {
   }
 }
 
-/** Out-of-memory error raised when linear memory allocation fails. */
 export class BamlOutOfMemory extends Error {
   constructor(message, options) {
     super(message, options);
@@ -205,12 +178,6 @@ const isNode = typeof process !== "undefined" && process.versions?.node !== unde
 const isCloudflareWorkers =
   typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 
-/**
- * Schedules `fn` on a later macrotask so the event loop gets a turn first.
- * Initialized lazily (zero global-scope I/O at module load, required by
- * Cloudflare Workers `workerd`) and avoids cross-request `MessageChannel` reuse
- * in Workers isolates.
- */
 let browserMacrotask = null;
 function nextMacrotask(fn) {
   if (typeof setImmediate === "function") {
@@ -234,11 +201,6 @@ function nextMacrotask(fn) {
     browserMacrotask(fn);
     return;
   }
-  // On Cloudflare Workers (`workerd`), a chained 0 ms timer is immediately
-  // expired and can be re-dispatched back-to-back by the KJ event loop before
-  // polling inbound HTTP requests. Use a 1 ms delay when yielding after a full
-  // CPU tick slice so concurrent requests and I/O completions can interleave
-  // (normal sub-budget requests never hit `nextMacrotask`).
   setTimeout(fn, isCloudflareWorkers ? 1 : 0);
 }
 
@@ -269,13 +231,8 @@ function makeDefaultSink(stream) {
   };
 }
 
-/** Longest delay `setTimeout` reliably honours (2^31 - 1 ms ~ 24.8 days). */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
-/**
- * Calls `fn` after `delayMs` milliseconds, re-arming in steps for delays > 24.8 days.
- * Guards `Infinity` (never fires) and `NaN`/negative (clamps to 0).
- */
 function longTimeout(delayMs, fn) {
   if (delayMs === Infinity) return () => {};
   let remaining = Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
@@ -302,7 +259,6 @@ function nowNs() {
   return BigInt(Math.round(ms * 1e6));
 }
 
-/** Encodes a structured filesystem error (`[code, ...utf8_message]`). */
 export function encodeFsError(code, message) {
   const msg = encoder.encode(String(message ?? ""));
   const out = new Uint8Array(1 + msg.length);
@@ -311,7 +267,6 @@ export function encodeFsError(code, message) {
   return out;
 }
 
-/** Binary reader/writer helpers shared with `fs_proto` providers. */
 export const fsCodec = Object.freeze({
   readStr(buf, off) {
     const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -368,10 +323,6 @@ export const fsCodec = Object.freeze({
   },
 });
 
-/**
- * Optional ~90-line in-memory JS filesystem provider for browser playgrounds or
- * sandboxed tests (zero in-wasm VFS overhead).
- */
 export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
   const norm = (p) => {
     const raw = p.startsWith("/") ? p : `${cwd}/${p}`;
@@ -697,7 +648,6 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
   };
 }
 
-/** O(1) FIFO ring queue for WebSocket messages. */
 class WsQueue {
   #items = [];
   #head = 0;
@@ -749,8 +699,6 @@ async function instantiateCompilerModule(module) {
     const instance = await WebAssembly.instantiate(module, {});
     return { compiler: instance, compilerModule: module };
   } catch {
-    // Isolate compiler instantiation failure from host startup so non-reflective
-    // exports stay usable; `reflect.Package.compile` will report the failure if called.
     return { compiler: null, compilerModule: module };
   }
 }
@@ -775,7 +723,6 @@ async function resolveCompilerOption(raw) {
       try {
         module = await WebAssembly.compileStreaming(value.clone());
       } catch {
-        // Fallback when the server does not send `application/wasm` MIME type.
         module = await WebAssembly.compile(await value.arrayBuffer());
       }
     } else {
@@ -791,11 +738,6 @@ async function resolveCompilerOption(raw) {
 }
 
 export class BamlRuntime {
-  /**
-   * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
-   * `Response`, or `Promise<Response>`), initializes the runtime, and
-   * registers the statically linked program (unless `options.register === false`).
-   */
   static async instantiate(source, options = {}) {
     const compilerPromise =
       options.compiler !== undefined && options.compiler !== null
@@ -823,7 +765,6 @@ export class BamlRuntime {
         try {
           ({ instance } = await WebAssembly.instantiateStreaming(resolved.clone(), imports));
         } catch {
-          // Fallback when the server does not send `application/wasm` MIME type.
           const buf = await resolved.arrayBuffer();
           ({ instance } = await WebAssembly.instantiate(buf, imports));
         }
@@ -866,7 +807,7 @@ export class BamlRuntime {
   #nextSocket = 1;
   #exports = null;
   #memory = null;
-  #scratch = 0; // 16 bytes: result pair (ptr, len) at +0, deadline i64 at +8
+  #scratch = 0;
   #ops = new Map();
   #calls = new Map();
   #tickQueued = false;
@@ -910,7 +851,6 @@ export class BamlRuntime {
       try {
         env.TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
       } catch {
-        // Leave TZ unset if Intl timezone info is unavailable.
       }
     }
     this.#env = env;
@@ -938,8 +878,6 @@ export class BamlRuntime {
   get exports() {
     return this.#exports;
   }
-
-  // ── Memory helpers (all pointers/lengths coerced with >>> 0) ───────────
 
   #u8() {
     return new Uint8Array(this.#memory.buffer);
@@ -1002,7 +940,6 @@ export class BamlRuntime {
         reason = `${reason} (${panic})`;
       }
     } catch {
-      // Keep original trap message.
     }
     const oom = panic?.match(/(?:out of memory|capacity overflow)[^\n]*/)?.[0];
     if (oom) {
@@ -1012,8 +949,6 @@ export class BamlRuntime {
     }
     return new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
   }
-
-  // ── Imports (`baml_host`) ──────────────────────────────────────────────
 
   #imports() {
     const self = this;
@@ -1037,9 +972,6 @@ export class BamlRuntime {
       },
       write(fd, ptr, len) {
         self.stats.write++;
-        // Suppress guest writes emitted by cancellation unwinds (e.g. `defer`
-        // blocks) during `close()` cleanup; pre-close buffered output has
-        // already been flushed before `#pumpCloseCleanup()` runs.
         if (self.#closed) return;
         const p = ptr >>> 0;
         const n = len >>> 0;
@@ -1254,8 +1186,6 @@ export class BamlRuntime {
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
               if (rc !== 0) {
-                // Normal ABI error (e.g. response allocation failure): let `finally`
-                // free our input buffers once and keep the instance usable.
                 keepInstance = true;
                 return -2;
               }
@@ -1269,8 +1199,6 @@ export class BamlRuntime {
               }
               keepInstance = true;
             } finally {
-              // Single cleanup path for both normal and error returns; discard the
-              // sidecar instance on any Wasm trap or cleanup failure.
               let cleanedUp = false;
               if (keepInstance) {
                 try {
@@ -1284,9 +1212,6 @@ export class BamlRuntime {
               if (!cleanedUp) {
                 self.#compiler = null;
                 if (self.#compilerModule) {
-                  // Re-instantiate asynchronously so browser main threads do not
-                  // hit V8's 8 MiB synchronous `new WebAssembly.Instance()` cap
-                  // on subsequent compiles after a sidecar trap.
                   WebAssembly.instantiate(self.#compilerModule, {})
                     .then((inst) => {
                       if (!self.#closed && self.#compiler === null) {
@@ -1318,9 +1243,6 @@ export class BamlRuntime {
         const tableBaseU32 = tableBase >>> 0;
         const siteBaseU32 = siteBase >>> 0;
         if (self.#closed) {
-          // Runtime was closed during the same tick (e.g. from a compiler
-          // callback). Defer zero-alloc cancellation so Rust retires the
-          // reservation once the active tick releases its embedding borrow.
           queueMicrotask(() => self.#retireCancelledOp(id));
           return;
         }
@@ -1366,10 +1288,6 @@ export class BamlRuntime {
           (out) => {
             if (out === null || self.#closed || self.#ops.get(id) !== entry) {
               if (self.#ops.get(id) === entry) self.#ops.delete(id);
-              // Acknowledge cancellation back to Rust now that instantiation
-              // can no longer touch the reserved memory/table slots, so Rust
-              // retires the pending callback and frees its reservation even
-              // after `close()`.
               self.#retireCancelledOp(id);
               return;
             }
@@ -1435,7 +1353,6 @@ export class BamlRuntime {
     this.#kick();
   }
 
-  /** Returns `{ mode, functions }` describing the registered program's exports. */
   programInfo() {
     if (this.#closed) throw new Error("the runtime is closed");
     try {
@@ -1447,8 +1364,6 @@ export class BamlRuntime {
       throw this.#trapError(e);
     }
   }
-
-  // ── Completions ────────────────────────────────────────────────────────
 
   complete(op, status, data) {
     if (this.#closed) return;
@@ -1467,12 +1382,6 @@ export class BamlRuntime {
     this.#kick();
   }
 
-  /**
-   * Completes a foreign `instantiate` op, ensuring that if marshaling the
-   * completion payload into Wasm linear memory throws (e.g. OOM), we still
-   * retire the pending foreign op with zero allocation so Rust releases its
-   * memory/table reservation (and isolate linear-memory OOM to this single op).
-   */
   #completeInstantiate(op, status, data) {
     if (this.#closed) {
       this.#retireCancelledOp(op);
@@ -1486,8 +1395,6 @@ export class BamlRuntime {
     } catch (e) {
       this.#retireCancelledOp(op);
       if (e instanceof BamlOutOfMemory) {
-        // Isolate linear-memory allocation failure to this single
-        // `reflect.Package.compile` op rather than closing the whole runtime.
         this.#kick();
         return;
       }
@@ -1507,22 +1414,13 @@ export class BamlRuntime {
     this.#kick();
   }
 
-  /**
-   * Retires a cancelled foreign op back into Rust without waking the driver or
-   * allocating in Wasm linear memory, remaining usable after `close()` (even
-   * under OOM) so pending reservations are released once the host has ruled out
-   * further writes.
-   */
   #retireCancelledOp(op) {
     if (!this.#exports || typeof this.#exports.baml_wasm_complete !== "function") return;
     try {
       this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, 0, 0);
     } catch {
-      // Best-effort cleanup if the Wasm instance has already trapped.
     }
   }
-
-  // ── Pull-based HTTP ────────────────────────────────────────────────────
 
   async #httpStart(op, req) {
     const view = new DataView(req.buffer, req.byteOffset, req.byteLength);
@@ -1576,9 +1474,6 @@ export class BamlRuntime {
       return cancel;
     };
     limit(spec.timeout_ms, "timeout");
-    // Fetch does not expose a TCP/TLS-only connect hook (it resolves only once
-    // response headers arrive), so do not arm `connect_timeout_ms` here; doing
-    // so would abort slow-header responses well before `timeout_ms` expires.
     if (!this.#fetch) {
       queueMicrotask(() => finish(Status.Error, "fetch is not available in this host"));
       return;
@@ -1608,7 +1503,6 @@ export class BamlRuntime {
           fetchUrl = parsed.toString();
         }
       } catch {
-        // Leave malformed URLs to fetch so it surfaces the host error.
       }
       const isCredentialHeader = (name) =>
         typeof name === "string" &&
@@ -1702,14 +1596,10 @@ export class BamlRuntime {
           if (value.length > 0) {
             this.complete(op, Status.Data, value);
           } else {
-            // Empty chunk doesn't deliver a message to Rust; restore credit.
             entry.credits++;
           }
         }
       } else {
-        // Wait for the consumer to pull (or abort) before delivering End so
-        // response-head-only callers that drop the response don't receive an
-        // unrequested body completion.
         if (entry.credits <= 0) await waitCredit();
         if (!live()) return;
       }
@@ -1718,8 +1608,6 @@ export class BamlRuntime {
       if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
     }
   }
-
-  // ── Thin Host-Delegated Filesystem ─────────────────────────────────────
 
   async #fsStart(op, kind, req) {
     let cancelled = false;
@@ -1755,8 +1643,6 @@ export class BamlRuntime {
       this.complete(op, Status.Error, encodeFsError(code, msg));
     }
   }
-
-  // ── WebSockets (O(1) ring buffer + Blob/close ordering fix) ────────────
 
   #wsOpen(op, req) {
     let spec;
@@ -1802,7 +1688,6 @@ export class BamlRuntime {
       try {
         ws.close();
       } catch {
-        // Already closing.
       }
     };
     entry.abort = abandon;
@@ -1890,9 +1775,6 @@ export class BamlRuntime {
     while (sock.recvQueue.length > 0 && sock.queue.length > 0) {
       const op = sock.recvQueue.shift();
       this.#ops.delete(op);
-      // Keep the close event (tag 3) at the head so every subsequent recv sees it.
-      // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
-      // Blob message decoded ahead of close is NEVER mistakenly treated as close.
       const head = sock.queue.peek();
       const item = head[0] === 3 ? head : sock.queue.shift();
       this.complete(op, Status.End, item);
@@ -1908,7 +1790,6 @@ export class BamlRuntime {
       try {
         sock.ws.close();
       } catch {
-        // Already closing.
       }
     }
   }
@@ -1923,10 +1804,7 @@ export class BamlRuntime {
     });
   }
 
-  // ── Driver (macrotask yield fairness + full trap protection) ───────────
-
   #kick() {
-    // Do not preempt an explicit macrotask yield with a microtask.
     if (this.#tickQueued || this.#yieldPending || this.#closed) return;
     this.#tickQueued = true;
     queueMicrotask(() => {
@@ -2007,8 +1885,6 @@ export class BamlRuntime {
         const pending = [...this.#calls.values()];
         this.#calls.clear();
         for (const c of pending) c.resolve(outcome);
-        // Retire the deadlocked runtime so abandoned Rust calls/pins cannot leak
-        // across later invocations.
         this.close();
       });
     }
@@ -2049,8 +1925,6 @@ export class BamlRuntime {
     }
   }
 
-  // ── Calls ──────────────────────────────────────────────────────────────
-
   callRaw(name, args = {}, { cli = false, packed = false } = {}) {
     if (this.#closed) return Promise.reject(new Error("the runtime is closed"));
     let handle;
@@ -2061,9 +1935,6 @@ export class BamlRuntime {
       try {
         let normalizedArgs = args;
         if (Array.isArray(args)) {
-          // Preserve explicit `null` for nullable parameters while trimming
-          // trailing omitted `undefined` slots so defaulted parameters take
-          // their BAML defaults instead of being JSON-encoded as `null`.
           let end = args.length;
           while (end > 0 && args[end - 1] === undefined) end--;
           if (end !== args.length) normalizedArgs = args.slice(0, end);
@@ -2104,8 +1975,6 @@ export class BamlRuntime {
     } catch {
       return;
     }
-    // Bound cleanup turns and unref the timer so a non-terminating static
-    // initializer (`ProgramInit`) cannot loop forever or keep Node.js alive.
     if (more === 1 && remainingTurns > 1 && !this.#closeCleanupPending) {
       this.#closeCleanupPending = true;
       const timer = setTimeout(() => {

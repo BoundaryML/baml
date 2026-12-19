@@ -1,10 +1,3 @@
-//! Terse MIR fixture constructors for unit tests of this crate and of
-//! `baml_cranelift` (feature `testing`).
-//!
-//! Every constructor fills the fields it does not take with their neutral
-//! value: no span, no trace, no unwind edge, no captures, entry block `0`,
-//! positional call layout, empty namespace.
-
 use baml_base::{ClaimedIdentity, Name};
 use baml_bcu::{
     BcuFileId, BcuMeta, BcuModule, BcuModuleTables, COMPILER_VERSION, FuncId, FuncKey,
@@ -28,12 +21,10 @@ use crate::{
     PackageKind, link, optimize,
 };
 
-/// `_n`.
 pub fn local(n: usize) -> Place {
     Place::Local(Local(n))
 }
 
-/// `base.field`.
 pub fn field(base: Place, field: usize) -> Place {
     Place::Field {
         base: Box::new(base),
@@ -41,7 +32,6 @@ pub fn field(base: Place, field: usize) -> Place {
     }
 }
 
-/// `base[_index]` on an array.
 pub fn index(base: Place, index: usize) -> Place {
     Place::Index {
         base: Box::new(base),
@@ -50,27 +40,22 @@ pub fn index(base: Place, index: usize) -> Place {
     }
 }
 
-/// `copy _n`.
 pub fn copy(n: usize) -> Operand {
     Operand::Copy(local(n))
 }
 
-/// `const v`.
 pub fn int(v: i64) -> Operand {
     Operand::Constant(Constant::Int(v))
 }
 
-/// `const "s"`.
 pub fn string(s: &str) -> Operand {
     Operand::Constant(Constant::String(s.into()))
 }
 
-/// `const b`.
 pub fn boolean(b: bool) -> Operand {
     Operand::Constant(Constant::Bool(b))
 }
 
-/// `left op right` on ints.
 pub fn bin(op: BinOp, left: Operand, right: Operand) -> Rvalue {
     Rvalue::BinaryOp {
         op,
@@ -80,7 +65,6 @@ pub fn bin(op: BinOp, left: Operand, right: Operand) -> Rvalue {
     }
 }
 
-/// `Class<type_args> { fields }`.
 pub fn class_agg(
     class: TypeDefId,
     type_arg_templates: Vec<TyTemplate>,
@@ -97,12 +81,10 @@ pub fn class_agg(
     }
 }
 
-/// `Class { fields }` of a non-generic, non-finalizable class.
 pub fn new_class(class: TypeDefId, fields: Vec<Operand>) -> Rvalue {
     class_agg(class, Vec::new(), false, fields)
 }
 
-/// `LoadType(template)`.
 pub fn load_type(template: TyTemplate) -> Rvalue {
     Rvalue::LoadType {
         template,
@@ -110,22 +92,18 @@ pub fn load_type(template: TyTemplate) -> Rvalue {
     }
 }
 
-/// A statement without span.
 pub fn stmt(kind: StatementKind) -> Statement {
     Statement { kind, span: None }
 }
 
-/// `_n = value`.
 pub fn assign(n: usize, value: Rvalue) -> Statement {
     assign_to(local(n), value)
 }
 
-/// `destination = value`.
 pub fn assign_to(destination: Place, value: Rvalue) -> Statement {
     stmt(StatementKind::Assign { destination, value })
 }
 
-/// `_dest = callee::<ntypeargs>(args) -> bb_target`.
 pub fn generic_call(
     callee: FuncId,
     ntypeargs: usize,
@@ -144,12 +122,10 @@ pub fn generic_call(
     }
 }
 
-/// `_dest = callee(args) -> bb_target`.
 pub fn call(callee: FuncId, args: Vec<Operand>, dest: usize, target: usize) -> Terminator {
     generic_call(callee, 0, args, dest, target)
 }
 
-/// `_dest = iface.method(args) -> bb_target`, receiver first.
 pub fn virtual_call(
     iface: TyTemplateInterface,
     method: &str,
@@ -171,14 +147,12 @@ pub fn virtual_call(
     }
 }
 
-/// `goto bb_target`.
 pub fn goto(target: usize) -> Terminator {
     Terminator::Goto {
         target: BlockId(target),
     }
 }
 
-/// `branch _cond -> [bb_then, bb_else]`.
 pub fn branch(cond: usize, then_block: usize, else_block: usize) -> Terminator {
     Terminator::Branch {
         condition: copy(cond),
@@ -187,7 +161,6 @@ pub fn branch(cond: usize, then_block: usize, else_block: usize) -> Terminator {
     }
 }
 
-/// Block `id` running `statements` then `terminator`.
 pub fn block(id: usize, statements: Vec<Statement>, terminator: Terminator) -> BasicBlock {
     let mut b = BasicBlock::new(BlockId(id));
     b.statements = statements;
@@ -195,12 +168,10 @@ pub fn block(id: usize, statements: Vec<Statement>, terminator: Terminator) -> B
     b
 }
 
-/// Empty block `id` that returns.
 pub fn ret(id: usize) -> BasicBlock {
     block(id, Vec::new(), Terminator::Return)
 }
 
-/// An unnamed local of type `ty`.
 pub fn tmp(ty: RuntimeTy) -> LocalDecl {
     LocalDecl {
         name: None,
@@ -213,7 +184,6 @@ pub fn tmp(ty: RuntimeTy) -> LocalDecl {
     }
 }
 
-/// A local named `name` of type `ty`.
 pub fn named(name: &str, ty: RuntimeTy) -> LocalDecl {
     LocalDecl {
         name: Some(Name::new(name)),
@@ -221,7 +191,6 @@ pub fn named(name: &str, ty: RuntimeTy) -> LocalDecl {
     }
 }
 
-/// `decl`, captured by a closure.
 pub fn captured(decl: LocalDecl) -> LocalDecl {
     LocalDecl {
         is_captured: true,
@@ -229,7 +198,6 @@ pub fn captured(decl: LocalDecl) -> LocalDecl {
     }
 }
 
-/// A body with entry block 0 and no captures.
 pub fn body(locals: Vec<LocalDecl>, blocks: Vec<BasicBlock>) -> MirFunctionBody {
     MirFunctionBody {
         blocks,
@@ -239,7 +207,6 @@ pub fn body(locals: Vec<LocalDecl>, blocks: Vec<BasicBlock>) -> MirFunctionBody 
     }
 }
 
-/// A user-defined bytecode function of `arity` positional parameters.
 pub fn bytecode(arity: usize, body: MirFunctionBody) -> MirFunction {
     MirFunction {
         arity,
@@ -258,7 +225,6 @@ pub fn bytecode(arity: usize, body: MirFunctionBody) -> MirFunction {
     }
 }
 
-/// A one-block body: `_0 = value; return`.
 pub fn returns(locals: Vec<LocalDecl>, value: Rvalue) -> MirFunctionBody {
     body(
         locals,
@@ -266,7 +232,6 @@ pub fn returns(locals: Vec<LocalDecl>, value: Rvalue) -> MirFunctionBody {
     )
 }
 
-/// The function a `Call` terminator names as a `Constant::Function` callee.
 pub fn called_func(terminator: Option<&Terminator>) -> Option<FuncId> {
     match terminator {
         Some(Terminator::Call {
@@ -277,7 +242,6 @@ pub fn called_func(terminator: Option<&Terminator>) -> Option<FuncId> {
     }
 }
 
-/// The bytecode body of `f`.
 pub fn bytecode_body(f: &MirFunction) -> &MirFunctionBody {
     let MirFunctionKind::Bytecode(body) = &f.kind else {
         panic!("expected a bytecode body");
@@ -285,7 +249,6 @@ pub fn bytecode_body(f: &MirFunction) -> &MirFunctionBody {
     body
 }
 
-/// `key` defined in the package's first file.
 pub fn func(key: FuncKey, body: MirFunction) -> LocalFunc {
     LocalFunc {
         key,
@@ -294,27 +257,22 @@ pub fn func(key: FuncKey, body: MirFunction) -> LocalFunc {
     }
 }
 
-/// Top-level free function `name` of the own package.
 pub fn free(name: &str) -> FuncKey {
     FuncKey::Free(WireName::own(Vec::new(), Name::new(name)))
 }
 
-/// Top-level `name` of dependency `slot`.
 pub fn dep_item(slot: u32, name: &str) -> WireName {
     WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name))
 }
 
-/// Top-level free function `name` of dependency `slot`.
 pub fn dep_free(slot: u32, name: &str) -> FuncKey {
     FuncKey::Free(dep_item(slot, name))
 }
 
-/// Top-level type `name` of dependency `slot`.
 pub fn dep_type(slot: u32, name: &str) -> TypeDefRef {
     TypeDefRef::new(dep_item(slot, name))
 }
 
-/// The non-generic interface `name` as a template head.
 pub fn iface(name: TypeDefId) -> TyTemplateInterface {
     TyTemplateInterface {
         name,
@@ -323,17 +281,14 @@ pub fn iface(name: TypeDefId) -> TyTemplateInterface {
     }
 }
 
-/// The non-generic class `class` as a template.
 pub fn class_ty(class: TypeDefId) -> TyTemplate {
     TyTemplate::Class(class, Box::new([]))
 }
 
-/// The non-generic class `class` as a runtime type.
 pub fn class_rt(class: TypeDefId) -> RuntimeTy {
     RuntimeTy::Class(class, Box::new([]))
 }
 
-/// `implements interface for for_ty` with no generics.
 pub fn impl_key(interface: TypeDefId, for_ty_pattern: TyTemplate) -> ImplKey {
     ImplKey {
         interface,
@@ -343,7 +298,6 @@ pub fn impl_key(interface: TypeDefId, for_ty_pattern: TyTemplate) -> ImplKey {
     }
 }
 
-/// The rule of a non-generic `implements` block.
 pub fn impl_rule(
     interface: TypeDefId,
     for_ty_pattern: TyTemplate,
@@ -365,7 +319,6 @@ pub fn impl_rule(
     }
 }
 
-/// A plain class field (not required to exist).
 pub fn class_field(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClassField {
     LocalClassField {
         name: Name::new(name),
@@ -385,7 +338,6 @@ pub fn class_field(name: &str, ty: RuntimeTy, template: TyTemplate) -> LocalClas
     }
 }
 
-/// Plain fields from `(name, ty, template)`.
 pub fn class_fields(fields: &[(&str, RuntimeTy, TyTemplate)]) -> Vec<LocalClassField> {
     fields
         .iter()
@@ -393,7 +345,6 @@ pub fn class_fields(fields: &[(&str, RuntimeTy, TyTemplate)]) -> Vec<LocalClassF
         .collect()
 }
 
-/// A plain non-generic class with `fields` and no methods.
 pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
     LocalClassDecl {
         fields,
@@ -413,13 +364,10 @@ pub fn class_decl(fields: Vec<LocalClassField>) -> LocalClassDecl {
     }
 }
 
-/// A plain class with `(name, ty, template)` fields.
 pub fn class(fields: &[(&str, RuntimeTy, TyTemplate)]) -> LocalTypeDecl {
     LocalTypeDecl::Class(class_decl(class_fields(fields)))
 }
 
-/// A non-generic interface with `(name, ty)` fields and
-/// `(name, args, returns, default)` methods.
 pub fn interface(
     fields: Vec<(&str, RuntimeTy)>,
     methods: Vec<(&str, Vec<RuntimeTy>, RuntimeTy, Option<FuncId>)>,
@@ -452,7 +400,6 @@ pub fn interface(
     })
 }
 
-/// A plain enum with `variants`.
 pub fn enumeration(variants: &[&str]) -> LocalTypeDecl {
     LocalTypeDecl::Enum(LocalEnumDecl {
         variants: variants
@@ -472,7 +419,6 @@ pub fn enumeration(variants: &[&str]) -> LocalTypeDecl {
     })
 }
 
-/// Top-level type `name`.
 pub fn type_def(name: &str, decl: LocalTypeDecl) -> LocalTypeDef {
     LocalTypeDef {
         namespace: Vec::new(),
@@ -481,7 +427,6 @@ pub fn type_def(name: &str, decl: LocalTypeDecl) -> LocalTypeDef {
     }
 }
 
-/// `.bmeta` of package `name` with no exports.
 pub fn meta(name: &str) -> BcuMeta {
     BcuMeta {
         claimed: ClaimedIdentity {
@@ -495,7 +440,6 @@ pub fn meta(name: &str) -> BcuMeta {
     }
 }
 
-/// An empty `.bcu` matching `meta`, with one source file per entry of `files`.
 pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
     BcuModuleTables {
         meta_digest: meta.payload_digest(),
@@ -516,19 +460,14 @@ pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
     }
 }
 
-/// Add to `table` a direct dependency on the package of `meta` through
-/// `edge`.
 pub fn direct(table: &mut Dependencies, edge: &str, meta: &BcuMeta) -> DepSlot {
     table.add_direct(Name::new(edge), meta.payload_digest())
 }
 
-/// Add to `table` the package of `meta`, reached by `edge` of the package in
-/// slot `slot`.
 pub fn via(table: &mut Dependencies, slot: DepSlot, edge: &str, meta: &BcuMeta) -> DepSlot {
     table.add_via(slot, Name::new(edge), meta.payload_digest())
 }
 
-/// An empty `PackageInit` function.
 pub fn empty_init() -> LocalFunc {
     LocalFunc {
         key: FuncKey::PackageInit,
@@ -537,7 +476,6 @@ pub fn empty_init() -> LocalFunc {
     }
 }
 
-/// Link input `name` with `(edge, target)` edges.
 pub fn package<'a>(
     name: &str,
     kind: PackageKind,
@@ -562,7 +500,6 @@ pub fn package<'a>(
     }
 }
 
-/// Ordinary link input `name` with `(edge, target)` edges.
 pub fn ordinary<'a>(
     name: &str,
     edges: &[(&str, u32)],
@@ -572,8 +509,6 @@ pub fn ordinary<'a>(
     package(name, PackageKind::Ordinary, edges, meta, module)
 }
 
-/// An already-linked program of one ordinary package `display_name` that
-/// owns exactly `type_defs`, `globals` and `funcs`.
 pub fn linked_program(
     display_name: &str,
     type_defs: Vec<LocalTypeDef>,
@@ -618,10 +553,8 @@ pub fn linked_program(
     }
 }
 
-/// An ordinary package for [`link_ordinary`]: `(name, edges, meta, module)`.
 pub type OrdinaryPackage<'a> = (&'a str, &'a [(&'a str, u32)], &'a BcuMeta, &'a BcuModule);
 
-/// Links ordinary `(name, edges, meta, module)` packages.
 pub fn link_ordinary(
     pkgs: &[OrdinaryPackage<'_>],
     root: u32,
@@ -633,8 +566,6 @@ pub fn link_ordinary(
     link(&inputs, PackageIdx(root))
 }
 
-/// Links `module` as the single ordinary package `pkg`, optimizes it at `opt`
-/// and validates the result.
 pub fn link_and_optimize(meta: &BcuMeta, module: &BcuModule, opt: OptLevel) -> LinkedMirProgram {
     let mut program = link_ordinary(&[("pkg", &[], meta, module)], 0).expect("link");
     optimize(&mut program, opt);
@@ -642,12 +573,10 @@ pub fn link_and_optimize(meta: &BcuMeta, module: &BcuModule, opt: OptLevel) -> L
     program
 }
 
-/// The bytecode body of linked function `id`.
 pub fn func_body(program: &LinkedMirProgram, id: u32) -> &MirFunctionBody {
     bytecode_body(&program.func(FuncId::new(id)).1.body)
 }
 
-/// The local of `body` named `name`.
 pub fn local_named<'a>(body: &'a MirFunctionBody, name: &str) -> &'a LocalDecl {
     body.locals
         .iter()
@@ -655,7 +584,6 @@ pub fn local_named<'a>(body: &'a MirFunctionBody, name: &str) -> &'a LocalDecl {
         .unwrap_or_else(|| panic!("{name} local present"))
 }
 
-/// Every `destination = value` assignment of `body`, in block order.
 pub fn assignments(body: &MirFunctionBody) -> impl Iterator<Item = (&Place, &Rvalue)> {
     body.blocks
         .iter()
@@ -666,12 +594,10 @@ pub fn assignments(body: &MirFunctionBody) -> impl Iterator<Item = (&Place, &Rva
         })
 }
 
-/// How many assignments of `body` have a value matching `pred`.
 pub fn count_values(body: &MirFunctionBody, pred: impl Fn(&Rvalue) -> bool) -> usize {
     assignments(body).filter(|(_, v)| pred(v)).count()
 }
 
-/// How many blocks of `body` end in a terminator matching `pred`.
 pub fn count_terminators(body: &MirFunctionBody, pred: impl Fn(&Terminator) -> bool) -> usize {
     body.blocks
         .iter()

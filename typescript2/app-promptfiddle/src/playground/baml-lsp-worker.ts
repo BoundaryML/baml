@@ -1,19 +1,5 @@
 // biome-ignore-all lint/style/noParameterAssign: Preserve the existing JSON-RPC normalization flow in this legacy worker.
 // biome-ignore-all lint/suspicious/noExplicitAny: Preserve the existing recursive wire-value conversion in this legacy worker.
-/**
- * BAML Unified Worker
- *
- * Runs in a Web Worker. Owns the single BamlWasmRuntime instance.
- * Two communication channels:
- *
- *   Channel 1 — MessagePort (LSP JSON-RPC):
- *     Handles Monaco language features (hover, completions, diagnostics,
- *     go-to-definition, references) via the LSP protocol.
- *
- *   Channel 2 — postMessage (custom RPC):
- *     Handles function execution, function names, diagnostics text,
- *     fetch logs, and env var requests.
- */
 
 /// <reference lib="WebWorker" />
 
@@ -30,10 +16,8 @@ import {
   createConnection,
 } from 'vscode-languageserver/browser.js';
 
-// Install panic hook before any WASM code runs
 installWasmPanicHook();
 
-// Register callback to notify main thread of any WASM panic
 onWasmPanic((message) => {
   self.postMessage({ message, type: 'wasmPanic' });
 });
@@ -70,21 +54,15 @@ type RuntimePlaygroundNotification =
       { type: 'hello' | 'playgroundNotification' | 'ready' }
     >;
 
-// ---------------------------------------------------------------------------
-// State
-// ---------------------------------------------------------------------------
-
 let disposed = false;
 
 function dispose(): void {
   if (disposed) return;
   disposed = true;
-  // Resolve any pending env requests so awaiting callers don't hang
   for (const resolve of pendingEnvResolvers.values()) {
     resolve(undefined);
   }
   pendingEnvResolvers.clear();
-  // Resolve any pending input requests with empty string so awaiting callers don't hang
   for (const entry of pendingInputResolvers.values()) {
     entry.resolve('');
   }
@@ -103,18 +81,10 @@ let connection: Connection | null = null;
 let runtime: BamlWasmRuntime | null = null;
 let vfs: BamlVfs = new BamlVfs('/workspace');
 
-// ---------------------------------------------------------------------------
-// Env vars (worker-side store)
-// ---------------------------------------------------------------------------
-
 const envVars: Record<string, string> = {};
 let nextEnvReqId = 1;
 const pendingEnvResolvers = new Map<number, (v: string | undefined) => void>();
 
-// Internal env vars the runtime probes optionally — resolve to undefined when
-// unset rather than prompting. BOUNDARY_PROXY_URL is controlled solely by the
-// gateway toggle: when off it's simply absent (no proxy), and a missing-key
-// popup for it would make no sense. Every other unset var still opens the popup.
 const OPTIONAL_INTERNAL_ENV = new Set<string>(['BOUNDARY_PROXY_URL']);
 
 function resolveEnv(
@@ -147,11 +117,6 @@ function resolveInput(
   });
 }
 
-// ---------------------------------------------------------------------------
-// Shell callbacks (just-bash powered)
-// ---------------------------------------------------------------------------
-
-/** Shared Bash instance, created lazily on first use. */
 let bashInstance: Bash | null = null;
 
 function getOrCreateBash(): Bash {
@@ -164,7 +129,6 @@ function getOrCreateBash(): Bash {
   return bashInstance;
 }
 
-/** Shell result shape expected by the Rust WASM bridge. */
 interface ShellResult {
   stdout: string;
   stderr: string;
@@ -173,7 +137,6 @@ interface ShellResult {
   stderr_bytes: Uint8Array;
 }
 
-/** Options passed from Rust as a JSON string. */
 interface ProcessOptionsJson {
   cwd?: string;
   env?: Record<string, string>;
@@ -221,8 +184,6 @@ async function executeExec(
     ? (JSON.parse(optionsJson) as ProcessOptionsJson)
     : undefined;
 
-  // Build the command line: program + args joined. just-bash executes this
-  // as a shell script so we must quote args to prevent shell splitting.
   const quotedArgs = (args ?? [])
     .map((a) => `'${a.replace(/'/g, "'\\''")}'`)
     .join(' ');
@@ -249,14 +210,9 @@ async function executeExec(
   };
 }
 
-/** Clear all decorations and notify the main thread. */
 function clearLogDecorations(): void {
   postOut({ type: 'clearLogDecorations' });
 }
-
-// ---------------------------------------------------------------------------
-// Typed postMessage helper
-// ---------------------------------------------------------------------------
 
 function postOut(msg: WorkerOutMessage, transfer?: Transferable[]): void {
   if (transfer) {
@@ -279,10 +235,6 @@ function runtimeForCommand(
   });
   return null;
 }
-
-// ---------------------------------------------------------------------------
-// Fetch logging (proxied to main thread for UI)
-// ---------------------------------------------------------------------------
 
 let nextLogId = 0;
 
@@ -339,14 +291,12 @@ async function loggingFetch(
 
     const bodyText = response.text();
 
-    // Update log with status immediately
     postOut({
       logId,
       patch: { durationMs: elapsed, responseHeaders, status: response.status },
       type: 'fetchLogUpdate',
     });
 
-    // Update log with body when it resolves
     bodyText.then(
       (text) =>
         postOut({
@@ -386,10 +336,6 @@ async function loggingFetch(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 export function mapsToRecordsDeep<T>(input: T): T {
   if (input instanceof Map) {
     const obj: Record<string, any> = {};
@@ -417,8 +363,6 @@ export function mapsToRecordsDeep<T>(input: T): T {
 function onPlaygroundNotification(
   notification: RuntimePlaygroundNotification,
 ): void {
-  // Request-response messages get unwrapped to top-level WorkerOutMessage.
-  // Only unsolicited push notifications stay wrapped in playgroundNotification.
   switch (notification.type) {
     case 'controlFlowGraphResult':
       postOut({
@@ -508,8 +452,6 @@ function onPlaygroundNotification(
       });
       break;
     default:
-      // Cast to worker-protocol type: the WASM-generated type uses `string` for severity
-      // while the protocol narrows it to a literal union; the runtime values are always valid.
       postOut({
         notification: notification as WorkerPlaygroundNotification,
         type: 'playgroundNotification',
@@ -517,58 +459,10 @@ function onPlaygroundNotification(
   }
 }
 
-// ---------------------------------------------------------------------------
-// LSP diagnostics push (for Monaco squiggly lines)
-// ---------------------------------------------------------------------------
-
-/** Track which file URIs had diagnostics last time so we can clear stale ones. */
-// const previousDiagnosticUris = new Set<string>();
-
-// function publishDiagnostics(): void {
-//   if (!runtime || !connection) return;
-
-//   const diagsByFile = runtime.lspDiagnostics();
-//   if (!diagsByFile) return;
-
-//   const currentUris = new Set<string>();
-
-//   diagsByFile.forEach((diags, filePath) => {
-//     const uri = `file://${filePath}`;
-//     currentUris.add(uri);
-//     connection!.sendDiagnostics({
-//       uri,
-//       diagnostics: diags.map((d) => ({
-//         severity: d.severity === 'error' ? 1 : d.severity === 'warning' ? 2 : 3,
-//         range: d.range ?? { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
-//         message: d.message,
-//         source: 'baml',
-//       })),
-//     });
-//   });
-
-//   // Clear diagnostics for files that no longer have any
-//   for (const uri of previousDiagnosticUris) {
-//     if (!currentUris.has(uri)) {
-//       connection.sendDiagnostics({ uri, diagnostics: [] });
-//     }
-//   }
-
-//   // Remember current set for next time
-//   previousDiagnosticUris.clear();
-//   for (const uri of currentUris) {
-//     previousDiagnosticUris.add(uri);
-//   }
-// }
-
-// ---------------------------------------------------------------------------
-// Worker entry point
-// ---------------------------------------------------------------------------
-
 self.onmessage = async (event: MessageEvent) => {
   if (disposed) return;
   const data = event.data;
 
-  // ── Init message (contains the LSP MessagePort) ──────────────────────
   if (data.port) {
     if (disposed) return;
     const {
@@ -577,11 +471,9 @@ self.onmessage = async (event: MessageEvent) => {
       rootPath: initRootPath,
     } = data as WorkerInitMessage;
 
-    // Populate VFS with the initial file snapshot from the main thread
     if (initRootPath) vfs = new BamlVfs(initRootPath);
     if (initialFiles) vfs.setFiles(initialFiles);
 
-    // Propagate WASM-initiated file mutations back to the main thread
     vfs.onChange = (change) => {
       if ('deleted' in change && change.deleted) {
         postOut({ path: change.path, type: 'vfsFileDeleted' });
@@ -594,12 +486,10 @@ self.onmessage = async (event: MessageEvent) => {
       }
     };
 
-    // 1. Initialize WASM
     await initWasm();
     await setupLogger();
     console.log('logger setup');
 
-    // 2. Set up LSP connection on the MessagePort
     const reader = new BrowserMessageReader(port);
     const writer = new BrowserMessageWriter(port);
     connection = createConnection(reader, writer);
@@ -658,8 +548,6 @@ self.onmessage = async (event: MessageEvent) => {
       disposed = true;
     });
 
-    // The LSP library dispatches "initialize" to onInitialize, not to onRequest.
-    // We must handle it here and forward to the WASM runtime so the client gets a response.
     connection.onInitialize((params) => {
       const id = nextRequestId++;
       console.log('onInitialize', id, params);
@@ -731,10 +619,8 @@ self.onmessage = async (event: MessageEvent) => {
       return promise;
     });
 
-    // 6. Start LSP listening
     connection.listen();
 
-    // 7. Notify main thread and push initial state
     const commitHash = Reflect.get(bridgeWasm, 'commitHash');
     postOut({
       commit: typeof commitHash === 'function' ? commitHash() : undefined,
@@ -742,12 +628,9 @@ self.onmessage = async (event: MessageEvent) => {
       version: bamlVersion(),
     });
     postOut({ type: 'buildTime', value: getBuildTime() });
-    // notifySourceChanged();
 
     return;
   }
-
-  // ── Custom RPC messages (non-LSP) ──────────────────────────────────────
 
   const msg = data as WorkerInMessage;
 
@@ -1037,7 +920,6 @@ self.onmessage = async (event: MessageEvent) => {
 
     case 'filesChanged': {
       vfs.setFiles(msg.files);
-      // Clear decorations when files change
       clearLogDecorations();
       return;
     }
@@ -1045,8 +927,6 @@ self.onmessage = async (event: MessageEvent) => {
     case 'selectProject':
       return;
 
-    // Runtime-demand leases are only meaningful for the remote (WebSocket)
-    // transport; the in-worker runtime is always resident.
     case 'ensureProjectRuntime':
     case 'releaseProjectRuntime':
       return;
@@ -1085,7 +965,6 @@ self.onmessage = async (event: MessageEvent) => {
       runtime?.expandTestSet(msg.project, msg.generation, msg.testsetName);
       return;
 
-    // Profiling is unavailable in both browser and local runtimes.
     case 'listExecutions':
     case 'openExecution':
     case 'readTelemetryMedia':

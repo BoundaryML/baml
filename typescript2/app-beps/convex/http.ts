@@ -18,10 +18,6 @@ const http = httpRouter();
 
 const MODEL = "claude-sonnet-4-20250514";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Streaming AI Assistant Endpoint (Version Comparison & Q&A)
-// ─────────────────────────────────────────────────────────────────────────────
-
 http.route({
   path: "/api/ai/stream-assistant",
   method: "POST",
@@ -44,7 +40,6 @@ http.route({
         conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
       };
 
-      // Validate input
       if (!bepId) {
         return new Response(
           JSON.stringify({ error: "Missing required field: bepId" }),
@@ -65,7 +60,6 @@ http.route({
         );
       }
 
-      // Fetch BEP data
       const bep = await ctx.runQuery(internal.beps.getById, { id: bepId });
       if (!bep) {
         return new Response(JSON.stringify({ error: "BEP not found" }), {
@@ -74,11 +68,9 @@ http.route({
         });
       }
 
-      // Fetch all versions for the BEP to get the latest
       const allVersions = await ctx.runQuery(internal.beps.getVersionsByBep, { bepId });
       const latestVersion = allVersions.length > 0 ? allVersions[0] : null;
 
-      // If toVersionId is provided, fetch that specific version, otherwise use latest
       let toVersion = latestVersion;
       if (toVersionId) {
         toVersion = await ctx.runQuery(internal.beps.getVersionById, { id: toVersionId });
@@ -90,7 +82,6 @@ http.route({
         }
       }
 
-      // Fetch from version if provided (for comparison)
       let fromVersion = null;
       if (fromVersionId && fromVersionId !== toVersionId) {
         fromVersion = await ctx.runQuery(internal.beps.getVersionById, { id: fromVersionId });
@@ -102,8 +93,6 @@ http.route({
         }
       }
 
-      // Fetch comments - if we have a specific version, get those comments
-      // Otherwise get all comments for the BEP
       let toVersionCommentsRaw: Awaited<ReturnType<typeof ctx.runQuery<typeof internal.comments.byVersion>>> = [];
       if (toVersion) {
         toVersionCommentsRaw = await ctx.runQuery(internal.comments.byVersion, {
@@ -120,11 +109,9 @@ http.route({
         });
       }
 
-      // Fetch issues and decisions
       const issues = await ctx.runQuery(internal.issues.byBepInternal, { bepId });
       const decisions = await ctx.runQuery(internal.decisions.byBepInternal, { bepId });
 
-      // Build context objects
       const bepContext: BepContext = {
         number: bep.number,
         title: bep.title,
@@ -181,7 +168,6 @@ http.route({
         decidedAt: d.decidedAt,
       }));
 
-      // Build the AI assistant context
       const aiContext: AIAssistantContext = {
         bep: bepContext,
         fromVersion: fromVersionContext,
@@ -192,33 +178,26 @@ http.route({
         decisions: decisionContexts,
       };
 
-      // Build the prompt
       const systemPrompt = buildAIAssistantPrompt(aiContext, question, quickAction);
 
-      // Build messages array - include conversation history for follow-ups
       const messages: Array<{ role: "user" | "assistant"; content: string }> = [];
 
       if (conversationHistory && conversationHistory.length > 0) {
-        // First message is the system context, then add conversation history
         messages.push({ role: "user", content: systemPrompt });
         messages.push(...conversationHistory);
-        // The current question is the last user message
         if (question) {
           messages.push({ role: "user", content: question });
         }
       } else {
-        // No history - just the initial prompt
         messages.push({ role: "user", content: systemPrompt });
       }
 
-      // Create streaming response
       const anthropic = new Anthropic();
 
       const { readable, writable } = new TransformStream();
       const writer = writable.getWriter();
       const encoder = new TextEncoder();
 
-      // Start streaming in the background
       (async () => {
         try {
           const stream = anthropic.messages.stream({
@@ -237,7 +216,6 @@ http.route({
             }
           }
 
-          // Send completion marker
           await writer.write(encoder.encode("\n\n---STREAM_COMPLETE---\n"));
         } catch (error) {
           console.error("AI Assistant streaming error:", error);
@@ -276,7 +254,6 @@ http.route({
   }),
 });
 
-// Handle CORS preflight for AI assistant
 http.route({
   path: "/api/ai/stream-assistant",
   method: "OPTIONS",

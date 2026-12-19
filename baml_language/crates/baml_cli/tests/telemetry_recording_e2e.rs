@@ -1,5 +1,3 @@
-//! Real CLI roots and packed home roots must not accidentally follow cwd or
-//! serialized build-machine source paths. Keep all output inside temp fixtures.
 mod common;
 
 use std::{io::Write as _, path::Path, process::Command};
@@ -81,8 +79,6 @@ testset "smoke" { test "ok" { assert.is_true(true) } }
     let home = home(temp.path());
     let nested = project.join("baml_src/nested");
     std::fs::create_dir(&nested).unwrap();
-    // --project-dir must win over both cwd and the baml_src subdirectory.
-    // Repeat to verify consecutive runs both record under the project root.
     for count in 1..=2 {
         run(
             cli(temp.path(), &home)
@@ -128,9 +124,6 @@ testset "smoke" { test "ok" { assert.is_true(true) } }
     assert!(!home.join(RECORDINGS).exists());
 }
 
-/// The header of every recording under `root`, with the compilation unit
-/// hash its `user.main` definition names when it ran `main`, oldest
-/// recording first.
 fn recorded_builds(root: &Path) -> Vec<(btel_recorder::proto::RecordingHeader, Option<Vec<u8>>)> {
     let mut builds: Vec<_> = std::fs::read_dir(root.join(RECORDINGS))
         .unwrap()
@@ -154,9 +147,6 @@ fn recorded_builds(root: &Path) -> Vec<(btel_recorder::proto::RecordingHeader, O
     builds
 }
 
-/// A recording names the program it ran, the build of its package, and for
-/// each function the package build that owns it; the same code is the same
-/// program and source however it is formatted, cached, or invoked.
 #[test]
 fn recordings_name_the_program_the_build_and_each_functions_package() {
     let temp = tempfile::tempdir().unwrap();
@@ -173,7 +163,6 @@ fn recordings_name_the_program_the_build_and_each_functions_package() {
             true,
         );
     };
-    // Two consecutive runs of the same source.
     run_main();
     run_main();
     run(
@@ -218,7 +207,6 @@ fn recordings_name_the_program_the_build_and_each_functions_package() {
     );
     assert_eq!(builds[2].0.program_id, cold.program_id);
 
-    // Reformatting changes neither the source hash nor what the code means.
     std::fs::write(
         project.join("baml_src/main.baml"),
         "function main()   ->   int { 7 }\r\n",
@@ -231,7 +219,6 @@ fn recordings_name_the_program_the_build_and_each_functions_package() {
         cold_build.source_hash
     );
 
-    // An edit changes the source, the package, and the program.
     std::fs::write(
         project.join("baml_src/main.baml"),
         "function main() -> int {\n    8\n}\n",
@@ -255,7 +242,6 @@ fn packed_modes_write_to_user_home_even_when_launched_in_another_project() {
     std::fs::create_dir(&launch).unwrap();
     common::write_project(&source, "function main() -> int { 9 }\n");
     common::write_project(&launch, "function main() -> int { 42 }\n");
-    // Use an explicit standard recording binding while testing recording roots.
     std::fs::OpenOptions::new()
         .append(true)
         .open(source.join("baml.toml"))
@@ -300,10 +286,6 @@ BAML_TELEMETRY = "BAML_TELEMETRY"
     assert!(!temp.path().join(RECORDINGS).exists());
 }
 
-/// Sends a request whose body and response hold secrets, opens a stream
-/// whose event holds one, and opens a stream refused with a body that holds
-/// one, which the error quotes. No secret is a literal of the program, so
-/// only a recorded body can hold one.
 const NETWORK_PROGRAM: &str = r#"
 class Canned {
     server: baml.http.Server,
@@ -350,10 +332,6 @@ function main() -> bool {
 }
 "#;
 
-/// `[pack] http_bodies = false` keeps request and response bodies, streamed
-/// events and errors that quote a body out of a packed binary's network
-/// spans, even at `high`; the request's method, the response's status, the
-/// outcome and the span's timing are still recorded.
 #[test]
 fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
     let _built = common::ensure_built();
@@ -406,7 +384,6 @@ fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "true\n");
         assert_recordings(&home, 1);
 
-        // No secret reached the recording or its CAS.
         let mut files = Vec::new();
         files_under(&home.join(".baml/btel"), &mut files);
         for secret in [

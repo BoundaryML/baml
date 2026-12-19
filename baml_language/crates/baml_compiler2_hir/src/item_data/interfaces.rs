@@ -9,34 +9,17 @@ use crate::{
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Span-free semantic data for an `interface` declaration.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct InterfaceData<'db> {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
-    /// Every type reference in this interface's signature — bounds, `requires`
-    /// targets, field types, associated-type bounds and defaults, and required
-    /// method signatures. Scoped to the item.
     pub type_refs: TypeRefStore,
-    /// Targets of `requires I1, I2, …`.
     pub requires: Vec<TypeRefId>,
-    /// Field signatures. Interface fields cannot have default values.
     pub fields: Vec<InterfaceFieldData>,
     pub associated_types: Vec<AssociatedTypeData>,
-    /// EVERY method as a real function item, default and required alike
-    /// (a required method is a `Function` with `body: None`) - the
-    /// rust-analyzer shape: one item kind, uniform `function_signature`
-    /// road. THE source of truth.
     pub methods: Vec<FunctionLoc<'db>>,
-    /// TIR-era VIEW: the bodied subset of `methods`. Derived, never
-    /// authored; deleted with TIR at the S16 cutover.
     pub default_methods: Vec<FunctionLoc<'db>>,
-    /// TIR-era VIEW: bodyless methods re-projected into the legacy sig
-    /// shape (type refs in the interface's shared store). Derived, never
-    /// authored; deleted with TIR at the S16 cutover.
     pub required_methods: Vec<InterfaceMethodSigData>,
-    /// True when this interface carries `//baml:in_class_only`.
     pub in_class_only: bool,
     pub docstring: Option<String>,
 }
@@ -48,11 +31,9 @@ pub struct AssociatedTypeData {
     pub default: Option<TypeRefId>,
 }
 
-/// A required (no-body) method signature on an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceMethodSigData {
     pub name: Name,
-    /// Generic type parameters local to this method, each with its bounds.
     pub generic_params: Vec<GenericParamData>,
     pub params: Vec<FunctionParamData>,
     pub return_type: Option<TypeRefId>,
@@ -60,20 +41,13 @@ pub struct InterfaceMethodSigData {
     pub docstring: Option<String>,
 }
 
-/// Spans for an `Interface`, parallel to [`InterfaceData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the interface's name token.
     pub name_span: TextRange,
-    /// Spans for every node in [`InterfaceData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Name span per field, parallel to [`InterfaceData::fields`].
     pub field_name_spans: Vec<TextRange>,
-    /// Parallel to [`InterfaceData::associated_types`].
     pub associated_type_spans: Vec<AssociatedTypeSourceMap>,
-    /// Parallel to [`InterfaceData::required_methods`].
     pub required_method_spans: Vec<InterfaceMethodSigSourceMap>,
 }
 
@@ -86,17 +60,12 @@ pub struct AssociatedTypeSourceMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceMethodSigSourceMap {
     pub span: TextRange,
-    /// Span of just the method's name.
     pub name_span: TextRange,
-    /// One span per parameter, parallel to `InterfaceMethodSigData::params`.
     pub param_spans: Vec<TextRange>,
 }
 
 firewall_queries!("one interface": InterfaceLoc => interface_data -> InterfaceData<'db>, interface_source_map -> InterfaceSourceMap);
 
-/// Type refs are allocated in a fixed order (bounds, requires, fields,
-/// associated types, then required methods) so that ids are a pure function of
-/// the interface's shape.
 fn lower<'db>(
     db: &'db dyn crate::Db,
     interface: InterfaceLoc<'db>,
@@ -105,8 +74,6 @@ fn lower<'db>(
     let item_tree = crate::file_item_tree(db, file);
     let item_source_map = crate::file_item_tree_source_map(db, file);
     let data = &item_tree[interface.id(db)];
-    // Name spans for fields / required methods live in the item-tree source map
-    // (parallel to `fields` / `required_methods`), like a class's field spans.
     let field_name_spans = item_source_map
         .interface_field_spans
         .get(&interface.id(db))
@@ -146,9 +113,6 @@ fn lower<'db>(
         })
         .collect();
 
-    // The legacy required-sig view derives from the BODYLESS function
-    // items (the single source of truth), re-lowered into the interface's
-    // shared store so existing consumers see identical data.
     let required_items: Vec<_> = data
         .methods
         .iter()

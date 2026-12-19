@@ -30,8 +30,6 @@ code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* A type named inside prose. Set apart from the sentence, but quieter than the
-   case listing above it, which is what the reader is meant to be studying. */
 .claims code,
 .compiler code {
   padding: 0.05em 0.32em;
@@ -50,9 +48,6 @@ code {
 }
 
 .shell {
-  /* Wide enough for the formatter's own line width. It wraps at 100 columns,
-     so anything narrower hides the ends of the longer signatures behind a
-     scrollbar, and the program is the thing being read. */
   max-width: 60rem;
   padding: 2.5rem 1.25rem 4rem;
   margin: 0 auto;
@@ -158,8 +153,6 @@ pre.case {
 
 pre.case code {
   padding: 0;
-  /* A last resort for a line the formatter could not bring under its width:
-     wrapping is ugly, but less so than one that runs off the panel. */
   white-space: pre-wrap;
   background: none;
 }
@@ -289,8 +282,6 @@ pre.case code {
   margin: 0.3rem 0;
 }
 
-/* ─── the slots ─── */
-
 .home {
   display: grid;
   gap: 0.8rem;
@@ -321,8 +312,6 @@ pre.case code {
 button.danger {
   border-color: var(--wrong);
 }
-
-/* ─── setting up ─── */
 
 fieldset {
   padding: 0;
@@ -364,8 +353,6 @@ details summary {
 details label {
   margin-bottom: 0.7rem;
 }
-
-/* ─── asking ─── */
 
 .teach {
   padding: 0.75rem 1rem;
@@ -413,8 +400,6 @@ button.leave {
   margin-left: auto;
 }
 
-/* ─── the reveal ─── */
-
 .points {
   margin-left: 0.6rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -422,8 +407,6 @@ button.leave {
   font-weight: 400;
   color: var(--dim);
 }
-
-/* ─── the readout ─── */
 
 .readout .why {
   margin: 0 0 0.5rem;
@@ -446,8 +429,6 @@ button.leave {
 .readout code {
   font-size: 0.85em;
 }
-
-/* ─── a question's programs ─── */
 
 .program + .program {
   margin-top: 1.2rem;

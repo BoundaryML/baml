@@ -1,11 +1,3 @@
-// Namespace/type reachability — port of python_pydantic2's type_shapes
-// `test_main.py` (its pytest half; the pyright half maps to `swift
-// build` itself, which type-checks the whole generated package).
-//
-// Python touches every generated namespace module; Swift touches each
-// namespace enum's metatype, which fails to compile if the symbol
-// vanishes. Not yet reachable (no supported symbols emitted, so no
-// namespace enum exists): `media` (media types, Phase 5).
 import XCTest
 import Baml
 

@@ -1,20 +1,4 @@
 // biome-ignore-all lint/style/useFilenamingConvention: Preserve the existing public component filename.
-/**
- * Dynamic args form for the Run tab.
- *
- * Renders one typed widget per function parameter from the `ParamSchema` tree
- * on `FunctionInfo`, dispatching recursively on `FieldSchema.type` (the same
- * shape as ValueRenderer's type dispatch). Named types are `ref`s resolved
- * against the per-project type table (`ProjectUpdate.types`), provided via
- * context; class sections resolve lazily on expand (Radix unmounts closed
- * `CollapsibleContent`), which is what makes recursive types fully typed at
- * every depth the user opens. Fully controlled: the single source of truth is
- * the `value` record, which the host serializes into the existing `argsJson`
- * pipeline on every edit. Value/marker semantics live in args-form-model.ts.
- *
- * Nodes the form can't render typed (unsupported types, media, dangling refs)
- * degrade to a per-field raw-JSON textarea.
- */
 
 import { ChevronRight, Plus, SquarePen, Trash2 } from 'lucide-react';
 import {
@@ -63,14 +47,11 @@ import type {
   TypeSchema,
 } from './worker-protocol';
 
-/** Enums up to this size render as toggle chips; larger ones as a dropdown. */
 const ENUM_TOGGLE_MAX = 5;
-/** Class sections nested this deep start collapsed (ValueRenderer convention). */
 const AUTO_COLLAPSE_DEPTH = 2;
 
 const TypeLookupContext = createContext<TypeLookup>(() => undefined);
 
-/** Whether the rendered widget exposes a native text placeholder. */
 function rendersDefaultPlaceholder(
   schema: FieldSchema,
   lookup: TypeLookup,
@@ -105,9 +86,7 @@ function rendersDefaultPlaceholder(
 
 export interface ArgsFormProps {
   params: ParamSchema[];
-  /** Per-project named-type table the schemas' refs resolve against. */
   types?: Record<string, TypeSchema>;
-  /** Parsed `argsJson` object; surplus keys are preserved by edits. */
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
 }
@@ -147,7 +126,6 @@ export const ArgsForm: FC<ArgsFormProps> = ({
   );
 };
 
-/** Shared field header: name plus a faint type label. */
 const FieldLabel: FC<{
   name: string;
   schema: FieldSchema;
@@ -247,21 +225,11 @@ interface FieldInputProps {
   value: unknown;
   onChange: (v: unknown) => void;
   depth: number;
-  /** Whether this field is inside a disabled default-argument control. */
   disabled?: boolean;
-  /** Placeholder for a top-level declared default expression. */
   placeholder?: string;
-  /** Ref names already unwrapped without descending into a child value —
-   *  guards self-referential alias schemas (`type A = A | int` compiles
-   *  clean) from recursing the render unboundedly. Same-value hops
-   *  (ref→alias target, union variant, optional inner) thread it through;
-   *  descending into a child value (class field, list item, map entry)
-   *  resets it, so legitimately recursive types still render at every
-   *  depth the user opens. */
   refPath?: readonly string[];
 }
 
-/** Recursive schema-directed widget dispatch. */
 const FieldInput: FC<FieldInputProps> = (props) => {
   const lookup = useContext(TypeLookupContext);
   const { schema, refPath = [] } = props;
@@ -291,7 +259,6 @@ const FieldInput: FC<FieldInputProps> = (props) => {
     case 'enumVariant':
       return <EnumField {...props} values={[schema.value]} />;
     case 'ref': {
-      // isRawJsonSchema handled dangling refs above, so this resolves.
       const resolved = resolveRef(schema.name, lookup);
       if (resolved === undefined) return <RawJsonField {...props} />;
       if (resolved.kind === 'enum') {
@@ -321,13 +288,11 @@ const FieldInput: FC<FieldInputProps> = (props) => {
       return <OptionalField {...props} schema={schema} />;
     case 'union':
       return <UnionField {...props} schema={schema} />;
-    // media/unsupported/unknown tags are handled by isRawJsonSchema above.
     default:
       return <RawJsonField {...props} />;
   }
 };
 
-/** Draft text that resets whenever the canonical external text changes. */
 function useDraft(canonical: string) {
   const [draft, setDraft] = useState(canonical);
   const [prev, setPrev] = useState(canonical);
@@ -369,9 +334,6 @@ const NumberField: FC<FieldInputProps & { integer?: boolean }> = ({
       ? num
       : null;
   };
-  // An empty or unparseable draft is an error state, not a deletion: the last
-  // committed value stays in place so required keys never silently drop out
-  // of argsJson.
   return (
     <Input
       aria-invalid={!disabled && parse(draft) === null}
@@ -415,7 +377,6 @@ const EnumField: FC<FieldInputProps & { values: string[] }> = ({
     <div className="max-w-[240px]">
       <Select
         onChange={(e) => {
-          // The empty value is the "select…" placeholder, not a variant.
           if (e.target.value === '') return;
           onChange(e.target.value);
         }}
@@ -452,8 +413,6 @@ const ClassSection: FC<FieldInputProps & { fields: FieldSchemaField[] }> = ({
         />
         <span className="font-vsc-mono">{schemaLabel(schema)}</span>
       </CollapsibleTrigger>
-      {/* Closed content is unmounted — nested refs (including back into this
-          class) only resolve and render when the user opens the section. */}
       <CollapsibleContent>
         <div className="flex flex-col gap-1 border-l border-vsc-border ml-1.5 pl-2.5 pt-1">
           {fields.map((field) => (
@@ -518,14 +477,10 @@ const ListField: FC<
   );
 };
 
-/** A fixed-arity tuple: one row per slot, labeled by position. Slots can be
- *  neither added nor removed — the arity is part of the type. */
 const TupleField: FC<
   FieldInputProps & { schema: Extract<FieldSchema, { type: 'tuple' }> }
 > = ({ schema, value, onChange, depth }) => {
   const lookup = useContext(TypeLookupContext);
-  // A mismatched value never reaches here after reconciliation; seeding
-  // missing slots keeps every edit a full-arity array regardless.
   const slots = schema.elements.map((element, i) =>
     Array.isArray(value) && i < value.length
       ? value[i]
@@ -551,7 +506,6 @@ const TupleField: FC<
   );
 };
 
-/** Per-row key editor: commits a rename only when it wouldn't collide. */
 const MapKeyInput: FC<{
   mapKey: string;
   siblingKeys: string[];
@@ -679,9 +633,6 @@ const UnionField: FC<
   const lookup = useContext(TypeLookupContext);
   const detected = activeUnionVariant(value, schema.variants, lookup);
   const [chosen, setChosen] = useState(0);
-  // The explicit choice wins as long as the value inhabits it: first-match
-  // detection alone would snap `float` back to `int` (0 matches int first)
-  // and make overlapping variants unreachable.
   const chosenSchema = schema.variants[chosen];
   const active =
     detected === -1
@@ -719,11 +670,6 @@ const UnionField: FC<
   );
 };
 
-/** Fallback editor for nodes without a typed widget: a JSON textarea that
- *  commits on every parseable edit. Like NumberField, an empty or unparseable
- *  draft is an error state, not a deletion — the last committed value stays
- *  in place (so e.g. emptying a map value doesn't delete the row) and the
- *  invalid style flags the draft. */
 const RawJsonField: FC<FieldInputProps> = ({
   schema,
   value,

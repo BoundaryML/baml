@@ -1,15 +1,3 @@
-//! Baml virtual machine.
-//!
-//! This crate implements a stack based virtual machine similar to the `CPython`
-//! VM or Lox VM from [Crafting Interpreters](https://craftinginterpreters.com/).
-//!
-//! Main entry point is [`BexVm::exec`] which runs the VM cycle:
-//! 1. Decode Instruction.
-//! 2. Execute Instruction.
-//! 3. Increment instruction pointer and repeat loop.
-//!
-//! The instructions that the VM runs are defined in [`bex_vm_types::bytecode::Instruction`] enum.
-
 #![warn(clippy::disallowed_methods)]
 
 pub(crate) mod array_index;

@@ -1,24 +1,3 @@
-//! Truthiness (B-1563) - condition positions coerce any value to `bool`
-//! instead of requiring one.
-//!
-//! The falsy set is uniform and type-agnostic (Python's rule): `false`,
-//! `null`, `0`, `0n`, `0.0`/`-0.0`, `""`, `[]`, `{}`, and an empty byte
-//! array. Everything else - including `NaN`, class instances, enum
-//! variants, functions, and media - is truthy. A condition whose static
-//! type decides the branch is a warning (a unit condition is one: its only
-//! value, `null`, is falsy). The reachability pass diagnoses the dead code
-//! a written constant leaves: a branch, a `while` body under an
-//! always-falsy condition, the code after a loop that never ends. An
-//! always-truthy `while` condition is no finding there, since the loop is
-//! left from its body or not at all.
-//!
-//! Layering: the checker DECIDES here and records an [`Adjust::Truthy`]
-//! adjustment on the
-//! condition expression; MIR synthesizes the coercion structurally from
-//! `expr_adjustments`; the VM's branch opcodes stay strict-bool. A
-//! condition already typed `bool` records nothing and lowers exactly as
-//! before.
-
 use baml_compiler2_ast::{Expr, ExprBody, ExprId};
 use baml_type::{
     Literal,
@@ -30,26 +9,17 @@ use super::{
     flow::{CondFacts, TestPosition},
 };
 
-/// What a value's static type says about its runtime truthiness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Truthiness {
-    /// Every runtime inhabitant is truthy (an instance, a function, a
-    /// non-falsy literal).
     AlwaysTruthy,
-    /// Every runtime inhabitant is falsy (`null`, `false`, `0`, `""`).
     AlwaysFalsy,
-    /// Decided per value at runtime.
     Runtime,
 }
 
-/// Truthiness of a RESOLVED type. Conservative: anything open (vars,
-/// projections, `unknown`) answers `Runtime`.
 pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
     match ty.kind() {
         InferTy::Null => Truthiness::AlwaysFalsy,
         InferTy::Literal(lit, _) => literal_truthiness(lit),
-        // Runtime-decided scalars and containers: any of them can hold a
-        // falsy value.
         InferTy::Bool
         | InferTy::Int
         | InferTy::Bigint
@@ -58,10 +28,7 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::Uint8Array
         | InferTy::List(..)
         | InferTy::Map { .. } => Truthiness::Runtime,
-        // An interface can be implemented by falsy primitives. Its existential
-        // value is not necessarily a truthy class instance.
         InferTy::Interface(..) => Truthiness::Runtime,
-        // Heap values with no falsy inhabitant.
         InferTy::Class(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
@@ -84,12 +51,9 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
             match (all_truthy, all_falsy) {
                 (true, false) => Truthiness::AlwaysTruthy,
                 (false, true) => Truthiness::AlwaysFalsy,
-                // A union is non-empty; both flags survive only if the
-                // union mixes polarities, which the arms above cleared.
                 _ => Truthiness::Runtime,
             }
         }
-        // Open or sentinel types: no static claim.
         InferTy::Unknown
         | InferTy::TypeVar(..)
         | InferTy::AssociatedTypeProjection { .. }
@@ -101,10 +65,6 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
     }
 }
 
-/// Literal truthiness: the zero of each base and the empty string are
-/// falsy; every other literal is truthy. Float literals carry their
-/// SOURCE text, so `-0.0` and `0e5` classify by parsed value; a literal
-/// that fails to parse (unreachable for checked source) stays truthy.
 fn literal_truthiness(lit: &Literal) -> Truthiness {
     let falsy = match lit {
         Literal::Bool(b) => !b,
@@ -131,8 +91,6 @@ impl<'db> InferenceContext<'db> {
         };
 
         let name = body.display_expr(expr);
-        // Only propose an exact replacement for expressions we can render as
-        // a callee, and functions that need no arguments.
         let suggestion = (accepts_no_args
             && matches!(
                 body.exprs[expr],
@@ -152,13 +110,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// Type a branch condition (`if`/`while`/guard) and return what each
-    /// outcome proves: any type is accepted, a non-`bool` records the
-    /// Truthy adjustment for MIR, and a statically-decided branch warns.
-    ///
-    /// Inference runs with NO expectation - a `bool` expectation would
-    /// wrongly pin type variables the condition is free to leave open
-    /// under truthiness.
     pub(super) fn check_condition(
         &mut self,
         body: &ExprBody,
@@ -167,16 +118,6 @@ impl<'db> InferenceContext<'db> {
         self.check_truthy_operand(body, condition, true, TestPosition::Condition)
     }
 
-    /// The operand walk behind every tested position: a branch condition,
-    /// an operand of `&&`/`||`, and the operand of `!` (B-1563). Infer with
-    /// no expectation, bail on error, defer open types to `finish`, decide
-    /// closed ones. `coerce` distinguishes a condition or an `&&`/`||`
-    /// operand (records `Adjust::Truthy`) from a `!` operand (records
-    /// nothing - `OpCode::Not` performs the truthiness coercion itself, so
-    /// a recorded adjustment would be dead metadata with no MIR consumer);
-    /// everything else - acceptance and the always-constant warning - is
-    /// identical, and keeping it in one place is what stops the positions
-    /// drifting apart again.
     pub(super) fn check_truthy_operand(
         &mut self,
         body: &ExprBody,
@@ -191,10 +132,6 @@ impl<'db> InferenceContext<'db> {
         }
         let is_literal = matches!(body.exprs[operand], Expr::Literal(_) | Expr::Null);
         if resolved.has_infer() {
-            // The type is still open (a generic call's var solves at the
-            // fixpoint): defer the decision to `finish`, where the FINAL
-            // type is known - bailing here would pass the raw value to
-            // the strict-bool branch.
             self.pending_truthy_conditions.push(PendingCondition {
                 expr: operand,
                 is_literal,
@@ -217,12 +154,6 @@ impl<'db> InferenceContext<'db> {
         (ty, facts)
     }
 
-    /// Deferred half of `check_condition` (B-1563): conditions whose type
-    /// was still open at check time decide here on the finalized
-    /// `type_of_expr` entry. Runs in `finish` after type finalization and
-    /// before the S17 diagnostic materialization, writing into the SAME
-    /// tables the eager path writes (`result` is already taken from
-    /// `self.result` at this point in `finish`).
     pub(super) fn decide_deferred_conditions(&mut self, result: &mut WorkingResult<'db>) {
         for pending in std::mem::take(&mut self.pending_truthy_conditions) {
             let PendingCondition {
@@ -237,9 +168,6 @@ impl<'db> InferenceContext<'db> {
                 continue;
             }
             if Self::needs_truthy_coercion(&resolved) {
-                // A `!` operand (`coerce: false`) records nothing:
-                // `OpCode::Not` coerces itself. It still owes the
-                // warning.
                 if coerce {
                     result.expr_adjustments.insert(
                         condition,
@@ -254,9 +182,6 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The shared judgment: an already-boolean condition (including
-    /// `never`, which produces no value to coerce) branches as it is; every
-    /// other value is coerced.
     fn needs_truthy_coercion(resolved: &Ty) -> bool {
         !matches!(
             resolved.kind(),
@@ -264,9 +189,6 @@ impl<'db> InferenceContext<'db> {
         )
     }
 
-    /// A statically-decided NON-literal condition is a likely bug
-    /// (`if (some_fn)`, `if (instance)`); a written literal is the
-    /// author's deliberate constant.
     fn push_always_const_warning(&mut self, condition: ExprId, resolved: Ty, is_literal: bool) {
         if is_literal {
             return;
@@ -284,14 +206,8 @@ impl<'db> InferenceContext<'db> {
     }
 }
 
-/// A condition or `!` operand whose truthiness decision waits for the
-/// inference fixpoint.
 pub(crate) struct PendingCondition {
     pub(crate) expr: ExprId,
-    /// Written-literal conditions are exempt from the always-constant
-    /// warning.
     pub(crate) is_literal: bool,
-    /// Branch conditions record `Adjust::Truthy`; `!` operands do not
-    /// (`OpCode::Not` coerces itself).
     pub(crate) coerce: bool,
 }

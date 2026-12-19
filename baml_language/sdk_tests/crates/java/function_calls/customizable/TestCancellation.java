@@ -1,30 +1,3 @@
-// Cancellation coverage for `throws_test.SleepMs`.
-//
-// Port of python_pydantic2/function_calls/customizable/test_cancellation.py.
-//
-// java-port notes (asyncio -> CompletableFuture), per ref-java-state-of-
-// completeness.md. Cancellation follows Design B:
-//   * `_ctx=ctx` becomes a trailing `BamlCallContext` overload:
-//     `Fns.SleepMs(ms, BamlOptions.builder().cancel(ctx).build())` / `Fns.SleepMs_async(ms, BamlOptions.builder().cancel(ctx).build())` (the decided
-//     trailing-parameter overload; `ctx` is always last).
-//   * Engine-driven cancellation (ctx.cancel()) completes the async future
-//     exceptionally with `BamlCancelledError`, which extends
-//     `java.util.concurrent.CancellationException` and carries the decoded
-//     `baml.panics.Cancelled` on `.value()`. Because it IS a
-//     CancellationException, the future reports `isCancelled() == true` and
-//     `future.join()` surfaces the `BamlCancelledError` DIRECTLY (unwrapped —
-//     not inside a `CompletionException`). This is the analog of Python's
-//     `asyncio.CancelledError` whose `.reason` is a `BamlCancelledError`.
-//   * `future.cancel(true)` fires `cancel_function_call(call_id)` engine-side
-//     then puts the future in the CANCELLED state, so `join()` throws a raw
-//     `CancellationException` (Python `task.cancel()` -> `CancelledError`).
-//   * asyncio.TaskGroup has no Java analog; sibling cancellation is modeled
-//     manually via `whenComplete`.
-//   * `asyncio.wait_for(..., timeout)` -> `future.get(timeout, MILLISECONDS)`
-//     -> `java.util.concurrent.TimeoutException`.
-//   * Sync cancellation via a background `ctx.cancel()` still surfaces as a
-//     `BamlPanic` whose `.value()` is a `Cancelled` (parity with Python).
-
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -48,8 +21,6 @@ import org.junit.jupiter.api.Test;
 
 class TestCancellation {
 
-    // The cancelled calls below sleep 60s: the operation must dwarf this bound,
-    // or a regression that ignored cancellation would finish inside it and pass.
     private static final long MAX_CANCELLATION_MILLIS = 5000;
 
     private static void assertCancelledPanic(BamlPanic exc) {
@@ -120,9 +91,6 @@ class TestCancellation {
         sleepMillis(50);
         ctx.cancel();
 
-        // Design B: BamlCancelledError extends CancellationException, so join()
-        // surfaces it DIRECTLY (not wrapped in CompletionException) and the
-        // future reports itself cancelled.
         BamlCancelledError reason = assertThrows(BamlCancelledError.class, future::join);
         assertCancelledReason(reason);
         assertTrue(future.isCancelled());
@@ -152,7 +120,6 @@ class TestCancellation {
                             sleepMillis(50);
                             throw new RuntimeException("cancel siblings");
                         });
-        // TaskGroup semantics: a failing sibling cancels the others.
         failSoon.whenComplete(
                 (v, ex) -> {
                     if (ex != null) {
@@ -163,10 +130,8 @@ class TestCancellation {
         assertThrows(
                 CompletionException.class,
                 () -> CompletableFuture.allOf(sleep, failSoon).join());
-        // The sibling's RuntimeError surfaced...
         CompletionException sibEx = assertThrows(CompletionException.class, failSoon::join);
         assertInstanceOf(RuntimeException.class, sibEx.getCause());
-        // ...and the sleeping sibling was cancelled.
         assertTrue(sleep.isCancelled());
         assertFastCancellation(start);
     }
@@ -176,9 +141,6 @@ class TestCancellation {
         long start = System.nanoTime();
         CompletableFuture<Void> future = Fns.SleepMs_async(60000L);
 
-        // get(timeout) only bounds the wait; the 60s call itself stays in
-        // flight until cancelled, and an uncancelled engine future is
-        // exactly what the shutdown path waits on.
         try {
             assertThrows(TimeoutException.class, () -> future.get(50, TimeUnit.MILLISECONDS));
         } finally {

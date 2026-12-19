@@ -1,4 +1,3 @@
-"""Host bodies run inline; the runtime owns context and recording lifecycle."""
 
 from __future__ import annotations
 
@@ -25,7 +24,7 @@ from ._host_capture import register_capture as register_capture, capture_for as 
 
 
 class TraceUsageError(TypeError):
-    """Invalid marker configuration or a recognizably unsupported host shape."""
+    pass
 
 
 def _options_handle(options):
@@ -33,15 +32,12 @@ def _options_handle(options):
         return None
     if not isinstance(options, get_type_map().get_class("trace.Options")):
         raise TraceUsageError("instrument accepts generated trace.Options or None")
-    # The options are a reference to the runtime's instance.
     return options._to_pyhandle()
 
 
 def _enter(marker, caller, inputs):
     active = _current_execution_context.get()
     try:
-        # The marker holds the definition and options, read once when the
-        # function was instrumented.
         execution, state, cancel = _begin_host_invocation(
             marker,
             active._state if active is not None else None,
@@ -52,8 +48,6 @@ def _enter(marker, caller, inputs):
     except TypeError as error:
         raise TraceUsageError("invalid host execution context") from error
     except Exception:
-        # One diagnostic per failure. Neither logging nor recording may replace
-        # an application's return value or escaping exception.
         _diagnostic("host trace entry failed")
         return None, None
 
@@ -95,21 +89,10 @@ def _exit(execution, token, outcome, value):
 
 
 def _exception_capture(error):
-    # The capture adapter applies the same exception defaults and registered
-    # projections to passed, returned, and escaping exceptions.
     return error
 
 
 def instrument(function_or_options=None, *, name=None):
-    """Instrument an ordinary Python function or native coroutine function.
-
-    Without options, capture outputs and errors; inputs require an explicit request.
-    Pass trace.empty_span() to record a span without requesting values.
-    Native generators and arbitrary callable objects are currently unsupported.
-    Construction validates configuration but captures no execution context.
-    Mode and capture requests default Python-to-BAML calls in the body; an
-    explicit _baml trace control overrides these defaults (None opts out).
-    """
     if name is not None and (not isinstance(name, str) or not name):
         raise TraceUsageError("instrument name must be a nonempty string or None")
     wrapper_line = _caller_site()[1]
@@ -159,7 +142,6 @@ def instrument(function_or_options=None, *, name=None):
                     values.pop(parameters[0], None)
                 return values
             except Exception:
-                # The ordinary call still supplies its own argument error.
                 return None
 
         if inspect.iscoroutinefunction(function):

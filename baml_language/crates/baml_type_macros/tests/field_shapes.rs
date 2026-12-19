@@ -1,8 +1,3 @@
-//! Every field shape the macro accepts, through everything it generates: the
-//! traits, the walkers and mappers, the conversions that reinterpret (`Ty` and
-//! `CoreTy`, both deep) and the ones that rebuild (`ShallowTy`), the interned
-//! twin, and the wire format.
-
 use std::hash::{Hash, Hasher};
 
 use baml_type_macros::ty_family;
@@ -42,13 +37,10 @@ ty_family! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, BorshSerialize, BorshDeserialize)]
     #[borsh(use_discriminant = true)]
     pub enum Ty<N: Clone = Head> {
-        // No indirection and no family type: kept as written.
         #[axis(core)]
         Plain(u32, N, Option<N>, Vec<N>, (u32, N), Option<(u32, N)>) = 0,
-        // Boxes of neither a family type nor a head.
         #[axis(core)]
         HeadFree(Box<u32>, Box<[u32]>, Option<Box<u32>>, Option<Box<[u32]>>) = 1,
-        // Boxes of heads.
         #[axis(core)]
         Heads(Box<N>, Box<[N]>, Option<Box<[(u32, N)]>>, Box<[Option<N>]>) = 2,
         #[axis(core)]
@@ -60,7 +52,6 @@ ty_family! {
         } = 3,
         #[axis(core)]
         Satellites(Args<N>, Box<Fields<N>>, Box<[Fields<N>]>, Option<Box<Args<N>>>) = 4,
-        // A bare tuple: one convertible element, two, one alone, and nested.
         #[axis(core)]
         Tuples((u32, Args<N>), (Args<N>, N, Args<N>), (Args<N>,), (u32, (N, Args<N>))) = 5,
         #[axis(core)]
@@ -79,7 +70,6 @@ ty_family! {
 
 const HEAD: Head = Head(9);
 
-/// What builds the trees, for the family and for the same types derived.
 macro_rules! builders {
     () => {
         fn args(child: &Ty) -> Args {
@@ -98,8 +88,6 @@ macro_rules! builders {
             }
         }
 
-        /// A tree of every variant but `Extra` and `More`, with `child` at each place a type can
-        /// be, and how many places that is at any depth.
         fn trees(child: &Ty) -> Vec<(Ty, usize)> {
             let boxed = || Box::new(child.clone());
             vec![
@@ -181,8 +169,6 @@ macro_rules! builders {
 
 builders!();
 
-/// The boxed types of the family as they would be written by hand, with the
-/// traits derived.
 mod derived {
     use super::{BorshDeserialize, BorshSerialize, HEAD, Head};
 
@@ -250,7 +236,6 @@ mod derived {
 
     builders!();
 
-    /// The trees of `super::samples`.
     pub fn samples() -> Vec<Ty> {
         [plain(), Ty::Extra]
             .iter()
@@ -260,7 +245,6 @@ mod derived {
     }
 }
 
-/// Trees that differ in their variant, and in a child of the same variant.
 fn samples() -> Vec<Ty> {
     [plain(), Ty::Extra]
         .iter()
@@ -269,7 +253,6 @@ fn samples() -> Vec<Ty> {
         .collect()
 }
 
-/// What a value writes to a hasher, call by call.
 #[derive(Default)]
 struct Written(Vec<Vec<u8>>);
 
@@ -289,7 +272,6 @@ fn written(value: &impl Hash) -> Vec<Vec<u8>> {
     hasher.0
 }
 
-/// The traits are written out by the macro, and do what the derives do.
 #[test]
 fn traits_do_what_the_derives_do() {
     let (ours, derived) = (samples(), derived::samples());
@@ -325,7 +307,6 @@ fn walks_reach_every_child_and_head() {
             seen += 1;
         });
         assert_eq!(seen, children, "{tree:?}");
-        // Mapping goes to the same places: every `Extra` is replaced.
         let mapped = tree.map_children(&mut |_| plain());
         assert!(CoreTy::try_from(&mapped).is_ok(), "{mapped:?}");
 
@@ -365,8 +346,6 @@ fn every_conversion_keeps_the_tree() {
     }
 }
 
-/// `Extra` is refused wherever a type can be, also when only the last place
-/// of a tree holds it.
 #[test]
 fn narrowing_finds_a_wider_child_anywhere() {
     for (tree, children) in trees(&plain()) {
@@ -382,7 +361,6 @@ fn narrowing_finds_a_wider_child_anywhere() {
             });
             assert!(CoreTy::try_from(&tree).is_err(), "{tree:?}");
             assert!(<&CoreTy>::try_from(&tree).is_err());
-            // A shallow member holds the wide child, so this one rebuilds.
             let shallow = ShallowTy::try_from(&tree).unwrap();
             assert!(CoreTy::try_from(&shallow).is_err());
             assert!(CoreTy::try_from(shallow).is_err());
@@ -402,7 +380,6 @@ fn satellites_convert_like_the_tree() {
     assert!(CoreFields::try_from(fields(&Ty::Extra)).is_err());
 }
 
-/// The interned twin of each shape: a child is a handle, boxed or not.
 #[test]
 fn interned_shapes() {
     let args = || InternArgs {

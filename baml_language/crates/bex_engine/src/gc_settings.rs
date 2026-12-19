@@ -1,42 +1,15 @@
-//! Where an engine's heap gets its collection policy.
-//!
-//! Each setting resolves on its own, highest first: the environment variable,
-//! the value a publisher baked into a packed program (`[pack.gc]`), the
-//! default. The engine resolves once, when it is built; a bad value is an
-//! engine construction error naming its source, never a silent fallback.
-//!
-//! ```text
-//! BAML_GC_GROWTH=2.5          # growth: a multiple of the data that survived
-//! BAML_GC_MIN_GROWTH=2MiB     # min_growth: bytes, with B/KiB/MiB/GiB
-//! ```
 use std::ffi::OsString;
 
 pub use bex_heap::gc_policy::{GcSettingError, GcSettings, Growth, parse_min_growth};
 
-/// Overrides `growth` for source runs, tests, bridges and (unless renamed by
-/// the publisher) packed programs.
 pub const GROWTH_ENV_VAR: &str = "BAML_GC_GROWTH";
-/// Overrides `min_growth`, likewise.
 pub const MIN_GROWTH_ENV_VAR: &str = "BAML_GC_MIN_GROWTH";
 
-/// The collection policy an engine is asked to use, before the environment.
-///
-/// [`Default`] is what every source run, test and bridge uses: nothing baked,
-/// the standard variable names. A packed program carries the publisher's
-/// values and the names it reads (see `baml_exec::PackGc`).
-/// [`GcConfig::fixed`] reads no variable at all, for engines built only to
-/// inspect a program (`baml pack` resolving its targets) and for tests whose
-/// assertions depend on the policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GcConfig {
-    /// Baked `growth`; `None` keeps the default.
     pub growth: Option<Growth>,
-    /// Baked `min_growth` in bytes; `None` keeps the default. Validated by
-    /// [`GcConfig::resolve_with`] with the rest.
     pub min_growth: Option<usize>,
-    /// The variable that overrides `growth`; `None` reads nothing.
     pub growth_env_var: Option<String>,
-    /// The variable that overrides `min_growth`; `None` reads nothing.
     pub min_growth_env_var: Option<String>,
 }
 
@@ -52,7 +25,6 @@ impl Default for GcConfig {
 }
 
 impl GcConfig {
-    /// Exactly `settings`, whatever the environment says.
     pub fn fixed(settings: GcSettings) -> Self {
         Self {
             growth: Some(settings.growth()),
@@ -63,27 +35,22 @@ impl GcConfig {
     }
 }
 
-/// A GC setting that cannot work, with where it came from.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GcConfigError {
     #[error("invalid GC setting: {0}")]
     Env(#[from] baml_env::EnvError),
     #[error("invalid GC setting {source_name}: {error}")]
     Value {
-        /// The environment variable, or `[pack.gc] <key>` for a baked value.
         source_name: String,
         error: GcSettingError,
     },
 }
 
 impl GcConfig {
-    /// Resolve against the process environment.
     pub fn resolve(&self) -> Result<GcSettings, GcConfigError> {
         self.resolve_with(baml_env::os_var)
     }
 
-    /// Resolve against an injected environment (tests, hosts). Empty or
-    /// whitespace-only values are unset, as for every `BAML_*` variable.
     pub fn resolve_with(
         &self,
         mut read: impl FnMut(&str) -> Option<OsString>,
@@ -155,7 +122,6 @@ mod tests {
             (growth("2"), 16 * MIB)
         );
 
-        // Each variable overrides only its own setting.
         let settings = baked.resolve_with(env(&[(GROWTH_ENV_VAR, "0.5")])).unwrap();
         assert_eq!(
             (settings.growth(), settings.min_growth()),
@@ -169,7 +135,6 @@ mod tests {
             (growth("2"), 2 * MIB)
         );
 
-        // Only one baked: the other is the default.
         let half = GcConfig {
             min_growth: Some(4 * MIB),
             ..GcConfig::default()
@@ -180,7 +145,6 @@ mod tests {
             (growth("4"), 4 * MIB)
         );
 
-        // Empty is unset.
         let settings = baked
             .resolve_with(env(&[(GROWTH_ENV_VAR, "  "), (MIN_GROWTH_ENV_VAR, "")]))
             .unwrap();

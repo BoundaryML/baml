@@ -1,33 +1,4 @@
 #!/usr/bin/env python3
-"""Verify `--native` works from a clean install of candidate release archives.
-
-Serves the candidate wrapper and toolchain archives from a loopback manifest
-server, installs them into an empty BAML_HOME with the official installer
-(`scripts/install.sh`, or `install.ps1` on Windows), copies the Rust extension
-examples to a directory outside any BAML checkout, then for each example runs
-
-    baml check --native --rust
-    baml test --native
-    baml run --native main
-    baml build --native -o <bin>
-    <bin>
-
-and checks the program output. Every BAML development override is removed
-from the environment, so the installed toolchain must carry everything
-native builds need (runtime and stdlib archives, the Rust SDK).
-
-When a `wasm32-unknown-unknown` target-libs archive is present in `--artifacts`
-(or `--verify-wasm` is passed), also verifies lazy on-demand download of the
-wasm32 runtime/stdlib archives via `baml build --target wasm32-unknown-unknown`,
-`baml build --wasm`, `baml build --recipe cloudflare-workers`, and
-`baml run --recipe cloudflare-workers`.
-
-With `--manifest-base-url`, installs a published release instead of serving
-local archives (post-publish verification).
-
-Requires Rust (rustup recommended) and the platform C toolchain; see
-baml_language/docs/native-toolchain.md.
-"""
 
 import argparse
 import hashlib
@@ -46,7 +17,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples" / "rust_ext"
 
-# Every target the wrapper insists a manifest lists (wrapper/baml_src/install.baml).
 WRAPPER_MANIFEST_TARGETS = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -58,8 +28,6 @@ WRAPPER_MANIFEST_TARGETS = [
     "aarch64-pc-windows-msvc",
 ]
 
-# Development overrides that would let a broken release pass by borrowing a
-# checkout's files.
 SCRUBBED_ENV = [
     "BAML_RUST_SDK_DIR",
     "BAML_RUNTIME_LIB",
@@ -80,7 +48,6 @@ SCRUBBED_ENV = [
 
 WASM_TARGET_TRIPLE = "wasm32-unknown-unknown"
 
-# (package folder, extra `main` args, substrings the output must contain)
 EXAMPLES_TO_RUN = [
     ("packages/pkg_regex", [], ["matched=true", "found=release-42"]),
     ("packages/pkg_io", [], ["ping-from-baml"]),
@@ -119,9 +86,6 @@ def manifest(
     channel=None,
     target_libs: dict | None = None,
 ) -> str:
-    """A release manifest serving each target's own candidate archive when
-    present, and the host's (`fallback`) for the rest, which the wrapper only
-    requires to be listed."""
 
     def artifact(archive: Path) -> dict:
         return {"url": f"{base}/{archive.name}", "sha256": sha256(archive)}
@@ -213,8 +177,6 @@ def clean_env(home: Path, base_url: str) -> dict:
             "BAML_WRAPPER_BCS_TELEMETRY": "off",
             "DO_NOT_TRACK": "1",
             "BOUNDARY_API_KEY": "local",
-            # Behave the same locally and in CI (and whether or not this runs
-            # under a coding agent, which would otherwise require the BAML skill).
             "CI": "true",
         }
     )
@@ -289,8 +251,6 @@ PURE_BAML_MAIN = """function main(name: string = "cross") -> string {
 }
 """
 
-# Links both `libstd_fs.a` and `libstd_http.a` (`aws-lc-sys`) so cross-pack
-# verifies native stdlib static archives, not just `libbex2_runtime.a`.
 STDLIB_CROSS_MAIN = """function main(fetch_url: string = "") -> string {
     let exists = baml.fs.exists("/etc/hosts");
     if (fetch_url != "") {
@@ -312,7 +272,6 @@ def sdk_channel(home: Path, version: str) -> str:
 
 
 def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path) -> None:
-    """Pack Linux binaries from this host; another runner executes them."""
     home = Path(env["BAML_HOME"])
     channel = sdk_channel(home, args.version)
     pure = examples / "apps" / "pure_baml"
@@ -326,7 +285,6 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
     out.mkdir(parents=True, exist_ok=True)
     expected = {}
     for target in args.cross_target:
-        # User `rust` crates compile for the target with the SDK's pinned Rust.
         run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--target", target], examples, env, log)
         for folder, main_args, wants in [
             ("apps/pure_baml", [], ["hello-cross-native"]),
@@ -345,7 +303,6 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
 
 
 def run_packed(directory: Path, target: str, log: list) -> None:
-    """Run binaries `--cross-target` packed on another host, matching `target`."""
     expected = json.loads((directory / "expected.json").read_text(encoding="utf-8"))
     matched = 0
     for name, spec in expected.items():
@@ -381,7 +338,6 @@ WASM_REFLECT_VERIFY_MAIN = """function main() -> string throws unknown {
 
 
 def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> None:
-    """Verify on-demand wasm32 target-libs download and wasm/Workers builds."""
     home = Path(env["BAML_HOME"])
     wasm_lib_dir = home / "toolchains" / version / "lib" / WASM_TARGET_TRIPLE
     if wasm_lib_dir.exists():
@@ -392,7 +348,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
     (project / "baml.toml").write_text('[package]\nname = "wasm_verify"\n', encoding="utf-8")
     (project / "baml_src" / "main.baml").write_text(WASM_VERIFY_MAIN, encoding="utf-8")
 
-    # 1. Raw target mode emits ONLY the `.wasm` binary and lazily downloads `lib/wasm32-unknown-unknown/`.
     raw_dir = project / "raw_out"
     raw_wasm = raw_dir / "app.wasm"
     run([baml, "build", "--target", WASM_TARGET_TRIPLE, "-o", raw_wasm], project, env, log)
@@ -419,7 +374,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
     )
     print("ok: wasm_verify build --target wasm32-unknown-unknown (lazy download)", flush=True)
 
-    # 2. Portable JS + Wasm bundle.
     wasm_dir = project / "wasm_out"
     wasm_out = wasm_dir / "app"
     run([baml, "build", "--wasm", "-o", wasm_out], project, env, log)
@@ -441,7 +395,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
         out = run([node, "--input-type=module", "-e", script], project, env, log)
         check_output("wasm_verify", "build --wasm (node)", out, ["hello-toolchain-wasm"])
 
-    # 3. Cloudflare Workers recipe build.
     cf_dir = project / "cf_out"
     run([baml, "build", "--recipe", "cloudflare-workers", "-o", cf_dir], project, env, log)
     for expected_file in ("wasm_verify.wasm", "index.mjs", "index.d.mts", "worker.mjs", "wrangler.jsonc"):
@@ -449,7 +402,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
             raise SystemExit(f"baml build --recipe cloudflare-workers did not create {cf_dir / expected_file}")
     print("ok: wasm_verify build --recipe cloudflare-workers", flush=True)
 
-    # 4. Cloudflare Workers & Node-Wasm recipe run/test (when Node is present).
     if node:
         out = run(
             [baml, "run", "--recipe", "cloudflare-workers", "main", "--", "--name", "cf"],
@@ -461,7 +413,6 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
         run([baml, "test", "--recipe", "node-wasm", "--all"], project, env, log)
         run([baml, "test", "--recipe", "cloudflare-workers", "--all"], project, env, log)
 
-    # 5. Dynamic `reflect.Package.compile` using the lazily downloaded compiler sidecar.
     reflect_project = work / "wasm_reflect_verify"
     (reflect_project / "baml_src").mkdir(parents=True)
     (reflect_project / "baml.toml").write_text('[package]\nname = "wasm_reflect_verify"\n', encoding="utf-8")

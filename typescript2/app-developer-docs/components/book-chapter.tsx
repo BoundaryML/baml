@@ -115,13 +115,11 @@ export function BookChapter({ versions }: { versions: BookChapterVersion[] }) {
       perspectiveHref(window.location.href, perspective),
       window.location.origin,
     );
-    // A preference change on a default-only chapter should not move the reader.
     if (nextActive !== active) {
       url.hash = target ?? '';
       pendingScroll.current = { heading: target, perspective };
     }
     save(perspective);
-    // Next integrates native history updates with useSearchParams, without a server round trip.
     window.history.pushState(
       null,
       '',

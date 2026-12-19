@@ -138,8 +138,6 @@ where
     pub name: &'t N,
     pub value: IndexMap<&'t str, BamlValueWithFlags<'s, 'v, 't, N>>,
 }
-/// The shape value read for a [`crate::sap_model::ShapedTy`]: the host builds
-/// the value of `name` from `value`.
 #[derive(Debug, Clone)]
 pub struct BamlShaped<'s, 'v, 't, N: TypeIdent>
 where
@@ -148,30 +146,17 @@ where
     pub name: &'t N,
     pub value: Box<BamlValueWithFlags<'s, 'v, 't, N>>,
 }
-/// When we parse the value:
-/// - If the value is complete, we return `Complete(value)`.
-/// - If the value is incomplete and has a partial parse, we return `Incomplete(<partial>)`.
-/// - If the input has not reached the value, the field's default
-///   ([`crate::sap_model::TypeRefDb::field_default`]) supplies `Pending(<inner default>)`.
 #[derive(Debug, Clone)]
 pub enum BamlStreamState<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
 {
-    /// The value has not yet been started; holds the inner type's default.
     Pending(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
     Incomplete(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
     Complete(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
 }
 
-/// A BAML value with associated metadata. Can be used to represent various kinds of metadata.
-///
-/// ## Generics
-/// - `M`: The type of metadata.
-/// - `N`: the type used by the host to identify a type reference (i.e. enum or class name).
 pub type BamlValueWithMeta<'s, 'v, 't, M, N> = ValueWithMeta<BamlValue<'s, 'v, 't, N>, M>;
-
-// --- serde::Serialize implementations ---
 
 impl<N: TypeIdent> serde::Serialize for BamlValue<'_, '_, '_, N> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -208,7 +193,6 @@ impl serde::Serialize for BamlInt {
 
 impl serde::Serialize for BamlBigint {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        // Bigints can exceed JSON number precision; serialize as a decimal string.
         serializer.serialize_str(&self.value.to_string())
     }
 }

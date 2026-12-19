@@ -1,8 +1,3 @@
-//! GC integration tests for handle-as-GC-root behavior.
-//!
-//! These tests verify that handles returned from `call_function` properly
-//! protect their referenced objects from garbage collection.
-
 mod common;
 
 use std::sync::Arc;
@@ -11,12 +6,6 @@ use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// Test that a handle prevents the referenced object from being collected.
-///
-/// The test goes beyond checking the local `result` binding: it passes the
-/// value *back through the engine* after GC to verify the engine can still
-/// round-trip it correctly — something that would fail if the underlying
-/// heap object had been collected or its memory corrupted during GC.
 #[tokio::test]
 async fn test_handle_prevents_gc_collection() {
     let source = r#"
@@ -38,7 +27,6 @@ async fn test_handle_prevents_gc_collection() {
         .unwrap(),
     );
 
-    // Get a handle to a string object
     let result = engine
         .call_function(
             "return_string",
@@ -53,18 +41,13 @@ async fn test_handle_prevents_gc_collection() {
         "Expected String, got {result:?}"
     );
 
-    // Trigger GC
     let _stats = engine.collect_garbage().await;
 
-    // Value should still be correct after GC (basic local-binding check)
     assert_eq!(
         result.clone(),
         BexExternalValue::String("hello world".to_string().into())
     );
 
-    // Strengthen: pass the value back through the engine after GC.
-    // If GC had corrupted or collected the underlying data, the engine
-    // would either panic or return a wrong value here.
     let echoed = engine
         .call_function(
             "echo_string",
@@ -81,7 +64,6 @@ async fn test_handle_prevents_gc_collection() {
     );
 }
 
-/// Test that handles to arrays preserve the entire structure.
 #[tokio::test]
 async fn test_array_preserved_through_gc() {
     let source = r#"
@@ -101,7 +83,6 @@ async fn test_array_preserved_through_gc() {
         .unwrap(),
     );
 
-    // Get a handle to the array
     let result = engine
         .call_function(
             "return_array",
@@ -116,10 +97,8 @@ async fn test_array_preserved_through_gc() {
         "Expected Array, got {result:?}"
     );
 
-    // Trigger GC
     let _stats = engine.collect_garbage().await;
 
-    // Array and all its elements should be preserved
     match result {
         BexExternalValue::Array { items, .. } => {
             assert_eq!(items.len(), 5);
@@ -130,12 +109,6 @@ async fn test_array_preserved_through_gc() {
     }
 }
 
-/// Test that GC updates forwarding pointers correctly.
-///
-/// This test verifies Gap #2 (root remapping) is fixed by:
-/// 1. Creating multiple objects that will be moved during GC
-/// 2. Triggering GC
-/// 3. Verifying all objects are still accessible at their new locations
 #[tokio::test]
 async fn test_gc_updates_forwarding_pointers() {
     let source = r#"
@@ -158,7 +131,6 @@ async fn test_gc_updates_forwarding_pointers() {
         .unwrap(),
     );
 
-    // Create objects
     let result = engine
         .call_function(
             "create_objects",
@@ -169,12 +141,10 @@ async fn test_gc_updates_forwarding_pointers() {
         .await
         .unwrap();
 
-    // Trigger multiple GC cycles to ensure forwarding works
     for _ in 0..3 {
         let _stats = engine.collect_garbage().await;
     }
 
-    // Objects should still be accessible with correct values
     match result {
         BexExternalValue::Array { items, .. } => {
             assert_eq!(items.len(), 3);
@@ -195,9 +165,6 @@ async fn test_gc_updates_forwarding_pointers() {
     }
 }
 
-/// Test that multiple handles survive GC.
-///
-/// This verifies the handle table is properly updated during GC.
 #[tokio::test]
 async fn test_multiple_handles_survive_gc() {
     let source = r#"
@@ -216,7 +183,6 @@ async fn test_multiple_handles_survive_gc() {
         .unwrap(),
     );
 
-    // Create multiple handles
     let h1 = engine
         .call_function(
             "make_string",
@@ -245,17 +211,13 @@ async fn test_multiple_handles_survive_gc() {
         .await
         .unwrap();
 
-    // Trigger GC
     let _stats = engine.collect_garbage().await;
 
-    // All handles should still be valid
     assert_eq!(h1, BexExternalValue::String("hello".to_string().into()));
     assert_eq!(h2, BexExternalValue::String("world".to_string().into()));
     assert_eq!(h3, BexExternalValue::String("test".to_string().into()));
 }
 
-/// Test that nested class instances (Outer → Inner) survive GC and remain
-/// correctly accessible through the engine.
 #[tokio::test]
 async fn test_gc_with_nested_class_instances() {
     let source = r#"
@@ -294,11 +256,8 @@ async fn test_gc_with_nested_class_instances() {
         .await
         .unwrap();
 
-    // Force GC to move objects and test that forwarding works correctly.
     let _stats = engine.collect_garbage().await;
 
-    // Access nested field through the GC'd handle.  If Gen2 fixup is broken
-    // the inner pointer will be stale and the engine will return wrong data.
     let result = engine
         .call_function(
             "user.get_inner_value",
@@ -312,8 +271,6 @@ async fn test_gc_with_nested_class_instances() {
     assert_eq!(result, BexExternalValue::Int(42));
 }
 
-/// Test that an enum variant survives GC and can be echoed back through
-/// the engine correctly.
 #[tokio::test]
 async fn test_gc_with_enum_variant_round_trip() {
     let source = r#"
@@ -350,7 +307,6 @@ async fn test_gc_with_enum_variant_round_trip() {
         .await
         .unwrap();
 
-    // Force GC.
     let _stats = engine.collect_garbage().await;
 
     let echoed = engine

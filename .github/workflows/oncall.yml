@@ -7,9 +7,6 @@ on:
       - 'tools/bctl'
       - 'tools/bctl_src/**'
   schedule:
-    # Thursday 4pm Pacific: announce Friday's incoming oncaller so they can
-    # prep the release PR ahead of time. The notify job also schedules Slack
-    # reminders for Friday 9am and 12pm Pacific (see bctl oncall notify).
     - cron: '0 16 * * 4'
       timezone: America/Los_Angeles
   workflow_dispatch:
@@ -45,11 +42,6 @@ jobs:
             echo "only_schedule=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # The intent of auto-merge here is to allow both automated schedule
-      # filling to work and to allow team members to do shift swaps using
-      # just github.dev. Repo-level auto-merge is disabled and the canary
-      # branch uses a merge queue, so `gh pr merge --auto` is rejected;
-      # enqueue directly via the GraphQL `enqueuePullRequest` mutation.
       - name: Enqueue to merge queue
         if: steps.scope.outputs.only_schedule == 'true'
         env:
@@ -96,7 +88,6 @@ jobs:
       - uses: peter-evans/create-pull-request@v8
         if: steps.check_changes.outputs.has_changes == 'true'
         with:
-          # Use a PAT so the generated pull_request event triggers CI.
           token: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE }}
           base: ${{ github.event.repository.default_branch || 'canary' }}
           branch: oncall/fill-schedule

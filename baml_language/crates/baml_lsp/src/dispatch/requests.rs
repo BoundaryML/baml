@@ -1,5 +1,3 @@
-//! Request handlers, in the two shapes the tables in [`super`] expect.
-
 use std::{path::PathBuf, sync::Arc};
 
 use lsp_types::{
@@ -16,35 +14,11 @@ use crate::{
     state::{GlobalState, SessionKey, SessionLifecycle},
 };
 
-/// What this server can do, for the `initialize` handshake. `encoding` is
-/// the session's negotiated position encoding; advertising it is mandatory
-/// whenever the client offered `positionEncodings`.
-///
-/// `open_panel` is whether the host installed
-/// [`GlobalState::set_open_panel_handler`]. Code lenses and
-/// [`OPEN_PANEL_COMMAND`] are advertised together and only then: a lens is a
-/// button for that command, so a host that cannot run it must not show one.
-///
-/// Diagnostics are push-only (`publishDiagnostics`); the pull provider is
-/// deliberately absent so editors never show each diagnostic twice.
-/// The BAML-specific protocol versions, published to clients in
-/// `capabilities.experimental.baml` so the extension's version-skew check
-/// has something to read (it silently skips servers that send nothing).
-///
-/// The playground numbers are the ones the `/api/ws` handshake's `hello`
-/// frame sends, so a client can learn them before opening a socket.
-///
-/// Playground protocol 3: `startRun` and `startPreviewRun` carry the
-/// arguments form's JSON text in `args` (protocol 2 sent proto bytes in
-/// `argsBytes`). The two are not compatible, so a client of either refuses
-/// a server of the other instead of hanging on a run that never starts.
 pub(crate) const LSP_PROTOCOL: u32 = 1;
 pub(crate) const MIN_SUPPORTED_CLIENT_LSP_PROTOCOL: u32 = 1;
 pub const PLAYGROUND_PROTOCOL: u32 = 3;
 pub const MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL: u32 = 3;
 
-/// The `BamlServerMetadata` the extension reads from
-/// `capabilities.experimental.baml` (camelCase is the wire contract).
 fn baml_server_metadata() -> serde_json::Value {
     serde_json::json!({
         "baml": {
@@ -76,9 +50,6 @@ pub fn server_capabilities(encoding: PositionEncoding, open_panel: bool) -> Serv
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
-        // `prepare_provider` is what lets the editor grey F2 out on a
-        // position this server refuses, instead of failing after the reader
-        // has typed a new name.
         rename_provider: Some(lsp_types::OneOf::Right(lsp_types::RenameOptions {
             prepare_provider: Some(true),
             work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
@@ -112,19 +83,11 @@ pub fn server_capabilities(encoding: PositionEncoding, open_panel: bool) -> Serv
             file_operations: None,
         }),
         diagnostic_provider: None,
-        // `.` (member/qualifier access) and `@` (attribute names) are the
-        // trigger characters: every other position completes from a typed
-        // prefix, which the editor already requests on. Items ship fully
-        // formed (signature, docs, edit), so there is nothing for a resolve
-        // round-trip to add.
         completion_provider: Some(lsp_types::CompletionOptions {
             trigger_characters: Some(vec![".".to_owned(), "@".to_owned()]),
             resolve_provider: Some(false),
             ..lsp_types::CompletionOptions::default()
         }),
-        // Lenses ship fully resolved; `codeLens/resolve` is the identity so
-        // clients that honour `resolveProvider` get an answer rather than
-        // `MethodNotFound`.
         code_lens_provider: open_panel.then_some(lsp_types::CodeLensOptions {
             resolve_provider: Some(true),
         }),
@@ -148,7 +111,6 @@ pub fn initialize_result(encoding: PositionEncoding, open_panel: bool) -> Initia
     }
 }
 
-/// The `initializationOptions` this server reads.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InitializationOptions {
@@ -159,13 +121,9 @@ struct InitializationOptions {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BamlClientOptions {
-    /// A materialized copy of the stdlib stubs; wins over the host's
-    /// environment/toolchain default when present.
     #[serde(default)]
     stdlib_dir: Option<PathBuf>,
 }
-
-// ── Owner-inline ─────────────────────────────────────────────────────────
 
 pub(super) fn initialize(
     state: &mut GlobalState,
@@ -233,8 +191,6 @@ pub(super) fn initialize(
     ))
 }
 
-/// The database is kept: a browser reload re-initializes against the same
-/// state, and the host tears the process down on `exit`.
 pub(super) fn shutdown(
     state: &mut GlobalState,
     session: SessionKey,
@@ -244,15 +200,8 @@ pub(super) fn shutdown(
     Ok(())
 }
 
-/// The one command this server implements: focus the BAML playground on a
-/// function, a test, or a testset. The id is a contract with the VS Code
-/// extension, which registers it client-side and routes it back here as
-/// `workspace/executeCommand`.
 pub const OPEN_PANEL_COMMAND: &str = "baml.openBamlPanel";
 
-/// The single argument of [`OPEN_PANEL_COMMAND`], and the payload handed to
-/// the host. Field names are the wire spelling; every field is optional, so
-/// a bare "open the playground" is `{}`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPanelArgs {
@@ -266,9 +215,6 @@ pub struct OpenPanelArgs {
     pub testset_name: Option<String>,
 }
 
-/// A resolved open-panel request: what the host is asked to do. `project` is
-/// always a real workspace root — resolution happens here, so hosts never
-/// re-derive it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPanelRequest {
     pub project: PathBuf,
@@ -293,8 +239,6 @@ pub(super) fn execute_command(
             "workspace/executeCommand ({OPEN_PANEL_COMMAND}): this host has no playground"
         )));
     };
-    // A missing argument means "just open it"; more than one is a client bug
-    // worth reporting rather than guessing at.
     let args: OpenPanelArgs = match params.arguments.len() {
         0 => OpenPanelArgs::default(),
         1 => serde_json::from_value(params.arguments.remove(0)).map_err(|error| {
@@ -322,8 +266,6 @@ pub(super) fn execute_command(
                     ))
                 })?
         }
-        // No project named: the sole workspace root is unambiguous, and it is
-        // the only shape that exists until the world-viewpoint unit lands.
         None => state
             .roots()
             .workspace_roots()
@@ -343,7 +285,6 @@ pub(super) fn execute_command(
     Ok(None)
 }
 
-/// Code lenses are produced fully resolved.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "dispatch-table signature: every handler is fallible"
@@ -356,11 +297,6 @@ pub(super) fn code_lens_resolve(
     Ok(lens)
 }
 
-// ── Snapshot ─────────────────────────────────────────────────────────────
-
-/// Whole-document formatting. A file that does not parse yields no edits
-/// (the diagnostics say why); an unchanged or `baml-format: ignore` file
-/// yields no edits.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "dispatch-table signature: handlers own their params"
@@ -375,8 +311,6 @@ pub(super) fn formatting(
         return Err(LspError::FileNotFound(path));
     };
     let text = file.text(db);
-    // The database text has `\n` line endings; the editor's buffer is what
-    // the edit applies to, so keep its line ending.
     let buffer = snap
         .open_documents()
         .get(&path)
@@ -394,8 +328,6 @@ pub(super) fn formatting(
     if formatted == buffer {
         return Ok(None);
     }
-    // Replace the whole document: [0:0, document end) in the session's
-    // encoding, so CRLF and non-ASCII last lines are measured correctly.
     let codec = PositionCodec::new(buffer, snap.cx().encoding);
     Ok(Some(vec![lsp_types::TextEdit {
         range: lsp_types::Range {
@@ -406,10 +338,6 @@ pub(super) fn formatting(
     }]))
 }
 
-// ── Snapshot lane: position-based features ───────────────────────────────────
-
-/// The (file, byte offset) a position request addresses, in the session's
-/// encoding.
 fn file_offset(
     snap: &crate::snapshot::Snapshot,
     text_document: &lsp_types::TextDocumentIdentifier,
@@ -443,11 +371,6 @@ pub(super) fn completion(
     let codec = PositionCodec::new(file.text(db), snap.cx().encoding);
     Ok(Some(lsp_types::CompletionResponse::List(
         lsp_types::CompletionList {
-            // Always incomplete, as rust-analyzer's lists are: the set
-            // depends on what has been typed, not just on the position. A
-            // leading `_` asks for a package's internals, so a client that
-            // re-filtered a cached list would answer that question itself —
-            // with the one list that deliberately left them out.
             is_incomplete: true,
             items: items
                 .iter()
@@ -524,11 +447,6 @@ pub(super) fn references(
     Ok((!locations.is_empty()).then_some(locations))
 }
 
-/// `textDocument/prepareRename`.
-///
-/// A refusal is `RequestFailed`, which the client shows to the reader — so [`baml_ide::RenameError`]'s
-/// message is the whole explanation they get, and says what is wrong rather
-/// than that something is.
 pub(super) fn prepare_rename(
     snap: &crate::snapshot::Snapshot,
     params: lsp_types::TextDocumentPositionParams,
@@ -550,12 +468,6 @@ pub(super) fn prepare_rename(
     ))
 }
 
-/// `textDocument/rename`.
-///
-/// The edit is all-or-nothing: `baml_ide::rename` either returns every span
-/// or refuses, so a client never applies a rename that covers part of the
-/// program. A span whose file has no URI (which no workspace file has) would
-/// silently shrink the edit, so that is a refusal too.
 pub(super) fn rename(
     snap: &crate::snapshot::Snapshot,
     params: lsp_types::RenameParams,
@@ -617,9 +529,6 @@ pub(super) fn workspace_symbol(
 ) -> Result<Option<lsp_types::WorkspaceSymbolResponse>, LspError> {
     let query = params.query;
     let db = snap.db();
-    // The compiler-visible set: workspace symbols plus the stdlib, so
-    // `String` or `deep_copy` are findable — goto-def on the result then
-    // rides the stdlib URI mapping.
     let files = baml_db::baml_compiler2_hir::compiler2_all_files(db);
     let symbols = baml_ide::search_symbols(db, &files, &query);
     let infos: Vec<lsp_types::SymbolInformation> = symbols
@@ -647,11 +556,6 @@ pub(super) fn workspace_symbol(
     Ok(Some(lsp_types::WorkspaceSymbolResponse::Flat(infos)))
 }
 
-// ── Snapshot lane: semantic tokens + inlay hints ─────────────────────────────
-
-/// Encode ide-layer tokens with LSP line/character deltas in the session's
-/// encoding. Multi-line tokens are split into per-line segments (VS Code has
-/// no multiline-token capability); document order in, monotonic deltas out.
 fn encode_semantic_tokens(
     tokens: &[baml_ide::SemanticToken],
     codec: &PositionCodec<'_>,
@@ -680,8 +584,6 @@ fn encode_semantic_tokens(
     out
 }
 
-/// The full-tokens response plus the baseline commit for the owner. Shared
-/// by the full and (fallback path of the) delta handler.
 fn full_tokens_with_commit(
     snap: &crate::snapshot::Snapshot,
     uri: &lsp_types::Url,
@@ -733,8 +635,6 @@ pub(super) fn semantic_tokens_delta(
         Ok(computed) => computed,
         Err(error) => return (Err(error), None),
     };
-    // Diff only against the baseline the client says it holds; anything else
-    // (evicted on close, another document, a stale id) falls back to full.
     let baseline = snap
         .cx()
         .token_baselines
@@ -762,7 +662,6 @@ pub(super) fn semantic_tokens_delta(
         .zip(current[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    // Edit offsets count *integers*, five per token (LSP flattens the data).
     let edits = if prefix == previous.len() && previous.len() == current.len() {
         Vec::new()
     } else {
@@ -853,8 +752,6 @@ pub(super) fn inlay_hint(
     Ok(Some(hints))
 }
 
-/// One lens per runnable item in the file, each carrying a fully-resolved
-/// [`OPEN_PANEL_COMMAND`].
 #[expect(
     clippy::needless_pass_by_value,
     reason = "dispatch-table signature: handlers own their params"
@@ -868,8 +765,6 @@ pub(super) fn code_lens(
     let Some(file) = db.get_file(&path) else {
         return Err(LspError::FileNotFound(path));
     };
-    // Lenses run things, and only a workspace root has a runtime to run them
-    // in; stdlib and dependency files are read-only views.
     let Some(project) = snap
         .roots()
         .root_for_path(&path)
@@ -930,9 +825,6 @@ mod tests {
 
     #[test]
     fn metadata_is_published_for_the_version_skew_check() {
-        // The extension reads `capabilities.experimental.baml` and SILENTLY
-        // skips the skew check when it is absent — so an empty `experimental`
-        // is not a smaller surface, it is an unchecked deployment.
         let caps = server_capabilities(PositionEncoding::UTF16, false);
         let experimental = caps
             .experimental
@@ -940,9 +832,6 @@ mod tests {
         let baml = &experimental["baml"];
         assert_eq!(baml["lspProtocol"], 1);
         assert_eq!(baml["minSupportedClientLspProtocol"], 1);
-        // The protocol numbers are a contract with the TypeScript clients, so
-        // they are pinned as literals (a silent regression of a constant
-        // fails here) and checked against the range each client compiles in.
         assert_eq!(baml["playgroundProtocol"], 3, "mirrors the WS hello");
         assert_eq!(baml["minSupportedClientPlaygroundProtocol"], 3);
         assert!(baml["toolchainVersion"].is_string());
@@ -967,7 +856,6 @@ mod tests {
         }
     }
 
-    /// The value of `export const NAME = <number>;` in a TypeScript source.
     fn ts_const(source: &str, name: &str) -> u32 {
         let needle = format!("export const {name} = ");
         let start = source
@@ -1005,9 +893,6 @@ mod tests {
         assert!(capabilities.diagnostic_provider.is_none());
     }
 
-    /// Lenses and the command they invoke are advertised together, and only
-    /// when the host can actually run it — a lens for a command the server
-    /// would reject is a button that does nothing.
     #[test]
     fn code_lens_is_advertised_only_with_a_playground_host() {
         let without = server_capabilities(PositionEncoding::UTF16, false);
@@ -1027,8 +912,6 @@ mod tests {
         );
     }
 
-    /// The lens payload is the command payload: what a lens serializes must
-    /// round-trip through the argument the client sends back.
     #[test]
     fn open_panel_args_round_trip_in_the_wire_spelling() {
         let args = OpenPanelArgs {
@@ -1046,7 +929,6 @@ mod tests {
             serde_json::from_value::<OpenPanelArgs>(value).unwrap(),
             args
         );
-        // A bare open carries no argument at all.
         assert_eq!(
             serde_json::from_value::<OpenPanelArgs>(serde_json::json!({})).unwrap(),
             OpenPanelArgs::default()

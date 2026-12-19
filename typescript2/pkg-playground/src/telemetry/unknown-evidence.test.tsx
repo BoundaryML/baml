@@ -14,10 +14,6 @@ import { ContextInspector, OverviewTab } from './TelemetryView';
 
 const MS = 1_000_000;
 
-/**
- * A calling context from an older BTEL recording: completed calls, but no
- * starts, selections or population outcomes.
- */
 function btelPath(
   overrides: Partial<TelemetryCallPath> & { callPathId: string },
 ): TelemetryCallPath {
@@ -63,7 +59,6 @@ function btelExecution(
     status: 'failed',
     threadsTotal: 1,
     totalCalls: 4,
-    // Older aggregates record no outcomes: how many calls errored is unknown.
     totalErrors: null,
     valueState: null,
     ...overrides,
@@ -99,7 +94,6 @@ function erroredCall(): TelemetryCall {
   };
 }
 
-/** What the LSP sends for a retained errored call: no throw provenance. */
 function erroredCallEntry(): TelemetryErrorCapture {
   return {
     callFqn: 'user.Classify',
@@ -171,8 +165,6 @@ describe('unknown counts stay unknown', () => {
     expect(classify?.errors).toBe(null);
     expect(classify?.enters).toBe(3);
     expect(evidence.totalCalls).toBe(4);
-    // Gaps are subtractions from known counts: main's one call was not
-    // retained, and one of Classify's three was.
     expect(evidence.gaps.map((gap) => [gap.contextId, gap.calls])).toEqual([
       ['rec:p1', 1],
       ['rec:p2', 2],
@@ -193,7 +185,6 @@ describe('unknown counts stay unknown', () => {
     const b = evidence.contexts.find((c) => c.id === 'b');
     expect(b?.selfMs).toBe(null);
     expect(b?.enters).toBe(null);
-    // No count, no subtraction: no gap is invented.
     expect(evidence.gaps.find((gap) => gap.contextId === 'b')).toBeUndefined();
     expect(sumOf([1, null, 2], (value) => value)).toBe(null);
     expect(sumOf([1, 2], (value) => value)).toBe(3);
@@ -364,7 +355,6 @@ describe('errored calls are not throws', () => {
     const evidence = buildEvidence(btelTelemetry());
     const [entry] = evidence.errors;
     expect(entry.grain).toBe('erroredCall');
-    // The function and call the error was seen on, for pivoting into Trace.
     expect(entry.fn).toBe('Classify');
     expect(entry.callId).toBe('rec:3');
     expect(entry.stack).toEqual([]);
@@ -568,8 +558,6 @@ describe('recorded raises', () => {
             raiseKind: 'rethrow',
             source: 'bytecode',
           }),
-          // Proven to pass along an error thrown outside this execution: a
-          // distinct error, not an unproven one.
           raise({
             errorId: 'rec:13',
             kind: 'rethrow',

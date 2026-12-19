@@ -1,10 +1,3 @@
-//! The host boundary: a value is built as what it says it is, then checked
-//! against its slot (`bex_engine::hydrate`). These tests pass host
-//! `BexExternalValue`s a BAML call site cannot express, and pin both halves:
-//! a value that says something the program cannot hold is refused as it is
-//! built (naming where), and a well-built value that is not a member of its
-//! slot is refused by the one membership question the type system asks.
-
 mod common;
 
 use std::sync::Arc;
@@ -42,7 +35,6 @@ async fn call(
         .await
 }
 
-/// The refusal's message, or a panic with whatever else came back.
 #[track_caller]
 fn refusal(result: Result<BexExternalValue, EngineError>) -> String {
     match result {
@@ -84,8 +76,6 @@ fn instance(
     }
 }
 
-// ── The check: one membership question against the slot ─────────────────────
-
 #[tokio::test]
 async fn a_scalar_is_refused_where_another_scalar_is_declared() {
     let source = r#"
@@ -109,7 +99,6 @@ async fn a_list_is_the_type_its_host_states_and_generics_are_invariant() {
     let source = r#"
         function count(xs: (int | string)[]) -> int { xs.length() }
     "#;
-    // `[1, 2]` sent as an `int[]` is an `int[]`, which is not a `(int | string)[]`.
     let message = refusal(
         call(
             source,
@@ -126,8 +115,6 @@ async fn a_list_is_the_type_its_host_states_and_generics_are_invariant() {
         "argument `xs` of `count`: Value of type 'int[]' does not match the declared type \
          `(int | string)[]`"
     );
-    // The same items sent as the slot's own type are taken: the host coerces,
-    // the engine checks.
     let either = WireTy::Union(Box::new([WireTy::Int, WireTy::String]));
     assert_eq!(
         call(
@@ -266,8 +253,6 @@ async fn the_json_alias_takes_a_json_typed_tree() {
     let json = WireTy::TypeAlias(WireHead::Static(TypeName::from_dotted_path(
         "baml.json.json",
     )));
-    // A host whose slot is `json` states `json[]` for a list: that is the type
-    // a list BAML parsed from JSON has.
     assert_eq!(
         call(
             source,
@@ -278,8 +263,6 @@ async fn the_json_alias_takes_a_json_typed_tree() {
         .unwrap(),
         BexExternalValue::Int(2)
     );
-    // An `int[]` is a value of another type: `int[] <: json` fails because
-    // `int[]` is not `json[]` (generics are invariant).
     let message = refusal(
         call(
             source,
@@ -304,7 +287,6 @@ async fn an_opaque_host_value_is_a_host_value_instance() {
         bex_resource_types::HostKey::new(7_001).expect("nonzero"),
         HostValueKind::Opaque,
     ));
-    // `unknown` takes every value; the opaque value comes back as itself.
     assert_eq!(
         call(source, "keep", vec![opaque.clone()]).await.unwrap(),
         opaque
@@ -318,8 +300,6 @@ async fn an_opaque_host_value_is_a_host_value_instance() {
 
 #[tokio::test]
 async fn a_class_holding_native_data_cannot_be_built_by_a_host() {
-    // `baml.media.Image` is a `rust class`: a host sends the media
-    // itself, never the class by its fields.
     let source = r#"
         function width(x: image) -> int { 1 }
     "#;
@@ -357,8 +337,6 @@ async fn media_lands_as_its_kind() {
     );
 }
 
-// ── Building: what the value says, the program must hold ─────────────────────
-
 #[tokio::test]
 async fn a_child_outside_its_stated_component_type_is_refused_where_it_is() {
     let source = r#"
@@ -366,8 +344,6 @@ async fn a_child_outside_its_stated_component_type_is_refused_where_it_is() {
         class Holder { items Point[] }
         function first_x(h: Holder) -> int { h.items[0].x }
     "#;
-    // The heap never holds a `Point` with a string `x`: the refusal names the
-    // path to the child.
     let bad = instance(
         "user.Holder",
         vec![],
@@ -389,7 +365,6 @@ async fn a_child_outside_its_stated_component_type_is_refused_where_it_is() {
         "argument `h` of `first_x`: at `.items[0].x`: Value of type 'string' does not match \
          the declared type `int`"
     );
-    // A list stated as `int[]` never holds a string either.
     let source = r#"
         function sum(xs: int[]) -> int { xs[0] }
     "#;
@@ -522,8 +497,6 @@ async fn a_map_states_a_key_type_its_keys_inhabit() {
         .unwrap(),
         BexExternalValue::Int(2)
     );
-    // Keys cross the boundary as strings, so a stated key type has to hold
-    // them, and each key has to be a member of it.
     let message = refusal(
         call(
             source,
@@ -567,7 +540,6 @@ async fn a_host_callable_arrives_with_its_function_type() {
     let source = r#"
         function apply(f: (int) -> int, x: int) -> int { f(x) }
     "#;
-    // A callable by key alone says nothing about what it takes or returns.
     let bare = BexExternalValue::HostValue(HostValueArc::new(
         bex_resource_types::HostKey::new(7_002).expect("nonzero"),
         HostValueKind::Callable,
@@ -577,7 +549,6 @@ async fn a_host_callable_arrives_with_its_function_type() {
         message.contains("a host callable arrives with the function type it inhabits"),
         "{message}"
     );
-    // One of another function type is a value of another type.
     let stringly = BexExternalValue::HostCallable {
         handle: HostValueArc::new(
             bex_resource_types::HostKey::new(7_003).expect("nonzero"),
@@ -592,7 +563,6 @@ async fn a_host_callable_arrives_with_its_function_type() {
         message.contains("Value of type '(string) -> string throws unknown' does not match"),
         "{message}"
     );
-    // An optional parameter is addressed by name, so its type names it.
     let nameless = BexExternalValue::HostCallable {
         handle: HostValueArc::new(
             bex_resource_types::HostKey::new(7_004).expect("nonzero"),
@@ -624,7 +594,6 @@ async fn a_union_envelope_is_not_a_host_value() {
         message.contains("a union envelope is not a host value"),
         "{message}"
     );
-    // The value itself, as it is, is a member of the union.
     let BexExternalValue::Union { value, .. } =
         call(source, "echo", vec![BexExternalValue::Int(7)])
             .await
@@ -635,13 +604,8 @@ async fn a_union_envelope_is_not_a_host_value() {
     assert_eq!(*value, BexExternalValue::Int(7));
 }
 
-// ── Membership is the value's, not the primitive's, where a literal is declared ─
-
 #[tokio::test]
 async fn a_literal_field_is_checked_per_value_not_per_primitive() {
-    // Two instances of one class in one list: the first inhabits the literal
-    // field, the second does not. The answer for the second must not be the
-    // first's just because both hold strings.
     let source = r#"
         class Sq { kind "square" }
         function second(xs: Sq[]) -> string { xs[1].kind }
@@ -666,7 +630,6 @@ async fn a_literal_field_is_checked_per_value_not_per_primitive() {
         "argument `xs` of `second`: at `[1].kind`: Value of type 'string' does not match the \
          declared type `\"square\"`"
     );
-    // The same through a recursive alias that mentions a literal.
     let kind = WireTy::TypeAlias(WireHead::Static(TypeName::from_dotted_path("user.Kind")));
     let message = refusal(
         call(
@@ -689,11 +652,6 @@ async fn a_literal_field_is_checked_per_value_not_per_primitive() {
     );
 }
 
-/// A slot that mentions literal types is asked per value, restricted to what
-/// a value of its primitive can inhabit: an int is tried against the int
-/// literals alone, a string against the string ones, and a float or a bool
-/// against nothing (there is no float literal type, and the slot names no
-/// `bool`), so each is decided without the whole union.
 #[tokio::test]
 async fn a_literal_slot_admits_a_value_by_its_primitives_literals() {
     let source = r#"
@@ -744,8 +702,6 @@ async fn a_literal_slot_admits_a_value_by_its_primitives_literals() {
 
 #[tokio::test]
 async fn a_type_value_naming_an_undeclared_variant_is_refused() {
-    // A host-stated `Color.Purple` names a variant the enum does not declare:
-    // refused as it lands, since reflecting on it would have no value to give.
     let source = r#"
         enum Color { Red, Green }
         function lit_value(t: reflect.Type) -> unknown {
@@ -763,7 +719,6 @@ async fn a_type_value_naming_an_undeclared_variant_is_refused() {
         message.contains("variant the enum does not declare"),
         "{message}"
     );
-    // The declared variant reflects to its value.
     let red = BexExternalValue::Adt(BexExternalAdt::WireType(WireTy::EnumVariant(
         WireHead::Static(TypeName::from_dotted_path("user.Color")),
         baml_type::Name::new("Red"),

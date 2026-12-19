@@ -1,11 +1,8 @@
-// What we'll build: right after the primer. Ladder scope + full architecture with strict guardrails
-// (moved here from 07b-today.js), the guide's opening replay, and one message flowing through it.
 (() => {
   Deck.title("build", "primer", "Part B", "What we'll build", [
     "Before we set up, let's see where we end up, and how the pieces connect.",
   ]);
 
-  // ---- Today: rungs 1 to 3 + strict guardrails (moved from 07b-today.js to avoid double-intro)
   const strict = { approvals: "wait", secrets: "wait", cloud: "wait", users: "wait" };
 
   Deck.add({
@@ -37,7 +34,6 @@
       ${Deck.arch({ upto: 15, tags: "chapter", states: { 1: { mark: strict } } })}`,
   });
 
-  // the guide's opening replay ("Where we end up", page/workshop.src.html #hero), from a real run
   const MSGS = [
     { cls: "user", html: "Save a tool that gets the top Hacker News stories, then show me the top 3." },
     { cls: "card", html: `<b>create_tool</b>hn_top_stories <span class="bad">&times; add a /// doc comment above function hn_top_stories</span>` },
@@ -47,7 +43,6 @@
       <li>Critical Vulnerability Chain in TeamViewer Clients (530 points)</li><li>No Internet, No Problem: LoRa for an Off-Grid Alpine Hut (522 points)</li></ol>` },
   ];
 
-  // chat pieces, shared by W1 (large) and W3 (narrow)
   const chatCss = `
     .wchat{display:flex;flex-direction:column;gap:18px}
     .wchat .m{max-width:94%;transition:opacity .45s var(--ease),transform .45s var(--ease)}
@@ -64,7 +59,6 @@
     return `<div class="m ${m.cls}" data-at="${stepOf(i)}" ${past !== null ? `data-on="${past}:past"` : ""}>${m.html}</div>`;
   }).join("");
 
-  // ---- W1: the chat and the tools list
   Deck.add({
     id: "build-chat",
     section: "primer",
@@ -107,9 +101,6 @@
       </div>`,
   });
 
-  // ---- W3: the W1 chat replayed beside the architecture; each message lights the boxes it passes through
-  // [message index or null, turns started on that step]
-  // each path's caption quotes the real chat (MSGS), since the chat itself no longer fits beside the figure
   const BEATS = [
     [0, [{ path: "your message: browser server loop | Save a tool that gets the top Hacker News stories" }]],
     [1, [{ path: "create_tool: loop model sandbox toolbox! | × add a /// doc comment" }]],

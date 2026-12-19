@@ -5,7 +5,6 @@ using Baml;
 using Baml.Cffi;
 using CsharpPrimitiveEdges;
 
-// A BAML int is 64-bit, so every long is one.
 const long BamlIntMinimum = long.MinValue;
 const long BamlIntMaximum = long.MaxValue;
 

@@ -1,19 +1,7 @@
-//! The browser language server, end to end under Node's wasm runtime.
-//!
-//! Run with:
-//!   `cd baml_language/crates/bridge_wasm && wasm-pack test --node`
-//!
-//! This is the only place the wasm host is *executed* rather than merely
-//! compiled, and the distinction matters: `cargo check --target
-//! wasm32-unknown-unknown` happily accepts code that traps on the first call
-//! (`std::time::Instant::now` is "not implemented on this platform" there,
-//! which used to take the tab down on the first edit).
-
 use bridge_wasm::{BamlWasmRuntime, LspNotification, LspRequest};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 
-/// A minimal host filesystem: one project, one source file.
 const VFS_SOURCE: &str = r#"(() => {
   const files = new Map([
     ["/proj/baml.toml", "[package]\nname = \"web_proj\"\n"],
@@ -59,9 +47,6 @@ const VFS_SOURCE: &str = r#"(() => {
   };
 })()"#;
 
-/// Callbacks that record what the server sent, so a test can read it back.
-/// The platform callbacks are inert: these tests exercise analysis, not the
-/// operations the runtime delegates to the host.
 const CALLBACKS_SOURCE: &str = r#"(() => {
   const notifications = [];
   const playground = [];
@@ -128,7 +113,6 @@ impl Host {
         });
     }
 
-    /// Playground notifications of one type, in order.
     fn playground(&self, kind: &str) -> Vec<serde_json::Value> {
         let raw = self.call_js("takePlayground", &JsValue::from_str(kind));
         serde_json::from_str(&raw).expect("playground notifications are JSON")
@@ -142,7 +126,6 @@ impl Host {
         serde_json::from_str(&raw).expect("publications are JSON")
     }
 
-    /// Bring a session up against the mock project.
     fn initialized() -> Self {
         let host = Self::start();
         let result = host.request(
@@ -165,9 +148,6 @@ impl Host {
     }
 }
 
-/// Discovery reads the host filesystem, the project checks clean, and the
-/// diagnostics tail fires — all inline on the one thread, with no timer to
-/// wake it later.
 #[wasm_bindgen_test]
 fn a_browser_session_discovers_its_project_and_publishes_diagnostics() {
     let host = Host::initialized();
@@ -183,8 +163,6 @@ fn a_browser_session_discovers_its_project_and_publishes_diagnostics() {
     );
 }
 
-/// The analysis layer answers in the browser exactly as it does natively:
-/// a resolved signature under its owning package, with the doc comment.
 #[wasm_bindgen_test]
 fn hover_answers_from_the_browser_database() {
     let host = Host::initialized();
@@ -209,8 +187,6 @@ fn hover_answers_from_the_browser_database() {
     );
 }
 
-/// An editor buffer wins over the host filesystem, and the edit's diagnostics
-/// reach the client without any further prompting.
 #[wasm_bindgen_test]
 fn an_edit_republishes_diagnostics_from_the_overlay() {
     let host = Host::initialized();
@@ -246,12 +222,9 @@ fn an_edit_republishes_diagnostics_from_the_overlay() {
         "got: {}",
         diagnostics[0]["message"]
     );
-    // The publication carries the edit's version, so the client can tell it
-    // apart from the one for the text it replaced.
     assert_eq!(latest["params"]["version"], 2);
 }
 
-/// Yield to the event loop so `spawn_local` work (engine calls) can run.
 async fn tick() {
     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
         let global: js_sys::Object = js_sys::global().unchecked_into();
@@ -267,7 +240,6 @@ async fn tick() {
         .expect("the timeout resolves");
 }
 
-/// Await a playground notification of `kind`, or give up.
 async fn await_playground(host: &Host, kind: &str) -> Vec<serde_json::Value> {
     for _ in 0..200 {
         let seen = host.playground(kind);
@@ -279,7 +251,6 @@ async fn await_playground(host: &Host, kind: &str) -> Vec<serde_json::Value> {
     panic!("no `{kind}` notification arrived");
 }
 
-/// The graph view's two synchronous questions, answered from the database.
 #[wasm_bindgen_test]
 fn the_graph_view_gets_a_control_flow_graph_and_cursor_context() {
     let host = Host::initialized();
@@ -289,8 +260,6 @@ fn the_graph_view_gets_a_control_flow_graph_and_cursor_context() {
     assert_eq!(graphs.len(), 1);
     assert_eq!(graphs[0]["functionName"], "add");
     assert_eq!(graphs[0]["requestId"], 7);
-    // Nodes are keyed by id, and the root is the workspace `add` — not the
-    // stdlib function of the same name that shares this database.
     let nodes = graphs[0]["graph"]["nodes"]
         .as_object()
         .expect("a real graph, got: {graph}");
@@ -301,15 +270,11 @@ fn the_graph_view_gets_a_control_flow_graph_and_cursor_context() {
         "the workspace function, got: {root}"
     );
 
-    // Inside `add`'s body.
     host.runtime.handle_cursor_position(MAIN_URI, 2, 6);
     let contexts = host.playground("cursorContext");
     assert_eq!(contexts.len(), 1);
     assert_eq!(contexts[0]["context"]["functionName"], "add");
 
-    // One runtime hosts one workspace: a request naming another project is a
-    // host bug, and answering it with this workspace's data would be worse
-    // than answering nothing.
     host.runtime
         .request_control_flow_graph("/somewhere-else", "add", Some(8));
     assert_eq!(
@@ -319,8 +284,6 @@ fn the_graph_view_gets_a_control_flow_graph_and_cursor_context() {
     );
 }
 
-/// Test collection runs against the engine the source built, and the tree
-/// comes back under that engine's generation.
 #[wasm_bindgen_test]
 async fn tests_are_collected_from_the_installed_engine() {
     let host = Host::initialized();
@@ -346,13 +309,9 @@ async fn tests_are_collected_from_the_installed_engine() {
     );
 }
 
-/// A run goes all the way through: the engine the browser built from its own
-/// filesystem executes the function, and the run store's frames reach the host
-/// on the playground callback.
 #[wasm_bindgen_test]
 async fn a_function_run_executes_and_completes() {
     let host = Host::initialized();
-    // No arguments, so the run-args payload is empty.
     host.runtime
         .start_run(11, "/proj".to_owned(), "answer", "{}")
         .expect("the engine is current, so the run starts");
@@ -365,7 +324,6 @@ async fn a_function_run_executes_and_completes() {
         .expect("the run has an identity")
         .to_owned();
 
-    // Patches arrive until the run reaches a terminal status.
     for _ in 0..400 {
         let terminal = host.playground("runPatch").into_iter().find(|frame| {
             frame["patch"]["boundaryId"] == serde_json::json!(boundary_id)

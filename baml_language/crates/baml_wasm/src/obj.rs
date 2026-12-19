@@ -1,12 +1,3 @@
-//! Standard WebAssembly Relocatable Object File (`.o`, linking v2) encoder.
-//!
-//! Emits a relocatable `.o` file directly linkable by `wasm-ld` / `baml-lld`
-//! (`-flavor wasm --gc-sections`) alongside `libbex2_wasm_runtime.a`,
-//! `libstd_*.a`, and optional BEP-092 `libbaml_native_umbrella.a`.
-//!
-//! Specification: WebAssembly Tool Conventions — Linking v2 (`linking`,
-//! `reloc.CODE`, `reloc.DATA`).
-
 use rustc_hash::FxHashMap;
 use wasm_encoder::{
     CodeSection, CustomSection, DataCountSection, DataSection, EntityType, FunctionSection,
@@ -21,7 +12,6 @@ use crate::{
     util::{to_u32, write_sleb128, write_sleb128_5, write_uleb128, write_uleb128_5},
 };
 
-// WebAssembly relocation types (Tool Conventions — Linking v2).
 const R_WASM_FUNCTION_INDEX_LEB: u8 = 0;
 const R_WASM_TABLE_INDEX_SLEB: u8 = 1;
 const R_WASM_TABLE_INDEX_I32: u8 = 2;
@@ -30,16 +20,13 @@ const R_WASM_MEMORY_ADDR_I32: u8 = 5;
 const R_WASM_TYPE_INDEX_LEB: u8 = 6;
 const R_WASM_TABLE_NUMBER_LEB: u8 = 20;
 
-// Linking subsection IDs.
 const WASM_SEGMENT_INFO: u8 = 5;
 const WASM_SYMBOL_TABLE: u8 = 8;
 
-// Symbol table entry kinds.
 const SYMTAB_FUNCTION: u8 = 0;
 const SYMTAB_DATA: u8 = 1;
 const SYMTAB_TABLE: u8 = 5;
 
-// Symbol flags.
 const WASM_SYM_BINDING_LOCAL: u32 = 0x02;
 const WASM_SYM_UNDEFINED: u32 = 0x10;
 const WASM_SYM_EXPORTED: u32 = 0x20;
@@ -78,7 +65,6 @@ enum SymEntry {
     },
 }
 
-/// Inputs extracted from `ModuleBuilder` for relocatable `.o` emission.
 pub(crate) struct ObjectInput<'a> {
     pub(crate) config: &'a RuntimeConfig,
     pub(crate) types: &'a [(Vec<ValType>, Vec<ValType>)],
@@ -88,11 +74,8 @@ pub(crate) struct ObjectInput<'a> {
     pub(crate) segments: &'a [DataSegment],
 }
 
-/// Encodes a standard relocatable WebAssembly `.o` file.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitError> {
-    // Validate all segment alignments before emitting (WASM_SEGMENT_INFO stores
-    // alignment as `log2(align)`, so non-power-of-two alignments cannot be represented).
     for seg in input.segments {
         let align = seg.align.max(1);
         if !align.is_power_of_two() {
@@ -115,8 +98,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     };
     let num_imports = to_u32(input.imports.len());
 
-    // 1. Register function symbols (imports first, then defined functions).
-    //    `func_sym[func_id.index()]` = symbol table index.
     let total_funcs = input.imports.len() + input.defined.len();
     let mut func_sym: Vec<u32> = Vec::with_capacity(total_funcs);
     for (i, imp) in input.imports.iter().enumerate() {
@@ -155,7 +136,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         func_sym.push(sym_idx);
     }
 
-    // 2. Register table 0 symbol (`__indirect_function_table`).
     register_non_local(&input.config.table_import.name)?;
     let table_sym = to_u32(syms.len());
     syms.push(SymEntry::Table {
@@ -164,8 +144,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         name: input.config.table_import.name.clone(),
     });
 
-    // 3. Register defined data segment symbols & any exported symbols inside segments.
-    //    `seg_sym[seg_idx]` = local symbol at offset 0 of that segment.
     let mut seg_sym: Vec<u32> = Vec::with_capacity(input.segments.len());
     let mut named_data_syms: FxHashMap<String, u32> = FxHashMap::default();
     for (si, seg) in input.segments.iter().enumerate() {
@@ -194,7 +172,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         }
     }
 
-    // Helper to look up or lazily create an undefined data symbol (e.g. `BAML_WASM_WORKER`).
     let mut get_or_add_data_sym = |name: &str| -> Result<u32, EmitError> {
         if let Some(&idx) = named_data_syms.get(name) {
             return Ok(idx);
@@ -209,7 +186,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         Ok(idx)
     };
 
-    // Pre-register worker data symbol if configured.
     let worker_data_sym = match &input.config.worker {
         WorkerAddr::DataSymbol(name) => Some(get_or_add_data_sym(name)?),
         WorkerAddr::Constant(_) => None,
@@ -220,7 +196,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         }
     };
 
-    // Pre-scan code & data relocations for any additional external data symbols.
     for df in input.defined {
         for inst in &df.body {
             if let Inst::DataSymAddr { symbol, .. } = inst {
@@ -236,11 +211,9 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         }
     }
 
-    // 4. Build standard sections while tracking exact section indices!
     let mut module = Module::new();
     let mut section_count = 0u32;
 
-    // Section: Type
     let mut type_sec = TypeSection::new();
     for (params, results) in input.types {
         type_sec
@@ -250,7 +223,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     module.section(&type_sec);
     section_count += 1;
 
-    // Section: Import (memory, table, imported functions)
     let mut import_sec = ImportSection::new();
     import_sec.import(
         &input.config.memory_import.module,
@@ -280,7 +252,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     module.section(&import_sec);
     section_count += 1;
 
-    // Section: Function
     let mut func_sec = FunctionSection::new();
     for df in input.defined {
         func_sec.function(df.ty.index());
@@ -288,7 +259,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     module.section(&func_sec);
     section_count += 1;
 
-    // Section: DataCount (must precede Code)
     if !input.segments.is_empty() {
         let dc_sec = DataCountSection {
             count: to_u32(input.segments.len()),
@@ -297,7 +267,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         section_count += 1;
     }
 
-    // Section: Code (encode manually into payload so every reloc offset is exact!)
     let code_section_index = section_count;
     let mut code_payload = Vec::new();
     let mut code_relocs: Vec<RelocEntry> = Vec::new();
@@ -305,7 +274,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
 
     for df in input.defined {
         let mut body = Vec::new();
-        // Run-length encode extra locals.
         let mut runs: Vec<(u32, ValType)> = Vec::new();
         for &ty in &df.extra_locals {
             if let Some(last) = runs.last_mut()
@@ -322,7 +290,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
             wasm_encoder::Encode::encode(&ty, &mut body);
         }
 
-        // Encode instructions, recording body-relative relocations.
         let mut body_relocs: Vec<RelocEntry> = Vec::new();
         for inst in &df.body {
             encode_relocatable_inst(
@@ -337,10 +304,8 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
                 input.config,
             );
         }
-        // Function end opcode (`0x0B`).
         body.push(0x0B);
 
-        // Append body length + body bytes to `code_payload`, rebasing reloc offsets.
         write_uleb128(&mut code_payload, to_u32(body.len()));
         let body_start = to_u32(code_payload.len());
         for mut r in body_relocs {
@@ -350,15 +315,13 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         code_payload.extend_from_slice(&body);
     }
 
-    // Emit raw Code section (`SectionId::Code = 10`).
-    let _ = CodeSection::new(); // keep import checked
+    let _ = CodeSection::new();
     module.section(&wasm_encoder::RawSection {
         id: wasm_encoder::SectionId::Code as u8,
         data: &code_payload,
     });
     section_count += 1;
 
-    // Section: Data (encode manually so reloc.DATA offsets are byte-exact!)
     let mut data_section_index = None;
     let mut data_relocs: Vec<RelocEntry> = Vec::new();
     if !input.segments.is_empty() {
@@ -381,7 +344,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
                     seg.name
                 ))
             })?;
-            // Active segment for memory 0: flag 0, i32.const vaddr, end (0x0B).
             data_payload.push(0x00);
             data_payload.push(0x41);
             write_sleb128(&mut data_payload, vaddr.cast_signed());
@@ -437,17 +399,14 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
             id: wasm_encoder::SectionId::Data as u8,
             data: &data_payload,
         });
-        // section_count += 1; (no more standard sections follow)
     }
 
-    // 5. Custom Section: "linking" (version 2) — MUST precede reloc.* sections!
     let linking_bytes = encode_linking_section(input.segments, &syms);
     module.section(&CustomSection {
         name: "linking".into(),
         data: linking_bytes.into(),
     });
 
-    // 6. Custom Section: "reloc.CODE"
     if !code_relocs.is_empty() {
         let reloc_bytes = encode_reloc_section(code_section_index, &code_relocs);
         module.section(&CustomSection {
@@ -456,7 +415,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         });
     }
 
-    // 7. Custom Section: "reloc.DATA" (LLVM requires ascending offset order).
     if let Some(dsi) = data_section_index
         && !data_relocs.is_empty()
     {
@@ -468,7 +426,6 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         });
     }
 
-    // 8. Optional Custom Section: "name"
     if input.config.emit_names {
         let mut names = wasm_encoder::NameSection::new();
         let mut func_names = wasm_encoder::NameMap::new();
@@ -502,7 +459,7 @@ fn encode_relocatable_inst(
     match inst {
         Inst::Wasm(w) => wasm_encoder::Encode::encode(w, body),
         Inst::Call(fid) => {
-            body.push(0x10); // call
+            body.push(0x10);
             let off = to_u32(body.len());
             write_uleb128_5(body, fid.index());
             relocs.push(RelocEntry {
@@ -513,7 +470,7 @@ fn encode_relocatable_inst(
             });
         }
         Inst::ReturnCall(fid) => {
-            body.push(0x12); // return_call
+            body.push(0x12);
             let off = to_u32(body.len());
             write_uleb128_5(body, fid.index());
             relocs.push(RelocEntry {
@@ -524,15 +481,15 @@ fn encode_relocatable_inst(
             });
         }
         Inst::CallIndirect(ty) => {
-            body.push(0x11); // call_indirect
+            body.push(0x11);
             encode_indirect_immediates(*ty, body, relocs, table_sym);
         }
         Inst::ReturnCallIndirect(ty) => {
-            body.push(0x13); // return_call_indirect
+            body.push(0x13);
             encode_indirect_immediates(*ty, body, relocs, table_sym);
         }
         Inst::FuncTableIndex(fid) => {
-            body.push(0x41); // i32.const
+            body.push(0x41);
             let off = to_u32(body.len());
             write_sleb128_5(body, 0);
             relocs.push(RelocEntry {
@@ -545,7 +502,7 @@ fn encode_relocatable_inst(
         Inst::WorkerAddr => match &config.worker {
             WorkerAddr::DataSymbol(_) => {
                 let sym = worker_data_sym.expect("worker data sym registered");
-                body.push(0x41); // i32.const
+                body.push(0x41);
                 let off = to_u32(body.len());
                 write_sleb128_5(body, 0);
                 relocs.push(RelocEntry {
@@ -561,7 +518,7 @@ fn encode_relocatable_inst(
             WorkerAddr::ImportedGlobal(_) => unreachable!("rejected earlier"),
         },
         Inst::DataAddr { segment, offset } => {
-            body.push(0x41); // i32.const
+            body.push(0x41);
             let off = to_u32(body.len());
             write_sleb128_5(body, offset.cast_signed());
             relocs.push(RelocEntry {
@@ -572,7 +529,7 @@ fn encode_relocatable_inst(
             });
         }
         Inst::DataSymAddr { symbol, offset } => {
-            body.push(0x41); // i32.const
+            body.push(0x41);
             let off = to_u32(body.len());
             write_sleb128_5(body, offset.cast_signed());
             relocs.push(RelocEntry {
@@ -618,10 +575,8 @@ fn encode_indirect_immediates(
 
 fn encode_linking_section(segments: &[DataSegment], syms: &[SymEntry]) -> Vec<u8> {
     let mut out = Vec::new();
-    // Linking metadata version 2.
     write_uleb128(&mut out, 2);
 
-    // Subsection: WASM_SEGMENT_INFO (5)
     if !segments.is_empty() {
         let mut sub = Vec::new();
         write_uleb128(&mut sub, to_u32(segments.len()));
@@ -629,14 +584,13 @@ fn encode_linking_section(segments: &[DataSegment], syms: &[SymEntry]) -> Vec<u8
             write_str(&mut sub, &seg.name);
             let align_log2 = seg.align.max(1).trailing_zeros();
             write_uleb128(&mut sub, align_log2);
-            write_uleb128(&mut sub, 0); // flags
+            write_uleb128(&mut sub, 0);
         }
         out.push(WASM_SEGMENT_INFO);
         write_uleb128(&mut out, to_u32(sub.len()));
         out.extend_from_slice(&sub);
     }
 
-    // Subsection: WASM_SYMBOL_TABLE (8)
     {
         let mut sub = Vec::new();
         write_uleb128(&mut sub, to_u32(syms.len()));

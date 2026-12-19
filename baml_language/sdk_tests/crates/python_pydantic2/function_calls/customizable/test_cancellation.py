@@ -123,16 +123,8 @@ async def test_cancellation_async_cancel_via_asyncio_timeout():
     _assert_fast_cancellation(start)
 
 
-# SDK_PARITY_LINT(skip): drives Python asyncio cancellation (task.cancel / wait_for)
 @pytest.mark.parametrize("mode", ["task_cancel", "asyncio_timeout"])
 async def test_cancellation_async_cancel_skips_later_step(tmp_path: Path, mode: str):
-    """A cancel delivered mid-sleep must stop the run, not just detach the host.
-
-    Returning fast only proves the host stopped waiting. This waits out the full
-    native sleep afterwards and asserts the post-sleep step never ran, which is
-    what rules out an orphaned continuation still doing work (and still spending)
-    for a call the caller already abandoned.
-    """
     entry = tmp_path / "entered"
     later = tmp_path / "later"
     sleep_ms = 2000
@@ -141,9 +133,6 @@ async def test_cancellation_async_cancel_skips_later_step(tmp_path: Path, mode: 
         throws_test.SleepThenMarkMs(sleep_ms, str(entry), str(later))
     )
     await _wait_for_marker(entry)
-    # measured from the cancellation point: task startup and marker polling are
-    # not cancellation latency, and folding them in makes this flaky on a slow
-    # or loaded runner
     start = time.monotonic()
 
     if mode == "task_cancel":
@@ -157,6 +146,5 @@ async def test_cancellation_async_cancel_skips_later_step(tmp_path: Path, mode: 
     assert task.cancelled()
     _assert_fast_cancellation(start)
 
-    # Past the point where the sleep would have finished on its own.
     await asyncio.sleep((sleep_ms / 1000) + 0.2)
     assert not later.exists(), "post-sleep step ran after cancellation"

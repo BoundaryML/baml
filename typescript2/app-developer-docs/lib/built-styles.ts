@@ -15,7 +15,6 @@ const requiredSelectors = [
   '.book-reading-option',
 ];
 
-/** Check the CSS linked by the built page, not source files or unused chunks. */
 export async function validateBuiltStyles(
   buildDirectory: string,
   html: string,

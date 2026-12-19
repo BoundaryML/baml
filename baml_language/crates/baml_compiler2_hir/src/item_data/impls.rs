@@ -9,46 +9,27 @@ use crate::{
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Span-free semantic data for one `implements` block, in either spelling:
-/// an in-body block arrives with the class's generics and the class as its
-/// for-target, so there is one shape. `origin` records how it was written,
-/// for the rules that read provenance — an interface with fields is
-/// implemented in-body — and must NOT influence resolution, dispatch, or
-/// coherence.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct ImplBlockData<'db> {
     pub for_target: TypeRefId,
     pub generics: Vec<GenericParamData>,
     pub origin: baml_compiler2_ast::ImplOrigin,
-    /// Every type reference in this block's header — the for-target, its generic
-    /// bounds, the interface target, and any associated-type bindings.
     pub type_refs: TypeRefStore,
     pub interface_target: TypeRefId,
     pub field_links: Vec<InterfaceFieldLinkData>,
     pub associated_type_bindings: Vec<AssociatedTypeBindingData>,
     pub methods: Vec<FunctionLoc<'db>>,
-    /// Leading `///` docstring — populated for free `implements … for …`
-    /// blocks; in-body blocks carry none today.
     pub docstring: Option<String>,
 }
 
-/// Spans for an `ImplBlock`, parallel to [`ImplBlockData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplBlockSourceMap {
-    /// Full source span of the block.
     pub span: TextRange,
-    /// Spans for every node in [`ImplBlockData::type_refs`].
     pub type_refs: TypeRefSourceMap,
-    /// Parallel to [`ImplBlockData::field_links`].
     pub field_links: Vec<InterfaceFieldLinkSourceMap>,
-    /// Parallel to [`ImplBlockData::associated_type_bindings`].
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
 }
 
-/// The class an `implements` block is written for, when it is for a class of
-/// its own file: the class whose declared fields satisfy the interface's
-/// field obligations (E0126 keeps out-of-body impls field-less) and whose
-/// generics form the block's frame. `None` for a free block.
 pub fn impl_enclosing_class<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,
@@ -56,8 +37,6 @@ pub fn impl_enclosing_class<'db>(
     super::enumeration::impl_class(db, block)
 }
 
-/// The declared generic parameters scoping an impl block's methods, with the
-/// `TypeRefStore` their bound refs live in.
 pub fn impl_declared_generics<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,
@@ -68,9 +47,6 @@ pub fn impl_declared_generics<'db>(
 
 firewall_queries!("one `implements` block": ImplLoc => impl_block_data -> ImplBlockData<'db>, impl_block_source_map -> ImplBlockSourceMap);
 
-/// Type refs are allocated in a fixed order (for-target and its bounds, then the
-/// interface target, then associated-type bindings) so that ids are a pure
-/// function of the block's shape.
 fn lower<'db>(
     db: &'db dyn crate::Db,
     block: ImplLoc<'db>,

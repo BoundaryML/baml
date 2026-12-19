@@ -1,13 +1,3 @@
-// Roundtrip coverage for `baml_sdk.optional` — optional Ty variants.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_optional.py — same test names, cases, inputs, assertions.
-//
-// java-port note: for the union-shaped values below, see TestUnions.java
-// for the generic-family shape (`(int | string)` -> `Union2<Long, String>`,
-// int = Arm0, string = Arm1) this port assumes. `(int | string)?` collapsing
-// to a nullable `Union2<Long, String>` matches the conventions doc's
-// "Null-bearing unions collapse to `@Nullable T`" rule.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

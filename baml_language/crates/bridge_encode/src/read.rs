@@ -1,12 +1,3 @@
-//! Reading a host value into a snapshot, once.
-//!
-//! [`HostValue::shape`] is independent of the slot a value is planned
-//! against, so the whole value is read before any planning: every child is
-//! asked once, in document order, and the planner then works on the
-//! [`Tree`] alone and can call no host code. Reading is where a host's own
-//! exception surfaces, and where a value too large or too deep for one
-//! request is refused before anything is planned.
-
 use bridge_ctypes::{Bounded, WIRE_NESTING_LIMIT};
 
 use crate::{
@@ -14,27 +5,15 @@ use crate::{
     host::{HostShape, HostValue, Shape},
 };
 
-/// One host value, read once, with its children.
 pub(crate) struct Tree<V> {
-    /// The live host object: the owner of any handle, string or payload the
-    /// wire will carry, kept alive until commit.
     pub value: V,
     pub shape: Shape<Tree<V>>,
 }
 
-/// A value nested deeper than this cannot cross: a list level alone costs two
-/// of the wire's [`WIRE_NESTING_LIMIT`] messages. The exact measure is taken
-/// of the committed wire; this bound only keeps the read finite for a cyclic
-/// value.
 pub(crate) const MAX_VALUE_DEPTH: usize = WIRE_NESTING_LIMIT / 2;
 
-/// How many nodes one request may carry. A shared sub-value is copied per
-/// reference on the wire (the wire carries trees), so a small graph can
-/// expand without bound; this keeps it finite.
 pub(crate) const NODE_BUDGET: usize = 1 << 20;
 
-/// Read `value` and everything under it. `root` names where it sits, for an
-/// error's path.
 pub(crate) fn read<V: HostValue>(
     root: PathSegment,
     value: V,
@@ -74,8 +53,6 @@ impl Reader<'_> {
                 }));
             }
         }
-        // Children are pulled one at a time and each is charged as it is
-        // read; no length the host reports sizes anything.
         let shape = match value.shape().map_err(Error::Host)? {
             HostShape::List(items) => {
                 let mut read = Vec::new();
@@ -97,8 +74,6 @@ impl Reader<'_> {
                 let mut read = Vec::new();
                 for (index, entry) in entries.enumerate() {
                     let (key, item) = entry.map_err(Error::Host)?;
-                    // The key's text is not known until it is read; its
-                    // position names it in an error about the key itself.
                     let key =
                         self.within(PathSegment::Key(Bounded::text(index.to_string())), key)?;
                     let item =

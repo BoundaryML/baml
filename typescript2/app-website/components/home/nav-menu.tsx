@@ -4,10 +4,6 @@ import { ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
-// The bar's one menu, laid out like the infra sites' (Temporal, PlanetScale, Vercel): plain text
-// links to real pages in labeled columns, no icons or descriptions. Only pages that exist are
-// listed; a column or link goes in once its page does.
-
 const COLUMNS: {
   links: [label: string, href: string][];
   title: string;
@@ -33,8 +29,6 @@ const COLUMNS: {
   },
 ];
 
-/** "Platform" and its panel. It opens on hover with a mouse and on click or Enter otherwise, and
- *  closes on Escape, a click outside, or the pointer leaving. */
 export function PlatformMenu() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -87,8 +81,6 @@ export function PlatformMenu() {
           className={`size-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
-      {/* On a phone the panel spans the screen under the bar; from sm it hangs under the trigger.
-          The top padding bridges the gap, so the pointer can cross to the panel without closing it. */}
       <div
         className={`absolute inset-x-4 top-full z-40 pt-1 sm:inset-x-auto sm:-left-3 sm:pt-5 ${open ? '' : 'hidden'}`}
         id="platform-menu"

@@ -1,8 +1,3 @@
-//! Generates the Rust crates of a BAML package that has Rust functions.
-//!
-//! [`baml_rust_workspace::package`] writes the code. This module asks the
-//! compiler what the package has.
-
 use std::{collections::HashMap, convert::Infallible, path::Path};
 
 use anyhow::{Context as _, Result};
@@ -18,11 +13,8 @@ use baml_rust_workspace::package::{
     VisiblePackage, generate_package,
 };
 
-/// The name that a package has for itself.
 const OWN_NAME: &str = "root";
 
-/// Generates the crates of the package `name` at `root`, for the project at
-/// `home`.
 pub(crate) fn generate(
     db: &ProjectDatabase,
     root: SourceRoot,
@@ -41,8 +33,6 @@ pub(crate) fn generate(
     let interfaces: Vec<PackageInterface> = visible
         .iter()
         .map(|package| {
-            // A package only mentions what it depends on, so its types are from
-            // packages that are visible here too.
             let interface = package_interface(db, *package)
                 .try_map_heads(&mut |head| Ok::<_, Infallible>(head.map_key(|root| ids[root])));
             match interface {
@@ -102,8 +92,6 @@ fn rust_functions(bcu: &BcuModule) -> Vec<RustFunction<'_>> {
         };
         let (namespace, class, name) = match &function.key {
             FuncKey::Free(path) => (path.namespace().clone(), None, path.name().clone()),
-            // The type of a method is in the same package. The generator reports
-            // functions of interfaces by name, as it has no trait for them.
             FuncKey::Method { class: ty, name }
             | FuncKey::InterfaceDefault {
                 interface: ty,

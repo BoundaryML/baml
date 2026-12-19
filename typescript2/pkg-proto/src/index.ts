@@ -1,8 +1,5 @@
-// High-level API
-
 export type { WrapHandleFn } from './decode';
 export { decodeCallResult, deserializeValue, handleTypeName } from './decode';
-// Proto types (for .toBaml() implementors)
 export type {
   CallFunctionArgs,
   InboundClassValue,

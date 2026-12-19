@@ -414,7 +414,6 @@ internal static class BamlInteger
     internal const long Min = long.MinValue;
     internal const long Max = long.MaxValue;
 
-    // A BAML int is 64-bit, so every long is in its domain.
     internal static void Require(long value, string parameterName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(parameterName);

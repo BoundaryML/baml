@@ -1,48 +1,8 @@
-//! Collision-free, deterministic names for the symbols of Rust functions and BAML types.
-//!
-//! `baml_rust_workspace`, which writes the Rust functions that compiled BAML calls,
-//! and the native backends, which call them, both get the names from here.
-//!
-//! ## Grammar (mathematically injective over arbitrary UTF-8 inputs)
-//!
-//! Every segment `s` is first escaped injectively into `[A-Za-z0-9_]`:
-//! - ASCII alphanumeric `[A-Za-z0-9]` -> unchanged
-//! - `'_'` -> `"_u"`
-//! - `'-'` -> `"_h"`
-//! - any other byte `b` -> `"_x{:02x}"`
-//!
-//! Each escaped segment `e` is encoded as `_{e.len()}_{e}` (length-prefixed).
-//!
-//! - Free function:
-//!   `__baml_rust_F{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(fn_name)}`
-//! - Inherent class method:
-//!   `__baml_rust_M{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(class_name)}{seg(method_name)}`
-//! - Class descriptor slot:
-//!   `__baml_class{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(class_name)}`
-//! - Enum descriptor slot:
-//!   `__baml_enum{seg(pkg_id)}_{ns.len()}{seg(ns_0)}...{seg(enum_name)}`
-//!
-//! Prefix `__baml_rust_I` is reserved for future `ImplMethod` support.
-
 use std::fmt::Write as _;
 
 use baml_base::LangPackage;
 use baml_type::wire::Digest;
 
-/// Canonical package identifier segment passed to [`mangle_class_symbol`],
-/// [`mangle_enum_symbol`], [`mangle_rust_free_fn`], and [`mangle_rust_method`].
-///
-/// - Built-in language prelude packages (`baml`, `ai`, `reflect`, `testing`)
-///   are unique per toolchain and have pre-generated stdlib Rust glue/bindings
-///   keyed by their manifest name (`"baml"`, `"ai"`, …).
-/// - Ordinary packages have no globally unique display name (two packages in
-///   one link graph may share `"utils"` or `"app"`), so they are keyed by a
-///   deterministic 16-hex-char prefix of the digest of what their Rust code is
-///   compiled against (`rust_interface_digest`, `h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
-///   and remaining invariant across dependency aliases.
-/// - The digest is of what a package declares, not of its Rust code. Two
-///   packages that differ only in that get their own names from `suffix`, which
-///   packages from outside the project have.
 pub fn mangle_package_id(
     lang: Option<LangPackage>,
     rust_digest: &Digest,
@@ -60,7 +20,6 @@ pub fn mangle_package_id(
     out
 }
 
-/// Escape a single identifier segment injectively into `[A-Za-z0-9_]`.
 fn escape_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -81,8 +40,6 @@ fn push_segment(out: &mut String, segment: &str) {
     let _ = write!(out, "_{}_{}", escaped.len(), escaped);
 }
 
-/// The kinds of mangled symbol: each a prefix, then the package id and the
-/// namespace, then a fixed number of trailing names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Symbol {
     RustFreeFn,
@@ -116,16 +73,10 @@ impl Symbol {
     }
 }
 
-/// Mangle a free `rust function` into a collision-free C/linker symbol name.
-///
-/// `pkg_id` identifies the defining package (e.g. `claimed.name`, or
-/// `name@version` when versioned).
 pub fn mangle_rust_free_fn<S: AsRef<str>>(pkg_id: &str, namespace: &[S], fn_name: &str) -> String {
     Symbol::RustFreeFn.mangle(pkg_id, namespace, &[fn_name])
 }
 
-/// Mangle an inherent `rust function` method on a class into a collision-free
-/// C/linker symbol name.
 pub fn mangle_rust_method<S: AsRef<str>>(
     pkg_id: &str,
     namespace: &[S],
@@ -135,8 +86,6 @@ pub fn mangle_rust_method<S: AsRef<str>>(
     Symbol::RustMethod.mangle(pkg_id, namespace, &[class_name, method_name])
 }
 
-/// Mangle a nominal class descriptor pointer slot into a collision-free C/linker
-/// symbol name (`*const ClassObject` populated once at program startup).
 pub fn mangle_class_symbol<S: AsRef<str>>(
     pkg_id: &str,
     namespace: &[S],
@@ -145,8 +94,6 @@ pub fn mangle_class_symbol<S: AsRef<str>>(
     Symbol::Class.mangle(pkg_id, namespace, &[class_name])
 }
 
-/// Mangle a nominal enum descriptor pointer slot into a collision-free C/linker
-/// symbol name (`*const EnumObject` populated once at program startup).
 pub fn mangle_enum_symbol<S: AsRef<str>>(pkg_id: &str, namespace: &[S], enum_name: &str) -> String {
     Symbol::Enum.mangle(pkg_id, namespace, &[enum_name])
 }
@@ -201,7 +148,6 @@ mod tests {
         (unescape_segment(seg), tail)
     }
 
-    /// `(kind, pkg_id, namespace, trailing names)` of a mangled symbol.
     type Demangled = (Symbol, String, Vec<String>, Vec<String>);
 
     fn demangle(sym: &str) -> Demangled {
@@ -293,7 +239,6 @@ mod tests {
                 &["fs", "File"],
                 &["_read"],
             ),
-            // Leading digits, hyphens, versions, empty segments, unicode
             (
                 mangle_rust_free_fn("my-pkg@1.2.3", &["123", "_u_h_x00"], "f_1"),
                 Free,
@@ -308,7 +253,6 @@ mod tests {
                 &[""],
                 &["", "π"],
             ),
-            // Class & enum symbols: injective and disjoint from each other and from functions
             (
                 mangle_class_symbol("baml", &["errors"], "Io"),
                 Class,

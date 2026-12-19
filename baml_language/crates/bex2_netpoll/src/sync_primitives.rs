@@ -1,7 +1,3 @@
-//! Atomic & synchronization primitives switched between `std::sync` (production)
-//! and `loom::sync` (`cfg(baml_loom)`) so Gate 1 `loom` model checks exercise
-//! the exact production [`crate::PollDescriptor`] state machine.
-
 #[cfg(not(baml_loom))]
 pub(crate) use std::sync::{
     Mutex,

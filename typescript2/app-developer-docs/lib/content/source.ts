@@ -23,8 +23,6 @@ validateBookVersions(
   })),
 );
 
-// Expose only the canonical chapter to routing, metadata, and navigation.
-// Perspective filenames never become public URLs.
 export const authoredSource = loader({
   baseUrl: '/',
   source: toFumadocsSource(

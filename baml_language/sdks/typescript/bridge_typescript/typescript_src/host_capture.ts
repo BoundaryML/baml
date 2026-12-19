@@ -24,7 +24,6 @@ function dataField(value: object, key: string): PropertyDescriptor | undefined {
     return undefined;
 }
 
-// Paired surrogates form one code point, so this matches only lone ones.
 const loneSurrogate = /\p{Surrogate}/u;
 
 export function registerCapture<T>(valueType: new (...args: any[]) => T, handler: CaptureHandler<T>): CaptureHandler<T> {
@@ -71,8 +70,6 @@ export function capture(value: unknown): string {
     let remaining = 512;
     let bytes = 64 * 1024;
     const active = new Set<object>();
-    // Charges `value`'s UTF-8 size; undefined when it has no UTF-8 form, which
-    // would make the whole observation undecodable by the native bridge.
     const text = (value: string): boolean | undefined => {
         if (loneSurrogate.test(value)) return undefined;
         const size = Buffer.byteLength(value);
@@ -80,7 +77,6 @@ export function capture(value: unknown): string {
         bytes -= size;
         return true;
     };
-    // Markers count too: the native decoder charges every node it reads.
     const opaque = (): Observation => (remaining-- <= 0 ? ['values'] : ['unavailable']);
     const copy = (value: unknown, depth: number): Observation => {
         if (remaining-- <= 0) return ['values'];
@@ -132,8 +128,6 @@ export function capture(value: unknown): string {
                 ] as const) {
                     if (matches(value)) return copy(Reflect.apply(unbox, value, []), depth);
                 }
-                // BigInt is the remaining boxed primitive; Node 20 typings do not
-                // expose isBigIntObject. The intrinsic valueOf skips application hooks.
                 if (util.types.isBoxedPrimitive(value)) {
                     return copy(BigInt.prototype.valueOf.call(value), depth);
                 }
@@ -159,7 +153,7 @@ export function capture(value: unknown): string {
                             const field = dataField(value, key);
                             return !field || ('value' in field && typeof field.value === 'string');
                         })) {
-                        try { fields.stack = stack.get.call(value); } catch { /* Keep other fields. */ }
+                        try { fields.stack = stack.get.call(value); } catch {  }
                     }
                     const cause = dataField(value, 'cause');
                     if (cause) fields.cause = 'value' in cause ? cause.value : unavailable;
@@ -262,7 +256,6 @@ export function capture(value: unknown): string {
                         args.push(typeObservation(token, depth + 1));
                     }
                 }
-                // The native decoder anchors the name to the engine's actual declaration.
                 return ['class', native, entries, args];
             }
             return ['map', entries];
@@ -302,7 +295,6 @@ export function capture(value: unknown): string {
         }
         return ['unknown'];
     };
-    // Only fresh copied tuples reach JSON.stringify, never application values.
     try {
         const copied = copy(value, 0);
         const protect = (value: unknown): void => {
@@ -323,13 +315,13 @@ export function failureOutcome(error: unknown): 'error' | 'cancelled' {
             if (value === BamlAbortError.prototype) return 'cancelled';
             value = Object.getPrototypeOf(value);
         }
-    } catch { /* Classification cannot change the escaping error. */ }
+    } catch {  }
     return 'error';
 }
 
 let diagnostics = 0;
 export function diagnostic(message: string): void {
     if (diagnostics++ < 8) {
-        try { console.warn(message); } catch { /* Logging cannot replace host exit. */ }
+        try { console.warn(message); } catch {  }
     }
 }

@@ -1,4 +1,3 @@
-//! Private control projections shared with the native SDK adapters.
 use bridge_ctypes::{
     CffiHandleTableEntry, HANDLE_TABLE, TableKey, baml_bridge::cffi::BamlOutboundValue,
 };

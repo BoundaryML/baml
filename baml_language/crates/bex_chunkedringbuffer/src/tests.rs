@@ -11,8 +11,6 @@ fn config(cap: usize, chunks: usize) -> Config {
         btel_settings::transport::OVERAGE_WAIT_BASE_DURATION,
     )
 }
-/// A pool whose writers wait `base` (at no overage) before allocating beyond
-/// a lane: seconds make reuse certain, milliseconds make the wait measurable.
 fn config_waiting(cap: usize, chunks: usize, base: Duration) -> Config {
     Config {
         chunk_capacity: nz(cap),
@@ -78,7 +76,6 @@ fn a_timing_batch_fills_and_seals_chunks_as_single_writes_do() {
         let mut batch = vec![1, 2, 3, 4, 5, 6];
         writer.write_timing_batch(&mut batch);
         assert!(batch.is_empty());
-        // Two chunks filled and sealed; the seventh record waits in the third.
         let mut seen = Vec::new();
         reader.drain(nz(8), |_, v| seen.push(v), |_, _| unreachable!());
         assert_eq!(seen, [0, 1, 2, 3, 4, 5]);
@@ -92,9 +89,6 @@ fn a_timing_batch_fills_and_seals_chunks_as_single_writes_do() {
     });
 }
 
-/// Under the model, how often a write reused a recycled chunk (index 0)
-/// and how often it went beyond the lane (index 1), so an assertion that
-/// tolerates either is known to have seen what it tolerates.
 #[cfg(baml_loom)]
 static HANDOFF_OUTCOMES: [std::sync::atomic::AtomicUsize; 2] = [
     std::sync::atomic::AtomicUsize::new(0),
@@ -145,8 +139,6 @@ fn full_chunk_handoff_wakeup_and_recycling() {
         let mut p = pool.register_producer().unwrap();
         p.write_timing(0);
         p.write_timing(1);
-        // One allocation within the lane; the second write either reused it
-        // after the consumer recycled it or went beyond the lane.
         let stats = p.stats();
         #[cfg(baml_loom)]
         HANDOFF_OUTCOMES[stats.overage_allocations]
@@ -155,7 +147,6 @@ fn full_chunk_handoff_wakeup_and_recycling() {
         drop(p);
         pool.close_admission();
         worker.join().unwrap();
-        // A chunk beyond the lane is freed once it returns beside an idle one.
         assert_eq!(pool.stats().free_chunks, 1);
         assert_eq!(pool.stats().allocated_timing_chunks, 1);
     });
@@ -178,7 +169,6 @@ fn retained_span_recycling_serves_a_different_producer_or_it_allocates_beyond_th
             let mut writer = copy.register_producer().unwrap();
             writer.write_span(2);
             let stats = writer.stats();
-            // Whichever came first: the recycled chunk, or the wait running out.
             assert_eq!(stats.allocations, stats.overage_allocations);
             assert!(stats.allocations <= 1);
             #[cfg(baml_loom)]
@@ -193,20 +183,13 @@ fn retained_span_recycling_serves_a_different_producer_or_it_allocates_beyond_th
                 .drain(nz(8), |_, _| unreachable!(), |_, v| assert_eq!(v, 2))
                 .complete
         );
-        // An overage chunk returning beside an idle one is freed: the lane is
-        // back at its size either way.
         assert_eq!(pool.stats().allocated_span_chunks, 1);
         assert_eq!(pool.stats().free_chunks, 1);
     });
-    // The model's yield lets the main thread drop the lease before the
-    // writer looks again, so only reuse is reachable here; the overage
-    // branch is `a_lane_held_beyond_its_size_grows_then_shrinks…`.
     #[cfg(baml_loom)]
     assert!(RETAINED_OUTCOMES[0].load(std::sync::atomic::Ordering::SeqCst) > 0);
 }
 
-/// Over its size, a lane keeps one chunk for every writer waiting and one
-/// idle one, and hands the rest back to be freed.
 #[test]
 fn a_lane_keeps_returning_chunks_for_its_waiters_and_one_idle() {
     let mut lane = super::Lane::<usize>::new(1, 1, false);
@@ -222,7 +205,6 @@ fn a_lane_keeps_returning_chunks_for_its_waiters_and_one_idle() {
     lane.waiting = 0;
     assert!(lane.give_back(Vec::new()).is_some());
     assert_eq!((lane.allocated, lane.free.len()), (3, 3));
-    // At its size, everything is kept.
     lane.max = 3;
     lane.allocated = 3;
     assert!(lane.give_back(Vec::new()).is_none());
@@ -238,8 +220,6 @@ fn a_lane_held_beyond_its_size_grows_then_shrinks_as_chunks_return_idle() {
         writer.write_span(1);
         let mut held = Vec::new();
         reader.drain_chunks(nz(1), |_, _| unreachable!(), |_, c| held.push(c));
-        // The lane's one chunk is held downstream: the writer probes, then
-        // allocates beyond the size rather than waiting for it.
         writer.write_span(2);
         let stats = writer.stats();
         assert_eq!(stats.allocations, 2);
@@ -251,7 +231,6 @@ fn a_lane_held_beyond_its_size_grows_then_shrinks_as_chunks_return_idle() {
             super::PoolDiagnostics {
                 exhausted_waits: 1,
                 overage_allocations: 1,
-                // One chunk over: the one just allocated.
                 peak_overage_chunks: 1,
             }
         );
@@ -259,8 +238,6 @@ fn a_lane_held_beyond_its_size_grows_then_shrinks_as_chunks_return_idle() {
         assert_eq!(pool.stats().free_chunks, 0);
         reader.drain_chunks(nz(1), |_, _| unreachable!(), |_, c| held.push(c));
         assert_eq!(held.len(), 2);
-        // The first return is kept: nothing idle, so it is what the next
-        // write would take. The second finds it idle and is freed.
         drop(held.remove(0));
         assert_eq!(pool.stats().allocated_span_chunks, 2);
         assert_eq!(pool.stats().free_chunks, 1);
@@ -393,7 +370,6 @@ mod native {
             nz(2),
             |_, records| {
                 assert_eq!(records.as_slice(), [0, 1, 2]);
-                // Discard the entire plain-data chunk without iterating it.
                 drop(records);
             },
             |_, records| held = Some(records),
@@ -410,7 +386,6 @@ mod native {
         );
         let counter = drops.clone();
         thread::spawn(move || {
-            // The same allocation can be consumed and returned on another thread.
             let mut records = held.drain();
             drop(records.next().unwrap());
             assert_eq!(counter.load(Order::SeqCst), 1);
@@ -447,8 +422,6 @@ mod native {
             let mut held = None;
             reader.drain_chunks(nz(1), |_, _| unreachable!(), |_, c| held = Some(c));
             let copy = pool.clone();
-            // The lane's one chunk stays with the publisher throughout: the
-            // writer finishes anyway, beyond the lane's size.
             let stats = thread::spawn(move || {
                 let mut writer = copy.register_producer().unwrap();
                 writer.write_span(2);
@@ -466,16 +439,14 @@ mod native {
                     .drain_chunks(nz(8), |_, _| unreachable!(), |_, c| second = Some(c))
                     .complete
             );
-            drop(reader); // Input completion does not require publisher release.
+            drop(reader);
             assert!(!pool.is_failed());
             let second = second.unwrap();
             assert_eq!(second.as_slice(), [2]);
-            // The first lease back finds nothing idle and is kept; the second
-            // finds it and is freed, so the lane ends at its size.
             drop(held);
             assert_eq!(pool.stats().allocated_span_chunks, 2);
             assert_eq!(pool.stats().free_chunks, 1);
-            drop(pool); // Lease keeps its pool alive, independently of endpoints.
+            drop(pool);
             thread::spawn(move || drop(second)).join().unwrap();
         });
     }
@@ -555,8 +526,6 @@ mod native {
                 done_tx.send(()).unwrap();
                 p.stats()
             });
-            // The consumer holds the lane's one chunk: the writer is not held
-            // up by it, it goes beyond the lane.
             done_rx.recv().unwrap();
             let stats = writer.join().unwrap();
             assert_eq!(stats.allocations, 1);
@@ -565,7 +534,6 @@ mod native {
             release_tx.send(()).unwrap();
             pool.close_admission();
             consumer.join().unwrap();
-            // The second chunk back found the first idle and was freed.
             assert_eq!(pool.stats().free_chunks, 1);
             assert_eq!(pool.stats().allocated_timing_chunks, 1);
         });
@@ -652,7 +620,6 @@ mod native {
                                 p.seal();
                             }
                         }
-                        // Preallocated lanes: only the backstop ever allocates.
                         let stats = p.stats();
                         assert_eq!(stats.allocations, stats.overage_allocations);
                     })
@@ -663,7 +630,6 @@ mod native {
             }
             pool.close_admission();
             consumer.join().unwrap();
-            // Whatever the backstop allocated was freed as it returned idle.
             let s = pool.stats();
             assert_eq!(s.allocated_timing_chunks + s.allocated_span_chunks, 4);
             assert_eq!(s.free_chunks, 4);
@@ -695,8 +661,6 @@ mod native {
             assert_eq!(pool.stats().active_producers, 0);
         });
     }
-    /// The failure lands while the writer is probing for a chunk, and the
-    /// writer's next probe sees it.
     #[test]
     fn consumer_failure_stops_a_writer_waiting_for_a_chunk() {
         checked(|| {
@@ -714,7 +678,6 @@ mod native {
                 consumer.drain_chunks(nz(1), |_, _| unreachable!(), |_, chunk| held = Some(chunk));
                 assert!(held.is_some());
                 writes.recv().unwrap();
-                // The writer is a minute from allocating beyond the lane.
                 thread::sleep(Duration::from_millis(5));
                 drop(consumer);
                 assert!(copy.is_failed());
@@ -728,7 +691,6 @@ mod native {
             assert!(pool.is_failed());
         });
     }
-    /// A chunk that comes back within the wait is taken, not allocated beside.
     #[test]
     fn a_writer_takes_a_chunk_recycled_within_its_wait() {
         checked(|| {
@@ -750,7 +712,6 @@ mod native {
                 writer.stats()
             });
             starting.recv().unwrap();
-            // Well inside the minute: the writer is probing, or about to.
             thread::sleep(Duration::from_millis(10));
             drop(held);
             let stats = writer.join().unwrap();
@@ -766,7 +727,6 @@ mod native {
             assert_eq!(pool.stats().allocated_span_chunks, 1);
         });
     }
-    /// With nothing coming back, the writer waits the base and then allocates.
     #[test]
     fn a_writer_waits_the_base_before_allocating_beyond_the_lane() {
         checked(|| {
@@ -811,7 +771,6 @@ mod native {
             pool.register_producer(),
             Err(SetupError::ProducerAlreadyBound)
         ));
-        // A thread beyond the table is given a slot of its own.
         let copy = pool.clone();
         thread::spawn(move || {
             let beyond = copy.register_producer().unwrap();
@@ -865,7 +824,6 @@ fn worker_slot_is_predetermined_across_polls_and_reuses_fifo_after_retirement() 
 #[test]
 fn full_chunks_wake_a_consumer_sleeping_until_a_deadline_in_batches() {
     model(|| {
-        // Lanes of 8 chunks: a batch is 4 ready chunks.
         let pool = ChunkPool::<usize, usize>::new(config(2, 8)).unwrap();
         let mut reader = pool.bind_consumer().unwrap();
         let mut writer = pool.register_producer().unwrap();
@@ -933,7 +891,6 @@ fn a_full_chunk_left_asleep_is_seen_by_the_consumer_deadline() {
     let (done, wait_done) = std::sync::mpsc::channel::<()>();
     let writer = std::thread::spawn(move || {
         let mut producer = pool.register_producer().unwrap();
-        // Let the consumer fall asleep, then fill one chunk and stay live.
         std::thread::sleep(Duration::from_millis(20));
         producer.write_timing(1);
         sealed.send(()).unwrap();
@@ -972,10 +929,10 @@ fn disable_releases_capacity_waits_and_discards_private_and_ready_payloads() {
         let pool = ChunkPool::<usize, usize>::new(config(1, 1)).unwrap();
         let mut consumer = pool.bind_consumer().unwrap();
         let mut producer = pool.register_producer().unwrap();
-        producer.write_span(1); // The only span allocation is ready, not free.
+        producer.write_span(1);
         let copy = pool.clone();
         let stop = thread::spawn(move || copy.disable());
-        producer.write_span(2); // May spin; disabling must release it without panic.
+        producer.write_span(2);
         producer.write_timing(3);
         drop(producer);
         stop.join().unwrap();
@@ -998,7 +955,7 @@ fn disabling_wakes_an_idle_consumer_without_waiting_for_producers() {
     model(|| {
         let pool = ChunkPool::<usize, usize>::new(config(4, 1)).unwrap();
         let mut producer = pool.register_producer().unwrap();
-        producer.write_span(1); // Private, never published after disable.
+        producer.write_span(1);
         let copy = pool.clone();
         let reader = thread::spawn(move || {
             let mut consumer = copy.bind_consumer().unwrap();

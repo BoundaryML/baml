@@ -95,7 +95,6 @@ fn run_scan(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, Stri
             }
         };
 
-        // Skip the root itself.
         if entry.depth() == 0 {
             continue;
         }

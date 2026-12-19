@@ -1,16 +1,3 @@
-// define_function.ts — runtime factories for BAML callables, the Node analog
-// of `define_function` in sdks/python/src/baml_bridge/__init__.py.
-//
-// Generated SDK code emits, per BAML function:
-//   export const f = defineFunction("user.ns.f", "sync", ["a"]) as (a: A) => R;
-//   export const f_async = defineFunction("user.ns.f", "async", ["a"]) as (a: A) => Promise<R>;
-// and per instance method (inside the class body):
-//   m = defineInstanceFunction("user.ns.C.m", "sync", ["self"]).bind(this) as () => R;
-//
-// The factory captures (fqn, mode, requiredNames, optionalNames) by closure;
-// the returned callable zips positional args against requiredNames into kwargs,
-// encodes it, calls the runtime, and decodes the result.
-
 import {
     getRuntime,
     newFunctionCall as nativeNewFunctionCall,
@@ -23,16 +10,8 @@ import { BamlType, lowerTypeToWireTy, type BamlTypeToken } from './wire_ty.js';
 
 export type Mode = 'sync' | 'async';
 
-/** Sentinel for "argument not supplied" so optional kwargs can be skipped. */
 export const UNSET: unique symbol = Symbol('baml.UNSET');
 
-/**
- * Generic-binding contract for a callable. `typeParams` are the callee's OWN
- * `<...>` param names (bound by the caller's `$types` option); `classTypeParams`
- * are the enclosing generic class's params (bound from the `self` receiver's
- * `$types` field). Mirrors `define_function`'s `type_params` /
- * `class_type_params` kwargs in the Python SDK. Omitted/empty ⇒ non-generic.
- */
 export interface GenericParams {
     typeParams?: readonly string[];
     classTypeParams?: readonly string[];
@@ -41,19 +20,12 @@ export interface GenericParams {
 interface BuiltArgs {
     kwargs: Record<string, unknown>;
     baml?: InvocationOptions | null;
-    /** The `$types` call option (TypeVar bindings), captured from the trailing
-     * options object. `undefined` when not supplied. */
     types?: unknown;
 }
 
 type HostTypeToken = BamlType | BamlTypeToken;
 type WireTypeArg = [string, baml_bridge.cffi.v1.IBamlTy | BamlType];
 
-/**
- * Resolve the caller's `$types` option onto the callee's own generic params, in
- * declaration order. Omitted bindings are inferred by the engine; supplied
- * names must belong to the callee.
- */
 function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): Array<[string, HostTypeToken]> {
     if (typeParams.length === 0) {
         if (typesOpt !== undefined && typesOpt !== null) {
@@ -87,9 +59,6 @@ function resolveTypesOption(typesOpt: unknown, typeParams: readonly string[]): A
         .map((name) => [name, obj[name] as HostTypeToken]);
 }
 
-/** The `$types` field of a generic receiver instance (its class TypeVar
- * bindings), or `undefined` when the receiver carries none. The TS analog of
- * Python's `receiver_type_args(self)`. */
 function receiverTypes(self: unknown): Record<string, HostTypeToken> | undefined {
     if (self != null && typeof self === 'object') {
         const t = (self as { $types?: unknown }).$types;
@@ -100,14 +69,6 @@ function receiverTypes(self: unknown): Record<string, HostTypeToken> | undefined
     return undefined;
 }
 
-/**
- * Build the named, order-preserving wire `type_args` for a generic call. Mirrors
- * Python's `_build_type_args`: enclosing class params (recovered from the `self`
- * receiver's `$types`) come first, then the callee's own params (`$types`
- * option) — De Bruijn order. Class params are seeded only when the receiver
- * actually carries them, so a non-generic receiver keeps the engine's
- * recover-from-receiver behavior. Returns `[]` when the call binds nothing.
- */
 function buildTypeArgs(
     self: unknown,
     typesOpt: unknown,
@@ -127,8 +88,6 @@ function buildTypeArgs(
     const resolved = resolveTypesOption(typesOpt, typeParams);
     if (resolved.length > 0) {
         if (classTypeParams.length && !classTypes) {
-            // The method's own params sit after the class prefix in De Bruijn
-            // order; without recovered class args we can't position them.
             throw new TypeError(
                 '$types on a generic method requires a generic receiver carrying its class type ' +
                 'args (a `$types` field on the instance)',
@@ -181,8 +140,6 @@ function buildArgs(
                 continue;
             }
             if (key === '$types') {
-                // Generic-call TypeVar bindings — captured here and lowered to
-                // wire `type_args` by the factory, never sent as a kwarg value.
                 if (value !== undefined && value !== UNSET) {
                     types = value;
                 }
@@ -198,11 +155,6 @@ function buildArgs(
     return { kwargs: built, baml, types };
 }
 
-/**
- * Factory for a free function or static method binding. Returns a callable
- * that maps positional args to kwargs, encodes, calls the runtime, and decodes.
- * `sync` returns the decoded value; `async` returns a `Promise` of it.
- */
 export function defineFunction(
     bamlFqn: string,
     mode: Mode,
@@ -212,12 +164,8 @@ export function defineFunction(
 ): (...args: unknown[]) => unknown {
     const requiredNames = [...requiredParamNames];
     const optionNames = [...(optionalParamNames ?? [])];
-    // A free function / static method binds only its OWN generic params (a
-    // generic receiver is never in play here), so `classTypeParams` is unused.
     const typeParams = generics?.typeParams ?? [];
     const isGeneric = typeParams.length > 0;
-    // Eagerly reject `$types` on a non-generic call, matching the generic path's
-    // strict binding contract (mirrors Python's `is_generic` gate).
     const typeArgsFor = (built: BuiltArgs): WireTypeArg[] =>
         isGeneric ? buildTypeArgs(undefined, built.types, typeParams, []) : [];
     if (mode === 'sync') {
@@ -255,13 +203,6 @@ export function defineFunction(
     throw new Error(`mode must be 'sync' or 'async', got ${JSON.stringify(mode)}`);
 }
 
-/**
- * Receiver-binding factory for instance methods. `paramNames[0]` is always
- * `"self"`. Codegen emits the binding as a class-field initializer
- * `m = defineInstanceFunction(...).bind(this) as () => R;`, so `.bind(self)`
- * captures the instance at construction time; the synthetic `self` param never
- * appears in the surface type.
- */
 export function defineInstanceFunction(
     bamlFqn: string,
     mode: Mode,
@@ -273,9 +214,6 @@ export function defineInstanceFunction(
     const optionNames = [...(optionalParamNames ?? [])];
     const selfName = requiredNames[0] ?? 'self';
     const rest = requiredNames.slice(1);
-    // An instance method binds its own `<...>` params (caller's `$types`) AND
-    // the enclosing class's params, recovered from the `self` receiver's
-    // `$types` field. Mirrors Python's `class_type_params` for instance methods.
     const typeParams = generics?.typeParams ?? [];
     const classTypeParams = generics?.classTypeParams ?? [];
     const isGeneric = typeParams.length > 0 || classTypeParams.length > 0;

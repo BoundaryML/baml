@@ -1,7 +1,3 @@
-//! A recording's first index is merged in memory; files after it are
-//! reconciled against indexed rows in bounded transactions. Both paths must
-//! derive the same index from the same files, whatever order evidence
-//! arrives in across files.
 mod support;
 
 use std::{num::NonZeroUsize, path::Path, time::Duration};
@@ -12,8 +8,6 @@ use btel_recorder::RecordingConfig;
 use rusqlite::types::Value;
 use support::*;
 
-/// Fact tables (with the compared columns), and the columns that identify
-/// a row. The copies' file stamps differ; their contents do not.
 const TABLES: &[(&str, &str)] = &[
     (
         "recording (rec, recording_id, source_snapshot_id, format_minor, indexed_sequence,
@@ -157,7 +151,6 @@ fn dump(index: &Index) -> Dump {
             (table.to_owned(), rows)
         })
         .collect();
-    // Issues are compared as a multiset: their ids follow batch boundaries.
     let mut issues: Vec<Vec<Value>> = conn
         .prepare("SELECT rec, sequence, code, subject, detail FROM issue")
         .unwrap()
@@ -205,17 +198,12 @@ async fn fresh_and_incremental_indexes_are_identical() {
     let metrics = incremental.refresh().unwrap();
     assert_eq!(metrics.transactions, metrics.files_applied);
     let fresh = dump(&fresh);
-    // Two Pick<T> calls, Box<T>.map<U>, and the explicitly owned Pick<int>
-    // span each record type arguments on every main execution.
     let calls = &fresh.iter().find(|(table, _)| table == "call").unwrap().1;
     assert_eq!(
         calls.iter().filter(|row| row[9] != Value::Null).count(),
         24 * 4,
         "type_args_cas"
     );
-    // Futures that failed carry the error they ended with: `crash` (a root
-    // future) in both recordings, and the future each `main` of the second
-    // one spawns. No other future names an error.
     let threads = &fresh.iter().find(|(table, _)| table == "thread").unwrap().1;
     let failed = |spawned: bool| {
         threads
@@ -238,14 +226,12 @@ async fn fresh_and_incremental_indexes_are_identical() {
     assert_same(&fresh, &dump(&incremental));
 }
 
-/// Columns of `thread`, in table order.
 const THREAD_ID: usize = 1;
 const THREAD_PARENT: usize = 3;
 const THREAD_OUTCOME: usize = 10;
 const THREAD_ERROR_CAS: usize = 18;
 
 mod crafted {
-    //! Evidence out of order and in conflict, written as recording files.
     use btel_recorder::proto::{self, function_definition::Resolution, span_event::Event};
     use prost::Message as _;
 
@@ -255,7 +241,6 @@ mod crafted {
     const EPOCH: u64 = 5;
     const CALLER: u64 = 21;
     const CALLEE: u64 = 22;
-    /// The thread that fails with an error, and that error's snapshot.
     pub(super) const FAILED_THREAD: u64 = T3;
     pub(super) const T3_ERROR: u64 = 66;
 
@@ -445,7 +430,6 @@ mod crafted {
         }
     }
 
-    /// `completion`, carrying the model usage charged to its span.
     fn charged(event: Event, usage: Vec<proto::ModelUsage>) -> Event {
         match event {
             Event::FunctionCompletion(completion) => {
@@ -478,7 +462,6 @@ mod crafted {
                             ),
                         ],
                     ),
-                    // A request's events and completion before its announcement.
                     section(
                         T3,
                         vec![
@@ -525,7 +508,6 @@ mod crafted {
                                 usage: vec![usage("unknown-model", 7)],
                                 ..Default::default()
                             }),
-                            // Late: its completion was in the first file.
                             Event::FunctionAnnouncement(proto::FunctionAnnouncement {
                                 manual: false,
                                 id: 100,
@@ -539,7 +521,6 @@ mod crafted {
                     ),
                     section(
                         T3,
-                        // The later completion's usage replaces the first's.
                         vec![
                             charged(
                                 completion(101, T3, 4, 30),
@@ -554,7 +535,6 @@ mod crafted {
                             announce(200, 4, "GET", 22),
                             network_event(200, "end", 30, None),
                             network_done(200, 41, proto::InvocationOutcome::Ok),
-                            // Never completed, made from a path only it uses.
                             announce(201, 6, "POST", 23),
                             network_done(202, 50, proto::InvocationOutcome::Unspecified),
                         ],
@@ -562,7 +542,6 @@ mod crafted {
                     section(
                         T3,
                         vec![
-                            // Fails with an error, before its definition.
                             Event::ThreadCompletion(proto::ThreadCompletion {
                                 completed_at_ticks: 70,
                                 outcome: 2,
@@ -615,7 +594,6 @@ mod crafted {
                             outcome: 2,
                             panicked: true,
                             usage: Vec::new(),
-                            // The first completion is kept, without this error.
                             error_cas_id: Some(snapshot(91)),
                         }),
                         announce(200, 4, "POST", 22),
@@ -662,7 +640,6 @@ fn late_and_conflicting_evidence_indexes_identically() {
     let mut incremental = Index::for_project(&incremental_project, options).unwrap();
     assert_eq!(incremental.refresh().unwrap().transactions, 3);
     let (fresh, incremental) = (dump(&fresh), dump(&incremental));
-    // The scenario must produce every kind of conflict it was written for.
     let issues: Vec<String> = fresh
         .iter()
         .find(|(table, _)| table == "issue")
@@ -688,8 +665,6 @@ fn late_and_conflicting_evidence_indexes_identically() {
             "{code}: {issues:?}"
         );
     }
-    // The process ended, so both indexes built its profiler, with the
-    // callee's name only known from the last file.
     let profile = &fresh
         .iter()
         .find(|(table, _)| table == "profile_node")
@@ -701,7 +676,6 @@ fn late_and_conflicting_evidence_indexes_identically() {
             .any(|row| row[4] == Value::Text("user.Callee".into())),
         "{profile:?}"
     );
-    // The fold keeps the path only a network span reads.
     let paths = &fresh
         .iter()
         .find(|(table, _)| table == "call_path")
@@ -717,7 +691,6 @@ fn late_and_conflicting_evidence_indexes_identically() {
         .unwrap()
         .1;
     assert_eq!(events.len(), 6, "{events:?}");
-    // The late announcement gives its call the type arguments.
     let type_args: Vec<i64> = fresh
         .iter()
         .find(|(table, _)| table == "call")
@@ -731,8 +704,6 @@ fn late_and_conflicting_evidence_indexes_identically() {
         })
         .collect();
     assert_eq!(type_args, vec![100]);
-    // A thread keeps the error of its first completion, whichever file
-    // defines the thread: the conflicting second completion's is dropped.
     let errors: Vec<(i64, Value)> = fresh
         .iter()
         .find(|(table, _)| table == "thread")

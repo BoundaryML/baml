@@ -1,4 +1,3 @@
-//! Transport-independent run presentation shared by native and browser hosts.
 use super::{
     BoundaryId, CancellationState, DiagnosticSeverity, InMemoryRunStore, RunDiagnostic, RunError,
     RunErrorClass, RunOutcome, RunPatch, RunResult,
@@ -41,8 +40,6 @@ pub fn capture_loss_message(capture_kind: &str, skipped: u64) -> String {
     )
 }
 
-/// Render a host-classified failure. Hosts retain their cancellation detection
-/// and clock; an explicit timestamp keeps the shared constructor deterministic.
 pub fn error_outcome(
     message: String,
     class: RunErrorClass,

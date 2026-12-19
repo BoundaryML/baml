@@ -2,41 +2,12 @@ nextest-version = "0.9.98"
 
 experimental = ["setup-scripts"]
 
-# The rust sdk-test fixture tests each spawn a `cargo` subprocess into one
-# shared CARGO_TARGET_DIR, whose build lock serializes them anyway — running
-# them concurrently only multiplies waiting cargo processes and their rustc
-# swarms. Cap the package at 2 in-flight tests (rustfmt is lock-free, so one
-# fmt check can overlap one cargo build); the setup-script pre-warm absorbs
-# the cold build of the shared stack before tests fan out.
 [test-groups]
 rust-sdk-fixture = { max-threads = 2 }
-# Java: every fixture's compile-and-test gate invokes `gradle` against the SAME
-# shared GRADLE_USER_HOME (target/gradle-home). Gradle's daemon registry and
-# file-lock port reservation live under that home, so two concurrent `gradle`
-# launches race on it even when their project dirs differ. On Windows that race
-# is fatal ("Timeout waiting to connect to the Gradle daemon" / "Cannot start
-# managing file contention because this handler has been closed"); POSIX is more
-# forgiving but not immune under CI load. Funnel the whole package through one
-# in-flight gradle at a time (see the package-wide override below).
 java-gradle-serial = { max-threads = 1 }
-# C# needs no test group: the fixtures share the bridge project's MSBuild
-# obj directory, but setup.sh/setup.ps1 build all of them in one solution
-# build and the tests execute with `dotnet run --no-build`, so no MSBuild
-# runs at test time. The only test-time builders are the trimmed-publish
-# test (sole writer to the shared obj) and the generics compile-negative
-# matrix (isolated via --artifacts-path).
 typescript-web-workers = { max-threads = 1 }
-# Each `baml pack` in a test reads the whole debug pack host (~800 MiB with
-# debuginfo) into memory and writes an equally large binary, peaking near
-# 2.8 GiB RSS. At full parallelism on the 32 GiB CI runner, ~16 of them at once
-# exhaust memory and the kernel kills `baml pack` children ("pack failed: None").
-# Cap every test that packs: the pack-heavy binaries whole, plus the
-# individual tests elsewhere that run `baml pack`.
 baml-pack = { max-threads = 6 }
 
-# These tests use a private four-worker Rayon pool for independent compiler
-# databases. Reserve matching slots instead of treating them as single-core.
-# Keep aligned with FIXTURE_WORKERS in type_spec/fixtures.rs.
 [[profile.default.overrides]]
 filter = 'package(=baml_tests) & test(/^type_spec::fixtures::(conforming_fixtures|bounded_pool_preserves_order_and_results)$/)'
 threads-required = 4
@@ -60,7 +31,6 @@ test-group = 'rust-sdk-fixture'
 filter = 'package(=sdk_test_typescript_web) & test(/::vitest_workers$/)'
 test-group = 'typescript-web-workers'
 
-# Node TypeScript tests build only the native bridge and Node fixture packages.
 [scripts.setup.typescript_pnpm_unix]
 command = './sdk_tests/crates/typescript/setup.sh'
 capture-stdout = true
@@ -81,7 +51,6 @@ filter = 'package(=sdk_test_typescript)'
 platform = { host = 'cfg(windows)' }
 setup = 'typescript_pnpm_win'
 
-# Browser and Workers tests share the Web/Wasm bridge build and Chromium install.
 [scripts.setup.typescript_web_pnpm_unix]
 command = './sdk_tests/crates/typescript_web/setup.sh'
 capture-stdout = true
@@ -102,9 +71,6 @@ filter = 'package(=sdk_test_typescript_web)'
 platform = { host = 'cfg(windows)' }
 setup = 'typescript_web_pnpm_win'
 
-# rust tests need each fixture's generated crate pre-built into the shared
-# CARGO_TARGET_DIR so the parallel test-time cargo invocations hit a warm
-# cache. fire only when a rust sdk-test is selected.
 [scripts.setup.rust_cargo_unix]
 command = './sdk_tests/crates/rust/setup.sh'
 
@@ -121,13 +87,6 @@ filter = 'package(=sdk_test_rust)'
 platform = { host = 'cfg(windows)' }
 setup = 'rust_cargo_win'
 
-# baml_bridge is dylib-only: its tests load the engine cdylib at run time
-# (located next to the test binary in <target>/<profile>/). Build it before
-# any baml_bridge test runs — the lib test binary mixes pure loader/encode
-# tests with engine-dependent ones (completion, live_engine, conversions),
-# so this fires for the whole package. The general cargo-test jobs exclude
-# baml_bridge entirely (the non-cacheable cdylib build is too heavy there);
-# it runs in the rust sdk-tests leg, reusing sdk_test_rust's engine build.
 [scripts.setup.rust_bridge_engine_unix]
 command = './sdks/rust/bridge_rust/build-engine.sh'
 
@@ -144,14 +103,6 @@ filter = 'package(=baml_bridge)'
 platform = { host = 'cfg(windows)' }
 setup = 'rust_bridge_engine_win'
 
-# Pack end-to-end tests, including telemetry recording from packed binaries,
-# need the `baml-pack-host` executable from another Cargo package.
-# Build it once before nextest fans the individual cases out into separate
-# processes. The setup scripts mark matching tests through NEXTEST_ENV, so the
-# test helper validates the prebuilt sibling instead of recursively invoking
-# Cargo once per case. CI prebuilds both binaries in its outer Cargo invocation
-# and sets BAML_PACK_HOST_PREBUILT=1, making setup a no-build pass-through.
-# Plain `cargo test` retains its one-process fallback.
 [scripts.setup.baml_pack_host_unix]
 command = './crates/baml_cli/tests/build-pack-host.sh'
 
@@ -168,11 +119,6 @@ filter = 'binary(=pack_e2e) | (binary(=telemetry_recording_e2e) & test(=packed_m
 platform = { host = 'cfg(windows)' }
 setup = 'baml_pack_host_win'
 
-# Native Cranelift pack end-to-end tests need the static `bex2_runtime` archive
-# (`libbex2_runtime.a` / `bex2_runtime.lib`, `--features entry,checks`) and the
-# optional `bex2_io` archive (`libbex2_io.a` / `bex2_io.lib`, `--features checks`)
-# as siblings of `baml-cli`. Build both once before nextest fans out cases; CI
-# can set BAML_RUNTIME_LIB_PREBUILT=1 for a no-build pass-through.
 [scripts.setup.bex2_runtime_lib_unix]
 command = './crates/baml_cli/tests/build-runtime-lib.sh'
 
@@ -189,11 +135,6 @@ filter = 'binary(=pack_native_e2e) | binary(=rust_packages_e2e) | binary(=cranel
 platform = { host = 'cfg(windows)' }
 setup = 'bex2_runtime_lib_win'
 
-# java tests need the shared Gradle home staged (and, once the Java
-# bridge lands, the native bridge library built + per-fixture Gradle
-# dependency resolution warmed). fire only when a java sdk-test is
-# selected. setup.sh / setup.ps1 are equivalent — same steps in the
-# host shell of each platform.
 [scripts.setup.java_gradle_unix]
 command = './sdk_tests/crates/java/setup.sh'
 
@@ -210,17 +151,9 @@ filter = 'package(=sdk_test_java)'
 platform = { host = 'cfg(windows)' }
 setup = 'java_gradle_win'
 
-# Java fixtures compile and run in one Gradle invocation each, but different
-# fixtures still share GRADLE_USER_HOME and its daemon registry. Keep them
-# serial: concurrent launches previously timed out connecting to their forked
-# daemons on Windows. The non-Gradle setup and manifest checks ride along.
 [[profile.default.overrides]]
 filter = 'package(=sdk_test_java)'
 test-group = 'java-gradle-serial'
-# swift tests need the host-arch bridge_swift staticlib assembled into
-# sdks/swift/Binaries/BamlBridgeFFI.xcframework (the fixtures' path dep
-# links it). macOS only — there is no Swift toolchain on the other CI
-# hosts, and the fixture tests are #[ignore]d off-macOS to match.
 [scripts.setup.swift_xcframework_macos]
 command = './sdk_tests/crates/swift/setup.sh'
 
@@ -229,11 +162,6 @@ filter = 'package(=sdk_test_swift)'
 platform = { host = 'cfg(target_os = "macos")' }
 setup = 'swift_xcframework_macos'
 
-# python tests need each fixture's venv synced with freshly-built baml_bridge.
-# fire only when a python sdk-test is selected. Unix uses `uv sync` per
-# fixture plus one incremental `maturin develop`; Windows builds one wheel
-# first, then fixture `uv sync` installs that wheel to avoid duplicate
-# editable baml_bridge builds.
 [scripts.setup.python_pydantic2_uv_unix]
 command = './sdk_tests/crates/python_pydantic2/setup.sh'
 
@@ -266,9 +194,6 @@ filter = 'package(=sdk_test_go)'
 platform = { host = 'cfg(windows)' }
 setup = 'go_bridge_win'
 
-# Ruby bridge tests use the same SDK-test lanes as the generated clients will.
-# Setup builds bridge_cffi, compiles the malformed-library and foreign-thread
-# fixtures, emits real function_calls bytecode, and installs the locked ffi gem.
 [scripts.setup.ruby_sorbet_bridge_unix]
 command = './sdk_tests/crates/ruby_sorbet/setup.sh'
 
@@ -285,9 +210,6 @@ filter = 'package(=sdk_test_ruby_sorbet)'
 platform = { host = 'cfg(windows)' }
 setup = 'ruby_sorbet_bridge_win'
 
-# cpp tests link the dev-profile bridge_cffi cdylib; build it once. fire only
-# when a cpp sdk-test is selected. setup.sh / setup.ps1 are byte-for-byte
-# equivalent — same cargo build in the host shell of each platform.
 [scripts.setup.cpp_cdylib_unix]
 command = './sdk_tests/crates/cpp/setup.sh'
 

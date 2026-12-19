@@ -1,8 +1,3 @@
-//! Web TypeScript SDK emitter for browser and workerd runtimes.
-//!
-//! The generated surface intentionally stays identical to the Node.js SDK.
-//! Only the runtime bridge package differs.
-
 use std::{collections::HashMap, path::PathBuf};
 
 use baml_sdkgen_types::SymbolPool;

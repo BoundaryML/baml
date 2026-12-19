@@ -386,7 +386,6 @@ fn deep_copy_preserves_the_cycle_through_a_tuple_child() {
     );
 }
 
-/// The compiler emits no `Copy`, so no BAML program runs its handler.
 #[test]
 fn copy_pushes_the_value_at_its_depth() {
     let (result, _) = run(

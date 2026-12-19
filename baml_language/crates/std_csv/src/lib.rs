@@ -7,7 +7,6 @@
     clippy::used_underscore_items
 )]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -79,12 +78,6 @@ pub mod csv {
     pub struct _WriterState(pub(crate) Mutex<WriterState>);
 }
 
-// =============================================================================
-// Plain-Rust CSV State Types
-// =============================================================================
-
-/// Plain-Rust mirror of `baml.csv.Error`, safe to retain in a reader's state
-/// without holding GC heap pointers.
 #[derive(Clone, Debug)]
 struct ErrInfo {
     kind: ErrorKind,
@@ -131,14 +124,11 @@ impl ErrInfo {
     }
 }
 
-/// A CSV header row, shared by every record a reader produces after it.
 #[derive(Debug)]
 struct CsvHeader {
     names: Vec<String>,
-    /// First index per name.
     #[allow(dead_code)]
     index: HashMap<String, usize>,
-    /// Names appearing more than once.
     dup: HashSet<String>,
 }
 
@@ -157,14 +147,12 @@ impl CsvHeader {
     }
 }
 
-/// One cell of a record, with whether its text was quoted.
 #[derive(Debug, PartialEq, Eq)]
 struct CsvCell {
     text: String,
     quoted: bool,
 }
 
-/// One parsed record and where it was read.
 #[derive(Debug)]
 pub(crate) struct CsvRecord {
     cells: Vec<CsvCell>,
@@ -183,7 +171,6 @@ enum Ragged {
     Truncate,
 }
 
-/// The options a reader parses with, from its `baml.csv.ReaderOptions`.
 #[derive(Clone)]
 struct ReaderOpts {
     delimiter: u8,
@@ -238,7 +225,6 @@ enum QuoteStyle {
     Never,
 }
 
-/// The options a writer encodes with, from its `baml.csv.WriterOptions`.
 struct WriterOpts {
     delimiter: u8,
     quote: u8,
@@ -269,7 +255,6 @@ impl Default for WriterOpts {
     }
 }
 
-/// A reader's input, position, and kept errors.
 pub(crate) struct ReaderState {
     opts: ReaderOpts,
     buf: Vec<u8>,
@@ -281,7 +266,6 @@ pub(crate) struct ReaderState {
     header_done: bool,
     header_error: Option<ErrInfo>,
     expected_width: Option<usize>,
-    /// Position of the next unread byte/record.
     byte: i64,
     line: i64,
     record: i64,
@@ -324,8 +308,6 @@ impl ReaderState {
         }
     }
 
-    /// Consume `n` bytes (with `nl` line terminators among them) and drop the
-    /// consumed prefix once it grows large.
     fn consume(&mut self, n: usize, nl: i64) {
         self.pos += n;
         self.byte += i64::try_from(n).unwrap_or(i64::MAX);
@@ -342,7 +324,6 @@ pub(crate) struct WriterState {
     header_written: bool,
     records_written: i64,
     bytes_written: i64,
-    /// `Some` for buffer writers; file writers stream through `_emit`.
     buffer: Option<String>,
     bom_pending: bool,
     closed: bool,
@@ -363,10 +344,6 @@ impl WriterState {
     }
 }
 
-// =============================================================================
-// Class Allocation & Heap Inspection Helpers
-// =============================================================================
-
 fn throw_info<'s>(gc: &mut Gc<'s>, info: &ErrInfo) -> GcThrow<'s, Root<'s, Error::Instance>> {
     GcThrow::Error(gc.alloc_owned(info.to_owned_error()))
 }
@@ -382,14 +359,12 @@ fn instance_class(val: RawVal) -> Option<ThinPtr<ClassObject>> {
         ObjectLayout::Instance => {
             let ptr = val.as_ptr()?;
             let nn = NonNull::new(ptr.addr().as_ptr().cast::<()>())?;
-            // SAFETY: layout was checked to be `ObjectLayout::Instance`.
             let inst = unsafe { ThinPtr::<InstanceObject>::from_addr(nn) };
             Some(unsafe { *inst.as_ref().class() })
         }
         ObjectLayout::RustInstance => {
             let ptr = val.as_ptr()?;
             let nn = NonNull::new(ptr.addr().as_ptr().cast::<()>())?;
-            // SAFETY: layout was checked to be `ObjectLayout::RustInstance`.
             let inst = unsafe { ThinPtr::<RustInstanceObject>::from_addr(nn) };
             Some(unsafe { *inst.as_ref().class() })
         }
@@ -399,7 +374,6 @@ fn instance_class(val: RawVal) -> Option<ThinPtr<ClassObject>> {
 
 #[allow(unsafe_code)]
 fn is_baml_class(cls: ThinPtr<ClassObject>, ns: &str, name: &str) -> bool {
-    // SAFETY: `cls` points to a live static `ClassObject`.
     let cls_ref = unsafe { cls.as_ref() };
     let Some(pkg_ptr) = *cls_ref.package() else {
         return false;
@@ -421,7 +395,6 @@ fn read_instance_field_by_name(inst: RawVal, field_name: &str) -> Option<RawVal>
         return None;
     }
     let cls = instance_class(inst)?;
-    // SAFETY: `cls` points to a live `ClassObject`.
     let fields = unsafe { cls.as_ref().fields() };
     let idx = fields.iter().position(|f| &*f.name == field_name)?;
     Some(unsafe { __glue::instance_get_field(inst, idx) })
@@ -452,10 +425,6 @@ fn writer_state_of<'s>(
     }
     Some(unsafe { __glue::share_rust_class::<crate::csv::_WriterState>(raw) })
 }
-
-// =============================================================================
-// Options Parsing
-// =============================================================================
 
 fn opt_field(inst: RawVal, name: &str) -> RawVal {
     read_instance_field_by_name(inst, name).unwrap_or(RawVal::NULL)
@@ -715,10 +684,6 @@ fn parse_writer_options(opts_val: RawVal) -> Result<WriterOpts, ErrInfo> {
     Ok(o)
 }
 
-// =============================================================================
-// Tokenizer & Reader State Machine
-// =============================================================================
-
 struct RawCell {
     bytes: Vec<u8>,
     quoted: bool,
@@ -727,7 +692,6 @@ struct RawCell {
 enum Scan {
     NeedData,
     Eof,
-    /// A non-data line (blank record or comment line).
     Skip {
         consumed: usize,
         lines: i64,
@@ -746,8 +710,6 @@ enum Scan {
     },
 }
 
-/// Find the end of a raw (not quote-aware) line starting at `start`.
-/// Returns `(consumed_including_terminator, terminator_count)`.
 fn find_raw_line_end(buf: &[u8], start: usize, eof: bool) -> Option<(usize, i64)> {
     let mut i = start;
     while i < buf.len() {
@@ -801,8 +763,6 @@ fn finish_cell(
     *after_close = false;
 }
 
-/// Scan one record starting at `start`, quote-aware. Does not mutate state;
-/// the caller consumes the reported byte count.
 fn scan_record(buf: &[u8], start: usize, eof: bool, o: &ReaderOpts, trim: bool) -> Scan {
     if start >= buf.len() {
         return if eof { Scan::Eof } else { Scan::NeedData };
@@ -1297,10 +1257,6 @@ fn poll_headers(s: &mut ReaderState) -> Result<HeadersPolled, ErrInfo> {
     }
 }
 
-// =============================================================================
-// Time Formatting Helpers (matching `baml.time`)
-// =============================================================================
-
 const UNIX_EPOCH_DATE: Date = date!(1970 - 01 - 01);
 
 const DATE_FORMAT: &[time::format_description::BorrowedFormatItem<'_>] =
@@ -1367,13 +1323,8 @@ fn strip_user_prefix(name: &str) -> String {
 
 #[allow(unsafe_code)]
 fn class_display_name(cls: ThinPtr<ClassObject>) -> String {
-    // SAFETY: `cls` points to a live `ClassObject`.
     strip_user_prefix(unsafe { cls.as_ref() }.name())
 }
-
-// =============================================================================
-// Type Inspection & Typed Cell Decoding
-// =============================================================================
 
 #[derive(Clone, Copy)]
 enum Target {
@@ -1399,14 +1350,12 @@ enum CsvTy<'a> {
 
 #[allow(unsafe_code)]
 fn enum_display_name(en: ThinPtr<EnumObject>) -> String {
-    // SAFETY: `en` points to a live static `EnumObject`.
     strip_user_prefix(unsafe { en.as_ref() }.name())
 }
 
 #[inline]
 #[allow(unsafe_code)]
 fn decl_layout(head: &TypeHead) -> ObjectLayout {
-    // SAFETY: `head.declaration()` points to a live static object whose header starts with `ObjectHeader`.
     unsafe { (*head.declaration().addr().as_ptr().cast::<ObjectHeader>()).layout }
 }
 
@@ -1603,7 +1552,6 @@ fn classify_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> Result<
                         display_csv_ty(base, type_args)
                     ));
                 }
-                // SAFETY: layout checked as `Enum`.
                 let en = unsafe { head.declaration().cast::<EnumObject>() };
                 Target::Enum(en)
             }
@@ -1614,7 +1562,6 @@ fn classify_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> Result<
                         display_csv_ty(base, type_args)
                     ));
                 }
-                // SAFETY: layout checked as `Class`.
                 let cls = unsafe { head.declaration().cast::<ClassObject>() };
                 match time_class_for(cls) {
                     Some(tc) => Target::Time(tc),
@@ -1646,7 +1593,6 @@ fn classify_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> Result<
                         display_csv_ty(base, type_args)
                     ));
                 }
-                // SAFETY: layout checked as `Enum`.
                 let en = unsafe { head.declaration().cast::<EnumObject>() };
                 Target::Enum(en)
             }
@@ -1657,7 +1603,6 @@ fn classify_csv_ty(ty: CsvTy<'_>, type_args: &[RealizedTy<TypeHead>]) -> Result<
                         display_csv_ty(base, type_args)
                     ));
                 }
-                // SAFETY: layout checked as `Class`.
                 let cls = unsafe { head.declaration().cast::<ClassObject>() };
                 match time_class_for(cls) {
                     Some(tc) => Target::Time(tc),
@@ -1699,10 +1644,8 @@ fn is_plain_int_text(t: &str) -> bool {
 
 #[allow(unsafe_code)]
 fn enum_variant_by_name(en: ThinPtr<EnumObject>, text: &str) -> Option<RawVal> {
-    // SAFETY: `en` points to a live static `EnumObject`.
     let en_ref = unsafe { en.as_ref() };
     for (idx, &ev) in en_ref.variants().iter().enumerate() {
-        // SAFETY: `ev` points to a live static `EnumVariantObject`.
         let ev_ref = unsafe { ev.as_ref() };
         if &*ev_ref.name == text {
             return Some(unsafe {
@@ -1838,8 +1781,6 @@ fn decode_record_to_instance<'s>(
     rd: &CsvRecord,
     ty: Type<'s>,
 ) -> Result<Root<'s, Any>, ErrInfo> {
-    // Extract class pointer and classified field plans BEFORE any `gc` allocation so no
-    // `&TypeObject` borrow crosses a potential moving GC.
     let (class, key, field_plans) = {
         let Some(ty_obj) = (unsafe { __glue::type_object(gc, ty) }) else {
             return Err(ErrInfo::new(
@@ -1862,9 +1803,7 @@ fn decode_record_to_instance<'s>(
                 format!("class `{}` not found", display_type_obj(Some(ty_obj))),
             ));
         }
-        // SAFETY: layout checked as `Class`.
         let class = unsafe { head.declaration().cast::<ClassObject>() };
-        // SAFETY: `class` points to a live static `ClassObject`.
         let cls_ref = unsafe { class.as_ref() };
         let key = class_display_name(class);
         if cls_ref.kind().contains(ClassKind::RUST) {
@@ -2027,10 +1966,6 @@ fn cell_to_optional<'s>(
     }
 }
 
-// =============================================================================
-// Writer Encoding
-// =============================================================================
-
 const FORMULA_TRIGGERS: [char; 11] = ['=', '+', '-', '@', '\t', '\r', '\n', '＝', '＋', '－', '＠'];
 
 fn encode_cell_into(out: &mut String, cell: &str, o: &WriterOpts) -> Result<(), ErrInfo> {
@@ -2090,7 +2025,6 @@ fn encode_cell_into(out: &mut String, cell: &str, o: &WriterOpts) -> Result<(), 
     Ok(())
 }
 
-/// Encode one record line. Pure with respect to writer state.
 fn encode_line(o: &WriterOpts, cells: &[String]) -> Result<String, ErrInfo> {
     let mut out = String::new();
     for (i, cell) in cells.iter().enumerate() {
@@ -2151,8 +2085,6 @@ fn float_cell_text(f: f64) -> Result<String, CellTextErr> {
     Ok(format_float(f))
 }
 
-/// Shortest round-trip float text, with a `.0` suffix for integral values so
-/// the cell round-trips as a float.
 fn format_float(f: f64) -> String {
     let s = format!("{f}");
     if s.contains(['.', 'e', 'E']) {
@@ -2208,13 +2140,10 @@ fn instant_cell_text(inst: RawVal) -> Result<String, CellTextErr> {
 #[allow(unsafe_code)]
 fn enum_variant_name(val: RawVal) -> Option<String> {
     let ptr = val.as_ptr()?;
-    // SAFETY: caller verified `ObjectLayout::EnumVariant`.
     let ev = unsafe { &*ptr.addr().as_ptr().cast::<EnumVariantObject>() };
     Some((*ev.name).to_owned())
 }
 
-/// Canonical cell text for a BAML value (`Value` or a typed-row field).
-/// Pure read — never allocates on the GC heap.
 #[allow(unsafe_code)]
 fn value_cell_text(v: RawVal, null_value: &str) -> Result<String, CellTextErr> {
     if v.is_null() {
@@ -2278,7 +2207,6 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
     }
 }
 
-/// Field names and per-row field values for a typed row instance.
 #[allow(unsafe_code)]
 fn row_fields(row: RawVal) -> Result<(Vec<String>, Vec<RawVal>), ErrInfo> {
     if __glue::value_layout(row) != Some(ObjectLayout::Instance) {
@@ -2293,7 +2221,6 @@ fn row_fields(row: RawVal) -> Result<(Vec<String>, Vec<RawVal>), ErrInfo> {
             "write_row target is not a class instance; CSV writes flat classes",
         ));
     };
-    // SAFETY: `cls` points to a live `ClassObject`.
     let cls_ref = unsafe { cls.as_ref() };
     if cls_ref.kind().contains(ClassKind::RUST) {
         let cname = class_display_name(cls);
@@ -2333,10 +2260,6 @@ fn encode_typed_row(
     out.push_str(&encode_line(o, &cells)?);
     Ok(())
 }
-
-// =============================================================================
-// Markdown Rendering & Structural JSON Fallback
-// =============================================================================
 
 fn md_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2413,7 +2336,6 @@ fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
         }
         Some(ObjectLayout::Instance) => {
             let cls = instance_class(v).ok_or(())?;
-            // SAFETY: `cls` points to a live `ClassObject`.
             let cls_ref = unsafe { cls.as_ref() };
             if cls_ref.kind().contains(ClassKind::RUST) {
                 return Err(());
@@ -2476,10 +2398,6 @@ fn render_markdown(headers: &[String], rows: &[Vec<String>], total_rows: usize) 
     }
     out
 }
-
-// =============================================================================
-// Trait Implementations
-// =============================================================================
 
 impl crate::bindings::csv::Rust for Natives {
     #[allow(unsafe_code)]
@@ -2620,9 +2538,7 @@ impl crate::bindings::csv::Rust for Natives {
                 ));
             }
 
-            // SAFETY: layout checked as `Class`.
             let cls = unsafe { head.declaration().cast::<ClassObject>() };
-            // SAFETY: `cls` points to a live static `ClassObject`.
             let cls_ref = unsafe { cls.as_ref() };
             let key = class_display_name(cls);
             if cls_ref.kind().contains(ClassKind::RUST) {
@@ -2869,9 +2785,7 @@ impl crate::bindings::csv::Rust for Natives {
         let class_headers: Option<Vec<String>> = unsafe { __glue::type_object(gc, type_param_0_t) }
             .and_then(|ty_obj| match &ty_obj.ty {
                 RealizedTy::Class(head, _) if decl_layout(head) == ObjectLayout::Class => {
-                    // SAFETY: layout checked as `Class`.
                     let cls = unsafe { head.declaration().cast::<ClassObject>() };
-                    // SAFETY: `cls` points to a live static `ClassObject`.
                     let cls_ref = unsafe { cls.as_ref() };
                     if cls_ref.kind().contains(ClassKind::RUST) {
                         Some(Vec::new())
@@ -2893,7 +2807,6 @@ impl crate::bindings::csv::Rust for Natives {
                         return None;
                     }
                     let cls = instance_class(first)?;
-                    // SAFETY: `cls` points to a live `ClassObject`.
                     let cls_ref = unsafe { cls.as_ref() };
                     if cls_ref.kind().contains(ClassKind::RUST) {
                         Some(Vec::new())

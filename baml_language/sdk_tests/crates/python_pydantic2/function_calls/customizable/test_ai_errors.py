@@ -1,4 +1,3 @@
-"""AI failure values remain distinct through the Python bridge."""
 
 import pytest
 
@@ -12,9 +11,7 @@ from baml_sdk.ai_error_test import (
 )
 
 
-# SDK_PARITY_LINT(skip): exercises Python BamlError and generated Pydantic payloads
 def test_invalid_response_preserves_wire_diagnostics():
-    """Verify InvalidResponse retains wire diagnostics in a Python BamlError."""
     with pytest.raises(BamlError) as raised:
         ThrowInvalidResponse_sync()
     assert raised.value.class_name == "ai.errors.InvalidResponse"
@@ -26,9 +23,7 @@ def test_invalid_response_preserves_wire_diagnostics():
     assert failure.status_code == 200
 
 
-# SDK_PARITY_LINT(skip): exercises Python BamlError and generated Pydantic payloads
 def test_provider_error_preserves_native_error_metadata():
-    """Verify ProviderError retains native codes and body without a fake status."""
     with pytest.raises(BamlError) as raised:
         ThrowProviderError_sync()
     assert raised.value.class_name == "ai.errors.ProviderError"
@@ -41,9 +36,7 @@ def test_provider_error_preserves_native_error_metadata():
     assert failure.raw_body == '{"error":{"type":"overloaded_error"}}'
 
 
-# SDK_PARITY_LINT(skip): exercises Python BamlError and generated Pydantic payloads
 def test_stream_schema_failure_is_parse_failed():
-    """Verify synchronous stream validation exposes ParseFailed and its diagnostic."""
     stream = ExtractInt_stream_sync()
     with pytest.raises(BamlError) as raised:
         stream.final_sync()
@@ -55,9 +48,7 @@ def test_stream_schema_failure_is_parse_failed():
     assert failure.message
 
 
-# SDK_PARITY_LINT(skip): exercises the Python asyncio streaming bridge
 async def test_async_stream_schema_failure_is_parse_failed():
-    """Verify asynchronous stream validation exposes ParseFailed and its diagnostic."""
     stream = await ExtractInt_stream()
     with pytest.raises(BamlError) as raised:
         await stream.final()

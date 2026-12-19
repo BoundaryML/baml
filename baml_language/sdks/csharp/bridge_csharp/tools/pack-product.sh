@@ -186,8 +186,6 @@ while IFS=$'\t' read -r target os arch libc rid canonical; do
       test "$(awk 'NR > 1 && NF { print }' \
         "$inspection_root/$rid.dylib-id.txt")" = \
         '@rpath/libbridge_cffi.dylib'
-      # A stripped shipping dylib has no local defined symbols; its complete
-      # defined-symbol set is the public export allowlist.
       llvm-nm --defined-only "$native" \
         | awk 'NF { print $NF }' \
         | sed 's/^_//' \

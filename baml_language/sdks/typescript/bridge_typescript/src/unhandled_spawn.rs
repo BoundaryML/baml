@@ -35,7 +35,6 @@ extern "C" fn deliver(content: *const i8, length: usize, cancelled: i32) {
     let bytes = if content.is_null() || length == 0 {
         Vec::new()
     } else {
-        // SAFETY: bridge_cffi keeps the borrowed callback buffer valid until return.
         unsafe { std::slice::from_raw_parts(content.cast(), length) }.to_vec()
     };
     let _ = callback.call(

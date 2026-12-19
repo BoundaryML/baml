@@ -50,19 +50,6 @@ export type WrapHandleFn<T> = (
   typeName: string,
 ) => T;
 
-/**
- * Decode a base-sixteen hex string (the wire format for bigint values and
- * literals, produced by Rust's `format!("{:x}")`) into a `bigint`. A leading
- * `-` denotes a negative value; there is no `0x` prefix on the wire.
- *
- * Guards against empty or sign-only input: `BigInt('0x')` throws an opaque
- * `SyntaxError`, so we surface a clearer error for malformed wire data.
- */
-// Workspace bigint cap = 2^28 bits ⇒ at most (2^28)/4 hex digits (plus
-// slack), matching the Rust-side `MAX_BIGINT_HEX_LEN` in
-// `bridge_ctypes/src/value_decode.rs`. Reject longer inputs before
-// calling `BigInt()` so a malicious payload can't drive an unbounded
-// allocation on the JS heap.
 const MAX_BIGINT_HEX_LEN = (1 << 28) / 4 + 2;
 function hexToBigInt(hex: string): bigint {
   const negative = hex.startsWith('-');

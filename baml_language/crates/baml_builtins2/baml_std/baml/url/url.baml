@@ -1,7 +1,3 @@
-// WHATWG URL parsing, normalization, host classification, relative resolution,
-// origin comparison, query manipulation, and file-path conversion.
-
-/// Why a URL operation failed.
 enum ErrorKind {
     RelativeWithoutBase,
     CannotBeABase,
@@ -13,7 +9,6 @@ enum ErrorKind {
     Unsupported,
 }
 
-/// An error thrown by `baml.url` parsing, mutation, or conversion functions.
 class Error {
     kind: ErrorKind,
     message: string,
@@ -43,7 +38,6 @@ function _cmp_ints(a: int[], b: int[]) -> root.ops.Ordering throws never {
     root.ops.Ordering.Equal
 }
 
-/// A canonical ASCII domain host (IDNA/Punycode encoded, e.g. `"xn--mnchen-3ya.de"`).
 class Domain {
     name: string,
 
@@ -70,7 +64,6 @@ class Domain {
     }
 }
 
-/// An IPv4 host address stored as four octets (`0..=255`).
 class Ipv4 {
     octets: (int, int, int, int),
 
@@ -101,12 +94,9 @@ class Ipv4 {
     }
 }
 
-/// An IPv6 host address stored as eight 16-bit segments (`0..=65535`).
-/// `to_string()` returns bracketed `"[::1]"`; `address()` returns unbracketed `"::1"`.
 class Ipv6 {
     segments: (int, int, int, int, int, int, int, int),
 
-    /// Unbracketed canonical RFC 5952 IPv6 address (e.g. `"::1"`, `"2001:db8::1"`).
     function address(self) -> string throws never {
         let s = self.segments;
         _format_ipv6(s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7)
@@ -147,7 +137,6 @@ class Ipv6 {
     }
 }
 
-/// The parsed host of a URL.
 type Host = Domain | Ipv4 | Ipv6;
 
 function _host_to_str(h: Host?) -> string? throws never {
@@ -159,8 +148,6 @@ function _host_to_str(h: Host?) -> string? throws never {
     }
 }
 
-/// The WHATWG origin of a `Url` — either a `(scheme, host, port)` tuple origin
-/// or a unique opaque origin (`"null"`).
 rust "std_url" class Origin {
     rust function is_tuple(self) -> bool throws never
 
@@ -214,13 +201,11 @@ function _parse_for_decode(input: string) -> Url throws root.json.DecodeError {
     }
 }
 
-/// An immutable WHATWG-parsed URL.
 rust "std_url" class Url {
     function join(self, input: string) -> Url throws Error {
         _parse(input, self)
     }
 
-    /// Converts a local `file:` URL to an OS filesystem path string.
     //rust:allow_object_writes
     rust function to_file_path(self) -> string throws Error
 
@@ -375,19 +360,16 @@ rust "std_url" class Url {
     @@description("A URL, for example https://example.com/path")
 }
 
-/// Parses `input` according to the WHATWG URL Standard, optionally resolving against `base`.
 function parse(input: string, base: Url? = null) -> Url throws Error {
     _parse(input, base)
 }
 
-/// Parses `input` (optionally against `base`), returning `null` if invalid.
 function try_parse(input: string, base: Url? = null) -> Url? throws never {
     _parse(input, base) catch (_) {
         Error => null,
     }
 }
 
-/// Returns `true` if `input` parses as a valid WHATWG URL (optionally against `base`).
 function is_valid(input: string, base: Url? = null) -> bool throws never {
     try_parse(input, base = base) != null
 }
@@ -395,27 +377,20 @@ function is_valid(input: string, base: Url? = null) -> bool throws never {
 //rust:allow_object_writes
 rust "std_url" function _parse(input: string, base: Url?) -> Url throws Error
 
-/// Parses a URL host string into `Domain`, `Ipv4`, or `Ipv6`.
 //rust:allow_object_writes
 rust "std_url" function parse_host(input: string) -> Host throws Error
 
-/// Converts an absolute OS filesystem path into a `file:` URL.
 //rust:allow_object_writes
 rust "std_url" function from_file_path(path: string) -> Url throws Error
 
-/// Percent-encodes `input`, leaving only RFC 3986 unreserved characters (`A-Za-z0-9-._~`) unescaped.
 rust "std_url" function percent_encode(input: string) -> string throws never
 
-/// Percent-decodes `input` as lossy UTF-8 (invalid bytes become U+FFFD).
 rust "std_url" function percent_decode(input: string) -> string throws never
 
-/// Percent-decodes `input` into raw bytes.
 rust "std_url" function percent_decode_bytes(input: string) -> uint8array throws never
 
-/// Encodes `(key, value)` pairs as `application/x-www-form-urlencoded`.
 rust "std_url" function form_urlencode(pairs: (string, string)[]) -> string throws never
 
-/// Decodes an `application/x-www-form-urlencoded` string into `(key, value)` pairs.
 rust "std_url" function form_urldecode(input: string) -> (string, string)[] throws never
 
 rust "std_url" function _format_ipv6(

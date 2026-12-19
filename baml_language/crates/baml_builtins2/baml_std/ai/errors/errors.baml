@@ -1,35 +1,18 @@
-// The failure taxonomy. Errors carry facts; callers make judgments.
-// Mirrors _planv2/pages/04_reference/03_errors.md.
-
 enum RetrySafety {
-    Safe, // failed before anything could commit
-    Unknown, // request sent, outcome never observed
-    Unsafe, // effects happened; never blind-replay
+    Safe,
+    Unknown,
+    Unsafe,
 }
 
 interface Failure {
     function retry_safety(self) -> RetrySafety throws never;
 }
 
-/// The closed error channel of the client surface: every typed failure the
-/// stack can produce, the deadline signal that must survive each boundary
-/// untouched, and schema-compilation failures from output-format rendering.
-/// `throws unknown` is not used on this surface; stored callback positions
-/// declare this alias explicitly (TYPE_SYSTEM.md rule 5) and parameter
-/// positions infer per call site.
-///
-/// Cancellation is absent by construction: `baml.panics.Cancelled` is a panic,
-/// so it unwinds past this channel rather than travelling in it. It reaches a
-/// caller only through an arm that names it.
 type InvokeError = Failure
     | baml.errors.Timeout
     | baml.errors.UnknownError
     | reflect.errors.CompilationError;
 
-/// Every raw type the client stack is known to raise before classification.
-/// This union is deliberately CLOSED: when a new throw appears anywhere in
-/// the provider stack, the call into `normalize` stops compiling and the new
-/// type must be added here with an explicit classification below.
 type RaisedInClient = InvokeError
     | baml.errors.InvalidArgument
     | reflect.errors.InvalidArgument
@@ -41,24 +24,10 @@ type RaisedInClient = InvokeError
     | baml.errors.AccessError
     | baml.errors.Unsupported;
 
-/// The classifying gate at every client boundary. Nothing is wrapped in
-/// UnknownError here: each raw infrastructure type maps to a typed Failure,
-/// and UnknownError only passes through when a host boundary already
-/// produced one. Classifications:
-///   InvalidArgument / ParseError / baml.json.SerializationError / AccessError /
-///   Unsupported -> InvalidRequest
-///     (request construction or client configuration bug; not retryable)
-///   Io -> NetworkFailure (transport-adjacent; safely retryable)
-///   baml.json.ParseError / baml.json.DecodeError -> InvalidResponse
-///     (malformed provider wire payload)
-///   Timeout / CompilationError / Failure / UnknownError -> as-is
 function normalize(error: RaisedInClient) -> InvokeError throws never {
     match (error) {
         let failure: Failure => failure,
         let unknown_error: baml.errors.UnknownError => {
-            // A host boundary may have wrapped a genuinely typed Failure;
-            // `from<Failure>` unwraps exactly that case (and never
-            // double-wraps), so typedness survives the host round-trip.
             baml.errors.UnknownError.from<Failure>(unknown_error)
         },
         let timeout: baml.errors.Timeout => timeout,
@@ -138,7 +107,6 @@ function normalize(error: RaisedInClient) -> InvokeError throws never {
     }
 }
 
-/// Kept as a named boundary for the invoke-path call sites; identical gate.
 function normalize_invoke(error: RaisedInClient) -> InvokeError throws never {
     normalize(error)
 }
@@ -146,8 +114,6 @@ function normalize_invoke(error: RaisedInClient) -> InvokeError throws never {
 class RateLimited {
     provider: string,
     retry_after_ms: int?,
-    // The HTTP status that classified here (429); null when constructed
-    // without a wire response.
     status_code: int?,
     raw_body: string?,
     implements Failure {
@@ -160,8 +126,6 @@ class RateLimited {
 class NetworkFailure {
     provider: string,
     detail: string,
-    // The HTTP status that classified here (408/5xx); null for pure
-    // transport failures that never produced a response.
     status_code: int?,
     raw_body: string?,
     implements Failure {
@@ -183,10 +147,6 @@ class InvalidRequest {
     }
 }
 
-/// A user expression inside a prompt template threw while rendering (for
-/// example `${value.to_json()}`). The original error rides `cause`; prompt
-/// rendering is deterministic and nothing has been sent, so retrying without
-/// changing the input cannot succeed — but nothing committed either.
 class PromptRenderError {
     message: string,
     cause: unknown,
@@ -197,9 +157,6 @@ class PromptRenderError {
     }
 }
 
-/// A request preview cannot represent this input without performing the I/O
-/// that the preview API explicitly forbids (for example, downloading a URL
-/// for a provider that has no URL wire form).
 class PreviewUnsupported {
     provider: string,
     detail: string,
@@ -221,9 +178,6 @@ class Refused {
     }
 }
 
-/// The model's output does not fit the requested output schema.
-/// `raw_output` is the model output; `message` preserves the parser diagnostic
-/// when available. Malformed provider envelopes raise InvalidResponse instead.
 class ParseFailed {
     provider: string,
     raw_output: string,
@@ -235,8 +189,6 @@ class ParseFailed {
     }
 }
 
-/// A provider response or event does not conform to its wire format.
-/// This is distinct from model output that fails the requested output schema.
 class InvalidResponse {
     provider: string,
     message: string,
@@ -249,9 +201,6 @@ class InvalidResponse {
     }
 }
 
-/// The provider explicitly reported a failure in a valid response or event.
-/// Native error metadata is retained without inventing an HTTP status for an
-/// in-band error. Retry policy can distinguish transient from permanent errors.
 class ProviderError {
     provider: string,
     message: string,
@@ -266,11 +215,6 @@ class ProviderError {
     }
 }
 
-/// The provider completed a turn with a terminal reason that is not a valid
-/// successful completion. This stays distinct from ParseFailed: the response
-/// may be syntactically valid but incomplete because the model exhausted its
-/// output budget. Host SDKs can map MaxTokens to their legacy `length` finish
-/// reason without treating it as a schema-validation failure.
 class FinishReasonError {
     provider: string,
     finish_reason: root.content.StopReason,
@@ -282,10 +226,6 @@ class FinishReasonError {
     }
 }
 
-/// The runner hit its step budget. Unlike the client-layer failures above,
-/// this is thrown AFTER turns were committed to the journal — and any tools
-/// those turns called have already run. Local state advanced, so a blind
-/// replay is not safe.
 class StepBudgetExceeded {
     steps: int,
     implements Failure {
@@ -295,15 +235,11 @@ class StepBudgetExceeded {
     }
 }
 
-/// A tool failed and the run was configured to raise. Thrown after the
-/// ToolFailed event is on the record, and a tool is arbitrary user code that
-/// may have committed effects before it failed — so this is never blind-
-/// replayable, whatever the underlying `cause` reports.
 class ToolFailedError {
     id: string,
     name: string,
     message: string,
-    cause: Failure?, // the classified original, when the tool threw one
+    cause: Failure?,
     implements Failure {
         function retry_safety(self) -> RetrySafety {
             RetrySafety.Unsafe
@@ -311,10 +247,6 @@ class ToolFailedError {
     }
 }
 
-/// The selected client cannot stream: it does not implement
-/// ai.StreamingClient. Thrown by ai.from_spec when the spec's default
-/// client lacks the capability (an explicit override is caught at the call
-/// site by its StreamingClient type).
 class StreamingUnsupported {
     requested_model: string,
     implements Failure {
@@ -324,13 +256,6 @@ class StreamingUnsupported {
     }
 }
 
-/// HTTP status -> classified failure. The classifier attaches the body it
-/// received as raw_body, so a failure always carries what the provider said.
-///
-/// `headers` is the response's header map when the caller has it (ai.wire.send_as
-/// passes `resp.headers`); it is what fills RateLimited.retry_after_ms. It
-/// defaults to null so a caller that only has a status and a body still compiles
-/// — such a call just cannot report a retry delay.
 function classify_http(
     provider: string,
     status_code: int,

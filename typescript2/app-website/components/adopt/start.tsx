@@ -3,11 +3,6 @@
 import { useState } from 'react';
 import { SIGNUP } from '@/components/home/links';
 
-// The top of /adopt: early access, then one install command and a button
-// that copies a setup prompt for an agent. No login
-// step: Boundary Cloud goes through early access. Every command is the CLI's own (`baml --help`);
-// `baml skill add` needs no project.
-
 const INSTALL = 'curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s';
 
 const PROMPT = `Set up BAML in this repo.
@@ -21,7 +16,6 @@ const PROMPT = `Set up BAML in this repo.
 5. Keep it working: run \`baml check\` and \`baml fmt\` after every change, write tests and run them with \`baml test\`, and try functions with \`baml run\`.
 6. When something looks wrong, inspect the recorded calls with \`baml query\` (SQL) instead of guessing.`;
 
-/** A button that copies `text`, and says so for a moment. */
 function useCopied(): [boolean, (text: string) => void] {
   const [done, setDone] = useState(false);
   return [
@@ -38,8 +32,6 @@ function useCopied(): [boolean, (text: string) => void] {
   ];
 }
 
-/** The early access link, then the install command and a button
- *  that copies a setup prompt for an agent. The prompt goes to the clipboard, not onto the page. */
 export function Start() {
   const [installed, copyInstall] = useCopied();
   const [prompted, copyPrompt] = useCopied();

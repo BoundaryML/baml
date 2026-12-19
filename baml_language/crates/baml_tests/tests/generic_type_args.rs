@@ -1,10 +1,3 @@
-//! The type a generic function's type parameter holds, read at run time in a
-//! function that stays a call: one site reads the parameter in frames that
-//! bound it to different types, in turn and repeatedly, and each read must
-//! give the type of the frame it runs in.
-//!
-//! Each program runs at `OptLevel::One` and `OptLevel::Two`, which must agree.
-
 use baml_tests::engine::{OptLevel, run_test};
 use bex_external_types::BexExternalValue;
 use indexmap::IndexMap;
@@ -60,7 +53,6 @@ function pushes() -> string {
 }
 "#;
 
-/// Run `entry` at both levels and return what it gave, which must agree.
 async fn text(entry: &str) -> String {
     let at = |opt| async move {
         run_test(SOURCE, entry, IndexMap::new(), opt)

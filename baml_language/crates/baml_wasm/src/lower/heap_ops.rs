@@ -1,7 +1,3 @@
-//! Table-driven MIR heap operation lowering (`Rvalue::Heap` and `Terminator::HeapCall`)
-//! driven directly from `baml_native_plan::heap_ops::HeapLowering` (shared with
-//! `baml_cranelift`).
-
 use baml_bcu::{
     TypeDefId, WellKnownType,
     mir::{CallHeapOp, InlineHeapOp, Operand as MOp, Place, RuntimeTy},
@@ -42,7 +38,6 @@ impl FnCx<'_, '_> {
         self.pop_i32()
     }
 
-    /// The type pointer of the first type argument, else `unknown`.
     fn type_arg_ptr(&mut self, type_args: &[ValueLocal]) -> Operand {
         match type_args.first() {
             Some(&t) => Operand::Local(self.derived_ptr(t)),
@@ -198,7 +193,6 @@ impl FnCx<'_, '_> {
                     A::P(Operand::Local(p))
                 }
                 Opnd::BinaryOps => {
-                    // Spill 10 interface pointers (8-byte AbiSlot slots each) to frame scratch.
                     let off = self.scratch(u32_of(BINARY_OPS.len() * 8));
                     for (bi, &(nt, _)) in BINARY_OPS.iter().enumerate() {
                         let ptr = self.optional_interface_ptr(self.m.reach.lang.named(nt));
@@ -360,7 +354,6 @@ impl FnCx<'_, '_> {
         let merge_bb = self.block();
         let merge_res = self.new_val();
 
-        // status == 1 -> would block -> slow_bb
         self.get(fast_status);
         self.i64c(1);
         self.i(I::I64Eq);

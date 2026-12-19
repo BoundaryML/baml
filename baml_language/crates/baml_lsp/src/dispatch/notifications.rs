@@ -1,13 +1,3 @@
-//! Notification handlers: owner-inline, each a [`SourceMutation`] batch and
-//! at most a job posted to the executor.
-//!
-//! Document lifecycle: `didOpen` tracks the buffer and applies it as an
-//! overlay (minting a provisional root when no root contains the file, and
-//! asking the executor to discover the enclosing project); `didChange`
-//! replaces the overlay; `didClose` drops it and reconciles with disk. The
-//! opened document is never read from disk. Watched-file events touch only
-//! the paths they name.
-
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -32,8 +22,6 @@ use crate::{
     state::{Applied, Found, GlobalState, OpenDocument, SessionKey},
 };
 
-/// Whether documents under this root may carry editor overlays and be
-/// reconciled with disk. Exhaustive so a new kind must decide.
 fn is_editable(kind: SourceRootKind) -> bool {
     match kind {
         SourceRootKind::Workspace => true,
@@ -41,8 +29,6 @@ fn is_editable(kind: SourceRootKind) -> bool {
     }
 }
 
-/// The first rejection of a batch as the handler's error, so the host can
-/// log why a notification had no effect.
 fn first_rejection(applied: Applied) -> Result<(), LspError> {
     match applied.rejected.into_iter().next() {
         Some((mutation, error)) => {
@@ -53,8 +39,6 @@ fn first_rejection(applied: Applied) -> Result<(), LspError> {
     }
 }
 
-/// A manifest, a `baml_src` directory or an ignore file: the packages, or the
-/// files in them, may have changed with it.
 fn is_project_marker(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -74,8 +58,6 @@ fn is_baml_source(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "baml")
 }
 
-// ── Lifecycle ────────────────────────────────────────────────────────────
-
 pub(super) fn initialized(
     state: &mut GlobalState,
     session: SessionKey,
@@ -88,26 +70,16 @@ pub(super) fn initialized(
     for folder in folders {
         state.spawn_discovery(folder);
     }
-    // A session joining a server whose roots are already settled needs one
-    // full publication; nothing else would push standing diagnostics to it.
     state.schedule_publications_for(session);
     diagnostics::publish_problems(state);
     Ok(())
 }
 
-/// The host terminates the process; nothing to tear down here.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn exit(_state: &mut GlobalState, _session: SessionKey, (): ()) -> Result<(), LspError> {
     Ok(())
 }
 
-/// The transport claims the response on its own thread (the client gets
-/// `RequestCanceled` promptly; no double-respond is possible). This side
-/// cuts the *computation* short: the read's snapshot token makes its next
-/// Salsa query entry unwind with `Cancelled::Local`, freeing the pool
-/// worker and letting a pending mutation proceed sooner. A request that
-/// never reached the pool (still queued in the transport, or already
-/// finished) has nothing to cancel here.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn cancel_request(
     state: &mut GlobalState,
@@ -131,8 +103,6 @@ pub(super) fn set_trace(
     Ok(())
 }
 
-// ── Documents ────────────────────────────────────────────────────────────
-
 pub(super) fn did_open(
     state: &mut GlobalState,
     session: SessionKey,
@@ -153,8 +123,6 @@ pub(super) fn did_open(
             );
             return Ok(());
         }
-        // No root contains the file: serve it now from a provisional root at
-        // its directory, and let discovery find the enclosing project.
         None => {
             Some(
                 path.parent()
@@ -166,8 +134,6 @@ pub(super) fn did_open(
             )
         }
     };
-    // A name the compiler cannot hold is refused before it is tracked, so an
-    // open document is always one its package can have.
     let package = provisional_root
         .as_deref()
         .or_else(|| Some(state.roots().root_for_path(&path)?.path.as_path()));
@@ -189,7 +155,6 @@ pub(super) fn did_open(
     );
     let mut batch = Vec::with_capacity(2);
     if let Some(root) = &provisional_root {
-        // The overlay just tracked is merged into the root's file set.
         batch.push(SourceMutation::UpsertRoot {
             spec: workspace_root_spec(root.clone()),
             files: Vec::new(),
@@ -213,10 +178,6 @@ pub(super) fn did_open(
     first_rejection(applied)
 }
 
-/// INCREMENTAL sync: change events apply in order, each ranged event
-/// against the text produced by the ones before it (a rangeless event
-/// replaces the whole document, so FULL-sync clients work unchanged).
-/// Ranges arrive in the session's negotiated position encoding.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "uniform dispatch-table signature"
@@ -228,8 +189,6 @@ pub(super) fn did_change(
 ) -> Result<(), LspError> {
     let path = paths::canonical_document_path(state.roots(), &params.text_document.uri)?;
     let Some(doc) = state.open_document(&path) else {
-        // Read-only roots are never tracked; anything else is a protocol
-        // violation (didChange before didOpen).
         return match state.roots().root_for_path(&path) {
             Some(entry) if !is_editable(entry.kind) => Ok(()),
             Some(_) | None => Err(LspError::InvalidParams(format!(
@@ -273,8 +232,6 @@ pub(super) fn will_save(
     Ok(())
 }
 
-/// The buffer already is the database text; disk catching up changes
-/// nothing.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_save(
     _state: &mut GlobalState,
@@ -300,11 +257,6 @@ pub(super) fn did_close(
 }
 
 impl GlobalState {
-    /// Drop a document's overlay. The text stays until the disk reload
-    /// posted here reconciles it (`SetDisk`/`RemoveFile`), unless its root
-    /// goes: the roots nothing retains once this document closes (see
-    /// [`GlobalState::unretained_roots`]) are removed with it. Closing an
-    /// untracked path is a no-op.
     pub fn close_document(&mut self, path: &Path) {
         if self.open_document(path).is_none() {
             return;
@@ -331,8 +283,6 @@ impl GlobalState {
         diagnostics::publish_problems(self);
     }
 
-    /// Remove the roots that nothing retains any more, and what the editors
-    /// show about folders that are no longer live.
     pub(crate) fn release_roots(&mut self, context: &str) {
         let batch = self
             .unretained_roots(None)
@@ -344,10 +294,6 @@ impl GlobalState {
         diagnostics::publish_problems(self);
     }
 
-    /// The folders that a change to the manifests in `manifests`, or a BAML
-    /// file of `sources` that appeared or went, can lead somewhere else. One
-    /// whose discovery is still running may have missed the change, and would
-    /// also put back the old text of a file that was only edited.
     fn folders_changed_by(
         &self,
         manifests: &BTreeSet<PathBuf>,
@@ -391,8 +337,6 @@ pub(super) fn log_rejections(applied: &Applied, context: &str) {
     }
 }
 
-// ── Workspace ────────────────────────────────────────────────────────────
-
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_configuration(
     _state: &mut GlobalState,
@@ -402,10 +346,6 @@ pub(super) fn did_change_configuration(
     Ok(())
 }
 
-/// Only the named URIs are touched: a deleted source leaves the database
-/// inline; created/changed sources are re-read on the executor; a project
-/// marker, or a source that appears where it can matter for the layout, re-runs
-/// the discoveries it can change.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_watched_files(
     state: &mut GlobalState,
@@ -438,7 +378,6 @@ pub(super) fn did_change_watched_files(
         {
             continue;
         }
-        // Also one that is open: until it was saved, its folder was not there.
         if change.typ == FileChangeType::DELETED || change.typ == FileChangeType::CREATED {
             sources.insert(path.clone());
         }
@@ -459,9 +398,6 @@ pub(super) fn did_change_watched_files(
     Ok(())
 }
 
-/// Added folders are discovered; withdrawn folders drop the workspace roots
-/// that nothing retains any more ([`GlobalState::unretained_roots`]): an open
-/// document keeps its project until it closes.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "uniform dispatch-table signature"

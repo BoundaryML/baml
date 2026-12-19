@@ -53,7 +53,6 @@ export function DecisionForm({
   const createFromComment = useMutation(api.decisions.createFromComment);
   const attachComment = useMutation(api.decisions.attachComment);
 
-  // Filter out the source comment and only show unresolved top-level comments
   const availableComments = comments?.filter(
     (c) => c._id !== sourceCommentId && !c.parentId && !c.resolved
   ) ?? [];
@@ -99,7 +98,6 @@ export function DecisionForm({
         });
       }
 
-      // Attach additional selected comments (when creating from comment)
       if (sourceCommentId) {
         for (const commentId of selectedCommentIds) {
           await attachComment({ id: decisionId, commentId });
@@ -174,7 +172,6 @@ export function DecisionForm({
             />
           </div>
 
-          {/* Attach Comments Section */}
           {availableComments.length > 0 && (
             <Collapsible open={showComments} onOpenChange={setShowComments}>
               <CollapsibleTrigger asChild>

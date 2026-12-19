@@ -1,33 +1,3 @@
-//! A Cranelift module that records what is compiled into it as a scion
-//! for the runtime to graft, where
-//! [`cranelift_object::ObjectModule`] writes an object file for the system
-//! linker.
-//!
-//! Both are a [`Module`], so the same lowering drives either one.
-//! Only a package compiled at run time goes through this one. The static
-//! program's code goes through the object module.
-//!
-//! Everything the module is given goes into one
-//! [`ArenaDefinition`]: a function is a definition in its text, a data
-//! object one in its constants or its data. Declarations are written into
-//! the same definition directly ([`ScionModule::arena`]), and name the
-//! module's functions and data by [`ScionModule::function_symbol`] and
-//! [`ScionModule::data_symbol`].
-//!
-//! An object file leaves layout and every reference to the system linker.
-//! An image has no linker after it. [`ScionModule::finish`] has the arena
-//! laid out as any arena is ([`ImageLayout::lay_out`]), and what is its own in
-//! that is the code: once everything has a place, every distance between
-//! two places in the image is encoded into its instruction. What is left
-//! for the runtime is the image's fixups.
-//!
-//! Code for an image is not compiled position-independent in the system
-//! linker's sense (Cranelift's `is_pic`), which would route every address
-//! through an offset table the linker builds. Without it, code reaches by
-//! distance the functions and data the link unit defines for good (all but
-//! what it declares `Preemptible`), and takes the address of anything else
-//! from an 8-byte literal: one fixup.
-
 mod code;
 mod patch;
 #[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -56,7 +26,6 @@ use cranelift_module::{
 pub use patch::PatchError;
 use target_lexicon::Architecture;
 
-/// A [`Module`] that records functions and data as an arena image.
 pub struct ScionModule {
     isa: OwnedTargetIsa,
     arch: ScionArch,
@@ -67,43 +36,27 @@ pub struct ScionModule {
     init_fn: Option<FuncId>,
 }
 
-/// What each function and data object the module was told of is in the
-/// arena. A definable one gets its name when it is declared, so places
-/// follow the order of declaration, whatever order things are defined or
-/// used in.
 #[derive(Default)]
 struct Names {
     functions: SecondaryMap<FuncId, FunctionName>,
-    /// `None` is an import. The runtime has no data that compiled code
-    /// names, so it is an error to use one.
     data: SecondaryMap<DataId, Option<DataName>>,
 }
 
 #[derive(Clone, Copy, Default)]
 enum FunctionName {
-    /// Declared as an import and not used yet. It can still be declared
-    /// again as something the module defines.
     #[default]
     Import,
-    /// The module defines it.
     Defined(IdIn<section::Text>),
-    /// An import that something refers to: a runtime function or foreign dependency entry.
     Imported(HostSymbol),
 }
 
-/// A data object the module defines, by where it goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DataName {
-    /// Not writable: among the constants.
     Constant(IdIn<section::ReadOnly>),
-    /// In the data.
     Writable(IdIn<section::Data>),
 }
 
 impl Names {
-    /// What `allocation` is called in `declarations`, to say so when
-    /// something is wrong with it. A declaration written into the arena
-    /// has no name of its own.
     fn name(&self, declarations: &ModuleDeclarations, allocation: AllocationId) -> String {
         let function = declarations.get_functions().find(|&(function, _)| {
             matches!(
@@ -135,7 +88,6 @@ impl DataName {
 }
 
 impl ScionModule {
-    /// A module with nothing in it, for the target `isa` compiles for.
     pub fn new(isa: OwnedTargetIsa) -> Result<Self, ScionError> {
         let arch = match isa.triple().architecture {
             Architecture::Aarch64(_) => ScionArch::Aarch64,
@@ -156,8 +108,6 @@ impl ScionModule {
         })
     }
 
-    /// Declares an external function backed by a [`HostSymbol`] (e.g., a
-    /// mounted dependency's `FunctionEntry` or `ClassMethodEntry`).
     #[allow(clippy::result_large_err)]
     pub fn declare_external_function(
         &mut self,
@@ -178,20 +128,14 @@ impl ScionModule {
         Ok(function)
     }
 
-    /// Marks `function` as the scion's `$init` entry point to execute when the
-    /// grafted package is initialized.
     pub fn set_init_fn(&mut self, function: FuncId) {
         self.init_fn = Some(function);
     }
 
-    /// Replaces the scion's [`ImageDependency`] table (for callers that already
-    /// assigned `ImageDependencyId`s, e.g. `baml_native_plan::scion_plan::DynamicPackagePlan`).
     pub fn set_dependencies(&mut self, dependencies: Vec<ImageDependency>) {
         self.dependencies = dependencies;
     }
 
-    /// Registers an already-defined `ReadOnly` arena allocation as a local
-    /// Cranelift [`DataId`] so compiled code can take its address directly.
     #[allow(clippy::result_large_err)]
     pub fn register_ro_data(
         &mut self,
@@ -205,8 +149,6 @@ impl ScionModule {
         Ok(data)
     }
 
-    /// Registers an already-defined `Data` arena allocation (a baked declaration
-    /// object or graft-time patch slot) as a local Cranelift [`DataId`].
     #[allow(clippy::result_large_err)]
     pub fn register_rw_data(
         &mut self,
@@ -220,13 +162,10 @@ impl ScionModule {
         Ok(data)
     }
 
-    /// The arena the module's functions and data go into, to write
-    /// declarations into.
     pub fn arena(&mut self) -> &mut ArenaDefinition<Code, HostSymbol> {
         &mut self.arena
     }
 
-    /// What a definition calls `function` to hold its address.
     pub fn function_symbol(&mut self, function: FuncId) -> Result<Symbol<HostSymbol>, ScionError> {
         let symbol = match self.names.functions[function] {
             FunctionName::Defined(allocation) => return Ok(Symbol::Defined(allocation.into())),
@@ -247,7 +186,6 @@ impl ScionModule {
         Ok(Symbol::External(symbol))
     }
 
-    /// What a definition calls `data` to hold its address.
     pub fn data_symbol(&self, data: DataId) -> Result<Symbol<HostSymbol>, ScionError> {
         match self.names.data[data] {
             Some(name) => Ok(Symbol::Defined(name.allocation())),
@@ -260,7 +198,6 @@ impl ScionModule {
         }
     }
 
-    /// Registers (or deduplicates) an [`ImageDependency`] and returns its ID.
     pub fn add_dependency(&mut self, dep: ImageDependency) -> ImageDependencyId {
         let row = self
             .dependencies
@@ -275,9 +212,6 @@ impl ScionModule {
         ImageDependencyId(row)
     }
 
-    /// What a definition calls the package at the other end of the edge
-    /// that the `package`th of the arena's packages calls `edge`, which is
-    /// a package that is not in the arena.
     pub fn dependency(&mut self, package: u32, edge: &str) -> Symbol<HostSymbol> {
         let id = self.add_dependency(ImageDependency::Direct {
             package,
@@ -286,7 +220,6 @@ impl ScionModule {
         Symbol::External(HostSymbol::Dependency(id))
     }
 
-    /// Registers a transitive dependency reached by walking `edge` out of `parent`.
     pub fn transitive_dependency(
         &mut self,
         parent: ImageDependencyId,
@@ -298,15 +231,10 @@ impl ScionModule {
         })
     }
 
-    /// Registers a built-in language package dependency (`baml`, `reflect`, etc.).
     pub fn language_dependency(&mut self, lang: LangPackage) -> ImageDependencyId {
         self.add_dependency(ImageDependency::Language(lang))
     }
 
-    /// Builds a scion from everything that was defined.
-    ///
-    /// `stack_maps` gives, for each function that has any, where it holds
-    /// collector-visible values at each call.
     pub fn finish(
         self,
         stack_maps: impl IntoIterator<Item = (FuncId, Vec<StackMapSite>)>,
@@ -416,7 +344,6 @@ impl ScionModule {
         })
     }
 
-    /// What a relocation refers to, and how far past its start.
     fn reloc_target(
         &mut self,
         target: &ModuleRelocTarget,
@@ -433,8 +360,6 @@ impl ScionModule {
             ModuleRelocTarget::FunctionOffset(function, offset) => {
                 Ok((self.function_symbol(function)?, i64::from(offset)))
             }
-            // One of the code generator's own calls is always to the
-            // runtime, and is never declared.
             ModuleRelocTarget::LibCall(libcall) => match c_routine(libcall) {
                 Some(routine) => Ok((
                     Symbol::External(HostSymbol::Runtime(RuntimeSymbol::CRoutine(routine))),
@@ -450,14 +375,11 @@ impl ScionModule {
         }
     }
 
-    /// What a relocation refers to, with all of its addend.
     fn reference(&mut self, reloc: &ModuleReloc) -> Result<(Symbol<HostSymbol>, i64), ScionError> {
         let (target, past) = self.reloc_target(&reloc.name)?;
         Ok((target, reloc.addend.wrapping_add(past)))
     }
 
-    /// The address a relocation asks for, as the fixup a definition holds
-    /// for it.
     fn address(&mut self, reloc: &ModuleReloc) -> Result<(usize, Fixup<HostSymbol>), ScionError> {
         let (target, addend) = self.reference(reloc)?;
         Ok((
@@ -466,14 +388,11 @@ impl ScionModule {
         ))
     }
 
-    /// Puts a data object in the arena, at the `place` it was given when
-    /// it was declared.
     fn data(&mut self, place: DataName, data: &DataDescription) -> Result<(), ScionError> {
         if data.custom_section.is_some() {
             return Err(ScionError::CustomSection);
         }
         let align = image_align(data.align.unwrap_or(1).max(self.isa.symbol_alignment()))?;
-        // An image is for a 64-bit target: an address is 8 bytes.
         let fixups = data
             .all_relocs(Reloc::Abs8)
             .map(|reloc| self.address(&reloc))
@@ -483,7 +402,6 @@ impl ScionModule {
                 let contents = match &data.init {
                     Init::Uninitialized => return Err(ScionError::Uninitialized),
                     Init::Bytes { contents } => contents.to_vec(),
-                    // A constant is in the image whatever it holds.
                     Init::Zeros { size } => vec![0; *size],
                 };
                 self.arena.read_only.define(
@@ -514,9 +432,6 @@ impl ScionModule {
         Ok(())
     }
 
-    /// A function as the arena holds it. A relocation is either an address
-    /// the function holds, which is a fixup like any definition's, or a
-    /// distance an instruction encodes, which is the code's own.
     fn function(
         &mut self,
         alignment: u64,
@@ -664,8 +579,6 @@ impl Module for ScionModule {
     reason = "declaring something fails with Cranelift's own error, which `Module` returns"
 )]
 impl ScionModule {
-    /// Gives `function` its name in the arena once it is known that the
-    /// module defines it.
     fn declared_function(&mut self, function: FuncId, linkage: Linkage) -> ModuleResult<()> {
         match (self.names.functions[function], linkage.is_definable()) {
             (FunctionName::Import, true) => {
@@ -673,8 +586,6 @@ impl ScionModule {
             }
             (FunctionName::Import | FunctionName::Imported(_), false)
             | (FunctionName::Defined(_), _) => {}
-            // What already refers to it holds the address of the runtime's
-            // function of that name.
             (FunctionName::Imported(_), true) => {
                 let name = self
                     .declarations
@@ -686,8 +597,6 @@ impl ScionModule {
         Ok(())
     }
 
-    /// Gives `data` its name in the arena once it is known that the module
-    /// defines it.
     fn declared_data(&mut self, data: DataId, linkage: Linkage) -> ModuleResult<()> {
         let declaration = self.declarations.get_data_decl(data);
         match (self.names.data[data], declaration.writable) {
@@ -698,10 +607,7 @@ impl ScionModule {
             (None, true) => {
                 self.names.data[data] = Some(DataName::Writable(self.arena.data.reserve()));
             }
-            // What is writable stays so, whatever it is declared as again.
             (Some(DataName::Constant(_)), false) | (Some(DataName::Writable(_)), _) => {}
-            // What already refers to it holds an address among the
-            // constants.
             (Some(DataName::Constant(_)), true) => {
                 let name = declaration.linkage_name(data).into_owned();
                 return Err(ScionError::WritableAfterDeclared(name).into_module_error());
@@ -711,8 +617,6 @@ impl ScionModule {
     }
 }
 
-/// What [`ScionModule::finish`] makes: the scion, and where each thing
-/// that was defined went in its image.
 pub struct FinishedScion {
     pub scion: Scion,
     layout: ImageLayout,
@@ -720,8 +624,6 @@ pub struct FinishedScion {
 }
 
 impl FinishedScion {
-    /// Where a function is in the image, or `None` if the module only
-    /// imports it.
     pub fn function_address(&self, function: FuncId) -> Option<ImageAddress> {
         match self.names.functions[function] {
             FunctionName::Defined(allocation) => Some(self.own(allocation)),
@@ -729,13 +631,10 @@ impl FinishedScion {
         }
     }
 
-    /// Where a data object is in the image, or `None` if the module only
-    /// imports it.
     pub fn data_address(&self, data: DataId) -> Option<ImageAddress> {
         self.names.data[data].map(|name| self.own(name.allocation()))
     }
 
-    /// Where something written into the module's arena is in the image.
     pub fn address(
         &self,
         allocation: impl Into<AllocationId>,
@@ -743,20 +642,16 @@ impl FinishedScion {
         self.layout.address(allocation)
     }
 
-    /// Where something the module named for itself is.
     fn own(&self, allocation: impl Into<AllocationId>) -> ImageAddress {
         (self.layout.address(allocation))
             .unwrap_or_else(|_| unreachable!("the module's arena gave the name"))
     }
 }
 
-/// `bytes` as the alignment of a definition. Laying the arena out checks
-/// that it is one something in an image can have.
 fn image_align(bytes: u64) -> Result<usize, ScionError> {
     usize::try_from(bytes).map_err(|_| ScionError::Alignment(bytes))
 }
 
-/// The C library routine one of the code generator's own calls is to.
 const fn c_routine(libcall: LibCall) -> Option<CRoutine> {
     Some(match libcall {
         LibCall::Memcmp => CRoutine::Memcmp,
@@ -773,9 +668,6 @@ const fn c_routine(libcall: LibCall) -> Option<CRoutine> {
         LibCall::NearestF32 => CRoutine::Nearbyintf,
         LibCall::TruncF64 => CRoutine::Trunc,
         LibCall::TruncF32 => CRoutine::Truncf,
-        // Not for a scion's code: its functions probe the stack inline if
-        // they do at all, it has no thread-local data, and it uses no
-        // vector shuffles.
         LibCall::Probestack
         | LibCall::ElfTlsGetAddr
         | LibCall::ElfTlsGetOffset
@@ -784,7 +676,6 @@ const fn c_routine(libcall: LibCall) -> Option<CRoutine> {
 }
 
 impl ScionError {
-    /// This, as what is wrong with the definition called `name`.
     fn in_definition(self, name: String) -> Self {
         Self::Definition {
             name,
@@ -792,13 +683,11 @@ impl ScionError {
         }
     }
 
-    /// This, as the error a [`Module`]'s own methods fail with.
     fn into_module_error(self) -> ModuleError {
         ModuleError::Backend(self.into())
     }
 }
 
-/// Why a scion could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum ScionError {
     #[error("a scion cannot be made for the `{0}` architecture")]

@@ -1,7 +1,3 @@
-// A generic decoder called through the interface's static method: the shape
-// of a library helper `parse<T extends FromJson>(j)` that a program calls for
-// each record type it reads. `Point` and `Reading` provide their own
-// `from_json`; each call resolves `T`'s impl. 20,000 decodes.
 class Point {
   x: int
   y: int

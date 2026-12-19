@@ -1,5 +1,3 @@
-//! Function-typed parameters and class fields accepting lambdas.
-
 mod common;
 use std::sync::Arc;
 
@@ -103,12 +101,6 @@ async fn returned_callbacks_share_captured_mutable_state() {
     assert_eq!(observed, BexExternalValue::Int(1));
 }
 
-/// Throws semantics around fn-typed slots: an omitted `throws` on a callback
-/// PARAM is effect-polymorphic (the callee forwards whatever the callback
-/// throws — it does NOT mean `throws never`), and a function without a
-/// `throws` clause infers its surface. Enforcement happens where a contract
-/// is EXPLICIT: a `throws never` caller passing a throwing lambda through a
-/// forwarding callee is rejected at compile time (E0096).
 #[tokio::test]
 #[should_panic(expected = "declared throws is `never`")]
 async fn throwing_lambda_violates_explicit_never_contract() {

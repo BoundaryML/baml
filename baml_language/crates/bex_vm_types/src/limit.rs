@@ -1,44 +1,3 @@
-//! BEP-040 admission, behind `baml.sync.Semaphore`: shared slots for spawned
-//! tasks and for running tasks that take one.
-//!
-//! A `baml.sync.Semaphore` value is one admission domain with a positive
-//! capacity. A launch under a set of limits is admitted only when a slot in
-//! every one of them can be taken together — it never holds one while waiting
-//! for another, so there is no AB/BA hold-and-wait — and holds them until its
-//! attempt finishes or unwinds. Two launches share a domain iff they hold the
-//! same `Arc<LimitInner>`; there is no registry. A limit is a pure admission
-//! counter: cancellation is a token's job.
-//!
-//! Admission is the engine's: it registers a launch synchronously at the spawn
-//! site ([`LimitSet::admit`]), so a lone limit's counts observe it at once, and
-//! the launched task awaits the ticket ([`AdmissionTicket::acquire`]) before
-//! its first attempt — without the heap permit, so a parked task never blocks
-//! GC. The [`Admission`] releases every slot on drop and admits whoever it can.
-//!
-//! Fairness: a free slot goes to the oldest queued launch that can take it.
-//! Every event that can make a launch admissible runs promotion — a release,
-//! and an arrival that finds others already queued, which joins the back of
-//! the queue rather than taking the slot — so an arrival racing a release
-//! never takes the slot the release was about to hand on. A launch whose
-//! other limits are full is passed over, not waited for (BEP-040 promises no
-//! fairness across admission sets).
-//!
-//! Locking: each limit has its own mutex, and whenever more than one is held
-//! they are taken in address order — the order a [`LimitSet`] keeps — so
-//! releases and admissions racing in different tasks cannot deadlock. A launch
-//! needing several limits is queued in each and admitted by whichever event
-//! finds every slot free; while queued it counts in none of them, so a lone
-//! limit's `active_count` is exact and a multi-limit launch's is consistent
-//! only once admitted.
-//!
-//! Cost: launches needing the same limits queue together, oldest first, and
-//! if the oldest of such a group cannot be admitted, none of the group can.
-//! So on each limit it promotes, an arrival or a release examines the oldest
-//! launch of each group queued there, plus one more per launch it admits,
-//! however many launches each group holds; a fan-out whose launches share
-//! their limits is one group. Joining or leaving a queue is logarithmic in its
-//! length.
-
 use std::{
     collections::{BTreeMap, HashMap},
     hash::{Hash, Hasher},
@@ -53,7 +12,6 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-/// Shared admission state behind a `baml.sync.Semaphore` value.
 pub struct LimitInner {
     capacity: NonZeroUsize,
     state: crate::MeteredMutex<LimitState>,
@@ -61,7 +19,6 @@ pub struct LimitInner {
 
 impl std::fmt::Debug for LimitInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never lock `state` here: `Debug` may run while it is held.
         f.debug_struct("LimitInner")
             .field("capacity", &self.capacity)
             .finish_non_exhaustive()
@@ -69,19 +26,12 @@ impl std::fmt::Debug for LimitInner {
 }
 
 struct LimitState {
-    /// Slots taken: launches admitted through this limit and not yet released.
     active: usize,
-    /// Launches waiting on this limit, grouped by the limits they need, each
-    /// group keyed by waiter id, which is arrival order. One needing other
-    /// limits too is queued in each of them, in the same group, and leaves all
-    /// of them at once. A group is removed when it empties.
     queues: HashMap<LimitSet, BTreeMap<u64, Arc<Waiter>>>,
 }
 
 impl crate::RetainedFootprint for LimitState {
     fn retained_bytes(&self) -> usize {
-        // One map node per queued waiter and one per group; the waiters
-        // themselves belong to the parked tasks.
         self.queued() * size_of::<(u64, Arc<Waiter>)>()
             + self.queues.len() * size_of::<(LimitSet, BTreeMap<u64, Arc<Waiter>>)>()
     }
@@ -99,7 +49,6 @@ impl LimitState {
             .insert(waiter.id, Arc::clone(waiter));
     }
 
-    /// Take `waiter` out of this limit's queue; `false` if it was not queued.
     fn dequeue(&mut self, waiter: &Waiter) -> bool {
         let Some(queue) = self.queues.get_mut(&waiter.limits) else {
             return false;
@@ -111,7 +60,6 @@ impl LimitState {
         dequeued
     }
 
-    /// The oldest launch waiting here for exactly `limits`.
     fn oldest_of(&self, limits: &LimitSet) -> Option<&Arc<Waiter>> {
         self.queues
             .get(limits)?
@@ -120,36 +68,20 @@ impl LimitState {
     }
 }
 
-/// Waiter ids are process-global: two waiters queued in one limit never
-/// collide, whichever limits minted them. An id is minted under the lock of
-/// every limit its waiter is queued in, so each queue's id order is its
-/// arrival order.
 static NEXT_WAITER_ID: AtomicU64 = AtomicU64::new(0);
 
-/// One launch waiting for admission, queued in every limit it needs.
 struct Waiter {
     id: u64,
     limits: LimitSet,
-    /// Present exactly while the waiter is queued: taken, under every limit's
-    /// lock, by the promotion that admits it or by its withdrawal.
     grant: Mutex<Option<oneshot::Sender<Admission>>>,
 }
 
-/// What a promotion found when it tried to admit a queued waiter.
 enum TryAdmit {
-    /// Every slot was free: taken, and the waiter was told.
     Admitted,
-    /// A limit the waiter needs is full, and so it is for every waiter needing
-    /// the same limits.
     Blocked,
-    /// The waiter had already left the queues: admitted by another
-    /// promotion, or withdrawn.
     Gone,
 }
 
-/// The limits a launch is admitted through: deduplicated by identity and kept
-/// in address order, which is the lock order. Two sets are equal when they
-/// hold the same limits, by identity.
 #[derive(Clone, Debug, Default)]
 pub struct LimitSet(Box<[Arc<LimitInner>]>);
 
@@ -173,14 +105,11 @@ impl Hash for LimitSet {
     }
 }
 
-/// Slots held in every limit of a set; released together on drop.
 #[must_use = "dropping an admission releases its slots"]
 pub struct Admission {
     limits: LimitSet,
 }
 
-/// The outcome of registering a launch: admitted at once, or parked until a
-/// release can take every slot.
 pub struct AdmissionTicket {
     state: TicketState,
 }
@@ -190,8 +119,6 @@ enum TicketState {
     Parked(ParkedWaiter),
 }
 
-/// A launch queued in its limits. Dropping it — cancelled, admitted, or
-/// abandoned — leaves every queue holding nothing.
 struct ParkedWaiter {
     waiter: Arc<Waiter>,
     granted: oneshot::Receiver<Admission>,
@@ -207,7 +134,6 @@ fn address(limit: &Arc<LimitInner>) -> usize {
     Arc::as_ptr(limit).addr()
 }
 
-/// Lock every limit of a set, in the set's (address) order.
 fn lock_all(limits: &[Arc<LimitInner>]) -> Vec<crate::MeteredGuard<'_, LimitState>> {
     debug_assert!(
         limits
@@ -219,7 +145,6 @@ fn lock_all(limits: &[Arc<LimitInner>]) -> Vec<crate::MeteredGuard<'_, LimitStat
 }
 
 impl LimitInner {
-    /// A limit admitting `capacity` launches at a time.
     pub fn new(capacity: NonZeroUsize) -> Arc<Self> {
         Arc::new(Self {
             capacity,
@@ -230,37 +155,22 @@ impl LimitInner {
         })
     }
 
-    /// Admission and release run on whichever thread finishes a launch, with
-    /// no allocation account at hand: the queues' footprint is published for
-    /// the census and never charged between collections.
     fn lock(&self) -> crate::MeteredGuard<'_, LimitState> {
         self.state.lock_uncharged()
     }
 
-    /// How many launches this limit admits at a time.
     pub fn capacity(&self) -> NonZeroUsize {
         self.capacity
     }
 
-    /// Slots taken right now. Exact for launches admitted through this limit
-    /// alone; a launch queued on several limits counts in none until admitted.
     pub fn active_count(&self) -> usize {
         self.lock().active
     }
 
-    /// Launches queued on this limit right now.
     pub fn queued_count(&self) -> usize {
         self.lock().queued()
     }
 
-    /// A slot was released, or a launch arrived behind others: admit queued
-    /// waiters, oldest first, while a slot is free. A waiter whose other
-    /// limits are full is passed over, not waited for.
-    ///
-    /// Only the oldest waiter of each limit set is a candidate: when it is
-    /// blocked, the rest of its set is blocked by the same full limit, whose
-    /// own release promotes them. When it leaves the queue, admitted here or
-    /// gone already, the next of its set takes its place.
     fn promote(&self) {
         let mut candidates: BTreeMap<u64, Arc<Waiter>> = {
             let state = self.lock();
@@ -293,12 +203,10 @@ impl LimitInner {
 }
 
 impl LimitSet {
-    /// No limits: every launch is admitted at once.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// This set plus `limit`; the same limit again is the same set.
     #[must_use]
     pub fn with(&self, limit: &Arc<LimitInner>) -> Self {
         if self.contains(limit) {
@@ -310,7 +218,6 @@ impl LimitSet {
         Self(limits.into_boxed_slice())
     }
 
-    /// Whether `limit` (by identity) is in the set.
     pub fn contains(&self, limit: &Arc<LimitInner>) -> bool {
         self.0.iter().any(|present| Arc::ptr_eq(present, limit))
     }
@@ -327,10 +234,6 @@ impl LimitSet {
         self.0.iter()
     }
 
-    /// Register a launch: take a slot in every limit if all are free and
-    /// nobody is queued for them, else queue it in every limit. Synchronous,
-    /// so a lone limit's counts observe the launch before its task has been
-    /// polled.
     pub fn admit(&self) -> AdmissionTicket {
         let admitted = || AdmissionTicket {
             state: TicketState::Admitted(Admission {
@@ -362,11 +265,6 @@ impl LimitSet {
             state.enqueue(&waiter);
         }
         drop(guards);
-        // An arrival is an admission event, like a release: a slot free while
-        // others are queued goes to the oldest one that can take it — this
-        // launch only if that is this launch. Taking the slot directly would
-        // let an arrival racing a release take the slot that release is about
-        // to hand on. A full limit admits nobody, so it needs no walk.
         for (limit, free) in self.iter().zip(free) {
             if free {
                 limit.promote();
@@ -379,10 +277,6 @@ impl LimitSet {
 }
 
 impl Waiter {
-    /// Admit this waiter if every slot it needs is free, under every limit's
-    /// lock: the slots are taken, the waiter leaves every queue, and the grant
-    /// is sent, all at once — so a waiter absent from the queues has its
-    /// admission in the channel.
     fn try_admit(&self) -> TryAdmit {
         #[cfg(test)]
         tests::note_examined();
@@ -418,20 +312,13 @@ impl Waiter {
         drop((grant, guards));
         match sent {
             Ok(()) => TryAdmit::Admitted,
-            // Dropped after the locks, since releasing it takes them.
             Err(_admission) => unreachable!(
                 "a parked waiter withdraws, taking its grant, before its receiver goes"
             ),
         }
     }
 
-    /// Leave every queue. If a promotion admitted this waiter first, its
-    /// admission is in the channel unless it was received: take it and drop
-    /// it, which releases the slots, so a launch that never runs holds
-    /// nothing. Idempotent.
     fn withdraw(&self, granted: &mut oneshot::Receiver<Admission>) {
-        // A waiter without its grant is in no queue, and needs no locks. That
-        // is the common case: every admitted launch withdraws once it has run.
         let queued = self
             .grant
             .lock()
@@ -439,7 +326,6 @@ impl Waiter {
             .is_some();
         if queued {
             let mut guards = lock_all(&self.limits.0);
-            // Checked again under the locks: a promotion may have admitted it.
             let still_queued = self
                 .grant
                 .lock()
@@ -463,8 +349,6 @@ impl Waiter {
 }
 
 impl AdmissionTicket {
-    /// The admission, when registering took every slot at once; otherwise
-    /// the ticket back, to wait on.
     pub fn into_admitted(self) -> Result<Admission, Self> {
         match self.state {
             TicketState::Admitted(admission) => Ok(admission),
@@ -472,12 +356,6 @@ impl AdmissionTicket {
         }
     }
 
-    /// Wait for admission. `None` when any of `cancelled_by` fires first: the
-    /// launch leaves every queue holding nothing, and its body never runs.
-    ///
-    /// Takes every token that cancels the launch, not just its own: a token
-    /// linked into the launch never fires its own token, and a slot released
-    /// by that same token's other launches can be granted here first.
     pub async fn acquire(self, cancelled_by: &[CancellationToken]) -> Option<Admission> {
         match self.state {
             TicketState::Admitted(admission) => Some(admission),
@@ -497,9 +375,6 @@ impl AdmissionTicket {
                     }
                 });
                 tokio::select! {
-                    // Cancel-biased: a launch cancelled while parked must not
-                    // run even if a slot was granted in the same instant —
-                    // dropping `parked` gives such a grant back.
                     biased;
                     () = any_cancelled => None,
                     granted = &mut parked.granted => Some(granted.unwrap_or_else(|_| {
@@ -513,8 +388,6 @@ impl AdmissionTicket {
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        // Release every slot first, then admit: a waiter needing two of these
-        // limits sees both slots free.
         for limit in self.limits.iter() {
             limit.lock().active -= 1;
         }
@@ -524,19 +397,12 @@ impl Drop for Admission {
     }
 }
 
-/// One slot of one limit, taken by a running task (`baml.sync.Semaphore`'s
-/// `acquire` and `with`): queued for, then held, then released. Dropping it
-/// releases the slot or withdraws from the queue, so a permit the garbage
-/// collector frees gives its slot back.
 pub struct PermitState {
-    /// Queued and not yet admitted: what to wait on.
     ticket: Mutex<Option<AdmissionTicket>>,
-    /// Admitted and not yet released.
     admission: Mutex<Option<Admission>>,
 }
 
 impl PermitState {
-    /// Take a free slot of `limit`, or queue for one.
     pub fn admit(limit: &Arc<LimitInner>) -> Self {
         match LimitSet::new().with(limit).admit().into_admitted() {
             Ok(admission) => Self {
@@ -550,13 +416,10 @@ impl PermitState {
         }
     }
 
-    /// Whether this hold has its slot.
     pub fn is_admitted(&self) -> bool {
         lock_poisoned(&self.admission).is_some()
     }
 
-    /// Wait for the slot. Dropping the future withdraws from the queue, and
-    /// gives back a slot granted in the meantime.
     pub async fn wait(self: Arc<Self>) {
         let ticket = lock_poisoned(&self.ticket).take();
         if let Some(ticket) = ticket
@@ -566,11 +429,7 @@ impl PermitState {
         }
     }
 
-    /// Release the slot, or withdraw from the queue. Releasing again does
-    /// nothing.
     pub fn release(&self) {
-        // Taken out first: dropping either takes the limit's lock and admits
-        // the next waiter, which must not happen under this hold's mutexes.
         let ticket = lock_poisoned(&self.ticket).take();
         let admission = lock_poisoned(&self.admission).take();
         drop((ticket, admission));
@@ -606,7 +465,6 @@ mod tests {
     use super::*;
 
     thread_local! {
-        /// Waiters examined for admission on this thread.
         static EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -628,8 +486,6 @@ mod tests {
             .fold(LimitSet::new(), |set, limit| set.with(limit))
     }
 
-    /// Poll once with a no-op waker: admission never needs a runtime, so a
-    /// test observes "still parked" without a timer.
     fn poll_once<F: Future>(future: &mut std::pin::Pin<&mut F>) -> Poll<F::Output> {
         future
             .as_mut()
@@ -685,9 +541,6 @@ mod tests {
         let mut older = pin!(set(&[&a]).admit().acquire(std::slice::from_ref(&token)));
         assert!(poll_once(&mut older).is_pending());
 
-        // A release preempted between freeing its slot and promoting: the
-        // state `Admission::drop` passes through between its two loops. The
-        // slot is free, and `older` is still queued for it.
         std::mem::forget(hold);
         a.lock().active -= 1;
 
@@ -716,11 +569,9 @@ mod tests {
         let b = limit(1);
         let hold_b = admitted(set(&[&b]).admit());
         let token = CancellationToken::new();
-        // Blocked on B, while A has its slot free.
         let mut both = pin!(set(&[&a, &b]).admit().acquire(std::slice::from_ref(&token)));
         assert!(poll_once(&mut both).is_pending());
 
-        // A slot nobody queued can take is not held back for `both`.
         let only_a = admitted(set(&[&a]).admit());
         assert_eq!((a.active_count(), a.queued_count()), (1, 1));
 
@@ -739,7 +590,6 @@ mod tests {
         let token = CancellationToken::new();
         let mut both = pin!(both.acquire(std::slice::from_ref(&token)));
         assert!(poll_once(&mut both).is_pending());
-        // Parked on both, holding neither: B is still free for a B-only launch.
         assert_eq!((a.active_count(), a.queued_count()), (1, 1));
         assert_eq!((b.active_count(), b.queued_count()), (0, 1));
         let hold_b = admitted(set(&[&b]).admit());
@@ -824,7 +674,6 @@ mod tests {
         let mut parked = pin!(set(&[&a]).admit().acquire(std::slice::from_ref(&token)));
         assert!(poll_once(&mut parked).is_pending());
 
-        // The release admits the waiter before it observes its cancellation.
         drop(hold);
         assert_eq!(a.active_count(), 1, "granted");
         token.cancel();
@@ -842,8 +691,6 @@ mod tests {
         let mut parked = pin!(set(&[&a]).admit().acquire(&cancelled_by));
         assert!(poll_once(&mut parked).is_pending());
 
-        // The linked token fires, which leaves the waiter's own token alone,
-        // and frees the slot through its other launch.
         linked.cancel();
         drop(hold);
         assert!(!own.is_cancelled());
@@ -891,7 +738,6 @@ mod tests {
         drop(parked);
         assert_eq!(a.queued_count(), 0);
 
-        // Granted, then dropped without ever being polled: the slot comes back.
         let parked = set(&[&a]).admit();
         drop(hold);
         assert_eq!(a.active_count(), 1, "granted to the parked launch");
@@ -952,9 +798,6 @@ mod tests {
 
     #[test]
     fn admission_examines_only_the_oldest_launch_of_each_limit_set() {
-        // `n` launches needing a roomy limit and a one-slot one, queued behind
-        // a holder of the one-slot limit: every arrival and every release
-        // finds the roomy limit free, while at most one launch can be admitted.
         let n = 200;
         let roomy = limit(n);
         let one = limit(1);

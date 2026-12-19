@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Assemble the public github.com/boundaryml/baml-go module mirror."""
 
 from __future__ import annotations
 

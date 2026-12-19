@@ -1,5 +1,3 @@
-// A backtick template whose holes are strings: `${a}/${b}`, 10,000 times.
-// The same string as `a + "/" + b`.
 function main() {
   const names = ["apple", "pear", "plum", "fig", "kiwi"];
   const families = ["FR", "VG", "DY"];

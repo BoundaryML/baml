@@ -1,12 +1,3 @@
-// What the sampler scores a case by. Names are the contract with
-// `weights.baml`; the engine only sees numbers.
-
-/// The features of one casting of a draw: how many distinct rules its
-/// explanation uses (without the flow rule every flow item ends with), how
-/// many times its derivation flips a subtype into a supertype, the
-/// structural size of the types it renders, and the models it traps. A
-/// draw's score is the mean over its castings, so it is the same whichever
-/// of them is served (`root.engine.score_of`).
 function features_of(
     trace: root.engine.Claim[],
     flips: int,
@@ -43,8 +34,6 @@ function features_of(
             0.0
         },
     };
-    // A map literal cannot take a computed key, so the per-model flags are
-    // set on the fresh map before it is returned.
     for (let model in traps) {
         features.set(`trap:${model}`, 1.0);
     }

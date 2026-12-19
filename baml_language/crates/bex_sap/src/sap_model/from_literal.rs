@@ -1,5 +1,3 @@
-//! Contains [`FromLiteral`] trait and implementations.
-
 use indexmap::IndexMap;
 
 use crate::{
@@ -21,11 +19,6 @@ pub trait FromLiteral<'s, 'v, 't, N: TypeIdent>: TypeValue<'s, 'v, 't>
 where
     's: 'v,
 {
-    /// Builds this type's value from a field default ([`crate::sap_model::TypeRefDb::field_default`]).
-    /// Does not perform any transformations: the default should be of the correct type.
-    ///
-    /// ## Errors
-    /// If the default does not belong to the type.
     #[allow(clippy::wrong_self_convention)]
     fn from_literal(
         &'t self,
@@ -63,7 +56,6 @@ where
     ) -> Result<Self::Value, ParsingError> {
         match literal {
             DefaultValue::Bigint(bi) => Ok(BamlBigint { value: bi.clone() }),
-            // `int` literals widen into `bigint`.
             DefaultValue::Int(i) => Ok(BamlBigint {
                 value: num_bigint::BigInt::from(*i),
             }),
@@ -81,8 +73,6 @@ where
         literal: &DefaultValue<N>,
         ctx: &ParsingContext<'s, 'v, 't, N>,
     ) -> Result<Self::Value, ParsingError> {
-        // No float default exists (BEP-075: `float` defaults to `never`), and a float value
-        // can only be pending inside a nullable union, which defaults to `null` instead.
         let _: &DefaultValue<N> = literal;
         Err::<BamlFloat, _>(ctx.error_internal("attribute literal must match the type: float"))
     }
@@ -202,7 +192,6 @@ where
     ) -> Result<Self::Value, ParsingError> {
         match literal {
             DefaultValue::Bigint(bi) if *bi == self.0 => Ok(BamlBigint { value: bi.clone() }),
-            // `int` literals matching the bigint literal value widen in.
             DefaultValue::Int(i) if num_bigint::BigInt::from(*i) == self.0 => Ok(BamlBigint {
                 value: self.0.clone(),
             }),
@@ -379,7 +368,6 @@ where
                 .db
                 .resolve(ty)
                 .map_err(|ident| ctx.error_type_resolution(ident))?;
-            // A derived object default carries every field.
             let Some(value) = fields.get(name.as_ref()) else {
                 return Err(ctx.error_internal(format!(
                     "default object for {} is missing field {name}",
@@ -534,7 +522,6 @@ where
     }
 }
 
-/// A shaped type has no default (`never`), so no literal builds one.
 impl<'s, 'v, 't, N: TypeIdent> FromLiteral<'s, 'v, 't, N> for ShapedTy<'t, N>
 where
     't: 's,
@@ -552,9 +539,6 @@ where
     }
 }
 
-/// Inherent method for `TyResolvedRef` dispatch, taking `self` by value (Copy)
-/// instead of `&'t self`. This avoids the lifetime issue where `resolve` returns
-/// a local `TyResolvedRef` that can't satisfy `&'t self` in the `FromLiteral` trait.
 impl<'s, 'v, 't, N: TypeIdent> TyResolvedRef<'t, N>
 where
     't: 's,

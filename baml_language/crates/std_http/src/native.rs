@@ -1,6 +1,3 @@
-//! `baml.http` on the operating system: hyper over `bex2_async_io` TCP and
-//! rustls.
-
 #![allow(clippy::used_underscore_items)]
 
 use std::{
@@ -56,7 +53,6 @@ use crate::{
     sse::{SseEvent, SseParser},
 };
 
-/// Validates and parses an HTTP method for `baml.http.{op}`.
 fn parse_http_method(method: &str) -> Result<Method, String> {
     if method.is_empty() {
         return Err(crate::messages::NO_METHOD.to_string());
@@ -64,8 +60,6 @@ fn parse_http_method(method: &str) -> Result<Method, String> {
     Method::from_str(method).map_err(|e| format!("Invalid HTTP method '{method}': {e}"))
 }
 
-/// `url` without its username and password, as `Response.url` and every error
-/// message show it. They end up in logs.
 fn without_credentials(url: &url::Url) -> url::Url {
     let mut shown = url.clone();
     let _ = shown.set_username("");
@@ -73,10 +67,8 @@ fn without_credentials(url: &url::Url) -> url::Url {
     shown
 }
 
-/// Parses an HTTP URL and validates that its scheme is `http` or `https`.
 fn validate_http_url(url_str: &str) -> Result<url::Url, String> {
     let parsed = url::Url::parse(url_str).map_err(|e| {
-        // It did not parse, so anything before an `@` may be a password.
         let shown = url_str.rsplit_once('@').map_or(url_str, |(_, rest)| rest);
         format!("Failed to build HTTP request for '{shown}': {e}")
     })?;
@@ -89,17 +81,12 @@ fn validate_http_url(url_str: &str) -> Result<url::Url, String> {
     }
 }
 
-/// Policy for proxy-only headers (`Proxy-Authorization`) during validation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyHeaderPolicy {
-    /// Drop `Proxy-Authorization` before validating its value (origin-bound requests).
     Strip,
-    /// Validate and preserve `Proxy-Authorization` (forward-proxy requests).
     Preserve,
 }
 
-/// Validates HTTP header names and values, applying `proxy_policy` to
-/// `Proxy-Authorization` before parsing its value.
 fn validate_http_headers(
     headers: &[(String, String)],
     proxy_policy: ProxyHeaderPolicy,
@@ -149,22 +136,12 @@ pub struct Natives;
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
     Buffered(Vec<u8>),
-    /// A server response built with `Response.new_streaming`.
     Streaming(StreamingBody),
     Consumed,
 }
 
-/// Backs a [`ResponseBodyState::Streaming`] body, as `StreamingBody` backs
-/// the VM's. `write` and `end` drive the `sender`; the server takes the
-/// `receiver`, once, and drains it as chunked frames. Only the server then
-/// holds it, so a client that hangs up drops it and the next `write` fails.
-/// The channel holds one chunk, so `write` waits until the connection took
-/// the previous one.
 pub(crate) struct StreamingBody {
-    /// `None` once ended. Dropping the last sender, `end` or the body itself,
-    /// ends the stream.
     sender: Option<tokio::sync::mpsc::Sender<HyperBytes>>,
-    /// `None` once served.
     pub(crate) receiver: Option<tokio::sync::mpsc::Receiver<HyperBytes>>,
 }
 
@@ -214,8 +191,6 @@ pub mod http {
     pub use super::server::_Upgraded;
 
     impl _ResponseBody {
-        /// The body of `Response.new_streaming`. A body dropped without `end`
-        /// drops its sender, which ends the response.
         pub(crate) fn streaming() -> Self {
             let (sender, receiver) = tokio::sync::mpsc::channel(1);
             Self {
@@ -273,10 +248,6 @@ fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
-/// The `Referer` of a request `from` redirected to `to`. None from a secure
-/// page to an insecure one (RFC 9110 §10.1.3). Another origin only learns the
-/// origin, since the path and query can hold secrets: browsers' default, where
-/// reqwest sends the whole URL.
 fn redirect_referer(from: &url::Url, to: &url::Url) -> Option<String> {
     if from.scheme() == "https" && to.scheme() != "https" {
         None
@@ -313,10 +284,6 @@ fn apply_redirect_semantics(
         });
     }
 
-    // RFC 9110 redirect method/body semantics:
-    // - 303 (§15.4.4): non-GET/non-HEAD -> GET; preserve HEAD/GET; drop body/payload headers.
-    // - 301/302 (§15.4.2-3): POST -> GET and drop body; preserve other methods.
-    // - 307/308 (§15.4.8-9): preserve method and body unchanged.
     let drop_body = if status == StatusCode::SEE_OTHER {
         if *method != Method::GET && *method != Method::HEAD {
             *method = Method::GET;
@@ -344,38 +311,21 @@ fn apply_redirect_semantics(
     }
 }
 
-// ============================================================================
-// Pooled client: hyper-util's legacy `Client` over a `bex2_async_io` connector
-// ============================================================================
-
-/// The pooled HTTP/1.1 + HTTP/2 client one set of connection settings uses.
 type HttpClient = Client<BexConnector, Full<HyperBytes>>;
 
-/// How long an idle pooled connection stays open.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// When an idle connection is first probed, and how often after that, so one
-/// whose peer is gone fails instead of hanging: reqwest's defaults.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_RETRIES: u32 = 3;
 
-/// Keys rarely vary. A program that derives a new connect limit for every
-/// request starts the cache over rather than growing it forever.
 const MAX_CACHED_CLIENTS: usize = 32;
 
-/// The settings a connection is made with, so the settings two requests must
-/// agree on to share one. The total limit is per request and is not here.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ClientKey {
-    /// `Request.connect_timeout`: one deadline across TCP, proxy and TLS.
     connect_timeout: Option<Duration>,
-    /// A `Proxy-Authorization` header sent on the `CONNECT` that tunnels an
-    /// `https` request through a proxy: the tunnel is authenticated with it.
     tunnel_proxy_auth: Option<String>,
 }
 
-/// Where requests go and how they are secured: the proxy rules and the TLS
-/// roots. Owns one pooled client per [`ClientKey`].
 struct RequestTransportOptions {
     proxy_matcher: Arc<ProxyMatcher>,
     tls_config: Option<Arc<ClientConfig>>,
@@ -415,8 +365,6 @@ impl RequestTransportOptions {
     }
 }
 
-/// The environment variables the proxy rules are read from
-/// (`REQUEST_METHOD` marks a CGI process, where `HTTP_PROXY` is ignored).
 const PROXY_ENV: [&str; 9] = [
     "ALL_PROXY",
     "all_proxy",
@@ -429,9 +377,6 @@ const PROXY_ENV: [&str; 9] = [
     "REQUEST_METHOD",
 ];
 
-/// The process-wide transport for the current proxy environment, so pooled
-/// connections are shared across `baml.http` calls. Changing a proxy variable
-/// between requests applies to the next one.
 fn default_transport() -> Arc<RequestTransportOptions> {
     type EnvKey = [Option<OsString>; PROXY_ENV.len()];
     static TRANSPORTS: LazyLock<Mutex<HashMap<EnvKey, Arc<RequestTransportOptions>>>> =
@@ -450,8 +395,6 @@ fn default_transport() -> Arc<RequestTransportOptions> {
     transport
 }
 
-/// Why a connection could not be made. It carries no URL: the request that
-/// asked for the connection renders it with its own (see [`Self::to_request_error`]).
 #[derive(Debug)]
 enum ConnectError {
     Tcp(String),
@@ -486,8 +429,6 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {}
 
 impl ConnectError {
-    /// An address that used up its share of `limit` is a timeout, even when a
-    /// later address failed before the whole limit passed.
     fn from_tcp(err: &std::io::Error, limit: Option<Duration>) -> Self {
         match limit {
             Some(limit) if err.kind() == std::io::ErrorKind::TimedOut => Self::TimedOut(limit),
@@ -520,8 +461,6 @@ impl ConnectError {
     }
 }
 
-/// Maps a pooled client's error to the request's: a connect failure keeps
-/// its own wording, anything else is the underlying hyper error.
 fn client_error(parsed: &url::Url, err: &hyper_util::client::legacy::Error) -> HttpRequestError {
     let shown = without_credentials(parsed);
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
@@ -537,10 +476,6 @@ fn client_error(parsed: &url::Url, err: &hyper_util::client::legacy::Error) -> H
     HttpRequestError::Io(format!("HTTP request to '{shown}' failed: {err}"))
 }
 
-/// Opens connections for [`HttpClient`] on `bex2_async_io`: TCP, then an
-/// optional TLS hop to the proxy, a `CONNECT` tunnel for `https` through a
-/// proxy, and TLS to the origin (ALPN `h2` / `http/1.1`), all within one
-/// connect deadline.
 #[derive(Clone)]
 struct BexConnector {
     proxy_matcher: Arc<ProxyMatcher>,
@@ -564,7 +499,6 @@ impl tower_service::Service<Uri> for BexConnector {
     }
 }
 
-/// Runs one connect step within what is left of `deadline`.
 async fn within_deadline<F: std::future::Future>(
     deadline: Option<ConnectDeadline>,
     fut: F,
@@ -604,7 +538,6 @@ impl BexConnector {
         )
         .await?
         .map_err(|e| ConnectError::from_tcp(&e, self.connect_timeout))?;
-        // Best effort: a connection works without it.
         let _ = tcp.set_keepalive(KEEPALIVE, KEEPALIVE, KEEPALIVE_RETRIES);
 
         let mut proxy_io = match &proxy {
@@ -627,8 +560,6 @@ impl BexConnector {
         };
 
         if !use_tls {
-            // Plain `http` through a proxy is forwarded: the request goes to
-            // the proxy in absolute form.
             return Ok(PooledIo {
                 io: MaybeTlsStream::Plain(proxy_io),
                 h2: false,
@@ -669,8 +600,6 @@ impl BexConnector {
     }
 }
 
-/// One connection in the pool: TCP, optionally TLS to a proxy, optionally TLS
-/// to the origin.
 struct PooledIo {
     io: MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>,
     h2: bool,
@@ -716,9 +645,6 @@ impl hyper::rt::Write for PooledIo {
     }
 }
 
-/// Builds the request for one hop. The URI is absolute: the pooled client
-/// picks the connection from it, then writes origin form to an origin and
-/// absolute form to a forward proxy, and adds `Host` on HTTP/1.1.
 fn build_hyper_request(
     method: &Method,
     parsed: &url::Url,
@@ -753,7 +679,6 @@ fn build_hyper_request(
         builder = builder.header(name, val);
     }
     if !has_accept {
-        // Some servers refuse a request without one; reqwest sends it too.
         builder = builder.header(ACCEPT, HeaderValue::from_static("*/*"));
     }
     if !has_auth && let Some(auth) = basic_auth_from_url(parsed) {
@@ -800,8 +725,6 @@ async fn send_single_hop(
         )));
     }
 
-    // `http` through a proxy is forwarded, so proxy credentials ride on the
-    // request; `https` is tunneled, so they ride on the `CONNECT`.
     let (forward_proxy, tunnel_proxy_auth) = match proxy {
         Some(p) if !use_tls => (Some(p), None),
         Some(_) => (
@@ -827,14 +750,8 @@ async fn send_single_hop(
         .map_err(|e| client_error(parsed, &e))
 }
 
-/// How often a request the server refused unprocessed is sent again: reqwest's
-/// default.
 const MAX_REFUSAL_RETRIES: usize = 2;
 
-/// Whether an HTTP/2 server turned the request away without processing it, so
-/// sending it again is safe whatever its method (RFC 9113 §8.7): it refused
-/// the stream, or was shutting the connection down cleanly. The rule reqwest
-/// retries by.
 fn refused_unprocessed(err: &hyper_util::client::legacy::Error) -> bool {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = source {
@@ -902,11 +819,7 @@ async fn execute_http_request_with_options(
 
         for hop in 0..=MAX_REDIRECTS {
             let shown = without_credentials(&current_url);
-            // The total limit bounds the whole exchange below; the connect
-            // limit is the pooled client's, so it only covers new connections.
             let hop_started = Instant::now();
-            // `timeout` polls this before its timer, so a task that resumes
-            // late would otherwise still start the next request.
             if deadline.is_some_and(|deadline| deadline <= hop_started) {
                 return Err(total_timed_out());
             }
@@ -921,8 +834,6 @@ async fn execute_http_request_with_options(
             )
             .await
             .map_err(|err| match (&err, connect_timeout, deadline) {
-                // Both limits had passed by the time this task ran: report
-                // the one that passed first.
                 (
                     HttpRequestError::Timeout {
                         timeout_type: "connect_timeout",
@@ -943,7 +854,6 @@ async fn execute_http_request_with_options(
                     | StatusCode::TEMPORARY_REDIRECT
                     | StatusCode::PERMANENT_REDIRECT
             );
-            // A redirect to a URL that does not parse is returned as it is.
             if is_redirect
                 && let Some(loc_val) = resp.headers().get(LOCATION)
                 && let Ok(loc_str) = loc_val.to_str()
@@ -974,7 +884,6 @@ async fn execute_http_request_with_options(
                     same_proxy,
                 );
 
-                // The page that redirected, in place of the caller's own.
                 headers.retain(|(k, _)| !k.eq_ignore_ascii_case(REFERER.as_str()));
                 if let Some(referer) = redirect_referer(&current_url, &next_url) {
                     headers.push((REFERER.to_string(), referer));
@@ -1039,8 +948,6 @@ async fn consume_response_bytes(
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
     let state = {
         let mut guard = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
-        // A streaming body stays as it is: `write`, `end` and the server
-        // taking it must never see it in another state.
         if matches!(*guard, ResponseBodyState::Streaming(_)) {
             return Err(HttpRequestError::Io(
                 "a streaming response body cannot be read with bytes()/text(); \
@@ -1052,7 +959,6 @@ async fn consume_response_bytes(
     };
     match state {
         ResponseBodyState::Buffered(bytes) => Ok((bytes, true)),
-        // `Streaming` returned above, under the lock.
         ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
             crate::messages::BODY_CONSUMED.to_string(),
         )),
@@ -1393,15 +1299,12 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
         Ok(bytes)
     }
 
-    /// As the VM's `write_chunk`: waits, through the one-chunk channel, until
-    /// the connection took the previous chunk.
     async fn write(&self, data: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
         let io = |message: &str| {
             OwnedThrow::Error(Io::Owned {
                 message: message.to_string(),
             })
         };
-        // Cloned out, so the `send` that waits does not hold the lock.
         let sender = match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
             ResponseBodyState::Streaming(body) => body.sender.clone(),
             _ => {
@@ -1419,8 +1322,6 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
             .map_err(|_| io("streaming response could not be written: the client has hung up"))
     }
 
-    /// As the VM's `end_stream`: drops the stored sender, so the stream ends
-    /// once no `write` is in flight. A no-op on any other body.
     async fn end(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         if let ResponseBodyState::Streaming(body) =
             &mut *self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1453,26 +1354,18 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
             inner.close();
             inner.closed.clone()
         };
-        // Dropping the body is not guaranteed to wake a `next` parked on it.
         closed.cancel();
     }
 }
 
-// ── Server-sent events ──────────────────────────────────────────────────────
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SsePhase {
-    /// The body is still open. `has_more`: the parser paused a full batch.
     Live { has_more: bool },
-    /// The body ended; the parser still holds paused batches.
     DrainingEof,
-    /// Every event was handed out; `next` returns the error, if any, then `None`.
     Done,
-    /// `close` was called; `next` returns `None`.
     Closed,
 }
 
-/// State behind `_SseState`.
 pub(crate) struct SseInner {
     body: Option<Incoming>,
     deadline: Option<Instant>,
@@ -1481,10 +1374,7 @@ pub(crate) struct SseInner {
     parser: SseParser,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
-    /// Held by the `next` that reads the body. hyper's body wakes only the
-    /// last task that polled it, so concurrent calls take turns.
     reader: Arc<tokio::sync::Mutex<()>>,
-    /// Cancelled by `close`, which ends every waiting `next`.
     closed: CancellationToken,
 }
 
@@ -1524,8 +1414,6 @@ impl SseInner {
         }
     }
 
-    /// Ends the stream with `err`, keeping events already parsed. A partial
-    /// line is dropped, not dispatched as an event.
     fn fail(&mut self, err: HttpRequestError) {
         self.parser.reset();
         self.error = Some(err);
@@ -1533,8 +1421,6 @@ impl SseInner {
         self.body = None;
     }
 
-    /// Closes the stream. The caller cancels `closed` once the lock is
-    /// released, to end the calls already waiting.
     fn close(&mut self) {
         self.phase = SsePhase::Closed;
         self.parser.reset();
@@ -1543,7 +1429,6 @@ impl SseInner {
         self.body = None;
     }
 
-    /// Ends the stream with the total timeout: later calls return `null`.
     fn expire(&mut self) -> HttpRequestError {
         self.parser.reset();
         self.body = None;
@@ -1586,15 +1471,12 @@ impl SseInner {
                 self.phase = SsePhase::Done;
                 continue;
             };
-            // Past the deadline no new frame is read, even one that already
-            // arrived; events parsed before it are still handed out above.
             if self.deadline.is_some_and(|d| Instant::now() >= d) {
                 return Poll::Ready(Err(self.expire()));
             }
             match Pin::new(body).poll_frame(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(Ok(frame))) => {
-                    // Trailers carry no events.
                     if let Ok(data) = frame.into_data() {
                         let res = self.parser.feed_chunk(&data, false);
                         self.apply_parse_result(res, false);
@@ -1614,9 +1496,6 @@ impl SseInner {
     }
 }
 
-/// Waits for the next batch of events, as the JSON array `SseStream.next()`
-/// returns. `Ok(None)` once the stream is done or closed; events received
-/// before an error are returned before it.
 async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, HttpRequestError> {
     let (deadline, reader, closed) = {
         let s = inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1638,8 +1517,6 @@ async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, 
     let Some(deadline) = deadline else {
         return batch.await;
     };
-    // `poll_batch` checks the deadline itself before reading the body, so a
-    // batch that finishes as the timer fires is never a newly read event.
     let remaining = deadline.saturating_duration_since(Instant::now());
     match timeout(remaining, batch).await {
         Ok(res) => res,
@@ -1653,8 +1530,6 @@ async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, 
     }
 }
 
-/// Sends the request for an event stream. A non-2xx response is an `Io`
-/// error quoting the start of the response body.
 async fn open_sse(
     method: Method,
     url: String,
@@ -1692,8 +1567,6 @@ async fn open_sse(
     )))
 }
 
-/// Reads at most `limit` bytes of a live body, within its deadline. Returns
-/// whether the body was longer.
 async fn read_body_preview(
     body: &crate::http::_ResponseBody,
     limit: usize,
@@ -1719,8 +1592,6 @@ async fn read_body_preview(
                 }
                 out.extend_from_slice(&data);
                 if out.len() == limit {
-                    // The budget is full: stop without waiting for another
-                    // frame, which an open body may never send.
                     return Ok((out, !incoming.is_end_stream()));
                 }
             }
@@ -1772,7 +1643,6 @@ fn alloc_sse_stream<'s>(
     };
     let inner = match incoming {
         Some(incoming) => SseInner::new(incoming, deadline, total_timeout),
-        // `open_sse` only returns live bodies; an empty stream otherwise.
         None => SseInner {
             body: None,
             deadline: None,
@@ -1827,18 +1697,15 @@ mod tests {
             ),
             ("X-Custom".to_string(), "ok".to_string()),
         ];
-        // Origin-bound requests drop Proxy-Authorization before validating its value.
         let stripped = validate_http_headers(&headers, ProxyHeaderPolicy::Strip)
             .expect("origin-bound request should skip Proxy-Authorization value validation");
         assert_eq!(stripped.len(), 1);
         assert_eq!(stripped[0].0.as_str(), "x-custom");
 
-        // Forward-proxy requests still validate Proxy-Authorization values.
         let err = validate_http_headers(&headers, ProxyHeaderPolicy::Preserve)
             .expect_err("forward-proxy request must reject invalid Proxy-Authorization value");
         assert!(err.contains("Proxy-Authorization"));
 
-        // Non-proxy headers are still validated under Strip.
         let bad_other = vec![("X-Bad".to_string(), "line1\nline2".to_string())];
         assert!(validate_http_headers(&bad_other, ProxyHeaderPolicy::Strip).is_err());
     }
@@ -1903,7 +1770,6 @@ mod tests {
             .expect("future panicked or exited without storing result")
     }
 
-    /// Takes the body a server sends for `response`, as `serve` does.
     fn serve_body(response: &crate::http::_ResponseBody) -> Option<server::ServerBody> {
         match &mut *response.state.lock().unwrap() {
             ResponseBodyState::Streaming(body) => body.receiver.take().map(server::streaming_body),
@@ -1923,7 +1789,7 @@ mod tests {
             assert_eq!(&first[..], b"a");
             response.write(b"b".to_vec()).await.unwrap();
             response.end().await.unwrap();
-            response.end().await.unwrap(); // a no-op when already ended
+            response.end().await.unwrap();
             let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
             assert_eq!(&second[..], b"b");
             assert!(body.frame().await.is_none(), "ended after the last chunk");
@@ -1932,7 +1798,6 @@ mod tests {
             };
             assert_eq!(err.message, "streaming response has already been ended");
 
-            // The connection going away fails the writer instead of blocking it.
             let hung_up = crate::http::_ResponseBody::streaming();
             drop(serve_body(&hung_up).unwrap());
             let Err(OwnedThrow::Error(err)) = hung_up.write(b"x".to_vec()).await else {
@@ -1940,7 +1805,6 @@ mod tests {
             };
             assert!(err.message.contains("hung up"), "{}", err.message);
 
-            // `end` is a no-op on any other body; `write` fails on it.
             let buffered = crate::http::_ResponseBody::from_buffered(Vec::new());
             assert!(buffered.end().await.is_ok());
             assert!(buffered.write(Vec::new()).await.is_err());
@@ -1962,7 +1826,6 @@ mod tests {
         run_on_bex_scheduler(2, async {
             let body = crate::http::_ResponseBody::from_buffered(b"hello http".to_vec());
             assert_eq!(body.text().await.unwrap(), "hello http");
-            // Second read fails because body was consumed.
             assert!(matches!(body.bytes().await, Err(BytesError::Io(_))));
 
             let invalid_utf8 = crate::http::_ResponseBody::from_buffered(vec![0xff, 0xfe]);
@@ -2032,7 +1895,6 @@ mod tests {
             let server_done = Arc::new(AtomicBool::new(false));
             let server_done_bg = Arc::clone(&server_done);
             let _server = spawn_native(async move {
-                // Hop 1: 302 redirect to /final
                 let (s1, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 1024];
                 let _ = s1.read(&mut buf).await.unwrap();
@@ -2046,7 +1908,6 @@ mod tests {
                 s1.write_all(r1.as_bytes()).await.unwrap();
                 let _ = s1.shutdown(Shutdown::Write);
 
-                // Hop 2: 200 OK
                 let (s2, _) = listener.accept().await.unwrap();
                 let _ = s2.read(&mut buf).await.unwrap();
                 let r2 = concat!(
@@ -2059,7 +1920,6 @@ mod tests {
                 s2.write_all(r2.as_bytes()).await.unwrap();
                 let _ = s2.shutdown(Shutdown::Write);
 
-                // Hop 3: stall forever to verify timeout!
                 let (s3, _) = listener.accept().await.unwrap();
                 let _ = s3.read(&mut buf).await;
                 bex2_async_io::sleep(Duration::from_millis(120)).await;
@@ -2242,7 +2102,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 (m, body, headers)
             };
 
-        // 303 HEAD stays HEAD & drops payload headers; cross-origin keeps Proxy-Authorization iff same proxy.
         let (m, _, h) = apply(
             StatusCode::SEE_OTHER,
             Method::HEAD,
@@ -2282,7 +2141,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             ]
         );
 
-        // Proxy identity compares hostnames case-insensitively with effective port + TLS flag.
         let p_upper = ProxyTarget {
             host: "PROXY.LOCAL".into(),
             connect_addr: "PROXY.LOCAL:8080".into(),
@@ -2297,7 +2155,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         };
         assert_eq!(proxy_key(Some(&p_upper)), proxy_key(Some(&p_lower)));
 
-        // Proxy change strips Proxy-Authorization even on same-origin redirect.
         let (_, _, h) = apply(
             StatusCode::FOUND,
             Method::GET,
@@ -2308,7 +2165,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
         assert_eq!(h, vec![("X-Keep".into(), "yes".into())]);
 
-        // 301/302: POST->GET (drops body), PUT preserved; 307/308: POST + body preserved.
         for status in [StatusCode::MOVED_PERMANENTLY, StatusCode::FOUND] {
             let (m, b, h) = apply(
                 status,
@@ -2451,7 +2307,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 )
                 .await;
 
-                // HTTPS via https:// TLS proxy + 100 Continue + 200 CONNECT + origin TLS
                 let (s_conn, _) = proxy_listener.accept().await.unwrap();
                 let mut proxy_tls = TlsStream::accept(s_conn, Arc::clone(&server_tls))
                     .await
@@ -2541,9 +2396,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
-    /// Requests with the same connect limit share one keep-alive connection
-    /// whatever their total limits; a different connect limit gets its own;
-    /// a response body dropped unread does not wedge the pool.
     #[test]
     fn pooled_connections_are_shared_per_connect_limit() {
         let (accepted_same, accepted_other, accepted_after_drop) = run_on_bex_scheduler(2, async {
@@ -2598,7 +2450,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             }
             let accepted_other = accepted.load(Ordering::Acquire);
 
-            // Drop a live body unread, then the pool still serves requests.
             drop(
                 send(5, 2)
                     .await
@@ -2672,15 +2523,12 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 ..
             })
         ));
-        // A limit per step would end 1 second after the proxy answers, at 1.7.
         assert!(
             elapsed < Duration::from_millis(1600),
             "shared connect deadline exceeded: {elapsed:?}"
         );
     }
 
-    /// The VM's client sends the whole URL across origins, so the BAML suites,
-    /// which run on both, only cover a redirect within one.
     #[test]
     fn referer_hides_the_path_from_other_origins() {
         let url = |s: &str| url::Url::parse(s).unwrap();
@@ -2709,7 +2557,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert!(matches!(from(&refused, Some(limit)), ConnectError::Tcp(_)));
     }
 
-    /// A request whose total limit has already passed opens no connection.
     #[test]
     fn no_request_starts_after_the_total_limit() {
         let (message, accepted) = run_on_bex_scheduler(2, async {
@@ -2741,8 +2588,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert!(!accepted, "a connection was opened");
     }
 
-    /// An HTTP/2 request the server refuses unprocessed is sent up to twice
-    /// more; any other reset is an error at once.
     #[test]
     fn refused_http2_requests_are_retried() {
         let seen = run_on_bex_scheduler(2, async {
@@ -2801,14 +2646,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         assert_eq!(seen, [(true, 3), (false, 3), (false, 1)]);
     }
 
-    /// A request that resumes after both limits passed names the one that
-    /// passed first.
     #[test]
     fn the_timeout_that_passed_first_is_reported() {
         let seen = run_on_bex_scheduler(2, async {
             let mut seen = Vec::new();
             for (total, connect) in [(100, 150), (150, 100)] {
-                // Accepts the connection but never answers the `CONNECT`.
                 let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let proxy_addr = proxy.local_addr().unwrap();
                 let transport = RequestTransportOptions::new(
@@ -2832,7 +2674,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 else {
                     panic!("the request ended early");
                 };
-                // Block the task itself, so it resumes after both limits.
                 std::thread::sleep(Duration::from_millis(250));
                 seen.push(match request.await {
                     Err(HttpRequestError::Timeout {
@@ -2855,8 +2696,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::clone(&response.state);
         let stop_bg = Arc::clone(&stop);
-        // Another thread keeps checking the body while `text` fails on it:
-        // it must never see anything but `Streaming`.
         let watcher = std::thread::spawn(move || {
             let mut seen_other = false;
             while !stop_bg.load(Ordering::Acquire) {
@@ -2887,9 +2726,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         }
     }
 
-    /// Serves one chunked response on `listener`: `head` is the status line
-    /// and headers, then each of `chunks` after its delay. The connection
-    /// stays open until `release` is set.
     fn serve_chunked(
         listener: AsyncTcpListener,
         head: &'static str,
@@ -2946,7 +2782,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         Arc::new(Mutex::new(SseInner::new(body, deadline, total_timeout)))
     }
 
-    /// Starts `count` concurrent `next` calls, each reporting its result.
     fn spawn_readers(
         inner: &Arc<Mutex<SseInner>>,
         count: usize,
@@ -2967,7 +2802,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         (results, tasks)
     }
 
-    /// Waits up to 5 seconds for `count` results.
     async fn wait_for_results(results: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
         let start = Instant::now();
         loop {
@@ -2988,7 +2822,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let release = Arc::new(AtomicBool::new(false));
             let _server = serve_chunked(listener, SSE_HEAD, Vec::new(), Arc::clone(&release));
 
-            // No timeout and a quiet stream: only `close` can end the wait.
             let inner = open_test_sse(addr, None).await;
             let (results, _tasks) = spawn_readers(&inner, 3);
             bex2_async_io::sleep(Duration::from_millis(100)).await;
@@ -3050,13 +2883,10 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             let first = describe_sse(&next_sse_batch(&inner).await);
             assert!(first.contains("\"one\""), "{first}");
 
-            // "two" arrives well before the deadline but is not read until
-            // after it.
             let deadline = inner.lock().unwrap().deadline.unwrap();
             while Instant::now() < deadline + Duration::from_millis(20) {
                 bex2_async_io::sleep(Duration::from_millis(10)).await;
             }
-            // An event parsed before the deadline is still handed out.
             inner.lock().unwrap().pending.push(SseEvent {
                 event: "message".to_string(),
                 data: "parsed".to_string(),
@@ -3068,7 +2898,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             assert!(late.starts_with("Timeout("), "{late}");
             assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
 
-            // A closed stream stays `null` past its deadline.
             inner.lock().unwrap().close();
             assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
             release.store(true, Ordering::Release);
@@ -3083,7 +2912,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 let addr = listener.local_addr().unwrap();
                 let release = Arc::new(AtomicBool::new(false));
                 let release_bg = Arc::clone(&release);
-                // Exactly the limit, with the body left open.
                 let _server = spawn_native(async move {
                     let (mut s, _) = listener.accept().await.unwrap();
                     let _ = read_headers(&mut s).await;

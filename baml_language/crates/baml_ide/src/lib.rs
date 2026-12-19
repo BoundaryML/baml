@@ -1,25 +1,3 @@
-//! `baml_ide` — the IDE/analysis layer over the BAML compiler.
-//!
-//! Rust-analyzer's `ide` shape: features are functions over the database
-//! (`baml_db::ProjectDatabase` / the compiler `Db` traits), returning plain
-//! data. Nothing here computes semantics; anything that does lands in a
-//! compiler crate (or `baml_db`) first and is *consumed* here.
-//!
-//! One query surface, several consumers: the LSP serves editors from it and
-//! `baml describe` serves agents and the terminal from it, so a fact about a
-//! symbol is computed in exactly one place. The shared core is
-//! [`resolve`] (position → symbol and name → symbol addressing), [`search`]
-//! (one engine: substring mode for `workspace/symbol`, ranked word/docstring
-//! mode for topic queries), [`render`] (one type/signature renderer), and
-//! the structured extraction in [`info`]; features (definitions, references,
-//! semantic tokens, outline, inlay hints, lenses) are views over that core.
-//! [`completion`] is being rebuilt additively rather than ported — the old
-//! implementation's context detection was the known-broken part — so a
-//! position it has not classified yet offers nothing instead of guessing.
-//! Consumers do presentation only: markdown lives with the
-//! LSP protocol layer, ANSI with the CLI painter, and `--json` is serde on
-//! the structs here.
-
 pub mod actions;
 pub mod annotations;
 pub mod cfg;
@@ -51,8 +29,6 @@ pub mod usages;
 
 pub use actions::{FileAction, FileActionKind, file_actions};
 pub use annotations::{AnnotationKind, InlineAnnotation, file_annotations};
-// Re-exported so protocol/CLI consumers convert kinds without depending on
-// the compiler crates directly.
 pub use baml_compiler2_hir::contributions::DefinitionKind;
 pub use baml_compiler2_metrics as metrics;
 pub use cfg::ast_control_flow_graph;
@@ -83,9 +59,6 @@ pub use symbols::{
     FunctionListing, FunctionOrigin, FunctionSourcePosition, FunctionSymbol, Internals,
     list_functions_with_metadata,
 };
-// Editor primitive: cursor-position token lookup. First-class API — callers
-// (e.g. the playground cursor context) must not depend on feature modules'
-// internals.
 pub use syntax::find_token_at_offset;
 pub use tokens::{
     ModifierSet, SemanticToken, SemanticTokenType, TOKEN_MODIFIERS, TOKEN_TYPES,

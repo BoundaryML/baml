@@ -1,8 +1,3 @@
-//! Target-neutral `.bamlvalue` metadata and framing.
-//!
-//! `RunStore` carries [`ValueRef`] metadata only. The bytes live in a value
-//! artifact and are hydrated by `readValue(boundaryId, valueRef)`.
-
 pub mod artifact;
 pub mod encode;
 pub mod live_cache;
@@ -10,7 +5,6 @@ pub mod read;
 pub mod record;
 pub mod writer;
 
-/// The `.bamlvalue` wire types, generated from `value/proto/bamlvalue.proto`.
 #[allow(
     clippy::pedantic,
     clippy::doc_markdown,

@@ -1,18 +1,9 @@
-//! Directory-driven type conformance checks. Every conforming fixture must
-//! satisfy its caret annotations and clean-by-default error channel. Pending
-//! fixtures must still fail, and promotion is required when they turn green.
-//!
-//! Only SNAPSHOT_EXAMPLES gets a full inferred-node dump. New fixtures add
-//! assertion coverage without automatically adding another golden file.
-
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 
 use super::harness::{FixtureOutcome, run_fixture};
 
-// Keep in sync with this test's threads-required override in nextest.toml.
-// A private pool also bounds nested Rayon work inside compiler queries.
 const FIXTURE_WORKERS: usize = 4;
 
 struct CheckedFixture {
@@ -28,9 +19,6 @@ fn check_conforming_fixtures(paths: &[PathBuf], workers: usize) -> Vec<CheckedFi
         .build()
         .expect("create bounded type-fixture pool");
     pool.install(|| {
-        // par_iter is indexed: collect preserves the sorted input order even
-        // when checks finish out of order. No Salsa database crosses workers;
-        // run_fixture constructs and drops one locally for each source.
         paths
             .par_iter()
             .map(|path| {
@@ -50,8 +38,6 @@ fn check_conforming_fixtures(paths: &[PathBuf], workers: usize) -> Vec<CheckedFi
     })
 }
 
-// Golden dumps are opt-in. All fixtures still assert their caret annotations
-// and clean-by-default error channel; new fixtures do not create snapshots.
 const SNAPSHOT_EXAMPLES: &[(&str, &str)] = &[
     (
         "reduce_literal_seed_widens",
@@ -105,9 +91,6 @@ fn fixtures_root() -> PathBuf {
 }
 
 fn fixture_paths(dir: &Path, allow_empty: bool) -> Vec<PathBuf> {
-    // A missing directory is an empty one: `pending/` disappears with its
-    // last promoted fixture (git tracks no empty dirs), and empty pending
-    // is the GOAL state, not an error.
     if allow_empty && !dir.exists() {
         return Vec::new();
     }
@@ -134,10 +117,8 @@ fn fixture_name(path: &Path) -> String {
 
 #[test]
 fn conforming_fixtures() {
-    // Empty until the first engine slice turns a pending fixture green.
     let mut failures = Vec::new();
     let paths = fixture_paths(&fixtures_root(), true);
-    // Keep Insta and failure reporting on the test thread, in fixture order.
     for CheckedFixture {
         name,
         snapshot,
@@ -160,8 +141,6 @@ fn conforming_fixtures() {
 
 #[test]
 fn bounded_pool_preserves_order_and_results() {
-    // Deliberately use nonalphabetical order to check indexed collection,
-    // including both a golden and an ordinary assertion-only fixture.
     let paths = [
         "throws_mutual_recursion_fixpoint",
         "call_result_type",
@@ -191,7 +170,6 @@ fn dump_selection_preserves_annotation_checks() {
     assert!(!with_dump.dump.is_empty());
     assert!(without_dump.dump.is_empty());
 
-    // Disabling a dump must not turn a wrong inferred-type expectation green.
     let wrong_expectation = source.replacen("// ^^^^^ int", "// ^^^^^ string", 1);
     assert_ne!(source, wrong_expectation);
     let with_dump = run_fixture(&wrong_expectation, true);
@@ -202,7 +180,6 @@ fn dump_selection_preserves_annotation_checks() {
 
 #[test]
 fn pending_fixtures() {
-    // Empty is a success state: every written pin's slice has landed.
     let mut failures = Vec::new();
     for path in fixture_paths(&fixtures_root().join("pending"), true) {
         let name = fixture_name(&path);

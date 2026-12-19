@@ -1,5 +1,3 @@
-//! Host bodies use the ordinary host executor. Only entry and exit bind a
-//! recording producer; no worker-local scope is retained across host execution.
 use super::{
     AwaitDuration, CallPathEdge, FrameTelemetry, InvocationMode, InvocationOutcome,
     LAST_CALL_PATH_ID, REQUIRES_ANNOUNCEMENT, SPAN, SpanRecord, TelemetryState, TimingRecord,
@@ -7,9 +5,6 @@ use super::{
 };
 
 impl TelemetryState {
-    /// Publish a completed runtime operation as a root, without a synthetic
-    /// wrapper/function span. The caller creates a fresh root before the work
-    /// and may defer publication until its locks have been released.
     pub fn complete_runtime_root(
         &mut self,
         metadata: &btel_types::FunctionMetadata,
@@ -52,8 +47,6 @@ impl TelemetryState {
         self.abandon();
     }
 
-    /// Enter an already registered host definition. Source locations are host
-    /// adapter coordinates, never VM pointers or function-object addresses.
     pub fn enter_host(
         &mut self,
         metadata: &btel_types::FunctionMetadata,
@@ -109,7 +102,6 @@ impl TelemetryState {
         })
     }
 
-    /// Actual host exit owns completion; cancellation of a waiter is not exit.
     pub fn complete_host(
         &mut self,
         frame: FrameTelemetry,

@@ -1,6 +1,3 @@
-//! Compile-time GC instrumentation. Disabled builds never read clocks or snapshots.
-
-/// Disjoint phases of a heap collection, ending at each instrumentation call.
 #[derive(Clone, Copy)]
 pub(crate) enum HeapPhase {
     Prepare,
@@ -29,21 +26,15 @@ mod enabled {
     use super::HeapPhase;
     use crate::{BexHeap, GcStats};
 
-    /// Storage counts, not payload bytes or a measurement of reachability.
     #[derive(Clone, Debug, Default)]
     pub struct GcHeapSnapshot {
-        /// Words carved in Gen0 and Gen2 respectively.
         pub generation_words: [usize; 2],
-        /// Backing capacity in words in Gen0, Gen2, scratch respectively.
         pub capacity_words: [usize; 3],
-        /// Actual TLAB allocations since the previous collection (excludes holes).
         pub new_objects: usize,
     }
 
     impl GcHeapSnapshot {
-        /// Caller must hold exclusive GC access; generations can move otherwise.
         pub(crate) unsafe fn capture(heap: &BexHeap) -> Self {
-            // SAFETY: caller holds exclusive GC access.
             let spaces = unsafe { [&*heap.gen0.get(), &*heap.gen2.get(), &*heap.inactive.get()] };
             Self {
                 generation_words: [spaces[0].used_words(), spaces[1].used_words()],
@@ -53,9 +44,6 @@ mod enabled {
         }
     }
 
-    /// Per-cycle wall times. Heap phases are disjoint; `pause` includes them.
-    /// `park_wait` precedes exclusive access and is not a uniform application pause.
-    /// Post-GC callbacks/finalizers run after permits are released.
     #[derive(Clone, Debug, Default)]
     pub struct GcProfile {
         pub before: GcHeapSnapshot,
@@ -76,7 +64,6 @@ mod enabled {
         pub total: Duration,
     }
 
-    /// Captures heap-local phases while the caller holds exclusive heap access.
     pub(crate) struct GcProfiler {
         profile: GcProfile,
         start: Instant,
@@ -84,12 +71,10 @@ mod enabled {
     }
 
     impl GcProfiler {
-        /// Caller must hold exclusive heap access through `finish`.
         pub(crate) unsafe fn start(heap: &BexHeap, roots: usize) -> Self {
             let start = Instant::now();
             Self {
                 profile: GcProfile {
-                    // SAFETY: caller holds exclusive heap access.
                     before: unsafe { GcHeapSnapshot::capture(heap) },
                     roots,
                     ..Default::default()
@@ -113,17 +98,13 @@ mod enabled {
             }
         }
 
-        /// Caller must still hold exclusive heap access.
         pub(crate) unsafe fn finish(mut self, heap: &BexHeap) -> GcProfile {
-            // SAFETY: caller holds exclusive heap access.
             self.profile.after = unsafe { GcHeapSnapshot::capture(heap) };
             self.profile.heap_total = self.start.elapsed();
             self.profile
         }
     }
 
-    /// Engine-level timing across permit acquisition, heap collection and callbacks.
-    /// Start before requesting exclusive access; record boundaries in lifecycle order.
     pub struct GcCycleProfiler {
         start: Instant,
         parked_at: Instant,
@@ -182,7 +163,6 @@ mod enabled {
             let mut tlab = Tlab::new(heap.clone());
             let live = tlab.alloc_string("live");
             tlab.alloc_string("dead");
-            // SAFETY: this standalone heap has no concurrent holders.
             let (first, roots, _) = unsafe { heap.collect_garbage(&[live]) };
             let block = crate::tlab::FIRST_BLOCK_WORDS;
             let object = bex_vm_types::OBJECT_CELL_WORDS;
@@ -197,7 +177,6 @@ mod enabled {
                 p.heap_total
                     >= p.prepare + p.trace + p.keepalive + p.fixup + p.reclaim + p.bookkeeping
             );
-            // SAFETY: roots were forwarded by the preceding collection; no mutator.
             let (second, _, _) = unsafe { heap.collect_garbage(&roots) };
             assert_eq!(second.profile.before.generation_words, [0, object]);
             assert_eq!(second.profile.after.generation_words, [0, object]);
@@ -210,28 +189,24 @@ mod disabled {
     use super::HeapPhase;
     use crate::{BexHeap, GcStats};
 
-    /// Profiling is unavailable in this build; occupies no space in `GcStats`.
     #[derive(Clone, Debug, Default)]
     pub struct NoopGcProfile;
 
     pub(crate) struct NoopGcProfiler;
 
     impl NoopGcProfiler {
-        /// Same exclusive-access contract as the enabled implementation.
         #[inline]
         pub(crate) unsafe fn start(_: &BexHeap, _: usize) -> Self {
             Self
         }
         #[inline]
         pub(crate) fn finish_phase(&mut self, _: HeapPhase) {}
-        /// Same exclusive-access contract as the enabled implementation.
         #[inline]
         pub(crate) unsafe fn finish(self, _: &BexHeap) -> NoopGcProfile {
             NoopGcProfile
         }
     }
 
-    /// Disabled engine instrumentation: no clock reads, logging or stored state.
     pub struct NoopGcCycleProfiler;
 
     impl NoopGcCycleProfiler {

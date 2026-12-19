@@ -1,10 +1,3 @@
-//! Outbound (engine → host) result decoding.
-//!
-//! [`decode_result`] interprets the `BamlOutboundResult` envelope that
-//! `bridge_cffi::call_and_encode` returns; [`unwrap`] peels the value
-//! envelopes (`union_variant`, `literal`) every `from_baml` impl must
-//! tolerate.
-
 use prost::Message as _;
 
 use crate::{
@@ -15,12 +8,6 @@ use crate::{
     },
 };
 
-/// Peel value envelopes down to a bare value.
-///
-/// The engine wraps a value produced through a union-typed (including
-/// optional-typed) slot in a `union_variant` envelope, and literal-typed
-/// values ride as `literal` envelopes; the host decodes by *static* type,
-/// so both reduce to the inner value. Idempotent on bare values.
 pub fn unwrap(v: wire::BamlOutboundValue) -> wire::BamlOutboundValue {
     match v.value {
         Some(Out::UnionVariantValue(variant)) => match variant.value {
@@ -32,9 +19,6 @@ pub fn unwrap(v: wire::BamlOutboundValue) -> wire::BamlOutboundValue {
     }
 }
 
-/// Split a union envelope without discarding its canonical arm identity.
-/// Legacy/bare values return no selected type and are handled by structural
-/// fallback code.
 pub fn union_selected(
     v: wire::BamlOutboundValue,
 ) -> Result<(Option<wire::BamlTy>, wire::BamlOutboundValue), crate::DecodeError> {
@@ -74,9 +58,6 @@ pub fn union_selected(
     }
 }
 
-/// Compare a selected wire option with one generated host arm. A non-null
-/// value selected through `T?` inhabits host arm `T`, so optional shells are
-/// transparent here.
 pub fn selected_type_matches(expected: &wire::BamlTy, selected: &wire::BamlTy) -> bool {
     if expected == selected {
         return true;
@@ -96,7 +77,6 @@ fn literal_to_plain(lit: BamlLiteralValue) -> wire::BamlOutboundValue {
         Literal::IntValue(i) => Out::IntValue(i),
         Literal::BoolValue(b) => Out::BoolValue(b),
         Literal::BigintValue(s) => Out::BigintValue(s),
-        // Float literals ride the wire as their decimal source text.
         Literal::FloatValue(s) => match s.parse::<f64>() {
             Ok(f) => Out::FloatValue(f),
             Err(_) => Out::StringValue(s),
@@ -105,20 +85,6 @@ fn literal_to_plain(lit: BamlLiteralValue) -> wire::BamlOutboundValue {
     wire::BamlOutboundValue { value }
 }
 
-/// Decode a `BamlOutboundResult` envelope into the function's typed
-/// result.
-///
-/// - `ok` decodes as `R` (the declared return type).
-/// - `error` first tries the declared throws type `E` — success is
-///   [`Error::Thrown`]; anything else (engine-infrastructure errors,
-///   contract drift) lands in [`Error::Runtime`] with class name, message,
-///   and trace preserved.
-/// - `panic` becomes [`Error::Panic`] — except exit panics, which
-///   terminate the process (parity with the other SDKs' hard exit).
-///
-/// An error or panic keeps the value the engine sent
-/// ([`ThrownValue`](crate::error::ThrownValue)), which owns the engine
-/// references it holds; `E` is decoded from a clone of it.
 pub fn decode_result<R: BamlValue, E: BamlValue>(bytes: &[u8]) -> Result<R, Error<E>> {
     let envelope = wire::BamlOutboundResult::decode(bytes)
         .map_err(|e| Error::Sdk(SdkError::new(format!("malformed result envelope: {e}"))))?;
@@ -148,10 +114,6 @@ pub fn decode_result<R: BamlValue, E: BamlValue>(bytes: &[u8]) -> Result<R, Erro
         }
         Some(wire::baml_outbound_result::Result::Panic(panic)) => {
             if panic.is_exit_panic {
-                // A `baml.sys.exit` panic is a process exit, not a
-                // catchable error — parity with the other SDKs. An exit
-                // code outside the OS's i32 range falls back to the
-                // generic failure code.
                 #[expect(clippy::exit, reason = "exit panics terminate the process by contract")]
                 std::process::exit(i32::try_from(panic.exit_code).unwrap_or(1));
             }
@@ -167,13 +129,6 @@ pub fn decode_result<R: BamlValue, E: BamlValue>(bytes: &[u8]) -> Result<R, Erro
     }
 }
 
-/// Field accessor for decoding a class value, used by generated
-/// `from_baml` impls.
-///
-/// Construction verifies the wire FQN against the expected class: with no
-/// runtime typemap, decode is driven by the declared static type, so a
-/// mismatch here is always engine/codegen drift and must fail loudly —
-/// never coerce by position.
 pub struct ClassFields {
     class: &'static str,
     fields: std::collections::HashMap<String, wire::BamlOutboundValue>,
@@ -218,12 +173,6 @@ impl ClassFields {
         }
     }
 
-    /// Decode and remove the named field. An absent field decodes as null
-    /// (so optional fields tolerate omission); a required field then
-    /// surfaces the absence as [`MissingField`] rather than a null-type
-    /// mismatch.
-    ///
-    /// [`MissingField`]: crate::DecodeError::MissingField
     pub fn take<T: BamlValue>(&mut self, field: &'static str) -> Result<T, crate::DecodeError> {
         match self.fields.remove(field) {
             Some(value) => T::from_baml(value),
@@ -243,9 +192,6 @@ impl Drop for ClassFields {
     }
 }
 
-/// Decode an enum value's wire variant string, verifying the enum FQN.
-/// Generated impls match the returned value against their variants'
-/// declared wire values.
 pub fn enum_variant(
     v: wire::BamlOutboundValue,
     expected_fqn: &'static str,
@@ -268,8 +214,6 @@ pub fn enum_variant(
     }
 }
 
-/// Error for a union value none of whose arms matched, used by generated
-/// union `from_baml` impls after their arm trials are exhausted.
 pub fn no_union_arm(expected: &'static str, v: &wire::BamlOutboundValue) -> crate::DecodeError {
     crate::DecodeError::WrongType {
         expected,
@@ -294,7 +238,6 @@ pub fn trial<T: BamlValue>(v: &wire::BamlOutboundValue) -> Option<T> {
     T::from_baml(copy).ok()
 }
 
-/// The class FQN of an error-arm value, when it is a class instance.
 fn class_fqn(v: &wire::BamlOutboundValue) -> Option<String> {
     match &v.value {
         Some(Out::ClassValue(class)) => Some(class.name.clone()),
@@ -302,9 +245,6 @@ fn class_fqn(v: &wire::BamlOutboundValue) -> Option<String> {
     }
 }
 
-/// Bounded, best-effort message for an error-arm value: a class's
-/// `message` field, a bare string payload, or the value's variant kind —
-/// never a full value dump.
 fn render_message(v: &wire::BamlOutboundValue) -> String {
     match &v.value {
         Some(Out::ClassValue(class)) => class

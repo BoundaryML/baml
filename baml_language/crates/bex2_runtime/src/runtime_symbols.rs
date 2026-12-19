@@ -1,9 +1,3 @@
-//! Where each runtime symbol that a scion's code may refer to lives in memory.
-//!
-//! Code compiled into an executable reaches these through the system linker.
-//! Code in a scion cannot: it refers to each by a [`RuntimeSymbol`], and
-//! [`runtime_symbol_address`] resolves it when the scion is grafted.
-
 use bex2_abi::{CRoutine, RuntimeFunctionId, RuntimeSymbol};
 #[allow(clippy::wildcard_imports)]
 use bex2_scheduler::*;
@@ -17,7 +11,6 @@ use crate::{
     resumable::*,
 };
 
-/// Resolves `symbol` to its live address in the running process.
 pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
     match symbol {
         RuntimeSymbol::Function(function) => runtime_function_address(function),
@@ -241,8 +234,6 @@ fn c_routine_address(routine: CRoutine) -> usize {
     unreachable!("WASM scions do not resolve native C routines ({routine:?})")
 }
 
-/// The C library's routines. Declared here because `libc` is not a dependency
-/// on every target and does not declare every math helper.
 #[cfg(not(target_arch = "wasm32"))]
 mod c {
     use std::ffi::{c_int, c_void};

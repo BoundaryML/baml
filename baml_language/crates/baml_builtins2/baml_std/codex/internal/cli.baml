@@ -1,11 +1,3 @@
-// Codex CLI internals: the outcome envelope, the command line, the event
-// stream, the process run, and result normalization.
-
-/// (internal) The strict schema for a run with BAML tools:
-/// {outcome: anyOf [{final: T}, {calls: [...]}]}. `final_schema` is T's
-/// strict schema (`openai.internal.structured_output`), always an object;
-/// its $defs lift to the envelope root so its $refs stay valid. Strict mode
-/// has no free-form object, so a call carries its arguments as a JSON string.
 function envelope_schema(final_schema: json) -> json {
     let final_root: map<string, json> = final_schema else {
         throw _reject("the structured output schema is not an object");
@@ -53,7 +45,6 @@ function envelope_schema(final_schema: json) -> json {
     envelope
 }
 
-/// The envelope protocol, appended to the prompt when BAML tools are active.
 function tool_protocol(tb: ai.tools.Toolbox) -> string {
     ai.internal.tool_protocol(
         tb,
@@ -62,9 +53,6 @@ function tool_protocol(tb: ai.tools.Toolbox) -> string {
     )
 }
 
-/// (internal) The `codex exec` arguments for one run. The prompt arrives on
-/// stdin (the trailing `-`). The equals form of --image keeps that variadic
-/// option from swallowing the `-`.
 function command_args(c: root.CodexClient, schema_path: string, images: string[]) -> string[] {
     let args: string[] = [
         "exec",
@@ -80,10 +68,6 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
         args.push("--model");
         args.push(model);
     }
-    // Codex has no flag that limits MCP servers to a given set: config
-    // overrides layer on top of the user's config.toml. Ignoring that file
-    // keeps the set deterministic, only the client's servers; auth still
-    // resolves from CODEX_HOME.
     if (!c.user_config) {
         args.push("--ignore-user-config");
     }
@@ -102,9 +86,6 @@ function command_args(c: root.CodexClient, schema_path: string, images: string[]
     args
 }
 
-/// (internal) A server config whose tools run without asking. `codex exec`
-/// cannot answer an approval prompt, so attaching a server implies allowing
-/// its tools, unless the config sets its own `default_tools_approval_mode`.
 function _approved(config: json) -> json {
     let table: map<string, json> = config else {
         throw _reject("a codex MCP server config must be an object");
@@ -119,8 +100,6 @@ function _approved(config: json) -> json {
     approved
 }
 
-/// (internal) An MCP server name as a --config path segment. Codex splits the
-/// path on dots without unquoting, so only a TOML bare key is safe.
 function _server_key(name: string) -> string {
     let unsafe = name.is_empty()
         || name.chars().some((ch: string) -> bool {
@@ -134,9 +113,6 @@ function _server_key(name: string) -> string {
     name
 }
 
-/// (internal) `value` as a TOML inline value, the form a --config override
-/// takes. JSON string escapes are all valid TOML basic-string escapes, so
-/// strings and keys reuse the JSON encoding. TOML has no null.
 function toml_value(value: json) -> string {
     match (value) {
         null => throw _reject("codex MCP server config cannot hold null: TOML has no null"),
@@ -159,17 +135,11 @@ function toml_value(value: json) -> string {
     }
 }
 
-/// (internal) What one run's JSONL event stream said.
 class RunState {
-    /// The last agent message: with --output-schema, the structured answer.
     message: string?,
-    /// `turn.completed`'s usage, once the turn finished.
     usage: json,
     completed: bool,
-    /// `turn.failed`'s message: the turn ended without an answer.
     failure: string?,
-    /// The last top-level `error` event. Codex also emits these for retries
-    /// it recovers from, so only an unfinished turn reports it.
     last_error: string?,
 }
 
@@ -183,7 +153,6 @@ function new_run_state() -> RunState {
     }
 }
 
-/// (internal) Fold one JSONL event into `state`.
 function fold_event(state: RunState, raw: json) -> void {
     match (baml.json.path_or<string>(raw, ".type", "")) {
         "item.completed" => {
@@ -206,8 +175,6 @@ function fold_event(state: RunState, raw: json) -> void {
     };
 }
 
-/// (internal) Write the whole prompt to the CLI's stdin, then close it so the
-/// CLI sees EOF.
 function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     let stdin = p.stdin ?? baml.sys.panic("stdin is not piped");
     defer { stdin.close() }
@@ -215,9 +182,6 @@ function _write_prompt(p: baml.sys.Subprocess, prompt: string) -> string? {
     null
 }
 
-/// (internal) Consume the live JSONL stream: log every event as it arrives,
-/// fold each into the run's state. `content` lets the log show previews of
-/// model text.
 function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
     let state = new_run_state();
     for (let line in (p.stdout ?? baml.sys.panic("stdout is not piped")).lines()) {
@@ -240,8 +204,6 @@ function _read_events(p: baml.sys.Subprocess, content: bool) -> RunState {
     state
 }
 
-/// (internal) One log line per Codex JSONL event: the harness's own
-/// transcript. Model text appears only as a preview, and only with `content`.
 function _log_event(raw: json, content: bool) -> void {
     let kind = baml.json.path_or<string>(raw, ".type", "?");
     match (kind) {
@@ -252,7 +214,6 @@ function _log_event(raw: json, content: bool) -> void {
         },
         "item.completed" => log.info(`codex event: ${_item_summary(raw, content)}`),
         "turn.completed" => {
-            // logged separately with usage
         },
         "error" | "turn.failed" => {
             if (content) {
@@ -267,9 +228,6 @@ function _log_event(raw: json, content: bool) -> void {
     };
 }
 
-/// (internal) A completed item in an event's log line: its type, with a
-/// preview of what it said or ran only when `content` is set. An MCP call's
-/// server and tool names are metadata and always show.
 function _item_summary(raw: json, content: bool) -> string {
     let item_type = baml.json.path_or<string>(raw, ".item.type", "?");
     let field = match (item_type) {
@@ -291,7 +249,6 @@ function _item_summary(raw: json, content: bool) -> string {
     }
 }
 
-/// (internal) The answer's JSON, parsed; a strict schema guarantees it.
 function _parse_answer(text: string) -> json {
     baml.json.parse(text) catch_all (e) {
         _ => {
@@ -303,8 +260,6 @@ function _parse_answer(text: string) -> json {
     }
 }
 
-/// (internal) The model's content for a run with BAML tools: either the tool
-/// calls it requested, or its final answer as JSON text.
 function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBlock[] {
     let outcome = baml.json.path_or<json>(_parse_answer(answer), ".outcome", null);
     let content: ai.content.ModelBlock[] = [];
@@ -333,7 +288,6 @@ function envelope_content(answer: string, turn_index: int) -> ai.content.ModelBl
     content
 }
 
-/// (internal) A turn that requests tools stops for them; any other completes.
 function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason {
     for (let block in content) {
         match (block) {
@@ -346,11 +300,7 @@ function _stop_reason(content: ai.content.ModelBlock[]) -> ai.content.StopReason
     ai.content.StopReason.Complete
 }
 
-/// One model turn = one CLI run: assemble the prompt and schema, exec,
-/// normalize.
 function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
-    // the contract travels via --output-schema, so the prompt's schema slot
-    // renders empty
     let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
     let structured = openai.internal.structured_output(input.output_type, "codex");
     let has_tools = !input.toolbox.is_empty();
@@ -364,7 +314,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         suffix.push(tool_protocol(input.toolbox));
     }
 
-    // The CLI reads the schema and each image from a file.
     let dir = ai.internal.make_input_dir("codex");
     defer { ai.internal.remove_input_dir(dir) }
     let schema_path = baml.path.join([dir, "output-schema.json"]);
@@ -394,22 +343,14 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         },
     };
     defer { ai.internal.reap(p) }
-    // events stream LIVE: each JSONL line logs as it arrives. Stderr inherits
-    // the parent process. A deadline surfaces as the original Timeout, which
-    // callers retry on.
     let input_error: string? = null;
     let state = baml.future.with_timeout(baml.time.Duration.from_milliseconds(c.timeout_ms), () -> {
-        // The prompt goes on stdin while stdout drains concurrently: either
-        // pipe can exceed its buffer.
         let writer = spawn {
             _write_prompt(p, prompt_files.text) catch_all (e) {
                 _ => e.to_string(),
             }
         };
         let state = _read_events(p, c.capture_wire);
-        // A result counts only once the whole prompt was written, so wait for
-        // the writer (within this timeout). Its failures are reported after
-        // the CLI's own exit status and turn errors.
         input_error = (await writer) catch_all (e) {
             _ => "the stdin writer task did not complete cleanly",
         };
@@ -426,7 +367,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             };
         },
     };
-    // A failed turn also exits nonzero; its message says more than the code.
     if let failure: string = state.failure {
         throw ai.errors.ProviderError {
             provider: "codex",
@@ -442,7 +382,7 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             provider: "codex",
             status_code: null,
             detail: `the Codex CLI exited with code ${exit.exit_code}`,
-            raw_body: null, // stderr inherits the parent and is not captured
+            raw_body: null,
         };
     }
     if let error: string = input_error {
@@ -453,8 +393,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
             raw_body: null,
         };
     }
-    // Only turn.completed confirms the answer: a stream can carry a message
-    // and then fail before the turn ends.
     if (!state.completed) {
         let reason = if let error: string = state.last_error {
             `the Codex CLI stream ended before its turn completed: ${error}`
@@ -499,7 +437,6 @@ function invoke(c: root.CodexClient, input: ai.ModelTurnInput) -> ai.ModelTurn {
         [ai.content.Text { text: answer }]
     };
     let stop = _stop_reason(content);
-    // One CLI run is one model call, with no HTTP exchange to record.
     let call = ai.events.ModelCall {
         resolved_model: ai.events.ModelKey {
             provider: c.provider(),

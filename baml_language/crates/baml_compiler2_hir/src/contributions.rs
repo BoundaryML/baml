@@ -1,20 +1,10 @@
-//! Symbol contributions — what names a file adds to its package namespace.
-
 use baml_base::{Name, SourceFile};
 use text_size::TextRange;
 
 use crate::loc::{ClassLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc};
 
-// ── DefinitionKind ──────────────────────────────────────────────────────────
-
-/// Unified kind tag for any named definition, at any scope level.
-///
-/// Covers both namespace-level items (Class, Function, …) and intra-item
-/// members (Field, Method, Variant, Binding, Parameter). Used by
-/// `Definition<'db>::kind()` and `Hir2Diagnostic::DuplicateDefinition`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DefinitionKind {
-    // Namespace-level items
     Class,
     Enum,
     Interface,
@@ -22,7 +12,6 @@ pub enum DefinitionKind {
     Function,
     Let,
 
-    // Intra-item members
     Field,
     AssociatedType,
     Method,
@@ -49,8 +38,6 @@ impl DefinitionKind {
         }
     }
 
-    /// Whether this kind uses dot-qualified names (e.g. `Foo.bar`).
-    /// Members of a type use dot notation; locals use "in" phrasing.
     pub fn is_member(self) -> bool {
         matches!(
             self,
@@ -65,9 +52,6 @@ impl std::fmt::Display for DefinitionKind {
     }
 }
 
-// ── Definition ──────────────────────────────────────────────────────────────
-
-/// What a single definition resolves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Definition<'db> {
     Class(ClassLoc<'db>),
@@ -79,7 +63,6 @@ pub enum Definition<'db> {
 }
 
 impl<'db> Definition<'db> {
-    /// The source file this definition lives in.
     pub fn file(self, db: &'db dyn crate::Db) -> SourceFile {
         match self {
             Definition::Class(loc) => loc.file(db),
@@ -91,7 +74,6 @@ impl<'db> Definition<'db> {
         }
     }
 
-    /// The unified kind tag for this definition.
     pub fn kind(self) -> DefinitionKind {
         match self {
             Definition::Class(_) => DefinitionKind::Class,
@@ -103,12 +85,10 @@ impl<'db> Definition<'db> {
         }
     }
 
-    /// Human-readable kind label for diagnostics.
     pub fn kind_name(self) -> &'static str {
         self.kind().as_str()
     }
 
-    /// Whether this definition is outside BAML's user-facing language surface.
     pub fn is_language_internal(self, db: &'db dyn crate::Db) -> bool {
         let Definition::Function(loc) = self else {
             return false;
@@ -119,22 +99,15 @@ impl<'db> Definition<'db> {
     }
 }
 
-/// A symbol contribution: name, definition, and the name's source span.
-///
-/// The `TextRange` is the span of the name token (not the full item),
-/// used by namespace conflict diagnostics to point at the exact name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contribution<'db> {
     pub name_span: TextRange,
     pub definition: Definition<'db>,
 }
 
-/// Names contributed by a single file to its package namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSymbolContributions<'db> {
-    /// Type-namespace names (classes, enums, type aliases).
     pub types: Vec<(Name, Contribution<'db>)>,
-    /// Value-namespace names (functions, template strings, clients, etc.).
     pub values: Vec<(Name, Contribution<'db>)>,
 }
 

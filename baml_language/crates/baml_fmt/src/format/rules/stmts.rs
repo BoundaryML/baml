@@ -1,12 +1,3 @@
-//! Statements and blocks: one statement per line, every statement closed by
-//! `;` — except one that ends in a block, which keeps the `;` it was
-//! written with, since as the last statement a `;` is what makes it a
-//! statement rather than the block's tail — a stray `;` printing nothing, a
-//! block's tail bare. Loop conditions and `for` headers are parenthesised. A
-//! block or `if` chain in statement position is always broken; a block that
-//! is only a tail may stay on one line elsewhere. What follows a `let`'s or
-//! an assignment's `=` is laid out by [`Formatter::assigned`].
-
 use baml_syntax::{
     nodes::{
         AnyExpr, AnyForHeader, AnyForInit, AnyForStep, AnyStmt, AssignStmt, Block, CForHeader,
@@ -23,9 +14,6 @@ use crate::{
     ir::Doc,
 };
 
-/// A block in expression position: `{ x }` when it is only a tail and fits.
-/// One holding nothing but stray `;`s keeps one of them: `{}` there would
-/// read as an empty map.
 impl FormatNode for Block {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -50,8 +38,6 @@ impl FormatNode for Block {
     }
 }
 
-/// An expression statement ending in braces of its own (see `braced`)
-/// keeps the `;` it was written with rather than getting one added.
 impl FormatNode for ExprStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -64,9 +50,6 @@ impl FormatNode for ExprStmt {
     }
 }
 
-/// `target op value;`; `semi` is the `;` or, in a `for` step, nothing. After
-/// a comment that ends the target's line, the operator starts the next one
-/// level in.
 fn assign<'a>(f: &Formatter<'a>, id: Id<AssignStmt>, semi: Doc<'a>) -> Doc<'a> {
     let node = f.tree.get(id);
     let d = f.docs;
@@ -96,23 +79,12 @@ impl FormatNode for AssignStmt {
     }
 }
 
-/// A stray `;` prints nothing; its comments stay.
 impl FormatNode for EmptyStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         f.comments_after(f.tree.get(id).semi.idx)
     }
 }
 
-/// The initialiser after a `let`'s `=` (`eq`) and the `else` branch after
-/// it, if any. Without an `else`, the initialiser is laid out by
-/// [`Formatter::assigned`] — or, as a `let type`'s type (`is_type`), stays
-/// on the `=` line as a type alias's does. With one, it stays on the `=`
-/// line so that the `else {` is read against the `let`, and the `else` goes
-/// after a [`Doc::HANG_LINE`]: on the initialiser's last line when that is
-/// the `let`'s own and `else {` fits there, on a line of its own otherwise
-/// (a continuation line, or no room), as rustfmt puts it. After a comment
-/// that ends the initialiser's line, the `else` starts the next one level
-/// in.
 fn initialiser<'a>(
     f: &Formatter<'a>,
     eq: TokenIdx,
@@ -128,9 +100,6 @@ fn initialiser<'a>(
                 Doc::SPACE,
                 f.expanded_block(f.tree.present(else_branch.block)),
             ]);
-            // `else {` on the initialiser's line when it fits there, else on
-            // a line of its own — rather than breaking the initialiser to
-            // make room for it.
             let else_doc = d.layouts([
                 d.concat([Doc::HANG_LINE, else_doc]).broken(),
                 d.concat([Doc::HARD_LINE, else_doc]).into(),
@@ -146,9 +115,6 @@ fn initialiser<'a>(
     }
 }
 
-/// `let pattern = init else { … };`; `semi` is the `;` or, as a C-style
-/// `for`'s initialiser, nothing. After a comment that ends the pattern's
-/// line, the `=` starts the next one level in.
 fn let_stmt<'a>(f: &Formatter<'a>, id: Id<LetStmt>, semi: Doc<'a>) -> Doc<'a> {
     let node = f.tree.get(id);
     let pattern = f.tree.present(node.pattern);
@@ -181,8 +147,6 @@ impl FormatNode for LetStmt {
     }
 }
 
-/// `let type T extends A & B = init else { … };` — the type stays on the
-/// `=` line, as a type alias's does.
 impl FormatNode for TypeBindingStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -209,8 +173,6 @@ impl FormatNode for TypeBindingStmt {
     }
 }
 
-/// `defer { … }`; a body that is only a tail may stay on one line, as a
-/// block in expression position may.
 impl FormatNode for DeferStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -222,10 +184,6 @@ impl FormatNode for DeferStmt {
     }
 }
 
-/// A loop or `if` condition, or a `match` scrutinee, in its parentheses,
-/// added when the source left them out — laid out as a written pair is
-/// ([`ParenExpr`](baml_syntax::nodes::ParenExpr)), so that the next pass,
-/// which reads them as one, agrees.
 pub(super) fn parenthesised<'a>(f: &Formatter<'a>, cond: AnyExpr) -> Doc<'a> {
     let d = f.docs;
     match cond {
@@ -234,8 +192,6 @@ pub(super) fn parenthesised<'a>(f: &Formatter<'a>, cond: AnyExpr) -> Doc<'a> {
     }
 }
 
-/// `(inner)`, the inside on a line of its own when it does not fit; `l` is
-/// the written `(`, whose comments go inside it, or none for an added one.
 fn paren_group<'a>(f: &Formatter<'a>, l: Option<TokenIdx>, inner: Doc<'a>, r: Doc<'a>) -> Doc<'a> {
     let d = f.docs;
     let (comments, line) = match l {
@@ -252,7 +208,6 @@ fn paren_group<'a>(f: &Formatter<'a>, l: Option<TokenIdx>, inner: Doc<'a>, r: Do
     ]))
 }
 
-/// `while (cond) { … }`
 impl FormatNode for WhileStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -266,8 +221,6 @@ impl FormatNode for WhileStmt {
     }
 }
 
-/// `while let pattern = scrutinee { … }`; when the scrutinee's last line is
-/// a continuation line, the `{` takes a line of its own ([`Doc::HANG_LINE`]).
 impl FormatNode for WhileLetStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -297,9 +250,6 @@ impl FormatNode for WhileLetStmt {
     }
 }
 
-/// `for (header) { … }`: the header's parentheses are added when the source
-/// left them out, and the header goes on a line of its own inside them when
-/// it does not fit.
 impl FormatNode for ForStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -319,7 +269,6 @@ impl FormatNode for ForStmt {
     }
 }
 
-/// `let pattern in iter`
 impl FormatNode for ForInHeader {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -347,8 +296,6 @@ impl FormatNode for ParenForInHeader {
     }
 }
 
-/// `(init; cond; step)`, each part optional: `(;;)` at the least. When it
-/// does not fit, each part takes a line of its own inside the parentheses.
 impl FormatNode for CForHeader {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -389,8 +336,6 @@ impl FormatNode for CForHeader {
     }
 }
 
-/// A `//#` section heading, on a line of its own, without its trailing
-/// blanks.
 impl FormatNode for HeaderStmt {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         super::items::comment_line(f, f.tree.get(id).token)

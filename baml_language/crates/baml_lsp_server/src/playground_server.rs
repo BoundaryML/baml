@@ -1,13 +1,3 @@
-//! Lightweight HTTP server for the BAML Playground.
-//!
-//! Two modes controlled by environment variables:
-//!
-//! **Dev mode** (`DEV_BAML_PLAYGROUND_PORT` is set):
-//!   Reverse-proxies all non-API requests to a local Vite dev server.
-//!
-//! **Prod mode** (`DEV_BAML_PLAYGROUND_DIR` is set):
-//!   Serves pre-built static assets with SPA fallback.
-
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -373,7 +363,6 @@ fn runtime_error_outcome_with_ref(
     )
 }
 
-/// Find an available TCP port starting from `base_port`.
 pub async fn pick_port(base_port: u16, max_attempts: u16) -> anyhow::Result<(TcpListener, u16)> {
     for offset in 0..max_attempts {
         let port = base_port + offset;
@@ -390,8 +379,6 @@ pub async fn pick_port(base_port: u16, max_attempts: u16) -> anyhow::Result<(Tcp
     )
 }
 
-/// Resolve the given env var names against `lookup`, keeping only those set.
-/// Pure so tests never have to mutate the process environment.
 fn collect_referenced_env_vars(
     names: &[String],
     lookup: impl Fn(&str) -> Option<String>,
@@ -402,7 +389,6 @@ fn collect_referenced_env_vars(
         .collect()
 }
 
-/// Bind exactly `port` on loopback, with an actionable error when taken.
 pub async fn bind_exact_port(port: u16) -> anyhow::Result<TcpListener> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpListener::bind(addr).await.map_err(|e| {
@@ -413,25 +399,12 @@ pub async fn bind_exact_port(port: u16) -> anyhow::Result<TcpListener> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Shared state for Axum handlers
-// ---------------------------------------------------------------------------
-
-/// Per-file mirror of the content the BROWSER currently has (set from
-/// didOpen/didChange). The disk watcher consults it to avoid echoing the
-/// browser's own write-throughs back as "external" changes — only content that
-/// differs from the mirror is pushed to the browser. Shared between the `/api/lsp`
-/// bridge (writer) and the disk watcher (reader). Keyed by canonical path.
 pub type DocMirror = Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>>;
 
-/// Custom LSP notification used to push external on-disk edits to the browser
-/// editor so it can refresh its model. Not part of the LSP spec; the browser
-/// registers a handler for this method.
 const DISK_CHANGE_NOTIFICATION: &str = "baml/fileChangedOnDisk";
 
 #[derive(Clone)]
 struct WsState {
-    /// The one boundary onto the database and the engines.
     seam: Arc<PlaygroundSeam>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     env_state: Arc<PlaygroundEnvState>,
@@ -439,30 +412,16 @@ struct WsState {
     run_store: Arc<InMemoryRunStore>,
     history_store: Arc<HistoryStore>,
     value_store: LiveValueStore,
-    /// Broadcast LSP output (root-dispatcher notifications, disk-change
-    /// pushes) destined for `/api/lsp`. Responses never travel here: they are
-    /// routed per-session by the ingress runtime.
     lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
-    /// Process-owned ingress runtime shared with the stdio transport.
     lsp_runtime: Arc<crate::lsp_runtime::LspRuntime>,
-    /// What the browser currently has per file (for disk-watcher echo avoidance).
     doc_mirror: DocMirror,
-    /// Workspace roots that browser-mode LSP saves are allowed to write under.
     workspace_roots: Arc<[PathBuf]>,
-    /// Target of the most recent `OpenPlayground`; replayed to a page when it
-    /// requests state so a freshly opened / reconnected window navigates there.
     current_open_target: crate::playground_sender::SharedOpenTarget,
-    /// Recording reads for the telemetry tab, one open index per project.
     telemetry: Arc<crate::playground_btel::PlaygroundTelemetry>,
 }
 
 type LiveValueStore = Arc<Mutex<LiveValueCache>>;
 
-/// The completed run's value, inlined as artifact-safe outbound bytes so the
-/// client has something to render — without it a test report (the pass/fail
-/// verdict and its error messages) or a function result completes as a bare
-/// "succeeded" with an empty pane. An encode failure degrades to `None`
-/// (status still reaches the client) rather than failing the run.
 fn inline_result_value(value: &bex_project::BexExternalValue) -> Option<Vec<u8>> {
     match bridge_ctypes::artifact_safe_outbound_bytes(value) {
         Ok(bytes) => Some(bytes),
@@ -665,12 +624,6 @@ impl PlaygroundAccessGuard {
     }
 }
 
-/// True when `origin` is an http(s) origin whose host is loopback
-/// (`localhost`, a 127.0.0.0/8 address, or `[::1]`), on any port.
-///
-/// Through an `ssh -L` tunnel the page's origin is the local tunnel endpoint:
-/// loopback host, arbitrary port. The host, not the port, is the trust signal;
-/// a hostile web page's fetch/WS still carries its real remote origin -> denied.
 fn is_loopback_origin(origin: &str) -> bool {
     let Ok(uri) = origin.parse::<Uri>() else {
         return false;
@@ -722,7 +675,6 @@ struct SourceFilesResponse {
     files: Vec<PlaygroundSourceFile>,
 }
 
-/// Start the playground server on the given listener.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     listener: TcpListener,
@@ -832,35 +784,16 @@ fn history_project_root_for_project(project: &str) -> PathBuf {
     bex_events::history::path::history_home(fs_path.as_path())
 }
 
-// ---------------------------------------------------------------------------
-// WebSocket handler
-// ---------------------------------------------------------------------------
-
 async fn playground_ws_handler(State(state): State<WsState>, ws: WebSocketUpgrade) -> Response {
     tracing::info!("Playground: /api/ws upgrade request received");
     ws.on_upgrade(move |socket| playground_ws_session(socket, state))
 }
-
-// ---------------------------------------------------------------------------
-// LSP-over-WebSocket bridge (`/api/lsp`)
-//
-// A browser Monaco language client speaks plain JSON-RPC (one message per WS
-// text frame, no Content-Length framing). We parse each frame into an
-// `lsp_server::Message`, dispatch it to `BexLsp`, and forward the server's
-// output (responses + publishDiagnostics) back over the socket.
-//
-// The browser is a normal LSP client and therefore "owns" the file on disk;
-// since it has no real disk access, this bridge writes edits through to disk
-// on `didSave`, capturing the latest full text from didOpen/didChange.
-// ---------------------------------------------------------------------------
 
 async fn lsp_ws_handler(State(state): State<WsState>, ws: WebSocketUpgrade) -> Response {
     tracing::info!("Playground: /api/lsp upgrade request received");
     ws.on_upgrade(move |socket| lsp_ws_session(socket, state))
 }
 
-/// One pre-serialized outbound frame as a WS text message. The bytes already
-/// carry the `jsonrpc` member (see `crate::serialize_jsonrpc_message`).
 fn frame_to_ws_text(frame: &crate::OutboundFrame) -> Option<AxumWsMsg> {
     match std::str::from_utf8(frame.bytes()) {
         Ok(text) => Some(AxumWsMsg::Text(text.to_string().into())),
@@ -871,9 +804,6 @@ fn frame_to_ws_text(frame: &crate::OutboundFrame) -> Option<AxumWsMsg> {
     }
 }
 
-/// A browser session that cannot drain within this deadline is
-/// deterministically closed; slow readers cannot grow an unbounded
-/// writer queue).
 async fn send_lsp_ws_message(
     sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
     message: AxumWsMsg,
@@ -889,10 +819,6 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
     let (mut sink, mut stream) = socket.split();
     let mut lsp_rx = state.lsp_out_tx.subscribe();
 
-    // The session's response channel: the ingress runtime orders responses
-    // (and session-scoped notifications) into this bounded, budgeted queue;
-    // the WS loop forwards them. Saturation is backpressure — the runtime
-    // retries with the response still reserved — never loss.
     let (response_tx, mut response_rx) = tokio::sync::mpsc::channel(256);
     let response_budget = crate::OutboundBudget::new();
     let response_sink_budget = response_budget.clone();
@@ -916,15 +842,10 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
             }
         }
     });
-    // Browser takeover closes the superseded socket through this signal.
     let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
     let close_endpoint: crate::lsp_runtime::Close = Arc::new(move || {
         let _ = close_tx.send(true);
     });
-    // Latest full text per document URI, captured from applied didOpen/
-    // didChange so didSave can write it through to disk. The hook runs on the
-    // dispatch worker strictly after the mutation was accepted, so persisted
-    // bytes always correspond to an applied overlay.
     let pending_text = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
         String,
         String,
@@ -972,8 +893,6 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
             }
             out_msg = lsp_rx.recv() => {
                 match out_msg {
-                    // Responses are per-session (routed via `response_rx`);
-                    // a lossy broadcast is not a response transport.
                     Ok(frame) if !frame.is_response() => {
                         if let Some(ws_msg) = frame_to_ws_text(&frame)
                             && !send_lsp_ws_message(&mut sink, ws_msg).await
@@ -983,8 +902,6 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(n)) => {
-                        // Overflow closes only this session; the process and
-                        // other sessions continue.
                         tracing::warn!("LSP WS: broadcast lagged by {n} messages");
                         break;
                     }
@@ -1021,8 +938,6 @@ async fn handle_lsp_client_text(
     session_id: crate::lsp_ingress::SessionId,
     sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
 ) {
-    // Malformed JSON and invalid envelopes get the same null-ID protocol
-    // errors the stdio transport produces, keeping traces transport-identical.
     let value = match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value) => value,
         Err(error) => {
@@ -1063,7 +978,6 @@ async fn handle_lsp_client_text(
     }
 }
 
-/// Track the latest document text and, on save, write it through to disk.
 fn track_and_persist_lsp_notification(
     state: &baml_lsp::GlobalState,
     notif: &lsp_server::Notification,
@@ -1090,17 +1004,10 @@ fn track_and_persist_lsp_notification(
             }
         }
         "textDocument/didChange" => {
-            // The hook runs on the owner *after* the mutation was applied, so
-            // the state holds the authoritative post-edit text — which is what
-            // save must write and what the disk watcher compares against. That
-            // also makes ranged (INCREMENTAL) edits a non-issue here: the
-            // protocol layer already folded them.
             if let (Some(uri), Some(path)) = (uri, uri.and_then(uri_to_path)) {
                 let Some(text) = state.file_text(&path) else {
                     return;
                 };
-                // NB: no disk write here — edits persist only on an explicit
-                // save (didSave).
                 pending_text.insert(uri.to_string(), text.clone());
                 update_doc_mirror(doc_mirror, uri, &text);
             }
@@ -1183,20 +1090,15 @@ fn canonicalize_existing_or_parent(path: &Path) -> Option<PathBuf> {
     Some(std::fs::canonicalize(parent).ok()?.join(file_name))
 }
 
-/// Resolve a `file://` URI to a canonical path (the key form used by the disk
-/// watcher), so the browser's content and the watcher's reads compare equal.
 fn uri_to_canonical_path(uri: &str) -> Option<PathBuf> {
     let path = lsp_types::Url::parse(uri).ok()?.to_file_path().ok()?;
     Some(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
-/// Resolve a `file://` URI to a plain filesystem path (the database key
-/// form; it canonicalizes paths itself).
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     lsp_types::Url::parse(uri).ok()?.to_file_path().ok()
 }
 
-/// Record the content the browser now has for `uri` (used for echo avoidance).
 fn update_doc_mirror(doc_mirror: &DocMirror, uri: &str, text: &str) {
     if let Some(path) = uri_to_canonical_path(uri)
         && let Ok(mut mirror) = doc_mirror.lock()
@@ -1205,18 +1107,6 @@ fn update_doc_mirror(doc_mirror: &DocMirror, uri: &str, text: &str) {
     }
 }
 
-/// Watch `roots` for external `.baml` edits.
-///
-/// Browser mode has no editor client to send `didChangeWatchedFiles`, so this
-/// is the only path by which a change made outside the playground (another
-/// editor, a formatter, a `git checkout`) reaches the database — and it is
-/// also what tells the browser's own editor model to refresh, as a
-/// `baml/fileChangedOnDisk` notification over `/api/lsp`.
-///
-/// Echo avoidance: a change whose content already matches `doc_mirror` (what
-/// the browser has, or just wrote through) is neither applied nor pushed. The
-/// returned watcher must be kept alive for as long as watching should
-/// continue.
 pub fn spawn_disk_watcher(
     roots: &[PathBuf],
     lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
@@ -1240,8 +1130,6 @@ pub fn spawn_disk_watcher(
             }
             let canonical = std::fs::canonicalize(&path).unwrap_or(path);
             let Ok(content) = std::fs::read_to_string(&canonical) else {
-                // Gone (or unreadable): drop it from the database unless an
-                // editor buffer still owns the path.
                 apply_disk_removal(&owner, canonical.clone());
                 if let Ok(mut mirror) = doc_mirror.lock() {
                     mirror.remove(&canonical);
@@ -1253,7 +1141,6 @@ pub fn spawn_disk_watcher(
                     continue;
                 };
                 if mirror.get(&canonical).map(String::as_str) == Some(content.as_str()) {
-                    // The browser already has this content (it wrote it). No echo.
                     continue;
                 }
                 mirror.insert(canonical.clone(), content.clone());
@@ -1267,9 +1154,6 @@ pub fn spawn_disk_watcher(
                 params: serde_json::json!({ "uri": url.to_string(), "text": content }),
             };
             let message = lsp_server::Message::Notification(notif);
-            // Disk pushes are best-effort refresh hints: budget exhaustion
-            // drops the hint (the browser re-reads on save/reload) instead of
-            // growing an unbounded queue.
             let frame = match lsp_out_budget.try_message(&message) {
                 Ok(frame) => frame,
                 Err(crate::OutboundReserveError::Saturated) => {
@@ -1308,11 +1192,6 @@ pub fn spawn_disk_watcher(
     Some(watcher)
 }
 
-/// Hand a disk text to the owner. Open documents are skipped: their overlay
-/// is authoritative, and the browser refresh push above already tells the
-/// editor to reconcile. Identical text is skipped too — a mutation batch
-/// always bumps the revision, so applying a no-op would schedule a rebuild
-/// for nothing.
 fn apply_disk_text(owner: &baml_lsp::OwnerHandle, path: PathBuf, text: String) {
     owner.post(baml_lsp::OwnerEvent::Call(Box::new(move |state| {
         if state.open_document(&path).is_some() || state.file_text(&path).as_ref() == Some(&text) {
@@ -1402,15 +1281,8 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
 
     let mut broadcast_rx = state.broadcast_tx.subscribe();
 
-    // Send the env vars the project actually references (names from BAML
-    // source, values from the server process env). The full process
-    // environment is deliberately NOT sent — it contains unrelated secrets.
-    // Dynamically-computed keys still resolve lazily via the EnvVarRequest
-    // round-trip (playground_env.rs).
     {
         let names = state.seam.env_var_names().await;
-        // Only these keys are worth blocking a run to prompt for; everything
-        // else resolves to unset without stalling. See `playground_env`.
         state.env_state.set_declared_keys(&names);
         let vars = collect_referenced_env_vars(&names, baml_env::raw_var);
         if let Some(msg) = to_ws_text(&WsOutMessage::ProcessEnvVars { vars })
@@ -1425,7 +1297,6 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
         }
     }
 
-    // Send current playground state.
     state.seam.push_project_state().await;
 
     loop {
@@ -1483,10 +1354,6 @@ async fn handle_function_run(
     sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
 ) {
     let broadcast_tx = state.broadcast_tx.clone();
-    // One coherent launch snapshot: engine + generation captured
-    // in a single transaction, with the overlay control-flow graph pinned
-    // for that generation so overlay spans stay resolvable after later
-    // recompiles. Replaces the racy generation → graph → engine triple-read.
     let prepared = match state
         .seam
         .prepare_function_run(
@@ -1508,10 +1375,6 @@ async fn handle_function_run(
     let project_generation = prepared.generation;
     let bex = prepared.engine;
 
-    // The arguments arrive as one JSON object; the engine hydrates each
-    // against the parameter type the function declares.
-    // Boxed: the hydration awaits engine calls, whose futures are large, and
-    // this handler is itself awaited inside the WebSocket loop's future.
     let kwargs =
         match Box::pin(
             bex.json_arguments(&target.call_function_name, &args, |type_args| {
@@ -1795,14 +1658,6 @@ async fn handle_ws_in_message(
                     state.env_state.cancel_for_host_call(&host_call_id);
                     match (host_call_id, run_identity) {
                         (HostCallId::Native(call_id), Some((project_id, generation))) => {
-                            // Best-effort cancel: `engine_for_generation`
-                            // resolves only while the run's generation is
-                            // still the installed one (only one engine is
-                            // retained), so a run pinned to a superseded
-                            // engine is not reachable from here — the
-                            // current-engine fallback cannot find its call
-                            // and the run keeps executing. Registration that
-                            // retains superseded run engines is deferred.
                             match state.seam.engine_for_generation(&project_id, generation) {
                                 Some(bex) => match bex_project::Bex::cancel_function_call(
                                     bex.as_ref(),
@@ -1938,10 +1793,7 @@ async fn handle_ws_in_message(
             request_id,
             project,
         } => {
-            // Read only what the playground serves now: in an editor, the
-            // projects under the folders it announced.
             let served = state.seam.workspace_roots().await;
-            // SQLite and CAS reads block: keep them off the async executor.
             let telemetry = Arc::clone(&state.telemetry);
             let listed =
                 tokio::task::spawn_blocking(move || telemetry.list_executions(&project, &served))
@@ -1972,8 +1824,6 @@ async fn handle_ws_in_message(
         } => {
             let telemetry = Arc::clone(&state.telemetry);
             let id = execution_id.clone();
-            // Recorded locations are verified against what the playground
-            // currently has built for this project, never assumed current.
             let current_source = state.seam.installed_source_snapshot(&project);
             let served = state.seam.workspace_roots().await;
             let opened = tokio::task::spawn_blocking(move || {
@@ -2011,9 +1861,6 @@ async fn handle_ws_in_message(
                     return;
                 }
             };
-            // A terminal run may have been evicted from the in-memory store
-            // by the retention policy; rehydrate it from disk history like
-            // OpenHistory does.
             let snapshot = state.run_store.snapshot(boundary_id).or_else(|| {
                 state.history_store.open(boundary_id).ok().map(|run| {
                     let snapshot = run.clone();
@@ -2289,9 +2136,6 @@ async fn handle_ws_in_message(
 
         WsInMessage::RequestState => {
             state.seam.push_project_state().await;
-            // A page that connected after an OpenPlayground request (a freshly
-            // spawned browser window, or a reconnect) still needs to be told
-            // where to navigate. Replay the last target directly to it.
             let target = state.current_open_target.lock().unwrap().clone();
             if let Some(target) = target {
                 let notif = PlaygroundNotification::OpenPlayground {
@@ -2357,10 +2201,6 @@ async fn handle_ws_in_message(
     }
 }
 
-// ---------------------------------------------------------------------------
-// CORS middleware
-// ---------------------------------------------------------------------------
-
 async fn api_guard_middleware(
     State(_access_guard): State<PlaygroundAccessGuard>,
     req: Request<Body>,
@@ -2409,10 +2249,6 @@ fn apply_api_response_headers(origin: Option<&HeaderValue>, resp: &mut Response)
     resp.headers_mut()
         .insert(header::EXPIRES, HeaderValue::from_static("0"));
 }
-
-// ---------------------------------------------------------------------------
-// Dev proxy mode — reverse-proxy to a local Vite dev server
-// ---------------------------------------------------------------------------
 
 fn dev_proxy_router(upstream: String) -> Router {
     Router::new().fallback(move |req: Request<Body>| {
@@ -2499,7 +2335,6 @@ fn ensure_rustls_crypto_provider() {
 #[cfg(all(not(feature = "ring-crypto"), not(feature = "aws-crypto")))]
 fn ensure_rustls_crypto_provider() {}
 
-/// Proxy a WebSocket upgrade request (e.g. Vite HMR) to the upstream dev server.
 async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
     use tokio_tungstenite::tungstenite::Message as TungMsg;
 
@@ -2583,10 +2418,6 @@ async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Prod static-file mode
-// ---------------------------------------------------------------------------
-
 fn static_router(dir: String) -> Router {
     use tower_http::services::ServeDir;
     let dir = PathBuf::from(dir);
@@ -2657,17 +2488,6 @@ async fn serve_static_index(dir: &Path) -> Response {
 }
 
 fn cache_bust_static_asset_urls(html: &str, version: &str) -> String {
-    // NOTE: deliberately do NOT cache-bust /assets/index.js. It is an ES module
-    // entry that code-split chunks import via a bare relative path
-    // (`import ... from "./index.js"`). Rewriting the HTML's reference to
-    // `index.js?v=…` makes the browser load the entry under TWO different URLs
-    // (`index.js?v=…` from the HTML and `index.js` from the chunk imports), so
-    // it evaluates the module twice — producing two instances of every
-    // singleton it holds (e.g. two React copies → "invalid hook call" the
-    // moment a lazy-loaded view mounts). The `no-store, no-cache` headers set
-    // by `cors_middleware` already prevent stale caching, so the entry doesn't
-    // need a query buster. The CSS link is only referenced from the HTML (never
-    // re-imported by a chunk), so busting it is safe.
     html.replace(
         "/assets/index.css",
         &format!("/assets/index.css?v={version}"),
@@ -2905,7 +2725,7 @@ mod tests {
         assert!(PlaygroundAccessGuard::is_allowed_origin(None));
         for allowed in [
             "http://localhost:4265",
-            "http://localhost:8000", // ssh -L remapped tunnel port
+            "http://localhost:8000",
             "http://127.0.0.1:9999",
             "http://[::1]:4000",
             "https://localhost:8443",
@@ -2919,8 +2739,8 @@ mod tests {
         }
         for denied in [
             "https://example.com",
-            "http://localhost.evil.com", // suffix trick
-            "http://10.0.0.5:4265",      // non-loopback IP
+            "http://localhost.evil.com",
+            "http://10.0.0.5:4265",
             "http://127.0.0.1.evil.com:4265",
             "null",
             "https://vscode-cdn.net.example.com",
@@ -3104,7 +2924,6 @@ mod tests {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
-    /// Send one playground request and return the reply that carries its id.
     async fn ws_request(ws: &mut TestWs, request: serde_json::Value) -> serde_json::Value {
         use tokio_tungstenite::tungstenite::Message as TungMsg;
 
@@ -3127,10 +2946,6 @@ mod tests {
             .expect("the socket stays open")
     }
 
-    /// The editor starts `baml lsp` without `--workspace`, so the playground
-    /// has no folders of its own: only those the editor announces. Telemetry
-    /// reads the projects under them, and still refuses a directory the
-    /// playground does not serve.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn telemetry_reads_projects_under_folders_the_editor_announces() {
         use baml_lsp::{GlobalState, discovery::NativeFs, executor::Executors};
@@ -3154,7 +2969,6 @@ mod tests {
         let assets = temp_path.join("assets");
         std::fs::create_dir_all(&assets).unwrap();
 
-        // The editor's session announces its folder in `initialize`.
         let state = GlobalState::with_fs(Executors::native_default(), None, Arc::new(NativeFs));
         let runtime = LspRuntime::new(state).unwrap();
         let session = runtime
@@ -3188,7 +3002,6 @@ mod tests {
             ));
         }
 
-        // The playground host as `baml lsp` builds it.
         let (broadcast_tx, _) = broadcast::channel(64);
         let run_store = Arc::new(InMemoryRunStore::default());
         let env_state = Arc::new(PlaygroundEnvState::new(
@@ -3227,7 +3040,6 @@ mod tests {
             platform,
         );
 
-        // The project the playground lists, as the UI picks it.
         let project = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             loop {
                 if let Some(project) = seam.workspace_roots().await.into_iter().next() {

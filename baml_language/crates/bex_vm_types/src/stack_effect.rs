@@ -1,18 +1,3 @@
-//! What every instruction does to the operand stack, and the load-time check
-//! that proves a function's operand stack stays within a bound.
-//!
-//! [`Bytecode::stack_effect`] is the one model of each instruction's stack
-//! effect. [`Bytecode::verify_stack`] walks a function's control flow with
-//! it, the way `CPython`'s `flowgraph.c` and the .NET importer do, and rejects
-//! the function unless every instruction is reached at one operand depth,
-//! nothing pops a value that isn't there, and the depth stays under
-//! [`MAX_OPERAND_DEPTH`]. The largest depth found becomes
-//! [`CompactCode::max_stack`]: a frame reserves that much on entry, so the
-//! dispatch loop pushes without a capacity check. Debug builds also keep the
-//! depth of every instruction ([`CompactCode::operand_depths`]) and assert
-//! the live stack matches it before each instruction runs, which ties this
-//! table to the VM's handlers.
-
 use std::fmt;
 
 use crate::{
@@ -20,28 +5,16 @@ use crate::{
     bytecode::{Bytecode, CompactCode, Instruction},
 };
 
-/// The most operand values a function's frame may hold above its locals.
-/// Far beyond what any real function needs; deeper code is rejected at load.
 pub const MAX_OPERAND_DEPTH: usize = 1 << 20;
 
-/// The [`CompactCode::max_stack`] of code lowered without
-/// [`Bytecode::lower_verified`]. Entering a frame reserves locals plus this
-/// many slots, which no stack budget can hold, so unverified code fails with
-/// a stack overflow on entry instead of running with unchecked pushes.
 pub const UNVERIFIED_MAX_STACK: usize = usize::MAX / 4;
 
-/// Debug builds' [`CompactCode::operand_depths`] entry for a byte offset
-/// where no reachable instruction starts.
 pub const NO_DEPTH: u32 = u32::MAX;
 
-/// The values an instruction pops from the operand stack, then pushes, and
-/// how deep the stack must be for it to run: it may read values it leaves in
-/// place (`Copy`, a branch that peeks its condition).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StackEffect {
     pub pops: usize,
     pub pushes: usize,
-    /// The operand depth the instruction needs, at least `pops`.
     pub reads: usize,
 }
 
@@ -59,22 +32,13 @@ impl StackEffect {
     }
 }
 
-/// What [`Bytecode::verify_stack`] needs from outside the bytecode.
 pub struct StackContext<'a> {
-    /// Operand values already on the stack when the frame starts: zero for
-    /// a function the VM calls, the pre-pushed arguments for a trampoline.
     pub entry_depth: usize,
-    /// The arity of the function a global names. A call without a recorded
-    /// argument layout (`Bytecode::call_layouts`) passes exactly that many
-    /// value arguments; `None` rejects such a call.
     pub global_arity: &'a dyn Fn(GlobalIndex) -> Option<usize>,
-    /// The value arguments of a `CallIndirect` without a recorded layout.
-    /// Only the VM's host-callable trampoline has one; `None` rejects it.
     pub indirect_args: Option<usize>,
 }
 
 impl<'a> StackContext<'a> {
-    /// A function the VM calls, whose calls' callees `global_arity` knows.
     pub fn new(global_arity: &'a dyn Fn(GlobalIndex) -> Option<usize>) -> Self {
         Self {
             entry_depth: 0,
@@ -84,31 +48,22 @@ impl<'a> StackContext<'a> {
     }
 }
 
-/// Why [`Bytecode::verify_stack`] rejected a function. `index` is the
-/// instruction's position in `Bytecode::instructions`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StackError {
-    /// A call whose argument count neither a layout nor its callee states.
     UnknownArity { index: usize },
-    /// An operand that names a table entry that does not exist.
     BadOperand { index: usize },
-    /// A jump, jump-table entry or handler outside the function.
     BadTarget { index: usize, target: isize },
-    /// Control runs past the last instruction.
     FallsOffEnd { index: usize },
-    /// The instruction needs more operands than the stack holds.
     Underflow {
         index: usize,
         depth: usize,
         needs: usize,
     },
-    /// Two paths reach the instruction with different stack depths.
     Mismatch {
         index: usize,
         depth: usize,
         other: usize,
     },
-    /// The stack would grow past [`MAX_OPERAND_DEPTH`].
     TooDeep { index: usize, depth: usize },
 }
 
@@ -162,33 +117,21 @@ impl fmt::Display for StackError {
 
 impl std::error::Error for StackError {}
 
-/// Where control goes after an instruction. Offsets are from the
-/// instruction itself.
 #[derive(Clone, Copy)]
 enum Flow {
-    /// The next instruction.
     Next,
-    /// Only the target.
     Jump(isize),
-    /// The next instruction or the target, after the same effect.
     Branch(isize),
-    /// A jump table's targets and its default.
     Table(usize),
-    /// Nowhere in this frame.
     Stop,
 }
 
-/// What [`Bytecode::verify_stack`] proved about a function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackLayout {
-    /// The largest operand depth any instruction reaches.
     pub max: usize,
-    /// The operand depth before each instruction runs, `None` where no path
-    /// reaches it.
     pub depths: Vec<Option<u32>>,
 }
 
-/// [`Bytecode::verify_stack`]'s worklist state.
 struct Walk {
     depths: Vec<Option<u32>>,
     pending: Vec<usize>,
@@ -196,8 +139,6 @@ struct Walk {
 }
 
 impl Walk {
-    /// Control reaches instruction `target` from `from` at `depth`: record
-    /// that depth the first time, and insist on it after.
     fn reach(&mut self, from: usize, target: isize, depth: usize) -> Result<(), StackError> {
         let index = usize::try_from(target)
             .ok()
@@ -229,16 +170,6 @@ impl Walk {
 }
 
 impl Bytecode {
-    /// The values instruction `index` pops from the operand stack, then
-    /// pushes, counted when its frame continues (a call's result, a
-    /// suspension's resumed value), and the depth it reads. Counts from
-    /// operands saturate, so an absurd one asks for more operands than any
-    /// stack holds.
-    ///
-    /// This is the VM's one model of stack effects: the load-time check and
-    /// the debug-build depth assertion in the dispatch loop both rest on it.
-    /// Variable counts come from the operands, the call's recorded layout,
-    /// the class-init plan, or `ctx` for a callee's arity.
     #[allow(clippy::too_many_lines)]
     pub fn stack_effect(
         &self,
@@ -267,10 +198,8 @@ impl Bytecode {
             | I::LoadVarFieldLocal(..)
             | I::LoadVariant { .. }
             | I::BeginTraceHook(_) => effect(0, 1),
-            // Copies the value `n` below the top.
             I::Copy(n) => reading(StackEffect::new(0, 1), n.saturating_add(1)),
             I::LoadVar2(..) => effect(0, 2),
-            // Peek at the top: store it, or test it.
             I::StoreVarLoadVar(_) | I::JumpIfFalse(_) => reading(StackEffect::new(0, 0), 1),
             I::AddLocalSmall(..)
             | I::TraceHookHidden
@@ -282,7 +211,6 @@ impl Bytecode {
             | I::JumpIfLocalsCmp { .. }
             | I::JumpIfLocalConstCmp { .. }
             | I::Unreachable => effect(0, 0),
-            // Pops the source, then copies into the destination below it.
             I::InitSpread(_) => reading(StackEffect::new(1, 0), 2),
             I::StoreVar(_)
             | I::StoreGlobal(_)
@@ -353,11 +281,8 @@ impl Bytecode {
             | I::InitField(_)
             | I::SatisfiesBound
             | I::CallEquals(_)
-            // The engine resumes a log or event with a null pushed.
             | I::SendEvent => effect(2, 1),
-            // The elements, then the declared element type on top.
             I::AllocArray(n) | I::AllocTuple(n) => effect(n.saturating_add(1), 1),
-            // The keys and values, then the key and value types on top.
             I::AllocMap(n) => effect(n.saturating_mul(2).saturating_add(2), 1),
             I::ConcatStrings(n) => effect(n, 1),
             I::AllocInstance { ntypeargs, .. } | I::MakeGenericFunction { ntypeargs, .. } => {
@@ -375,10 +300,8 @@ impl Bytecode {
                 ntypeargs,
                 ..
             } => effect(capture_count.saturating_add(ntypeargs), 1),
-            // The type arguments, then the callable or receiver.
             I::MakeGenericFunctionFromValue { ntypeargs }
             | I::MakeGenericBoundMethod { ntypeargs, .. } => effect(usize::from(ntypeargs) + 1, 1),
-            // Receiver or `Self` type, type arguments, interface, method name.
             I::MakeVirtualBoundMethod { ntypeargs } | I::MakeVirtualFunction { ntypeargs } => {
                 effect(usize::from(ntypeargs) + 3, 1)
             }
@@ -397,14 +320,12 @@ impl Bytecode {
                     .ok_or(StackError::UnknownArity { index })?;
                 effect(args.saturating_add(1), 1)
             }
-            // The arguments, their type arguments, then interface and name.
             I::VirtualCall {
                 nargs, ntypeargs, ..
             } => effect(usize::from(nargs) + usize::from(ntypeargs) + 2, 1),
         }
     }
 
-    /// Where control goes after instruction `index`.
     fn flow(&self, index: usize) -> Flow {
         use Instruction as I;
         match self.instructions[index] {
@@ -420,13 +341,6 @@ impl Bytecode {
         }
     }
 
-    /// Prove the function's operand stack consistent and bounded, or say why
-    /// not. Starting from the entry (at `ctx.entry_depth`), every exception
-    /// handler (unwinding truncates to the locals, depth 0) and the hook
-    /// decision boundary (unwinding pushes one null before `EndTraceHook`),
-    /// a worklist follows every edge with [`Self::stack_effect`]. Each
-    /// reachable instruction must be reached at one depth, pop no more than
-    /// the stack holds, and stay under [`MAX_OPERAND_DEPTH`].
     pub fn verify_stack(&self, ctx: &StackContext<'_>) -> Result<StackLayout, StackError> {
         let count = self.instructions.len();
         let mut walk = Walk {
@@ -505,10 +419,6 @@ impl Bytecode {
         })
     }
 
-    /// [`Self::lower_to_compact`] for code that passes
-    /// [`Self::verify_stack`], with its proven bound as `max_stack` and, with
-    /// the function's `locals`, its `frame_slots`. The only way to get code a
-    /// frame can run.
     pub fn lower_verified(
         &self,
         ctx: &StackContext<'_>,
@@ -565,7 +475,6 @@ mod tests {
 
     #[test]
     fn straight_line_code_is_as_deep_as_its_deepest_expression() {
-        // `a + b * c`, stored, then a pair loaded and dropped.
         let bc = bytecode(vec![
             Instruction::LoadVar(1),
             Instruction::LoadVar(2),
@@ -586,37 +495,33 @@ mod tests {
         );
         let compact = bc.lower_verified(&StackContext::new(&no_arity), 0).unwrap();
         assert_eq!(compact.max_stack, 3);
-        // Plain lowering never yields a runnable bound.
         assert_eq!(bc.lower_to_compact().max_stack, UNVERIFIED_MAX_STACK);
     }
 
     #[test]
     fn loops_and_branches_settle_on_one_depth() {
-        // while (i < n) { if (a or b) { s = s + 1 } i += 1 }; return s
         let bc = bytecode(vec![
-            /* 0 */
             Instruction::JumpIfLocalsCmp {
                 cmp: CmpOp::GtEq,
                 a: 1,
                 b: 2,
                 offset: 11,
             },
-            /* 1 */ Instruction::LoadVar(3),
-            /* 2 */ Instruction::PopJumpIfTrue(3),
-            /* 3 */ Instruction::LoadVar(4),
-            /* 4 */ Instruction::PopJumpIfFalse(5),
-            /* 5 */ Instruction::LoadVar(5),
-            /* 6 */ Instruction::LoadConst(1),
-            /* 7 */ Instruction::AddInt,
-            /* 8 */ Instruction::StoreVar(5),
-            /* 9 */ Instruction::AddLocalSmall(1, 1, 1),
-            /* 10 */ Instruction::Jump(-10),
-            /* 11 */ Instruction::LoadVar(5),
-            /* 12 */ Instruction::Return,
+             Instruction::LoadVar(3),
+             Instruction::PopJumpIfTrue(3),
+             Instruction::LoadVar(4),
+             Instruction::PopJumpIfFalse(5),
+             Instruction::LoadVar(5),
+             Instruction::LoadConst(1),
+             Instruction::AddInt,
+             Instruction::StoreVar(5),
+             Instruction::AddLocalSmall(1, 1, 1),
+             Instruction::Jump(-10),
+             Instruction::LoadVar(5),
+             Instruction::Return,
         ]);
         let layout = verify(&bc).unwrap();
         assert_eq!(layout.max, 2);
-        // The `or` pops its left operand whether it jumps or falls.
         assert_eq!(layout.depths[4], Some(1));
         assert_eq!(layout.depths[3], Some(0));
         assert_eq!(layout.depths[5], Some(0));
@@ -669,8 +574,6 @@ mod tests {
 
     #[test]
     fn instructions_that_read_without_popping_need_their_operands() {
-        // `Copy(1)` reads two deep, `JumpIfFalse` peeks its condition, and
-        // `InitSpread` writes into the value below the one it pops.
         for (instructions, index, depth, needs) in [
             (
                 vec![
@@ -712,7 +615,6 @@ mod tests {
                 })
             );
         }
-        // An absurd count asks for more operands than any stack holds.
         assert!(matches!(
             verify(&bytecode(vec![
                 Instruction::AllocMap(usize::MAX),
@@ -725,13 +627,11 @@ mod tests {
     #[test]
     fn handlers_start_empty_and_the_hook_boundary_holds_one_null() {
         let mut bc = bytecode(vec![
-            /* 0 */ Instruction::LoadVar(1),
-            /* 1 */ Instruction::LoadVar(2),
-            /* 2 */ Instruction::Throw,
-            // Reachable only by unwinding, which truncates to the locals.
-            /* 3 */
+             Instruction::LoadVar(1),
+             Instruction::LoadVar(2),
+             Instruction::Throw,
             Instruction::LoadVar(4),
-            /* 4 */ Instruction::Return,
+             Instruction::Return,
         ]);
         bc.exception_table.push(ExceptionTableEntry {
             start_pc: 0,
@@ -776,8 +676,6 @@ mod tests {
         assert_eq!(call(Some(2), None), Ok(Some(1)));
         assert_eq!(call(None, Some(2)), Ok(Some(1)));
         assert_eq!(call(None, None), Err(StackError::UnknownArity { index: 2 }));
-        // A trampoline's arguments are on the stack before its first
-        // instruction.
         let bc = bytecode(vec![Instruction::CallIndirect, Instruction::Return]);
         let ctx = StackContext {
             entry_depth: 3,
@@ -813,8 +711,6 @@ mod tests {
         table.default = 1;
         bc.jump_tables.push(table);
         let layout = verify(&bc).unwrap();
-        // `[a, b, T]` becomes one array; a field and a type argument become
-        // one instance.
         assert_eq!(layout.depths[4], Some(1));
         assert_eq!(layout.depths[7], Some(2));
         assert_eq!(layout.max, 3);

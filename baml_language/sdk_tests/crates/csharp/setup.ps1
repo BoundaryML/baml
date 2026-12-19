@@ -5,8 +5,6 @@ $WorkspaceRoot = (Resolve-Path (Join-Path $CrateDir "../../..")).Path
 
 Push-Location $WorkspaceRoot
 try {
-    # Generate every fixture's baml_sdk/ client first: nothing else produces
-    # it, and the solution build below compiles it.
     cargo run --quiet -p sdk_test_codegen -- csharp
     if ($LASTEXITCODE -ne 0) {
         throw "sdk_test_codegen csharp failed with exit code $LASTEXITCODE"
@@ -27,7 +25,6 @@ if (-not [System.IO.Path]::IsPathRooted($TargetDir)) {
 $TargetDir = [System.IO.Path]::GetFullPath($TargetDir)
 $NativeLibrary = Join-Path $TargetDir "debug/bridge_cffi.dll"
 
-# Exercise the release ABI probe in source CI, before publishing any packages.
 $AbiProbe = Join-Path $WorkspaceRoot "sdks/csharp/bridge_csharp/tests/Baml.Bridge.AbiLifetimeProbe/Baml.Bridge.AbiLifetimeProbe.csproj"
 $AbiBytecode = Join-Path $TargetDir "csharp-abi-probe.bytecode"
 Push-Location $WorkspaceRoot
@@ -44,12 +41,6 @@ try {
     Pop-Location
 }
 
-# Build every fixture consumer (and the union-generator tool) in ONE
-# MSBuild invocation: the projects compile in parallel across cores and the
-# shared Baml.Bridge project builds exactly once. The tests then run with
-# --no-build, which is what makes it safe for nextest to run them
-# concurrently — at test time no MSBuild processes exist to race on the
-# bridge's shared obj/ (the historical reason this suite was serialized).
 Push-Location $CrateDir
 try {
     dotnet build Fixtures.slnx --configuration Debug -m --nologo
@@ -57,9 +48,6 @@ try {
         throw "dotnet build Fixtures.slnx failed with exit code $LASTEXITCODE"
     }
 
-    # The documentation consumer swaps its package reference for a project
-    # reference via these properties, so it cannot ride along in the solution
-    # build; its test passes the same properties with --no-build.
     $DocConsumer = Join-Path $WorkspaceRoot "sdks/csharp/bridge_csharp/tests/Baml.Bridge.DocumentationConsumer/Baml.Bridge.DocumentationConsumer.csproj"
     $BridgeProject = Join-Path $WorkspaceRoot "sdks/csharp/bridge_csharp/src/Baml.Bridge.csproj"
     $GeneratedRoot = Join-Path $CrateDir "basic_calls/baml_sdk"

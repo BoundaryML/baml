@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/maps — ported from test_maps.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {

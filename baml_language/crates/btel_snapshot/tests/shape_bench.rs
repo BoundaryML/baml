@@ -1,15 +1,3 @@
-//! Opt-in release-mode probe of what shaping costs the capturing thread, not
-//! a CI assertion. Each workload is captured into a fresh builder (untimed),
-//! then shaped (timed) and written to a counting sink (timed) under each
-//! policy. Run with:
-//!
-//! ```sh
-//! cargo test --release -p btel_snapshot --test shape_bench -- --ignored --nocapture
-//! ```
-//!
-//! `SHAPE_BENCH_REPS` sets the repetitions; `SHAPE_BENCH_WORKLOAD` and
-//! `SHAPE_BENCH_POLICY` select one workload or policy by name, which is how
-//! a profiler is pointed at one of them.
 #![expect(clippy::print_stdout, reason = "machine-readable benchmark results")]
 #![expect(
     clippy::cast_precision_loss,
@@ -69,8 +57,6 @@ fn declaration(b: &mut Builder) -> ObjectId {
     b.leaves().object(declaration).unwrap()
 }
 
-/// A class instance the size of a typical LLM function input: eight short
-/// strings, an int, a bool and a list of three ints.
 fn record(b: &mut Builder, declaration: ObjectId, seed: i64) -> V {
     let mut fields = Vec::with_capacity(11);
     for index in 0..8 {

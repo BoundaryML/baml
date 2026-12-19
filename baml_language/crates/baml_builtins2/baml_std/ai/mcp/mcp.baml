@@ -1,15 +1,3 @@
-// mcp — MCP servers as ordinary BAML tools. A library over public
-// primitives (baml.sys.subprocess, root.raw_tool), not part of
-// ai: the core namespace carries no protocol knowledge.
-//
-// One Connection is one server child process speaking JSON-RPC 2.0 over
-// stdio, one message per line. tools() projects the server's catalog into
-// root.Tool values whose handlers proxy tools/call, so MCP calls are
-// executed by the runner, journaled as ToolRequested/ToolCompleted, and
-// visible to on_event — with any client.
-// Mirrors _planv2/pages/03_how_to/06_use_mcp_tools_with_any_client.md.
-
-/// One JSON-RPC message as one line. Pure; tested with literal values.
 function rpc_line(id: int?, method: string, params: map<string, unknown>?) -> string {
     let m: map<string, unknown> = { "jsonrpc": "2.0", "method": method };
     if let i: int = id {
@@ -29,8 +17,6 @@ class Connection {
     next_id: int,
     _closed: bool,
 
-    /// Spawn the server and perform the initialize handshake. The connection
-    /// is live until close(); the caller owns the lifetime.
     function connect(
         name: string,
         command: string,
@@ -80,9 +66,6 @@ class Connection {
     }
 
     function _send(self, line: string) -> void {
-        // Template literals trim trailing whitespace, so `${line}\n` would
-        // lose the newline the protocol frames on; the newline is a quoted
-        // string, appended before the single write.
         let framed = [line, "\n"].join("");
         let _ = (self.p.stdin ?? baml.sys.panic("stdin is not piped")).write(framed) catch_all (e) {
             _ => {
@@ -96,8 +79,6 @@ class Connection {
         };
     }
 
-    /// (internal) One request/response round-trip. Server notifications and unrelated
-    /// ids are skipped; a JSON-RPC error object throws.
     function _request(self, method: string, params: map<string, unknown>) -> json {
         let id = self.next_id;
         self.next_id += 1;
@@ -120,7 +101,6 @@ class Connection {
                         let line: string => {
                             let trimmed = line.trim();
                             if (trimmed.length() > 0) {
-                                // stdout is protocol-only per the spec; tolerate stray lines
                                 let msg = baml.json.parse(trimmed) catch_all (e) {
                                     _ => null,
                                 };
@@ -163,9 +143,6 @@ class Connection {
         }
     }
 
-    /// The server's catalog as ordinary tools. Each tool's inputSchema is
-    /// already JSON Schema, so it carries into Tool.input_schema unchanged;
-    /// the handler proxies tools/call over this connection.
     function tools(self) -> root.tools.Tool[] {
         let result = self._request("tools/list", {});
         let out: root.tools.Tool[] = [];
@@ -189,8 +166,6 @@ class Connection {
         out
     }
 
-    /// One tools/call. Text content items join as the tool's result; an
-    /// isError result throws, which the runner journals as ToolFailed.
     function call_tool(self, name: string, args: map<string, unknown>) -> string {
         let params: map<string, unknown> = { "name": name, "arguments": args };
         let result = self._request("tools/call", params);
@@ -209,7 +184,6 @@ class Connection {
         joined
     }
 
-    /// Terminate the server and release its independently owned pipes, even after a kill error.
     function close(self) -> void {
         if (self._closed) {
             return;

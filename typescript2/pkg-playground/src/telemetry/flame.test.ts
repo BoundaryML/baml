@@ -45,8 +45,6 @@ const byTotal = (c: ContextNode) => c.totalMs;
 
 describe('layoutChildren', () => {
   it('never lets children sum past the parent', () => {
-    // The bug this replaces gave every child a minimum width, so enough
-    // small siblings overflowed the row and squashed into each other.
     const parent = node(
       'p',
       100,
@@ -64,7 +62,6 @@ describe('layoutChildren', () => {
       node('tiny1', 2),
       node('tiny2', 2),
     ]);
-    // At 100px wide, a 2% child is 2px: below the visible threshold.
     const { slots, foldedCount, foldedFraction } = layoutChildren(
       parent,
       100,
@@ -81,15 +78,12 @@ describe('layoutChildren', () => {
       node('tiny1', 2),
       node('tiny2', 2),
     ]);
-    // The same tree at 4000px: 2% is 80px, comfortably drawable.
     const { slots, foldedCount } = layoutChildren(parent, 4000, byTotal);
     expect(slots).toHaveLength(3);
     expect(foldedCount).toBe(0);
   });
 
   it('normalises spawned children that outlast their parent', () => {
-    // Spawned subtrees overlap the parent in wall time, so their sum can
-    // exceed it. Widths must still fit inside the parent's box.
     const parent = node('p', 100, [
       node('a', 90, [], { spawn: true }),
       node('b', 90, [], { spawn: true }),
@@ -109,7 +103,6 @@ describe('layoutChildren', () => {
 
 describe('collapseToUserFrames', () => {
   it('lifts user code out from under runtime frames', () => {
-    // One model call sits on several frames of client plumbing.
     const tree = [
       node('main', 100, [
         node('run', 100, [node('invoke', 100, [node('Describe', 90)])], {
@@ -134,7 +127,6 @@ describe('collapseToUserFrames', () => {
       ]),
     ];
     const collapsed = collapseToUserFrames(tree);
-    // The time is not lost: it stays part of main's width, just unfilled.
     expect(collapsed[0].children).toHaveLength(0);
   });
 

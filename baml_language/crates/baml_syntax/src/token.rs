@@ -1,12 +1,3 @@
-//! Tokens: the lossless substrate every node refers into.
-//!
-//! [`TokenKind`] is written once, below, as a Logos token enum. Its
-//! `#[token]`/`#[regex]` attributes drive the lexer ([`crate::lexer`]), and
-//! `#[derive(TokenTable)]` reads the same attributes to produce everything
-//! else: `TokenKind::ALL`, the group predicates, `describe()`, the `Token<K>`
-//! marker types in [`trivia`]/[`kw`]/[`ctx`]/[`punct`]/[`lit`], and the
-//! [`Token!`](crate::Token)/[`TokenKind!`](crate::TokenKind) macros.
-
 use std::marker::PhantomData;
 
 use logos::Logos;
@@ -17,27 +8,10 @@ use crate::{
     lexer::{block_comment, hash, line_comment, quoted_body},
 };
 
-/// The kind of a token. Every byte of a file belongs to exactly one token;
-/// trivia (whitespace, newlines, comments) are tokens too.
-///
-/// The lexer reports nothing: what it could not lex is in the kinds. Text no
-/// pattern matched is [`Error`](Self::Error); a delimited literal with no
-/// closer is its `Unclosed*` kind (the body still runs as far as the literal
-/// would); an unclosed template simply has no `BacktickEnd`. The parser turns
-/// those into diagnostics, so there is one source of diagnostics.
-///
-/// Kinds without a pattern are produced by a callback or the lexer's driver
-/// rather than a match: the `//` comment kinds (one rule classifies them), the
-/// template-text kinds, [`Error`](Self::Error) and the `Unclosed*` kinds.
-/// `Default` is `Error`, which Logos requires of its error value: a failed
-/// match yields it, so every lexer step yields a kind.
 #[derive(Logos, TokenTable, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[logos(error = TokenKind)]
 #[repr(u8)]
 pub enum TokenKind {
-    // ----- trivia -----------------------------------------------------------
-    /// Blanks and tabs; a byte-order mark (U+FEFF) counts as a blank, so a
-    /// file that opens with one lexes like one that does not.
     #[group(trivia)]
     #[describe = "whitespace"]
     #[regex(r"[ \t\u{feff}]+")]
@@ -46,42 +20,27 @@ pub enum TokenKind {
     #[describe = "newline"]
     #[regex(r"\r?\n")]
     Newline,
-    /// `//…` to the end of the line, or a `#!…` shebang line (a line comment
-    /// anywhere, not only on the first line). The `//` rule classifies the
-    /// three comment kinds below by what follows the slashes; `#!` is the
-    /// `#` rule's doing.
     #[group(trivia)]
     #[describe = "`//` comment"]
     #[token("//", line_comment)]
     LineComment,
-    /// `///…` (but not `////…`, a plain comment): a doc line, owned by the
-    /// declaration it precedes — syntax, not trivia.
     #[group(doc)]
     #[describe = "`///` doc comment"]
     DocComment,
-    /// `//baml:…` or `//rust:…`: a directive on the declaration it precedes — syntax, not
-    /// trivia.
     #[group(doc)]
     #[describe = "`//baml:` or `//rust:` directive"]
     DirectiveComment,
-    /// `//#…`: a section heading — a statement in a block, or the title
-    /// directly above a function. Syntax, not trivia; anywhere else it is an
-    /// error.
     #[group(doc)]
     #[describe = "`//#` header comment"]
     HeaderComment,
-    /// Not nested; closes at the first `*/`.
     #[group(trivia)]
     #[describe = "`/* */` comment"]
     #[token("/*", block_comment)]
     BlockComment,
-    /// A `/*` with no `*/` before the end of the text: trivia, so the parse
-    /// goes on, and reported by the parser.
     #[group(trivia)]
     #[describe = "unclosed `/*` comment"]
     UnclosedBlockComment,
 
-    // ----- keywords ---------------------------------------------------------
     #[group(keyword)]
     #[token("class")]
     Class,
@@ -182,9 +141,6 @@ pub enum TokenKind {
     #[token("is")]
     Is,
 
-    // ----- contextual keywords: a name anywhere the grammar does not give
-    // ----- them meaning. Logos prefers a `#[token]` over a regex of the same
-    // ----- length, so these win over `Word`; a longer word (`typed`) is a `Word`.
     #[group(contextual)]
     #[token("type")]
     Type,
@@ -197,7 +153,6 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("as")]
     As,
-    /// `value.upcast<Interface>()`: the interface view.
     #[group(contextual)]
     #[token("upcast")]
     Upcast,
@@ -231,8 +186,6 @@ pub enum TokenKind {
     #[group(contextual)]
     #[token("self")]
     SelfValue,
-    /// Spelled by a one-character word, so it needs an explicit edge over
-    /// the `Word` regex (longer keywords win on length alone).
     #[group(contextual)]
     #[token("_", priority = 3)]
     Underscore,
@@ -270,8 +223,6 @@ pub enum TokenKind {
     #[token("builtin")]
     Builtin,
 
-    // ----- punctuation. `>>`, `>>=` and `??` are deliberately absent (see
-    // ----- `crate::ops`); `${` is only produced inside template text.
     #[group(punct)]
     #[token("{")]
     LBrace,
@@ -314,8 +265,6 @@ pub enum TokenKind {
     #[group(punct)]
     #[token("$")]
     Dollar,
-    /// Produced by the driver inside template text, where `$` touches `{`;
-    /// in code `${` is `$` `{`.
     #[group(punct)]
     #[spelling = "${"]
     DollarLBrace,
@@ -425,16 +374,11 @@ pub enum TokenKind {
     #[token("\\")]
     Backslash,
 
-    // ----- literals and other variable-text kinds ---------------------------
-    /// `name`, `$name`, `Foo$bar`; never ends in `$`. A `-` is never part
-    /// of a name: `a-b` is a subtraction.
     #[group(literal)]
     #[describe = "identifier"]
     #[regex(r"\$[a-zA-Z_][a-zA-Z0-9_]*")]
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*(\$[a-zA-Z_][a-zA-Z0-9_]*)*")]
     Word,
-    /// Decimal, hex, octal or binary. The prefixed forms over-accept so a
-    /// malformed literal stays one token; validation reports it precisely.
     #[group(literal)]
     #[describe = "integer literal"]
     #[regex(r"[0-9][0-9_]*")]
@@ -442,14 +386,11 @@ pub enum TokenKind {
     #[regex(r"0[oO][0-9_]*")]
     #[regex(r"0[bB][0-9_]*")]
     Integer,
-    /// A decimal fraction and/or an exponent whose digits start right after
-    /// the sign (`1e_1` is not a float, unlike Rust).
     #[group(literal)]
     #[describe = "float literal"]
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*")]
     #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?[eE][+-]?[0-9][0-9_]*")]
     Float,
-    /// An integer form with an `n` suffix.
     #[group(literal)]
     #[describe = "bigint literal"]
     #[regex(r"[0-9][0-9_]*n")]
@@ -457,30 +398,21 @@ pub enum TokenKind {
     #[regex(r"0[oO][0-9_]*n")]
     #[regex(r"0[bB][0-9_]*n")]
     Bigint,
-    /// `"…"`; `\` escapes the next character.
     #[group(literal)]
     #[describe = "string literal"]
     #[token("\"", quoted_body)]
     String,
-    /// `r"…"` — the prefix must touch the quote and be exactly `r`.
     #[group(literal)]
     #[describe = "raw string literal"]
     #[token("r\"", quoted_body)]
     RawString,
-    /// `b"…"`.
     #[group(literal)]
     #[describe = "byte string literal"]
     #[token("b\"", quoted_body)]
     ByteString,
-    /// `#"…"#`, closed by a `"` followed by exactly as many `#` as opened
-    /// it; blanks and newlines may separate the hashes. Removed syntax, kept
-    /// so it is diagnosed as such. Produced by the `#` rule.
     #[group(literal)]
     #[describe = "`#\"…\"#` string literal"]
     LegacyHashString,
-    /// A run of one or more backticks that opens a template (BEP-049 §8: an
-    /// N-tick opener is greedy; with no close ahead, the rest of the text is
-    /// its content and the parser reports the missing close).
     #[group(literal)]
     #[describe = "opening backtick"]
     #[regex("`+")]
@@ -492,17 +424,10 @@ pub enum TokenKind {
     #[describe = "closing backtick"]
     BacktickEnd,
 
-    // ----- invalid: lexed, but not as anything the grammar has -----------------
-    /// A `#` that opens neither a `#"…"#` string nor a `#!` line: one token,
-    /// so the blanks after it stay trivia and a newline is still seen. The
-    /// `#` rule's callback tells the three apart; a regex for the string
-    /// opener left Logos reporting a failed `#…"` as this kind with the
-    /// failed bytes in its span.
     #[group(invalid)]
     #[describe = "`#`"]
     #[token("#", hash)]
     Hash,
-    /// A `"…` with no closing quote before the end of the text.
     #[group(invalid)]
     #[describe = "unclosed string literal"]
     UnclosedString,
@@ -515,28 +440,22 @@ pub enum TokenKind {
     #[group(invalid)]
     #[describe = "unclosed `#\"…\"#` string literal"]
     UnclosedHashString,
-    /// Text no pattern matched.
     #[default]
     #[group(invalid)]
     #[describe = "unrecognised character"]
     Error,
 }
 
-/// A single token kind, usable as `Token<K>`.
 pub trait TokenType: Copy + 'static {
     const KIND: TokenKind;
 }
 
-/// A set of token kinds as a bitset: `const`-constructible, so grammar tables
-/// (what starts an item, where recovery stops) are data, and membership is
-/// one shift and mask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KindSet {
     bits: [u64; Self::WORDS],
 }
 
 const _: () = assert!(TokenKind::ALL.len() <= KindSet::WORDS * 64);
-// A kind's bit is its declaration index.
 const _: () = {
     let mut i = 0;
     while i < TokenKind::ALL.len() {
@@ -590,7 +509,6 @@ impl KindSet {
         self.bits[bit / 64] & (1 << (bit % 64)) != 0
     }
 
-    /// Whether every kind in `self` is in `other`.
     pub const fn is_subset(self, other: Self) -> bool {
         let mut i = 0;
         while i < Self::WORDS {
@@ -602,7 +520,6 @@ impl KindSet {
         true
     }
 
-    /// Every kind for which `TokenKind::is_contextual_keyword` holds.
     pub const CONTEXTUAL_KEYWORDS: Self = {
         let mut set = Self::EMPTY;
         let mut i = 0;
@@ -616,9 +533,6 @@ impl KindSet {
     };
 }
 
-/// A set of token kinds a `Token<S>` may have (a single kind, or an
-/// alternative such as [`Ident`]). [`KINDS`](Self::KINDS) is the one
-/// definition; `contains` reads it.
 pub trait TokenSet: Copy + 'static {
     const KINDS: KindSet;
 }
@@ -627,14 +541,12 @@ impl<K: TokenType> TokenSet for K {
     const KINDS: KindSet = KindSet::single(K::KIND);
 }
 
-/// Anything that names a thing: a word or a contextual keyword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ident;
 impl TokenSet for Ident {
     const KINDS: KindSet = KindSet::CONTEXTUAL_KEYWORDS.insert(TokenKind::Word);
 }
 
-/// Declares token sets: alternatives a `Token<S>` field may hold.
 macro_rules! token_set {
     ($($(#[$meta:meta])* $name:ident = $($kind:ident)|+;)*) => {
         $(
@@ -648,55 +560,33 @@ macro_rules! token_set {
     };
 }
 
-/// Token alternatives used by node fields.
 pub mod sets {
     use super::{Ident, KindSet, TokenKind, TokenSet};
 
     token_set! {
-        /// `,` or `;` after a member.
         MemberSep = Comma | Semicolon;
-        /// `let` or `const`.
         LetIntroducer = Let | Const;
-        /// `->`, or `=>` accepted in its place.
         AnyArrow = Arrow | FatArrow;
         ImplementsKw = Implements | Implement;
-        /// `rust` or `builtin` before `function`: a function with no body.
         FunctionModifier = Rust | Builtin;
         TestKw = Test | Testset;
         CatchKw = Catch | CatchAll | CatchAllPanics;
-        /// The keyword of a removed item form, kept only for its diagnostic.
         RemovedKw = RetryPolicy | TemplateString | Generator | TypeBuilder | Dynamic | Test;
         LiteralExprToken = Integer | Float | Bigint | True | False | Null;
-        /// A string literal, closed or not: the parser accepts an unclosed one
-        /// as the literal it was meant to be and reports the missing closer.
         StringToken = String | RawString | ByteString | LegacyHashString
             | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
-        /// A literal in type position: `"a"`, `1`, `2n`, `true` (floats are
-        /// accepted and reported).
         LiteralTypeToken = Integer | Float | Bigint | True | False | String | RawString | ByteString
             | LegacyHashString | UnclosedString | UnclosedRawString | UnclosedByteString | UnclosedHashString;
-        /// `.` or the `$` member separator.
         MemberDot = Dot | Dollar;
         TupleDot = Dot | QuestionDot;
-        /// The keyword of `value.upcast<Interface>()`; `as` is its removed
-        /// spelling, kept only for its diagnostic.
         UpcastKw = Upcast | As;
-        /// The selector of `F@spec`, `F@stream`, ….
         SpecSelector = Spec | Stream | RenderPrompt | BuildRequest | Parse;
         EndTagKw = Endfor | Endif;
-        /// A `///` line or a `//baml:` directive: what a declaration may own
-        /// before its attributes and keyword.
         DocToken = DocComment | DirectiveComment;
-        /// A comment of any spelling, whichever group the grammar files it
-        /// under (`//#` is a statement, `///` a doc, the rest trivia).
         CommentToken = LineComment | BlockComment | UnclosedBlockComment | DocComment
             | DirectiveComment | HeaderComment;
     }
 
-    /// Any token that may name something: a word, a contextual keyword, or a
-    /// reserved word the grammar accepts as a name in some position (`class`
-    /// as a path segment, for example). Which positions accept which
-    /// is the parser's decision; the tree records the token it accepted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct NameToken;
     impl TokenSet for NameToken {
@@ -716,14 +606,11 @@ pub mod sets {
     }
 }
 
-/// The names `Token![Name]` resolves: kinds whose text varies (`Word`,
-/// `String`, `TemplateChunk`, …) and token sets (`Ident`, `LetIntroducer`, …).
 pub mod by_name {
     pub use super::{Ident, doc::*, lit::*, sets::*};
     pub use crate::ops::UnaryOpToken;
 }
 
-/// Index of a token in a file's [`Tokens`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TokenIdx(pub u32);
 
@@ -733,14 +620,12 @@ impl TokenIdx {
     }
 }
 
-/// A token a node owns, typed by the set of kinds it may have.
 pub struct Token<S: TokenSet> {
     pub idx: TokenIdx,
     set: PhantomData<fn() -> S>,
 }
 
 impl<S: TokenSet> Token<S> {
-    /// Wrap `idx`, whose kind must be in `S`.
     pub fn new(idx: TokenIdx, kind: TokenKind) -> Self {
         debug_assert!(
             S::KINDS.contains(kind),
@@ -752,8 +637,6 @@ impl<S: TokenSet> Token<S> {
         }
     }
 
-    /// The same token as a member of the superset `T`; `S ⊆ T` is checked
-    /// at compile time.
     pub fn widen<T: TokenSet>(self) -> Token<T> {
         const {
             assert!(
@@ -795,24 +678,13 @@ impl<S: TokenSet> std::fmt::Debug for Token<S> {
     }
 }
 
-/// Where an offset falls among the tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenAtOffset {
-    /// Past the end of the text, or the file is empty.
     None,
-    /// Strictly inside one token.
     Single(TokenIdx),
-    /// On the boundary between two tokens: `left` ends and `right` starts here.
     Between { left: TokenIdx, right: TokenIdx },
 }
 
-/// A file's tokens as two parallel arrays: kinds, and start offsets with one
-/// trailing sentinel (the text length). Tokens are contiguous and cover the
-/// whole text, so a token's end is the next token's start — gaps and overlaps
-/// are unrepresentable, and `text` is recovered by slicing.
-///
-/// Only [`crate::lexer::lex`] constructs one, in a single step, so there is no
-/// half-built state to observe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Tokens {
     kinds: Box<[TokenKind]>,
@@ -820,8 +692,6 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// `starts` holds one start per kind plus the text length as sentinel,
-    /// from zero and strictly increasing (no token is empty).
     pub(crate) fn from_parts(kinds: Vec<TokenKind>, starts: Vec<TextSize>) -> Self {
         debug_assert_eq!(
             starts.len(),
@@ -843,7 +713,6 @@ impl Tokens {
         }
     }
 
-    /// The kind of `idx`, if it is a token of this file.
     pub fn get(&self, idx: TokenIdx) -> Option<TokenKind> {
         self.kinds.get(idx.index()).copied()
     }
@@ -856,7 +725,6 @@ impl Tokens {
         self.kinds.is_empty()
     }
 
-    /// Bytes the two arrays hold on the heap.
     pub fn heap_bytes(&self) -> usize {
         self.kinds.len() * size_of::<TokenKind>() + self.starts.len() * size_of::<TextSize>()
     }
@@ -869,8 +737,6 @@ impl Tokens {
         TextRange::new(self.starts[idx.index()], self.starts[idx.index() + 1])
     }
 
-    /// The text a run of tokens covers; an empty run is the empty range at
-    /// its start.
     pub fn text_range(&self, span: crate::tree::TokenRange) -> TextRange {
         TextRange::new(
             self.starts[span.start().index()],
@@ -890,9 +756,6 @@ impl Tokens {
         })
     }
 
-    /// Whether `idx` follows the previous token with no trivia between them.
-    /// (Tokens cover the text contiguously, so "adjacent" can only mean
-    /// "nothing but another significant token before it".)
     pub fn joined_to_prev(&self, idx: TokenIdx) -> bool {
         idx.0 > 0 && !self.kind(TokenIdx(idx.0 - 1)).is_trivia()
     }
@@ -912,9 +775,6 @@ impl Tokens {
             .find(|&i| !self.kind(i).is_trivia())
     }
 
-    /// The token containing `offset`, or the pair it sits between. The end
-    /// of the text belongs to the last token: a cursor there (after the final
-    /// identifier of a file with no trailing newline) is on that token.
     pub fn token_at_offset(&self, offset: TextSize) -> TokenAtOffset {
         if self.is_empty() || offset > self.starts[self.len()] {
             return TokenAtOffset::None;
@@ -924,7 +784,6 @@ impl Tokens {
                 .unwrap_or_else(|_| unreachable!("bounded by the token count"));
             return TokenAtOffset::Single(TokenIdx(last));
         }
-        // The last token whose start is <= offset.
         let idx = match self.starts[..self.len()].binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),

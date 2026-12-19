@@ -1,16 +1,3 @@
-//! The C++ protobuf bindings for the CFFI wire schema are GENERATED with
-//! the repo's pinned protoc (protoc-bin-vendored, the same one
-//! `bridge_ctypes` uses for prost) and checked in under
-//! `sdks/cpp/bridge_cpp/pb/`; this test pins them so a schema change breaks
-//! CI instead of decoding wrong at runtime. Mirrors `bridge_cffi`'s
-//! `header_generation.rs` pattern (drift test + `--ignored` regenerate
-//! bless test).
-//!
-//! The generated code targets the LITE runtime (`option optimize_for =
-//! LITE_RUNTIME` in the .proto sources) and must be compiled against the
-//! protobuf runtime version the emitted `CMakeLists` pins, which matches
-//! this protoc.
-
 use std::{collections::BTreeMap, fs, path::PathBuf, process::Command};
 
 const PROTO_FILES: &[&str] = &[
@@ -21,8 +8,6 @@ const PROTO_FILES: &[&str] = &[
 ];
 
 fn workspace_root() -> PathBuf {
-    // No canonicalize: on Windows it yields a \\?\ extended-length path,
-    // which protoc cannot relate its proto files to.
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
@@ -30,14 +15,10 @@ fn pb_root() -> PathBuf {
     workspace_root().join("sdks/cpp/bridge_cpp/pb")
 }
 
-/// Runs the pinned protoc into a temp dir and returns rel path -> content
-/// for every generated file.
 fn generate() -> BTreeMap<String, String> {
     let types_root = workspace_root().join("crates/bridge_ctypes/types");
     let out = tempfile::tempdir().expect("temp dir");
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc");
-    // Absolute file paths under --proto_path (bridge_ctypes/build.rs does
-    // the same): protoc rejects relative args it cannot map on Windows.
     let status = Command::new(protoc)
         .arg(format!("--proto_path={}", types_root.display()))
         .arg(format!("--cpp_out={}", out.path().display()))
@@ -53,9 +34,6 @@ fn generate() -> BTreeMap<String, String> {
             let content = fs::read_to_string(out.path().join(&rel))
                 .unwrap_or_else(|e| panic!("protoc did not produce {rel}: {e}"))
                 .replace("\r\n", "\n");
-            // protoc emits trailing whitespace on some lines; strip it so
-            // the checked-in files satisfy the repo's whitespace hooks and
-            // the drift comparison stays byte-exact.
             let content = content
                 .lines()
                 .map(str::trim_end)

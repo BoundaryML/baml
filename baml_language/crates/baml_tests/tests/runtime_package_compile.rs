@@ -1,10 +1,3 @@
-//! Host-only coverage for BEP-066 runtime package compilation.
-//!
-//! Language-observable package behavior lives in the native BAML corpus under
-//! `root.runtime_package_compile_phase1`. These tests remain in Rust because
-//! they inspect host logger state or the `BexExternalValue` throw layout, or
-//! need a program of their own (the corpus is one program).
-
 use std::sync::Arc;
 
 use baml_tests::baml_test;
@@ -326,10 +319,6 @@ async fn scenario_6_extracts_and_calls_the_live_aliased_function() {
     assert_eq!(report.logs[0].body, "LIVE_PLAN:ship");
 }
 
-/// A class a runtime-compiled package declares is finalized even though no
-/// class of the host program has a finalizer: the graft raises the heap's
-/// finalizable-classes flag, so the collector's scan runs. A program of its
-/// own, because the corpus program declares finalizers of its own.
 #[tokio::test]
 async fn a_runtime_packages_class_is_finalized_without_a_host_finalizer() {
     let output = baml_test!(

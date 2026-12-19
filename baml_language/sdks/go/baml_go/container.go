@@ -8,8 +8,6 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// List encodes a present BAML list. A nil Go slice is a present empty list;
-// nullable lists use Optional around ListEncoder to represent BAML null.
 func listInput(inputs []Input, itemType *BAMLType) Input {
 	prepare := func(transaction *inputTransaction) (*cffi.InboundValue, error) {
 		var stated *cffi.BamlTy
@@ -42,8 +40,6 @@ func listInput(inputs []Input, itemType *BAMLType) Input {
 	return Input{deferred: &inputEncoder{encode: prepare}}
 }
 
-// ListEncoder adapts an element encoder into the shape used by nested and
-// nullable generated codecs.
 func ListEncoder[T any](encode func(T) Input) func([]T) Input {
 	return func(values []T) Input {
 		inputs := make([]Input, 0, len(values))
@@ -54,9 +50,6 @@ func ListEncoder[T any](encode func(T) Input) func([]T) Input {
 	}
 }
 
-// ListEncoderWithType is the generated-code form of ListEncoder. Generated
-// APIs know the exact BAML item type even when Go reflection cannot distinguish
-// two wire types with the same surface (notably bigint and bigint?).
 func ListEncoderWithType[T any](itemType BAMLType, encode func(T) Input) func([]T) Input {
 	return func(values []T) Input {
 		inputs := make([]Input, 0, len(values))
@@ -67,19 +60,11 @@ func ListEncoderWithType[T any](itemType BAMLType, encode func(T) Input) func([]
 	}
 }
 
-// Map encodes a present BAML map with string keys. Entries are sorted so the
-// protobuf representation is deterministic. A nil Go map is a present empty
-// map; nullable maps use Optional around MapEncoder.
-// NamedInput is one ordered map row. Reflection constructors use a slice of
-// these rows because Go maps do not preserve insertion order.
 type NamedInput struct {
 	Name  string
 	Value Input
 }
 
-// OrderedMap preserves rows exactly as supplied, as a map whose values are of
-// valueType. Duplicate keys are retained for the native compiler-equivalent
-// validator to diagnose.
 func OrderedMap(valueType BAMLType, values []NamedInput) Input {
 	keys := make([]string, len(values))
 	inputs := make([]Input, len(values))
@@ -134,8 +119,6 @@ func inputsAreStatic(inputs []Input) bool {
 	return true
 }
 
-// MapEncoder adapts a value encoder into the shape used by nested and
-// nullable generated codecs.
 func MapEncoder[T any](encode func(T) Input) func(map[string]T) Input {
 	return func(values map[string]T) Input {
 		keys := make([]string, 0, len(values))
@@ -151,8 +134,6 @@ func MapEncoder[T any](encode func(T) Input) func(map[string]T) Input {
 	}
 }
 
-// MapEncoderWithType is the generated-code form of MapEncoder. It carries the
-// exact BAML value type independently of Go's reflected map element type.
 func MapEncoderWithType[T any](valueType BAMLType, encode func(T) Input) func(map[string]T) Input {
 	return func(values map[string]T) Input {
 		keys := make([]string, 0, len(values))

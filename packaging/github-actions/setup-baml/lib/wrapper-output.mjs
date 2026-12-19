@@ -34,8 +34,6 @@ export function resolveSelector(output) {
   return validateSelector(selector);
 }
 
-// Wrapper 0.3+ prints `baml wrapper X` and then passes --version through to the
-// selected toolchain (`baml-cli X`); wrapper 0.2 printed `baml toolchain X (...)`.
 export function resolveVersion(output) {
   const match =
     output.match(/^baml-cli ([^\s(]+)(?:\s|$)/m) ??

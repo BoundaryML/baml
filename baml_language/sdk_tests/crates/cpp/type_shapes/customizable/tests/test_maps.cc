@@ -1,6 +1,3 @@
-// Roundtrip coverage for baml_sdk::maps - map Ty variants.
-// Port of roundtrip_tests/test_maps.py. Enum-keyed maps are dropped for the
-// same outbound-schema reason recorded in the python file.
 #include <baml_sdk.h>
 #include <baml_test.h>
 

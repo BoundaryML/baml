@@ -1,8 +1,4 @@
 import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
-/** Shared retained-callable and cancelled-waiter contracts.
- * No particular async closure API or callback cancellation mechanism is
- * required. Native-blocking regressions need an external process deadline.
- */
 import "./baml_sdk/index.js";
 import { BamlAbortError } from "@boundaryml/baml-bridge";
 import { describe, expect, it } from "vitest";

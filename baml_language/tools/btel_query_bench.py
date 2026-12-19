@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""BTEL query prototype measurements. Standard library only; Linux.
-
-record: fixed-work recording in fresh processes. Variants: telemetry off (base
-        and branch binaries), recording on the base commit, recording on this
-        branch, and this branch with a `baml query` reader once per second.
-query:  first query with no index, unchanged-source queries in new processes
-        and on one reused connection, CAS filters, index size.
-growth: refresh cost for a fixed small addition to increasing history.
-
-Cache conditions: "warm" runs follow earlier reads of the same files. "evicted"
-runs first fsync and drop the source and index files from the page cache with
-POSIX_FADV_DONTNEED; binaries and libraries stay cached.
-"""
 import argparse
 import hashlib
 import json
@@ -27,7 +14,6 @@ import time
 WORKLOADS = ["tiny", "dense", "spawn", "capture-repeat", "capture-unique"]
 QUERIES = {
     "count": "SELECT count(*) FROM spans",
-    # Newest root calls: every span's start is formatted before sorting.
     "roots": "SELECT * FROM spans WHERE span_type = 'future' AND parent_span_id IS NULL "
     "ORDER BY start_time DESC LIMIT 20",
     "stats": "SELECT function_name, sum(invocation_count) AS calls, sum(total_time) AS total_ns "
@@ -50,14 +36,12 @@ class Child:
             "wall_ms": self.wall_s * 1e3,
             "cpu_s": u.ru_utime + u.ru_stime,
             "peak_rss_bytes": u.ru_maxrss * 1024,
-            # Linux charges reads that reach storage and pages dirtied by writes.
             "storage_read_bytes": u.ru_inblock * 512,
             "written_bytes": u.ru_oublock * 512,
         }
 
 
 def run_child(command, env=None):
-    """Run to completion and keep the child's own rusage (wait4)."""
     start = time.perf_counter()
     process = subprocess.Popen([str(c) for c in command], env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -93,7 +77,6 @@ def evict(root):
 
 
 def resident_bytes(root):
-    """Page-cache residency of `root`'s files, via util-linux fincore."""
     paths = [str(p) for p in files_under(root)]
     if not paths or not shutil.which("fincore"):
         return None
@@ -146,7 +129,6 @@ class Bench:
         env = dict(os.environ, CI="true")
         child = run_child([self.args.baml, "local", "recordings", "query", "--project-dir", project, "--output-format", "json",
                            *flags, sql], env=env)
-        # A query that returns a result exits 0, incomplete or not; `status` tells them apart.
         if child.code:
             raise RuntimeError(f"query {sql!r} exited {child.code}:\n{child.err}")
         result = json.loads(child.out)
@@ -160,8 +142,6 @@ class Bench:
             "diagnostics": result["outcome"]["diagnostics"],
             **child.resources(),
         }
-
-    # -- record ---------------------------------------------------------------
 
     def calibrate(self, workload):
         project = self.args.storage_root / f"pilot-{workload}"
@@ -206,13 +186,10 @@ class Bench:
                     if reader:
                         stop.set()
                         reader.join()
-                        # The final refresh applies whatever the reader had not seen.
                         samples.append(self.query(project, QUERIES["count"]))
                     self.emit({"experiment": "record", "variant": variant, "repeat": repeat,
                                **row, "reader": samples or None})
                     shutil.rmtree(project, ignore_errors=True)
-
-    # -- query ----------------------------------------------------------------
 
     def build_fixture(self, name, workload, roots, extra=()):
         project = self.args.storage_root / "fixtures" / name
@@ -240,7 +217,6 @@ class Bench:
                        "resident_before": before, "resident_after": resident_bytes(project / ".baml")})
             names = list(QUERIES)
             for cache in ("warm", "evicted"):
-                # Forced rebuild: every query starts with no index.
                 for repeat in range(self.args.query_repeats):
                     rng.shuffle(names)
                     for name in names:
@@ -251,7 +227,6 @@ class Bench:
                         self.emit({"experiment": "query", "phase": f"first-{cache}",
                                    "fixture": fixture, "query": name, "repeat": repeat,
                                    **result, "source": source_stats(project)})
-                # Unchanged source, new process per query.
                 for repeat in range(self.args.query_repeats):
                     rng.shuffle(names)
                     for name in names:
@@ -271,8 +246,6 @@ class Bench:
             self.emit({"experiment": "query", "phase": "size", "fixture": fixture,
                        **source_stats(project), **sqlite_pragmas(project)})
 
-    # -- growth ---------------------------------------------------------------
-
     def add(self, project, roots):
         return self.record(self.args.bench, "btel", self.args.growth_workload, roots, project)
 
@@ -285,7 +258,6 @@ class Bench:
             while bulks < level:
                 self.add(project, self.args.growth_bulk_roots)
                 bulks += 1
-            # Apply the bulk outside the measurement.
             self.query(project, QUERIES["count"])
             history = source_stats(project)
             print(f"growth {level} bulks: {history}", flush=True)
@@ -308,7 +280,6 @@ def sqlite_pragmas(project):
     path = Path(project) / ".baml/btel/query.sqlite"
     if not path.exists():
         return {}
-    # Immutable: read the main file without touching the WAL or lock files.
     conn = sqlite3.connect(f"file:{path}?immutable=1", uri=True)
     try:
         return {"sqlite_" + name: conn.execute(f"PRAGMA {name}").fetchone()[0]

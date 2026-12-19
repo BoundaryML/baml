@@ -1,14 +1,3 @@
-//! A program is emitted for one root's world — the root and its dependency
-//! closure — never for the whole database.
-//!
-//! One database may hold several workspace roots (the LSP serves every open
-//! project from one process). Each is its own program: same-named
-//! declarations in two roots never meet, one root's errors do not block
-//! another's build, and each program's stdlib prefix is the same
-//! user-independent slice. Every scenario needs two workspace roots in one
-//! database, which only the harness can build, so they live here rather than
-//! in the BAML corpus.
-
 use std::sync::Arc;
 
 use baml_base::SourceRoot;
@@ -22,8 +11,6 @@ use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use bex_vm_types::Program;
 use sys_native::SysOpsExt;
 
-/// A database with the stdlib and two unnamed workspace roots, each with
-/// one file.
 fn two_workspaces(first: &str, second: &str) -> (ProjectDatabase, SourceRoot, SourceRoot) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -44,8 +31,6 @@ fn two_workspaces(first: &str, second: &str) -> (ProjectDatabase, SourceRoot, So
     (db, a, b)
 }
 
-/// Every object of `program`, serialized — objects carry no equality of
-/// their own, so byte identity is the comparison.
 fn object_bytes(program: &Program) -> Vec<Vec<u8>> {
     program
         .objects
@@ -54,8 +39,6 @@ fn object_bytes(program: &Program) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The user-defined function names in `program`, rendered under the label of
-/// the package holding each.
 fn function_names(program: &Program) -> Vec<String> {
     (0..program.objects.len())
         .filter_map(|index| program.function_name(bex_vm_types::ObjectIndex::from_raw(index)))
@@ -87,13 +70,10 @@ async fn run_main(program: Program) -> BexExternalValue {
 #[test]
 fn each_workspace_root_is_its_own_world() {
     let (db, a, b) = two_workspaces("class Point { x int }\n", "class Point { y string }\n");
-    // Both roots are labelled by the stand-in — a label is not an identity
-    // — and neither program holds the other root.
     let viewpoint = Viewpoint::canonical(&db);
     assert_eq!(viewpoint.display_package(a), viewpoint.display_package(b));
     assert!(world_roots(&db, a).contains(&a) && !world_roots(&db, a).contains(&b));
     assert!(world_roots(&db, b).contains(&b) && !world_roots(&db, b).contains(&a));
-    // Each world is the stdlib plus the one root, in table order.
     let stdlib: Vec<SourceRoot> = db
         .source_roots()
         .into_iter()
@@ -114,7 +94,6 @@ fn same_named_declarations_in_two_roots_emit_as_two_programs() {
         .expect("the world checks")
         .compile(OptLevel::Two)
         .expect("root b emits alone");
-    // Exactly one `Point` per program, the workspace's own.
     let points_a = baml_tests::engine::classes_named(&program_a, "Point");
     let points_b = baml_tests::engine::classes_named(&program_b, "Point");
     let [(name_a, tag_a)] = points_a.as_slice() else {
@@ -124,9 +103,6 @@ fn same_named_declarations_in_two_roots_emit_as_two_programs() {
         panic!("program b holds one Point: {points_b:?}");
     };
     assert_eq!(name_a, name_b, "each is its program's workspace package");
-    // Tags are per program: the linker assigns each declaration the tag of its
-    // object index, and these two programs lay out identically, so the two
-    // `Point`s agree — they never share a VM.
     assert_eq!(tag_a, tag_b);
 }
 
@@ -167,7 +143,6 @@ fn one_roots_errors_do_not_block_another() {
         panic!("root b has a type error and must not build");
     };
     assert_eq!(refused.errors().len(), 1);
-    // The error is reported against b's file only.
     let errors: Vec<_> = baml_db::collect_compiler2_diagnostics(&db)
         .into_iter()
         .filter(|diagnostic| diagnostic.severity == Severity::Error)
@@ -189,9 +164,6 @@ fn every_world_shares_the_stdlib_prefix() {
         "function main() -> int throws never { 1 }\n",
         "class Other { z bool }\n",
     );
-    // The linker lays the stdlib group out first, so the stdlib packages'
-    // objects are a prefix of every program: as many objects as their
-    // outputs hold, whichever root the program is for.
     let stdlib_prefix_len = |program: &Program| -> usize {
         program
             .packages

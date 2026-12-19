@@ -1,8 +1,3 @@
-/**
- * Loads the packaged playground HTML, rewrites Vite asset URLs to VS Code
- * webview URIs, and injects the websocket URL for the Rust playground server.
- */
-
 import { promises as fs } from 'fs';
 import { Uri, type Webview } from 'vscode';
 
@@ -11,7 +6,6 @@ export async function getPlaygroundHtml(webview: Webview, extensionUri: Uri, por
   const indexPath = Uri.joinPath(playgroundRoot, 'index.html').fsPath;
   let html = await fs.readFile(indexPath, 'utf8');
 
-  // Strip any existing CSP meta tag from the fetched HTML.
   html = html.replace(/<meta[^>]*Content-Security-Policy[^>]*>/gi, '');
 
   html = html.replace(
@@ -22,7 +16,6 @@ export async function getPlaygroundHtml(webview: Webview, extensionUri: Uri, por
     },
   );
 
-  // Inject CSP and a global WS URL right after <head>.
   const inject = [
     `<meta http-equiv="Content-Security-Policy"`,
     `      content="default-src 'none';`,

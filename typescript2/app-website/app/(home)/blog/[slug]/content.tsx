@@ -12,7 +12,6 @@ import rehypeHighlightCode from '../../../../lib/mdx/rehype-highlight-code';
 import rehypePreserveCodeProps from '../../../../lib/mdx/rehype-preserve-code-props';
 import remarkCodeMetadata from '../../../../lib/mdx/remark-code-metadata';
 
-// Rehype plugin to fix invalid HTML nesting (e.g., <ol> inside <p>)
 function rehypeFixInvalidNesting() {
   return (tree: unknown) => {
     const visit = (node: unknown) => {
@@ -22,7 +21,6 @@ function rehypeFixInvalidNesting() {
         children?: unknown[];
       };
       if (typedNode.type === 'element' && typedNode.tagName === 'p') {
-        // Check if paragraph contains block-level elements
         const hasBlockElements = typedNode.children?.some((child: unknown) => {
           const typedChild = child as { type?: string; tagName?: string };
           return (
@@ -34,12 +32,10 @@ function rehypeFixInvalidNesting() {
         });
 
         if (hasBlockElements) {
-          // Replace the paragraph with a div to allow block elements
           typedNode.tagName = 'div';
         }
       }
 
-      // Recursively visit children
       if (typedNode.children) {
         typedNode.children.forEach(visit);
       }
@@ -54,8 +50,6 @@ export async function PostBody({ children }: { children: string }) {
   const { content }: CompileMDXResult = await compileMDX({
     components: mdxComponents,
     options: {
-      // Blog MDX uses JS expressions in props (e.g. DevSpotlight users={[...]}, SapTechniqueTitle takeaways={{...}}).
-      // Content is trusted (from repo). blockDangerousJS stays default for safety.
       blockJS: false,
       mdxOptions: {
         format: 'mdx',

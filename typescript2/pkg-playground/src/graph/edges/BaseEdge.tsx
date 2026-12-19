@@ -9,17 +9,6 @@ import { getMarkerColors } from './Marker';
 import { useGraphThemeContext } from '../theme';
 import type { WorkflowEdgeData } from '../types';
 
-/**
- * Build an SVG path from an orthogonal polyline (axis-aligned segments)
- * with rounded corners at each turn.
- *
- * Each interior point is a corner: we cut the radius off both adjacent
- * segments and join them with a quadratic curve through the original
- * corner. Diagonal segments fall back to a straight L (no rounding).
- *
- * Ported from the typescript/ implementation — keeps edge routes faithful
- * to ELK's computed bend points instead of letting smoothstep guess.
- */
 function pathFromPoints(
   points: { x: number; y: number }[],
   radius = 12,
@@ -98,7 +87,6 @@ export const BaseEdge = memo<EdgeProps<Edge<WorkflowEdgeData>>>(
 
     let edgePath: string;
     if (data?.points && data.points.length >= 2) {
-      // ELK-routed polyline — orthogonal segments with rounded corners.
       edgePath = pathFromPoints(data.points, 12);
     } else {
       [edgePath] = getSmoothStepPath({

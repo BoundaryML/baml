@@ -8,9 +8,6 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// Supported subset of the direct Python test_forward_refs.py port. Recursive
-// aliases are deferred; the uninhabitable required self-reference remains
-// compile-only in both languages.
 func Test_round_trip_forward_ref_other(t *testing.T) {
 	want := baml_sdk.ForwardRefsOther{V: 7}
 	got, err := baml_sdk.ForwardRefsRoundTripOther(context.Background(), want)
@@ -31,4 +28,3 @@ func Test_round_trip_forward_ref_g_node_int(t *testing.T) {
 	}
 }
 
-// Python recursive-alias tests remain deferred with recursive unions.

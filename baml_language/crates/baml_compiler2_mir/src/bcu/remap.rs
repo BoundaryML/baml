@@ -1,18 +1,8 @@
-//! Cross-package `MirFunctionBody` ID remapping for O2 inlining, plus
-//! in-place worker-delta ID remapping for parallel lowering & inlining.
-
 use baml_bcu::{BcuSpan, FuncId, FuncKey, GlobalId, LocalFunc, TypeDefId, mir as bcu_mir};
 use baml_type::WireName;
 
 use super::{BcuResolver, ModuleInterner, intern::DeltaRemap};
 
-/// Remap every module-local ID (`TypeDefId`, `GlobalId`, `FuncId`, `BcuFileId`,
-/// `BcuSpan`) in `body` from `src` into `dst`, re-canonicalizing union ordering
-/// in local/capture types for `dst`'s `TypeDefId` order.
-///
-/// Only touches the executable `MirFunctionBody` — skips `signature`,
-/// `span`, and `lambdas` so unused foreign imports are never
-/// pulled into `dst`.
 pub(crate) fn remap_mir_body<'db>(
     body: &bcu_mir::MirFunctionBody,
     src: &BcuResolver<'_, 'db>,
@@ -566,20 +556,12 @@ impl Remapper<'_, '_, '_> {
     }
 }
 
-// ============================================================================
-// In-place worker-delta remapping for parallel lowering & O2 inlining
-// ============================================================================
-
-/// Remap a worker-local [`FuncKey`] into the main interner's ID space using a
-/// [`DeltaRemap`] whose `deps`, `types`, and `globals` tables are populated.
 pub(super) fn remap_func_key_with_delta(key: &FuncKey, remap: &DeltaRemap) -> FuncKey {
     let mut out = key.clone();
     remap_func_key_in_place(&mut out, remap);
     out
 }
 
-/// Remap every worker-local import ID (`>= base.*`) inside a lowered
-/// [`LocalFunc`] into the main interner's ID space in place.
 pub(super) fn remap_local_func_in_place(local_func: &mut LocalFunc, remap: &DeltaRemap) {
     if remap.is_identity() {
         return;
@@ -591,9 +573,6 @@ pub(super) fn remap_local_func_in_place(local_func: &mut LocalFunc, remap: &Delt
     remap_mir_function_in_place(&mut local_func.body, remap);
 }
 
-/// Remap every worker-local import ID (`>= base.*`) inside a [`MirFunction`]
-/// (including nested `lambdas`, `signature`, and `inline_scopes`)
-/// into the main interner's ID space in place.
 pub(super) fn remap_mir_function_in_place(func: &mut bcu_mir::MirFunction, remap: &DeltaRemap) {
     if remap.is_identity() {
         return;

@@ -1,21 +1,3 @@
-//! BAML Compiler Benchmarks
-//!
-//! Run with: cargo bench --bench compiler_benchmark
-//!
-//! These complement the VM execution benchmarks in runtime_benchmark.rs.
-//! Compiler benchmarks measure the cost of turning BAML source into a bytecode
-//! `Program` (parse → HIR → TIR → MIR → emit); the runtime benchmarks measure
-//! how fast that bytecode then executes.
-//!
-//! Two reference workloads are provided:
-//!   * `compile_empty_project` — an empty project (a single file with nothing
-//!     but a comment). With no user code to lower, the wall-clock here is the
-//!     compiler's *constant overhead* (loading builtin stubs, Salsa setup,
-//!     empty-program emit), so it acts as a fixed-cost baseline.
-//!   * `compile_baml_tests_project` — the whole `baml_src/` test project (dozens
-//!     of files exercising every language feature). This is the realistic
-//!     multi-file compilation workload.
-
 use std::path::{Path, PathBuf};
 
 use baml_compiler2_emit::OptLevel;
@@ -32,18 +14,8 @@ fn main() {
     divan::main();
 }
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-/// A project loaded from disk as `(canonical_path, contents)` pairs.
-///
-/// Reading the source files off disk is done once, up front, so it never
-/// pollutes the measured region — each benchmark sample only pays for building
-/// a fresh `ProjectDatabase` and compiling it.
 type ProjectSources = Vec<(PathBuf, String)>;
 
-/// Read every `.baml` file under `root` into memory.
 fn read_project(root: &Path) -> ProjectSources {
     discover_baml_files(root)
         .into_iter()
@@ -55,9 +27,6 @@ fn read_project(root: &Path) -> ProjectSources {
         .collect()
 }
 
-/// Build a fresh [`ProjectDatabase`] rooted at `root` and populated with
-/// `sources`. Mirrors how the CLI loads a project (the workspace root first,
-/// then add each discovered file) so the compiler sees the same project shape.
 fn build_db(root: &Path, sources: &ProjectSources) -> ProjectDatabase {
     let mut db = ProjectDatabase::new();
     db.workspace(root);
@@ -67,8 +36,6 @@ fn build_db(root: &Path, sources: &ProjectSources) -> ProjectDatabase {
     db
 }
 
-/// Check and compile a populated database to bytecode: the world is checked
-/// before it emits, so the measured step includes the check.
 fn compile(db: &ProjectDatabase) {
     let package = db
         .workspace_root()
@@ -80,10 +47,6 @@ fn compile(db: &ProjectDatabase) {
     black_box(program);
 }
 
-/// Benchmark compiling the project rooted at `root`: read sources once, then
-/// per sample build a fresh (uncached) database and compile it. A fresh
-/// database is required because Salsa would otherwise memoize the first
-/// compile and every later sample would measure a cache hit.
 fn bench_compile_project(bencher: Bencher, root: &Path) {
     let sources = read_project(root);
     bencher
@@ -91,25 +54,12 @@ fn bench_compile_project(bencher: Bencher, root: &Path) {
         .bench_values(|db| compile(&db));
 }
 
-// ============================================================================
-// Benchmarks
-// ============================================================================
-
-/// Constant-overhead baseline: an empty project (the `projects/empty` fixture,
-/// whose only file is a comment). With no user code to compile, the measured
-/// time is the compiler's fixed cost (builtin stubs, Salsa setup, empty emit).
 #[divan::bench]
 fn compile_empty_project(bencher: Bencher) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/empty");
     bench_compile_project(bencher, &root);
 }
 
-/// Realistic multi-file workload: the full `baml_src/` test project.
-///
-/// A single compile of this project takes seconds, so the sample count is
-/// capped at a handful (one compile per sample) to keep the overall benchmark
-/// runtime reasonable — the per-sample cost is large enough that even a few
-/// samples give a stable median.
 #[divan::bench(sample_count = 5, sample_size = 1)]
 fn compile_baml_tests_project(bencher: Bencher) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");

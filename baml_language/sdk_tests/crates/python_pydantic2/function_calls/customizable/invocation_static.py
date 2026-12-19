@@ -1,4 +1,3 @@
-"""Public invocation signatures, checked against the actual generated SDK."""
 
 from typing_extensions import assert_type
 

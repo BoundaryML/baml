@@ -1,46 +1,13 @@
-//! String-literal escape decoding.
-//!
-//! Single source of truth for escape sequences across the BAML compiler. Used
-//! by regular `"..."` literals, BEP-049 backtick `` `...` `` literals, and
-//! `b"..."` byte string literals. Raw `r"..."` literals process no escapes.
-//!
-//! Recognized escapes (every literal):
-//! - `\\`, `\"`, `\'`, `` \` ``, `\$`, `\/`
-//! - `\n`, `\t`, `\r`, `\b` (U+0008), `\f` (U+000C), `\0` (always NUL; BAML
-//!   has no octal escapes, so `\01` is NUL followed by `1`)
-//! - `\xHH`: exactly two hex digits. Strings accept `\x00`-`\x7F` only (Rust's
-//!   rule); byte strings accept any byte value.
-//! - `\uHHHH` and `\u{H...}` (strings only): `\u{...}` takes 1-6 hex digits,
-//!   with `_` allowed between digits. A high surrogate immediately followed by
-//!   a low surrogate, written in either form, combines into one code point
-//!   (`\uD83D\uDE00` is U+1F600), so JSON string bodies can be pasted as-is.
-//!   An unpaired surrogate is invalid.
-//!
-//! `\$` covers the `\${` disambiguation from §8 of BEP-049: backslash before
-//! `$` always produces a literal `$`, so `\${name}` renders as `${name}`.
-//!
-//! Anything else after a backslash (`\d`, `\v`, `\U0001F600`, a backslash at
-//! the end of a line, ...) is an [`EscapeIssue`]. Decoding is lenient: an
-//! offending sequence is kept verbatim in the decoded value, and the compiler
-//! reports it through the `*_escape_issues` functions, which run the same
-//! scanner.
-
 use std::fmt;
 
-/// Decode escapes for a regular `"..."` string literal body (i.e., the text
-/// between the surrounding quotes, with quotes already stripped).
 pub fn unescape_string_literal(input: &str) -> String {
     decode_str(input, LiteralKind::Quoted, &mut Vec::new())
 }
 
-/// Decode escapes for a BEP-049 backtick string literal body (i.e., the text
-/// between the surrounding backtick runs, with delimiters already stripped).
 pub fn unescape_backtick_string_literal(input: &str) -> String {
     decode_str(input, LiteralKind::Backtick, &mut Vec::new())
 }
 
-/// Decode escapes for a `b"..."` byte string literal body (the text between
-/// `b"` and `"`).
 pub fn unescape_byte_string_literal(input: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(input.len());
     scan(
@@ -59,105 +26,66 @@ pub fn unescape_byte_string_literal(input: &str) -> Vec<u8> {
     bytes
 }
 
-/// Invalid escape sequences in a regular `"..."` string literal body.
-/// Offsets are byte offsets into `input`.
 pub fn string_literal_escape_issues(input: &str) -> Vec<EscapeIssue> {
     let mut issues = Vec::new();
     scan(input, LiteralKind::Quoted, |_| {}, &mut issues);
     issues
 }
 
-/// Invalid escape sequences in one literal-text run of a backtick string
-/// literal. Offsets are byte offsets into `input`.
 pub fn backtick_string_literal_escape_issues(input: &str) -> Vec<EscapeIssue> {
     let mut issues = Vec::new();
     scan(input, LiteralKind::Backtick, |_| {}, &mut issues);
     issues
 }
 
-/// Invalid escape sequences and non-ASCII characters in a `b"..."` byte
-/// string literal body. Offsets are byte offsets into `input`.
 pub fn byte_string_literal_escape_issues(input: &str) -> Vec<EscapeIssue> {
     let mut issues = Vec::new();
     scan(input, LiteralKind::Bytes, |_| {}, &mut issues);
     issues
 }
 
-/// A sequence in a literal body that does not decode. The decoded value keeps
-/// it verbatim.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EscapeIssue {
-    /// Byte offset of the start of the sequence (normally the backslash).
     pub start: usize,
-    /// Byte length of the offending sequence.
     pub len: usize,
-    /// The offending source text, `len` bytes from `start`.
     pub text: String,
     pub kind: EscapeIssueKind,
-    /// The kind of literal the sequence appears in, so messages can quote it
-    /// in the same syntax.
     pub literal: LiteralKind,
-    /// Whether an unknown escape's message also suggests a raw `r"..."`
-    /// string. Starts true for quoted literals; the caller clears it where
-    /// raw strings aren't accepted (types, patterns, attributes, ...).
     pub suggest_raw_string: bool,
 }
 
-/// The kind of literal an [`EscapeIssue`] comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LiteralKind {
-    /// `"..."`
     Quoted,
-    /// `` `...` ``
     Backtick,
-    /// `b"..."`
     Bytes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EscapeIssueKind {
-    /// `\` followed by a character that is not an escape (e.g. `\d`, `\v`).
     Unknown(char),
-    /// `\UHHHHHHHH` (Python's long Unicode escape).
     LongUnicode,
-    /// `\N{name}` (Python's named Unicode escape).
     NamedUnicode,
-    /// `\x` not followed by two hex digits.
     InvalidHex,
-    /// `\x80`-`\xFF` outside a byte string.
     NonAsciiHex(u8),
-    /// A malformed `\u` escape.
     InvalidUnicode(UnicodeEscapeError),
-    /// `\u{...}` naming a value above U+10FFFF.
     OutOfRange,
-    /// A surrogate code point that is not half of a high/low pair.
     LoneSurrogate(u32),
-    /// A `\u` escape in a byte string. `utf8` holds the code point's UTF-8
-    /// encoding when the escape is otherwise valid.
     UnicodeInByteString { utf8: Option<Vec<u8>> },
-    /// A literal non-ASCII character in a byte string.
     NonAsciiInByteString(char),
 }
 
-/// Why a `\u` escape is malformed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnicodeEscapeError {
-    /// `\u` followed by neither four hex digits nor `{`.
     Malformed,
-    /// `\u{` without a closing `}`.
     Unterminated,
-    /// A character other than a hex digit or `_` inside `\u{...}`.
     InvalidChar(char),
-    /// `\u{}`.
     Empty,
-    /// More than six hex digits inside `\u{...}`.
     TooLong,
-    /// `_` at the start or end of the digits in `\u{...}`.
     MisplacedUnderscore,
 }
 
 impl EscapeIssueKind {
-    /// A short label for the offending span.
     pub fn label(&self) -> &'static str {
         match self {
             EscapeIssueKind::Unknown(_) => "unknown escape",
@@ -169,8 +97,6 @@ impl EscapeIssueKind {
 }
 
 impl LiteralKind {
-    /// `body` spelled as a literal of this kind, so a message quotes source
-    /// text in the same syntax the user wrote it in.
     fn quote(self, body: &str) -> String {
         match self {
             LiteralKind::Quoted => format!("\"{body}\""),
@@ -281,7 +207,6 @@ impl fmt::Display for EscapeIssue {
     }
 }
 
-/// A readable name for `c` inside a diagnostic message.
 fn describe_char(c: char) -> String {
     match c {
         '\n' => "a newline".to_string(),
@@ -301,12 +226,9 @@ fn hex_bytes(bytes: &[u8]) -> String {
     })
 }
 
-/// One unit of decoded output.
 enum Piece<'a> {
     Char(char),
-    /// A raw byte from a byte string `\xHH` escape.
     Byte(u8),
-    /// Source text kept as-is because it did not decode.
     Verbatim(&'a str),
 }
 
@@ -334,9 +256,6 @@ fn scan<'a>(
     let mut i = 0;
     while let Some(c) = input[i..].chars().next() {
         if c != '\\' {
-            // BEP-049 §AA (TS parity): normalize line endings in backtick
-            // literal text. `\r\n` → `\n`, lone `\r` → `\n`. Mirrors
-            // typescript-go's scanner (scanner.go:1650-1660).
             if literal == LiteralKind::Backtick && c == '\r' {
                 i += if input[i + 1..].starts_with('\n') {
                     2
@@ -383,16 +302,12 @@ fn scan<'a>(
     }
 }
 
-/// Decode the escape at the start of `s` (which begins with `\`). Returns the
-/// decoded piece, or the issue, along with the byte length of the sequence.
 fn decode_escape(
     s: &str,
     literal: LiteralKind,
 ) -> Result<(Piece<'static>, usize), (EscapeIssueKind, usize)> {
     let rest = &s[1..];
     let Some(c) = rest.chars().next() else {
-        // A trailing backslash can't occur in a well-formed literal: it would
-        // have escaped the closing delimiter. Keep it as-is.
         return Ok((Piece::Char('\\'), 1));
     };
     let simple = match c {
@@ -445,16 +360,11 @@ fn decode_escape(
             };
             Err((EscapeIssueKind::NamedUnicode, len))
         }
-        // A line break after the backslash would be a line continuation,
-        // which BAML doesn't support. Point at the backslash alone so the
-        // diagnostic stays on one line.
         '\n' | '\r' => Err((EscapeIssueKind::Unknown(c), 1)),
         _ => Err((EscapeIssueKind::Unknown(c), 1 + c.len_utf8())),
     }
 }
 
-/// Decode a `\u` escape at the start of `s`, pairing a high surrogate with an
-/// immediately following low-surrogate `\u` escape.
 fn decode_unicode_escape(s: &str) -> Result<(char, usize), (EscapeIssueKind, usize)> {
     let (value, len) = unicode_escape_value(s)?;
     if let Some(ch) = char::from_u32(value) {
@@ -477,8 +387,6 @@ fn decode_unicode_escape(s: &str) -> Result<(char, usize), (EscapeIssueKind, usi
     Err((EscapeIssueKind::LoneSurrogate(value), len))
 }
 
-/// Parse the raw value of a `\uHHHH` or `\u{H...}` escape at the start of `s`
-/// (which begins with `\u`), without checking that it is a scalar value.
 fn unicode_escape_value(s: &str) -> Result<(u32, usize), (EscapeIssueKind, usize)> {
     let invalid = |err, len| Err((EscapeIssueKind::InvalidUnicode(err), len));
     let after_u = &s[2..];
@@ -496,7 +404,6 @@ fn unicode_escape_value(s: &str) -> Result<(u32, usize), (EscapeIssueKind, usize
         .take_while(|b| b.is_ascii_hexdigit() || *b == b'_')
         .count();
     let body = &braced[..body_len];
-    // `\u{` plus the body.
     let len = 3 + body_len;
     match braced[body_len..].chars().next() {
         Some('}') => {}
@@ -505,7 +412,6 @@ fn unicode_escape_value(s: &str) -> Result<(u32, usize), (EscapeIssueKind, usize
         }
         _ => return invalid(UnicodeEscapeError::Unterminated, len),
     }
-    // Include the closing brace.
     let len = len + 1;
     if body.is_empty() {
         return invalid(UnicodeEscapeError::Empty, len);
@@ -521,7 +427,6 @@ fn unicode_escape_value(s: &str) -> Result<(u32, usize), (EscapeIssueKind, usize
     Ok((value, len))
 }
 
-/// Byte length of the leading ASCII-hex-digit run of `s`, capped at `cap`.
 fn hex_run(s: &str, cap: usize) -> usize {
     s.bytes()
         .take(cap)
@@ -630,8 +535,6 @@ mod tests {
                 EscapeIssueKind::LoneSurrogate(0xD83D)
             ]
         );
-        // A high surrogate followed by something other than a low surrogate
-        // reports only the high surrogate; the next escape decodes normally.
         assert_eq!(issue_spans(r"\uD83D\u0041"), vec![r"\uD83D"]);
         assert_eq!(unescape_string_literal(r"\uD83D\u0041"), "\\uD83DA");
         assert_eq!(issue_spans(r"\uD83Dx\uDE00"), vec![r"\uD83D", r"\uDE00"]);
@@ -691,14 +594,12 @@ mod tests {
             );
         }
         assert_eq!(issue_spans(r"a\d+b\é"), vec![r"\d", r"\é"]);
-        // Unknown escapes are kept verbatim by the lenient decoder.
         assert_eq!(unescape_string_literal(r"\d+"), r"\d+");
     }
 
     #[test]
     fn rejects_line_continuation() {
         assert_eq!(issue_kinds("a\\\nb"), vec![EscapeIssueKind::Unknown('\n')]);
-        // The span stops at the backslash so it stays on one line.
         assert_eq!(issue_spans("a\\\nb"), vec!["\\"]);
     }
 
@@ -750,7 +651,6 @@ mod tests {
 
     #[test]
     fn backtick_normalizes_line_endings() {
-        // BEP-049 §AA / TypeScript-go scanner.go:1650-1660.
         assert_eq!(
             unescape_backtick_string_literal("line1\r\nline2"),
             "line1\nline2"
@@ -767,7 +667,6 @@ mod tests {
 
     #[test]
     fn quote_flavor_does_not_normalize_cr() {
-        // The CR/CRLF normalization is backtick-specific (BEP-049 §12).
         assert_eq!(unescape_string_literal("a\r\nb"), "a\r\nb");
     }
 

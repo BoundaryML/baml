@@ -1,5 +1,3 @@
-//! Wasm runtime implementation for `bridge_cffi`.
-
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -23,8 +21,6 @@ enum RuntimeState {
     Failed(String),
 }
 
-/// Workerd forbids entropy and I/O during module evaluation. Compile and decode
-/// eagerly, but construct the engine and execute `$init` on the first call.
 pub fn configure_workerd_runtime() {
     WORKERD.set(true);
     bex_project::configure_workerd_runtime();
@@ -114,11 +110,6 @@ pub(crate) fn get_runtime() -> Result<Arc<dyn Bex>, BridgeError> {
             pending
         };
 
-        // Release the slot borrow before executing initializers. Reentrant calls
-        // get an explicit error rather than a second engine or a RefCell panic.
-        // Our panic-abort WASM builds do not run unwind guards on Rust panics
-        // or traps; recovery of that instance is unsupported. BAML initializer
-        // failures return Err and take the recoverable Failed path below.
         match pending.build() {
             Ok(runtime) => {
                 *slot.borrow_mut() = RuntimeState::Ready(Arc::clone(&runtime));
@@ -141,8 +132,6 @@ pub async fn call_function_in_wasm(encoded_args: &[u8]) -> Vec<u8> {
 }
 
 pub fn call_function_in_wasm_sync(encoded_args: &[u8]) -> Vec<u8> {
-    // Engine construction acquires its initial heap permits with block_on.
-    // Complete it before entering the executor used for the synchronous call.
     match crate::decode_invocation_request(encoded_args) {
         Ok(call) => futures::executor::block_on(crate::execute_invocation(call)),
         Err(error) => error_to_outbound(error),

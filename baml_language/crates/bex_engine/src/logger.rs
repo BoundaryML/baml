@@ -1,8 +1,3 @@
-//! Independent, bounded structured-log capture.
-//!
-//! Logging has its own queue and heap lifetime. Enabling it neither enables
-//! profiling nor creates a profiler session, ring, store, or capture policy.
-
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},

@@ -1,11 +1,3 @@
-//! Extract the `rust function`s of the compiler2 `.baml` stdlib files.
-//!
-//! Iterates `baml_builtins2::ALL`, parses each file through the compiler2
-//! front-end (lex → parse → lower), and collects every function whose body is
-//! `FunctionBodyDef::Builtin(BuiltinKind::Vm)` or `BuiltinKind::Io` into a
-//! `NativeBuiltin` record. The `//rust:` directives a rust function declares
-//! travel on the lowered function as [`baml_compiler2_ast::ast::RustDirectives`].
-
 use baml_base::FileId;
 use baml_compiler_diagnostics::typed_parse_error_diagnostic;
 use baml_compiler2_ast::ast::{
@@ -18,7 +10,6 @@ use crate::types::{
     NativeEnum, Param, Receiver, ReceiverType, VmUsage,
 };
 
-/// Convert a byte offset in source text to a 1-based `(line, column)` pair.
 fn offset_to_line_col(source: &str, offset: u32) -> (usize, usize) {
     let offset = (offset as usize).min(source.len());
     let prefix = &source[..offset];
@@ -27,7 +18,6 @@ fn offset_to_line_col(source: &str, offset: u32) -> (usize, usize) {
     (line, col)
 }
 
-/// Returned when a builtin `.baml` file has parse errors or HIR lowering diagnostics.
 pub struct ExtractNativeBuiltinsError {
     message: String,
 }
@@ -46,20 +36,8 @@ impl std::fmt::Display for ExtractNativeBuiltinsError {
 
 impl std::error::Error for ExtractNativeBuiltinsError {}
 
-/// Stdlib packages outside `baml` that also declare IO `rust function`
-/// sys-ops, and so contribute to the generated IO dispatch surface (`SysOp`,
-/// the `IoNamespace*` traits, `RuntimeIo`).
-///
-/// Scanning is deliberately narrow: only the files that declare an IO rust
-/// function ([`declares_io_builtin`]) are kept, and only their IO builtins
-/// and class defs. A package's VM rust functions keep coming from its own
-/// per-package extraction (`extract_native_builtins_for`, used by `bex_vm`'s
-/// build script), so nothing else about these packages is dragged into the
-/// IO codegen.
 const EXTRA_IO_PACKAGES: &[&str] = &["ai", "reflect"];
 
-/// Whether `items` declare a rust function that lowers to an IO builtin
-/// (`//rust:async` without `//rust:allow_object_writes`), at the top level or in a class.
 fn declares_io_builtin(items: &[Item]) -> bool {
     let is_io = |f: &FunctionDef| matches!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
     items.iter().any(|item| match item {
@@ -69,18 +47,6 @@ fn declares_io_builtin(items: &[Item]) -> bool {
     })
 }
 
-/// Parse, lower, and extract every `rust function` from the `.baml` stdlib.
-///
-/// Returns `(vm_builtins, io_builtins, class_defs)`:
-/// - `vm_builtins`: VM rust functions of the `baml` package (run inline in
-///   the VM)
-/// - `io_builtins`: IO rust functions (async, dispatched via engine) of the
-///   `baml` package plus `EXTRA_IO_PACKAGES`
-/// - `class_defs`: `baml`-package class definitions with fields (for view/owned
-///   struct generation)
-///
-/// Fails with [`ExtractNativeBuiltinsError`] if any file has parse errors or non-empty HIR
-/// diagnostics (so codegen never runs on a silently broken stdlib).
 #[allow(clippy::type_complexity)]
 pub fn extract_native_builtins()
 -> Result<(Vec<NativeBuiltin>, Vec<NativeBuiltin>, Vec<NativeClassDef>), ExtractNativeBuiltinsError>
@@ -91,20 +57,11 @@ pub fn extract_native_builtins()
         let (_vm, extra_io, extra_classes) =
             extract_scoped(package, |_, items| declares_io_builtin(items))?;
         io_builtins.extend(extra_io);
-        // Classes declared alongside extra-package IO builtins (e.g. the
-        // `ai.Context` render-context surface) participate in owned/view
-        // struct generation so receiver methods and typed returns marshal
-        // through generated structs, exactly like `baml`-package classes.
-        // `filter_io_class_defs` still drops anything in a namespace without
-        // IO builtins, and `sys_op_variant_name` keys are package-qualified,
-        // so this cannot collide with `baml` names.
         class_defs.extend(extra_classes);
     }
     Ok((vm_builtins, io_builtins, class_defs))
 }
 
-/// [`extract_native_builtins`] scoped to one stdlib package, so each package
-/// with Rust-implemented builtins gets its own generated dispatch surface.
 #[allow(clippy::type_complexity)]
 pub fn extract_native_builtins_for(
     package: &str,
@@ -113,8 +70,6 @@ pub fn extract_native_builtins_for(
     extract_scoped(package, |_, _| true)
 }
 
-/// [`extract_native_builtins_for`] restricted to the package's files matching
-/// `keep_file`.
 #[allow(clippy::type_complexity)]
 fn extract_scoped(
     package: &str,
@@ -127,12 +82,8 @@ fn extract_scoped(
     let mut enums = PackageEnums::new();
     let mut diagnostic_lines: Vec<String> = Vec::new();
 
-    // Every file of the package is read for the enums it declares, which a
-    // kept file's signatures may name; only a kept file's builtins and
-    // classes are extracted.
     for builtin_file in baml_builtins2::ALL.iter().filter(|f| f.package == package) {
         let path = builtin_file.virtual_path();
-        // Real filesystem path for diagnostic messages (clickable in editors).
         let diag_path = format!(
             "{}/{}/{}",
             baml_builtins2::BAML_STD_DIR,
@@ -156,7 +107,6 @@ fn extract_scoped(
             continue;
         }
 
-        // Lower the tree to AST items.
         let (items, diags, _) =
             baml_compiler2_ast::lower_tree::lower_file_with_stdlib(&parsed.tree, None, None, true);
         for ld in &diags {
@@ -175,9 +125,6 @@ fn extract_scoped(
             continue;
         }
 
-        // Build the namespace prefix from the file's package and path-derived namespace.
-        // e.g. package="baml", path=["sys"] → "baml.sys"
-        //      package="baml", path=[]       → "baml"
         let namespace_prefix = builtin_file
             .namespace_path()
             .iter()
@@ -265,11 +212,8 @@ fn extract_scoped(
     Ok((vm_builtins, io_builtins, class_defs))
 }
 
-/// Every enum a package declares, by its dotted path.
 type PackageEnums = std::collections::BTreeMap<String, NativeEnum>;
 
-/// Turn each path in `ty` that names one of the package's `enums` into that
-/// enum. `scope` is the dotted namespace the type is written in.
 fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageEnums) {
     match ty {
         BamlType::Named(written) => {
@@ -302,8 +246,6 @@ fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageE
     }
 }
 
-/// The dotted path a type path written in `scope` names: a written `root.`
-/// is the package, and a bare name is in `scope`.
 pub(crate) fn written_path(written: &str, package: &str, scope: &str) -> String {
     if let Some(rest) = written.strip_prefix("root.") {
         format!("{package}.{rest}")
@@ -314,7 +256,6 @@ pub(crate) fn written_path(written: &str, package: &str, scope: &str) -> String 
     }
 }
 
-/// Extract the `rust function` methods of a class definition.
 fn extract_from_class(
     class_def: &ClassDef,
     namespace_prefix: &str,
@@ -339,7 +280,6 @@ fn extract_from_class(
             continue;
         };
 
-        // Merge class generics with method-level generics.
         let method_generics: Vec<String> = method
             .generic_params
             .iter()
@@ -362,9 +302,6 @@ fn extract_from_class(
 
         let throws = extract_throws(method);
 
-        // Always set receiver for class methods — even static methods (no `self`)
-        // need it for dispatch routing. The runtime path is
-        // "baml.sap._ParseCache._new" which dispatches via class name.
         let receiver_type = if has_self {
             ReceiverType::RefSelf
         } else {
@@ -372,8 +309,6 @@ fn extract_from_class(
         };
         let receiver = Some(Receiver {
             class_name: class_name.to_string(),
-            // The prefix's first segment is the PACKAGE (`baml.media`,
-            // `reflect.array`); the receiver namespace is everything after it.
             namespace: namespace_prefix
                 .split_once('.')
                 .map_or("", |(_, namespaces)| namespaces)
@@ -430,14 +365,6 @@ fn extract_from_class(
     }
 }
 
-/// Whether `class_def`'s values are instances with a generated `view::` struct:
-/// an `Object::Instance` of its fields, or the `Object::RustInstance` of a
-/// `rust class`. The `baml` package's classes that keep dedicated
-/// `Object` variants (Array, Map, String, `Uint8Array`) are not, and neither
-/// are field-less untagged classes (pure namespace markers, method-only
-/// classes). The ONE rule behind [`extract_class_fields`] and every receiver
-/// built for the class, so a receiver can never promise a view struct that was
-/// not generated.
 fn class_is_instance_backed(class_def: &ClassDef, namespace_prefix: &str) -> bool {
     let dedicated_variant = package_of(namespace_prefix) == baml_builtins2::PACKAGE_BAML
         && matches!(
@@ -447,8 +374,6 @@ fn class_is_instance_backed(class_def: &ClassDef, namespace_prefix: &str) -> boo
     !dedicated_variant && (!class_def.fields.is_empty() || class_def.is_rust)
 }
 
-/// The kind of Rust state of `class_def` if it is a `rust class`, looked up
-/// by its path.
 fn rust_type_of(
     class_def: &ClassDef,
     namespace_prefix: &str,
@@ -461,10 +386,6 @@ fn rust_type_of(
     })
 }
 
-/// Extract field definitions from a class, producing a `NativeClassDef`.
-///
-/// Returns `None` for classes that are not instance-backed
-/// ([`class_is_instance_backed`]).
 fn extract_class_fields(
     class_def: &ClassDef,
     namespace_prefix: &str,
@@ -516,7 +437,6 @@ fn extract_class_fields(
     })
 }
 
-/// Extract a `rust function` or IO `rust function` free function (not inside a class).
 fn extract_from_free_function(
     func_def: &FunctionDef,
     namespace_prefix: &str,
@@ -580,11 +500,6 @@ fn extract_from_free_function(
     }
 }
 
-/// The pipeline, VM usage, and yield capability of a native stdlib function.
-///
-/// Covers both `rust function` declarations and `//baml:trust_me_bro` stdlib
-/// functions that lower via `HeapOp` on Cranelift while keeping legacy
-/// `bex_vm` / `sys_ops` trait generation byte-for-byte identical.
 fn extract_builtin_binding(
     func: &FunctionDef,
     path: &str,
@@ -603,13 +518,8 @@ fn extract_builtin_binding(
     }
 }
 
-/// DELETE WHEN `bex_vm` IS REMOVED (along with the rest of `baml_builtins2_codegen`).
-///
-/// Legacy `bex_vm` / `sys_ops` binding metadata for stdlib functions migrated
-/// from `rust function` to `//baml:trust_me_bro` inline MIR heap ops.
 fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, bool)> {
     match path {
-        // Legacy IO sys-ops (`//rust:async` without `//rust:allow_object_writes`).
         "baml.future._task_report"
         | "baml.future._task_stack"
         | "baml.host._call_host_value"
@@ -618,7 +528,6 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.sys._sleep"
         | "baml.sys.collect_garbage" => Some((BuiltinPipeline::Io, VmUsage::None, false)),
 
-        // Legacy VM natives with `//rust:allow_object_writes` + `//rust:async` (`may_yield = true`).
         "baml.Array.join"
         | "baml.Map.has"
         | "baml.Map.set"
@@ -641,7 +550,6 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.ops.equals_equals"
         | "baml.ops.__dispatch_binary" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, true)),
 
-        // Legacy VM natives with `//rust:allow_object_writes` (`may_yield = false`).
         "baml.Array.push"
         | "baml.Array.pop"
         | "baml.Array.remove_at"
@@ -674,7 +582,6 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.sync._admitted"
         | "baml.Map._entries" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
 
-        // Legacy VM natives without directives (`VmUsage::None`, `may_yield = false`).
         "baml.Array.at"
         | "baml.Array.filled"
         | "baml.Array.concat"
@@ -698,24 +605,12 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
     }
 }
 
-/// How a `rust function`'s glue reaches the VM, from its `//rust:`
-/// directives: `//rust:allow_object_writes` takes the VM mutably, and `//rust:allow_object_writes` with
-/// `//rust:async` may yield to it.
 fn rust_binding(func: &FunctionDef) -> (VmUsage, bool) {
     let gc = func.directives.has(RustDirective::ObjectWrites);
     let vm_usage = if gc { VmUsage::MutRef } else { VmUsage::None };
     (vm_usage, gc && func.directives.has(RustDirective::Async))
 }
 
-/// Extract error categories from the `throws` clause of an IO function.
-///
-/// The `throws` field is `Option<SpannedTypeExpr>`. For a single error like
-/// `throws root.errors.Io`, it's `TypeExprKind::Path(["root", "errors", "Io"])`.
-/// For multiple errors like `throws root.errors.Io | root.errors.Timeout`,
-/// it's `TypeExprKind::Union([Path(...), Path(...)])`.
-/// The error categories of a builtin's `throws` clause: none for
-/// `throws never` (the `Never` type yields no categories) or for an omitted
-/// clause, which on a rust function means `throws never`.
 fn extract_throws(func: &FunctionDef) -> Vec<String> {
     func.throws
         .as_ref()
@@ -748,23 +643,16 @@ fn extract_throw_categories(ty: &TypeExpr) -> Vec<String> {
     }
 }
 
-/// The package of a `{package}` or `{package}.{ns…}` prefix: the stdlib
-/// package's fixed name, which a native key spells a written `root.` as.
 fn package_of(namespace_prefix: &str) -> &str {
     namespace_prefix
         .split_once('.')
         .map_or(namespace_prefix, |(package, _)| package)
 }
 
-/// The namespace-only part of a `{package}` or `{package}.{ns…}` prefix.
 fn namespace_only(namespace_prefix: &str) -> String {
     let ns = namespace_prefix
         .split_once('.')
         .map_or(String::new(), |(_, rest)| rest.to_string());
-    // The generated dispatch idents (`__dispatch_{ns}`, `IoNamespace{Ns}`)
-    // take the namespace as one identifier segment; a NESTED namespace
-    // would reach `format_ident!` as a dotted string and panic
-    // inscrutably inside syn. Fail here with the actual reason instead.
     assert!(
         !ns.contains('.'),
         "nested builtin namespace `{ns}` is unsupported by the sys-op ident scheme"
@@ -772,24 +660,14 @@ fn namespace_only(namespace_prefix: &str) -> String {
     ns
 }
 
-/// Convert a dotted path to a Rust function name.
-///
-/// Examples:
-/// - `"baml.Array.length"` → `"baml_array_length"`
-/// - `"baml.deep_copy"` → `"baml_deep_copy"`
-/// - `"baml.sys.argv"` → `"baml_sys_argv"`
-/// - `"baml.media.Pdf.url"` → `"baml_media_pdf_url"`
 fn path_to_fn_name(path: &str) -> String {
-    // `$` appears in impl-block method paths (`{iface}$for${Class}.method`)
-    // and is not a valid identifier character.
     path.replace(['.', '$'], "_").to_lowercase()
 }
 
-/// Extract parameters from a method, skipping the first `self` parameter.
 fn extract_params_skip_self(func: &FunctionDef, generics: &[String]) -> Vec<Param> {
     func.params
         .iter()
-        .skip(1) // skip `self`
+        .skip(1)
         .map(|p| Param {
             name: p.name.as_str().to_string(),
             ty: p
@@ -801,7 +679,6 @@ fn extract_params_skip_self(func: &FunctionDef, generics: &[String]) -> Vec<Para
         .collect()
 }
 
-/// A union that is not `T?`: its members, a string literal member as itself.
 fn union_type(variants: &[TypeExpr], member: &dyn Fn(&TypeExpr) -> BamlType) -> BamlType {
     BamlType::Union(
         variants
@@ -816,9 +693,6 @@ fn union_type(variants: &[TypeExpr], member: &dyn Fn(&TypeExpr) -> BamlType) -> 
     )
 }
 
-/// Convert a `TypeExpr` from the AST to a `BamlType`.
-///
-/// `generics` is the combined set of type parameter names in scope (class + method).
 #[allow(clippy::redundant_closure_for_method_calls)]
 fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
     match &ty.kind {
@@ -846,7 +720,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         ),
 
         TypeExprKind::Path { path, .. } => {
-            // Single-segment path may be a generic type param or a named type.
             if path.len() == 1 {
                 let name = path[0].as_str();
                 if generics.iter().any(|g| g == name) {
@@ -855,7 +728,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
                     BamlType::Named(name.to_string())
                 }
             } else {
-                // Multi-segment path (e.g. `baml.errors.Io`) — treat as Named.
                 let name = path
                     .iter()
                     .map(baml_base::Name::as_str)
@@ -897,8 +769,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
 mod tests {
     use super::*;
 
-    /// Build the expected `throws` categories for assertions. `throws(&[])`
-    /// is `throws never`.
     fn throws(cats: &[&str]) -> Vec<String> {
         cats.iter().map(|s| (*s).to_string()).collect()
     }
@@ -944,7 +814,6 @@ mod tests {
             "String should be excluded"
         );
 
-        // IO class fields
         let file = class_defs
             .iter()
             .find(|c| c.name == "File")
@@ -965,7 +834,6 @@ mod tests {
             NativeClassBody::RustType(baml_base::RustPayloadKind::TcpStream)
         ));
 
-        // UDP datagram is a plain data class (payload + sender address).
         let datagram = class_defs
             .iter()
             .find(|c| c.name == "Datagram")
@@ -1006,10 +874,8 @@ mod tests {
             .find(|c| c.name == "Request")
             .expect("missing Request");
         assert_eq!(request.namespace_prefix, "baml.http");
-        // method, url, headers, body, timeout, connect_timeout
         assert_eq!(request.fields().len(), 6);
 
-        // The structural prompt lives in the ai package.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
         let prompt = ai_class_defs
             .iter()
@@ -1076,10 +942,6 @@ mod tests {
             vm_builtins.len()
         );
 
-        // All VM builtins should have pipeline == Vm. They MAY declare a `throws`
-        // clause (e.g. `Array.map<U, E>(... throws E)` carries `E` through, and
-        // `Uint8Array.from_hex` throws `InvalidArgument`). Codegen consumes the
-        // declared throws to decide whether the trait method returns a `Result`.
         for b in &vm_builtins {
             assert_eq!(b.pipeline, BuiltinPipeline::Vm, "{} should be Vm", b.path);
         }
@@ -1091,14 +953,8 @@ mod tests {
         assert_eq!(array_reverse.fn_name, "baml_array_reverse");
         assert!(array_reverse.receiver.is_some());
         assert_eq!(array_reverse.params.len(), 0);
-        // Infallible builtin declares `throws never` -> `Some([])` (otherwise
-        // codegen would wrap it in a spurious `Result`).
         assert_eq!(array_reverse.throws, throws(&[]));
 
-        // Concrete-error throws: `Uint8Array.from_hex` rejects malformed input
-        // with `InvalidArgument`. Pin this so a regression in throws extraction
-        // (or in the .baml signature) trips this test instead of silently
-        // dropping the `Result` wrapper from the generated trait method.
         let from_hex = vm_builtins
             .iter()
             .find(|b| b.path == "baml.Uint8Array.from_hex")
@@ -1118,8 +974,6 @@ mod tests {
             .expect("missing Array.push");
         assert_eq!(array_push.vm_usage, VmUsage::MutRef);
 
-        // `String.char_count` is a BAML-bodied alias for `length`; the native
-        // builtin behind both is `length`.
         let string_length = vm_builtins
             .iter()
             .find(|b| b.path == "baml.String.length")
@@ -1136,7 +990,6 @@ mod tests {
 
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
-        // A free function pins `//rust:allow_object_writes` being read.
         let to_string_primitive = vm_builtins
             .iter()
             .find(|b| b.path == "baml._to_string_primitive")
@@ -1163,8 +1016,6 @@ mod tests {
             .unwrap();
         assert_eq!(fs_open.throws, throws(&["Io", "InvalidArgument"]));
 
-        // `connect`/`fetch` are now thin BAML wrappers that resolve the optional
-        // `timeout` default; the underlying sys-ops are the `_`-prefixed forms.
         let net_connect = io_builtins
             .iter()
             .find(|b| b.path == "baml.net.TcpStream._connect")
@@ -1178,7 +1029,6 @@ mod tests {
         assert_eq!(http_fetch.throws, throws(&["Io", "Timeout"]));
     }
 
-    /// Schema-aligned parsing does no IO, so its entry points are VM natives.
     #[test]
     fn test_sap_parse_is_a_vm_builtin() {
         let (vm_builtins, io_builtins, _class_defs) = extract_native_builtins().unwrap();
@@ -1191,9 +1041,6 @@ mod tests {
         assert_eq!(sap_final.throws, throws(&["LlmClient"]));
     }
 
-    /// Keys and glue names derive from the path by `.`/`$` → `_` +
-    /// lowercase — the exact spelling the hand-written sys-op glue in
-    /// `crates/sys_ops` must carry.
     #[test]
     fn path_to_fn_name_sanitizes_impl_block_segments() {
         assert_eq!(
@@ -1218,8 +1065,6 @@ mod tests {
         assert_eq!(super::namespace_only("ai.internal"), "internal");
     }
 
-    /// Nested namespaces would reach `format_ident!` as dotted strings and
-    /// panic inside syn; `namespace_only` refuses them with the reason.
     #[test]
     #[should_panic(expected = "nested builtin namespace")]
     fn namespace_only_rejects_nested_namespaces() {

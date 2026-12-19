@@ -31,7 +31,6 @@ where
     ) -> Option<ValueWithFlags<'s, 'v, 't, BamlClass<'s, 'v, 't, N>, N>> {
         let name = &class_ty.name;
 
-        // Only handle object values for class types
         let crate::jsonish::Value::Object(obj, completion_state) = value else {
             return None;
         };
@@ -47,47 +46,34 @@ where
         let ctx = {
             let visited = VisitedType::Class(name);
 
-            // If this combination has been visited bail out.
             if ctx.is_visiting(&visited, value, false) {
                 return None;
             }
 
-            // Mark this class as visited for the duration of this function
-            // call. Further recursion from within this function will see that
-            // the class has already been visited and stop recursing. Different
-            // calls to this function for other fields pointing to the same
-            // recursive class should start from scratch with an empty visited
-            // set so they will not fail because this class has already been
-            // coerced for a different field.
             &ctx.visit(visited, value, false)
         };
 
-        // add entries as fields
         let mut obj: HashMap<&str, &jsonish::Value<'s>> =
             obj.iter().map(|(k, v)| (k.as_ref(), v)).collect();
 
-        // Iterate fields in definition order for stable output ordering,
-        // using alias-aware matching to find the corresponding input key.
         let mut field_data = IndexMap::new();
         for field in &class_ty.fields {
             let ty = ctx.db.resolve(&field.ty).ok()?;
 
-            // Use key_matches for alias-aware lookup (when aliases exist,
-            // only aliases match — not the original field name).
             let matched_key = obj.keys().find(|k| field.key_matches(k)).copied();
             let Some(key) = matched_key else {
-                return None; // `try_cast` is strict and rejects with missing keys
+                return None;
             };
 
             let value = obj.remove(key).unwrap();
             if field.stream_done && value.completion_state() == &CompletionState::Incomplete {
-                return None; // the field holds its default until the value completes
+                return None;
             }
             let value = TyResolvedRef::try_cast(ctx, ty, value)?;
             field_data.insert(&*field.name, value);
         }
         if !obj.is_empty() {
-            return None; // `try_cast` is strict and rejects with extra keys
+            return None;
         }
 
         Some(ValueWithFlags::new(
@@ -107,34 +93,18 @@ where
         class_ty: &'t Self,
         value: &'v crate::jsonish::Value<'s>,
     ) -> Result<Option<ValueWithFlags<'s, 'v, 't, BamlClass<'s, 'v, 't, N>, N>>, ParsingError> {
-        // If value is not None then we'll update the context to store the
-        // current class in the visited set and we'll use that to stop recursion
-        // when dealing with recursive classes.
-        // TODO: is this necessary? we should be recusing over the finite input data, not the potentially infinite type structure
 
         let visited = VisitedType::Class(&class_ty.name);
 
-        // If this combination has been visited bail out.
         if ctx.is_visiting(&visited, value, true) {
             return Err(ctx.error_circular_reference(&class_ty.name.to_string(), value));
         }
 
-        // Mark this class as visited for the duration of this function
-        // call. Further recursion from within this function will see that
-        // the class has already been visited and stop recursing. Different
-        // calls to this function for other fields pointing to the same
-        // recursive class should start from scratch with an empty visited
-        // set so they will not fail because this class has already been
-        // coerced for a different field.
         let nested_ctx = Some(ctx.visit(visited, value, true));
 
-        // Now just maintain the previous context or get the new one and proceed
-        // normally.
         let ctx = nested_ctx.as_ref().unwrap_or(ctx);
 
-        // There are a few possible approaches here:
         match value {
-            // `@@stream.done`: nothing to show until the object closes.
             jsonish::Value::Object(_, CompletionState::Incomplete) if class_ty.stream_done => {
                 Ok(None)
             }
@@ -194,7 +164,6 @@ where
                     && !extra_keys.is_empty()
                     && let [field] = class_ty.fields.as_slice()
                 {
-                    // Try to coerce the object into the single field
                     let scope = ctx.enter_scope(ScopeStep::Implied(Some(field.name.to_string())));
                     let resolved = scope
                         .db
@@ -228,7 +197,6 @@ where
                         .map_err(|ident| scope.error_type_resolution(ident))
                         .and_then(|resolved| TyResolvedRef::coerce(&scope, resolved, value))
                 {
-                    // The class has only one field, and this seems to be the inner type
                     let mut flags = DeserializerConditions::new();
                     if c == &CompletionState::Incomplete {
                         flags.add_flag(Flag::Incomplete);
@@ -261,7 +229,7 @@ where
                 );
                 match singular {
                     Ok(Some(v)) => completed.push(Ok(v)),
-                    Ok(None) => {} // every candidate was incomplete without a partial parse
+                    Ok(None) => {}
                     Err(e) => completed.push(Err(e)),
                 }
 
@@ -285,7 +253,6 @@ where
                 }
             }
             x if class_ty.fields.len() == 1 => {
-                // If the class has a single field, then we can try to coerce it directly
                 let mut flags = DeserializerConditions::new();
                 if x.completion_state() == &CompletionState::Incomplete {
                     flags.add_flag(Flag::Incomplete);
@@ -324,22 +291,15 @@ where
     }
 }
 
-/// What an object supplied for one field.
 enum FieldEntry<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
 {
     Parsed(BamlValueWithFlags<'s, 'v, 't, N>),
     Failed(ParsingError),
-    /// The value is incomplete and has no partial parse (its type has none, or the field is
-    /// `@stream.done`): the field holds its default until the value completes.
     Held(&'v jsonish::Value<'s>),
 }
 
-/// Assembles a class from the fields the object supplied, filling the rest per BEP-075.
-///
-/// Returns `Ok(None)` when the object is incomplete and a field without a default (never) is
-/// pending or held: the class has no partial parse yet.
 fn class_from_entries<'s, 'v, 't, N: TypeIdent>(
     ctx: &ParsingContext<'s, 'v, 't, N>,
     class_ty: &'t ClassTy<'t, N>,
@@ -360,13 +320,11 @@ where
             .resolve(&field.ty)
             .map_err(|ident| ctx.error_type_resolution(ident))?;
         let field_entry = match entries.remove(field.name.as_ref()) {
-            // Happy path: we have this field
             Some(FieldEntry::Parsed(parsed)) => parsed,
             Some(FieldEntry::Failed(e)) => {
                 err_unparsed.push((&field.name, e));
                 continue;
             }
-            // Incomplete without a partial parse: the default stands in, or the class waits.
             Some(FieldEntry::Held(had)) => {
                 debug_assert!(
                     is_incomplete,
@@ -385,7 +343,6 @@ where
                     .with_flag(Flag::DefaultFromInProgress(Cow::Borrowed(had))),
                 }
             }
-            // Pending: the object has not reached this field yet.
             None if is_incomplete => {
                 let default = ctx
                     .db
@@ -400,7 +357,6 @@ where
                     .with_flag(Flag::Pending),
                 }
             }
-            // Missing from a complete object.
             None => match ctx
                 .db
                 .missing_default(&field.ty)

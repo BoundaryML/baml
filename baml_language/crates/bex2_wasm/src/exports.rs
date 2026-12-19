@@ -1,18 +1,3 @@
-//! Host entry points of the wasm32 runtime (`baml_wasm_*` exports).
-//!
-//! Design highlights:
-//! - Zero `build.rs` class-slot scraping and zero `class_slots.rs`: `wasm-ld`
-//!   links `__baml_class_*` / `__baml_enum_*` directly from `program.o`.
-//! - Zero `Vec::leak(fn_ptrs)` 8B->4B conversion: `program.o` emits 4-byte
-//!   `FnPtr` entries in `__baml_static_fn_ptrs` directly.
-//! - Exposes `baml_wasm_program_descriptor()` returning `&raw const BAML_PROGRAM`
-//!   so the JS loader does not need separate program/runtime instantiation.
-//! - `RecordingAlloc` tracks failed allocations separately from `PANIC_MESSAGE`
-//!   so a handled `try_reserve` never poisons a later trap diagnostic.
-//! - `baml_wasm_tick` releases the `STATE` borrow while running BAML tasks (never
-//!   holding a `RefCell` borrow across host callbacks).
-//! - Exports `baml_wasm_program_info` for JS `.d.ts` and dynamic introspection.
-
 #![allow(unsafe_code)]
 #![allow(
     clippy::cast_possible_truncation,
@@ -44,56 +29,31 @@ use bex2_tokio_compat as _;
 
 use crate::status;
 
-// `BAML_PROGRAM` and `baml_wasm_register_hooks` are defined by `program.o`
-// (emitted by `baml_wasm`). `baml_wasm_register_hooks` calls
-// `baml_wasm_enable_full_embed_codec` and/or `baml_wasm_enable_runtime_compile`
-// only when the program actually needs them, letting `wasm-ld --gc-sections`
-// dead-strip both subsystems for ordinary programs.
 unsafe extern "C" {
     static BAML_PROGRAM: u32;
     fn baml_wasm_register_hooks(descriptor: *const u32) -> i32;
 }
 
-/// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
-/// only when the program defines custom JSON/Display hooks or enables dynamic
-/// compilation. Not in `baml-lld`'s `--export` list, so `--gc-sections` strips
-/// the entire resumable/normalization/reflect codec when unreferenced.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_enable_full_embed_codec() {
     embed::install_full_codec();
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
-/// Optional link-time hook enabling canonical `baml_type::normalize` hashing
-/// and equivalence on first-class `TypeObject` values when the program uses
-/// `baml.reflect`, `type` values, or runtime `is` checks.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
-/// Returns the linear memory address of [`embed::BAML_WASM_WORKER`] so the JS
-/// loader can synthesize the immutable `env.BAML_WASM_WORKER` `i32` global
-/// imported by dynamically compiled packages (`reflect.Package.compile`).
-/// Exported by `baml-lld` only for hosts that enable runtime compilation.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_worker_addr() -> u32 {
     embed::BAML_WASM_WORKER.as_ptr() as usize as u32
 }
 
-/// Trampoline matching `host::set_foreign_completion_handler` (`fn(u32, u32, &[u8])`)
-/// for the unsafe `runtime_compile::complete_foreign` entry point.
 fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
-    // SAFETY: invoked only by the JS loader's `baml_wasm_complete` after
-    // `WebAssembly.instantiate` succeeds with the live module's `BAML_PROGRAM`
-    // descriptor address (status 1) or with a UTF-8 error message (status 2).
     unsafe { bex2_runtime::runtime_compile::complete_foreign(op, status, data) };
 }
 
-/// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
-/// only when the program uses `reflect.Package.compile`. Not exported, so
-/// `--gc-sections` strips `runtime_compile`, `StaticLinkKeys`, and the sidecar
-/// compiler bridge when unused.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *const u32) -> i32 {
     if descriptor.is_null() {
@@ -122,11 +82,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *co
 
 #[link(wasm_import_module = "baml_host")]
 unsafe extern "C" {
-    /// Invokes the host's sidecar `compiler.wasm` (or JS compiler callback) with
-    /// a Borsh-encoded [`bex2_abi::ScionCompileRequest`] (`req_ptr[..req_len]`).
-    /// Writes `(ptr, len)` allocated via `baml_wasm_alloc` into `out_pair` and
-    /// returns `0` on success, `-1` when no compiler was supplied, or `-2` on
-    /// host error.
     fn compile_package(req_ptr: *const u8, req_len: usize, out_pair: *mut u32) -> i32;
 }
 
@@ -155,7 +110,6 @@ fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionC
         }
     };
     let mut out_pair = [0u32; 2];
-    // SAFETY: `req_bytes` is valid for reads; `out_pair` is valid for 2 `u32` writes.
     let rc = unsafe { compile_package(req_bytes.as_ptr(), req_bytes.len(), out_pair.as_mut_ptr()) };
     if rc == -1 {
         return sidecar_err(
@@ -171,8 +125,6 @@ fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionC
     }
     let ptr = out_pair[0] as usize as *mut u8;
     let len = out_pair[1] as usize;
-    // SAFETY: host allocated `(ptr, len)` via `baml_wasm_alloc` and copied the
-    // Borsh-encoded `ScionCompileResponse`.
     let resp_bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
     unsafe { baml_wasm_free(ptr, len) };
     borsh::from_slice(&resp_bytes).unwrap_or_else(|e| {
@@ -183,7 +135,6 @@ fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionC
     })
 }
 
-/// A call handle: a running call, or a call that failed/finished synchronously.
 enum Handle {
     Running(CallId),
     Finished(CallOutcome),
@@ -195,19 +146,13 @@ struct State {
     handles: HashMap<u32, Handle>,
     next_handle: u32,
     last_error: Option<String>,
-    /// The registered program's `PackDispatch` and `ExportTable` (0 if none).
     pack_dispatch: usize,
     export_table: usize,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
-    /// Stored separately from `STATE` so `baml_wasm_tick` can borrow `EMBEDDING`
-    /// without holding a `STATE` borrow across host callbacks.
     static EMBEDDING: RefCell<Option<Embedding>> = const { RefCell::new(None) };
-    /// Set when `baml_wasm_close` is invoked while `EMBEDDING` is already
-    /// borrowed (e.g. from a synchronous host callback inside `baml_wasm_tick`)
-    /// or while bounded close cleanup still has yielded tasks remaining.
     static PENDING_CLOSE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -220,17 +165,14 @@ fn fail(state: &mut State, code: i32, message: impl Into<String>) -> i32 {
     code
 }
 
-/// Reads a host-provided byte range.
 unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         &[]
     } else {
-        // SAFETY: the host passes a range inside linear memory.
         unsafe { std::slice::from_raw_parts(ptr, len) }
     }
 }
 
-/// Allocates a host-owned buffer of `len` bytes (`0` returns null; OOM returns null).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_alloc(len: usize) -> *mut u8 {
     if len == 0 {
@@ -239,24 +181,19 @@ pub(crate) extern "C" fn baml_wasm_alloc(len: usize) -> *mut u8 {
     let Ok(layout) = Layout::from_size_align(len, 1) else {
         return std::ptr::null_mut();
     };
-    // SAFETY: `len > 0` and alignment 1 is always valid.
     unsafe { std::alloc::alloc(layout) }
 }
 
-/// Frees a buffer previously allocated by [`baml_wasm_alloc`].
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
         return;
     }
     if let Ok(layout) = Layout::from_size_align(len, 1) {
-        // SAFETY: caller matches `baml_wasm_alloc(len)` with alignment 1.
         unsafe { std::alloc::dealloc(ptr, layout) };
     }
 }
 
-/// Delivers a host async completion message for `op`.
-/// Returns `1` if accepted, `0` if ignored (unknown or already completed op).
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_complete(
     op: u32,
@@ -265,14 +202,11 @@ pub(crate) unsafe extern "C" fn baml_wasm_complete(
     len: usize,
 ) -> i32 {
     clear_alloc_fail();
-    // SAFETY: host passes a valid byte range in linear memory.
     let slice = unsafe { bytes(ptr, len) };
     let data = slice.to_vec();
     i32::from(host::complete(op, status_code, data))
 }
 
-/// Copies `data` into a freshly allocated host buffer and writes `(ptr, len)`
-/// as two `u32` values at `out`.
 unsafe fn write_result(out: *mut u32, data: &[u8]) -> i32 {
     let ptr = if data.is_empty() {
         std::ptr::null_mut()
@@ -281,11 +215,9 @@ unsafe fn write_result(out: *mut u32, data: &[u8]) -> i32 {
         if p.is_null() {
             return status::NO_MEMORY;
         }
-        // SAFETY: `p` was just allocated for `data.len()` bytes.
         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len()) };
         p
     };
-    // SAFETY: the host passes 8 writable bytes at `out`.
     unsafe {
         out.write_unaligned(ptr as usize as u32);
         out.add(1).write_unaligned(data.len() as u32);
@@ -293,21 +225,14 @@ unsafe fn write_result(out: *mut u32, data: &[u8]) -> i32 {
     status::OK
 }
 
-// ── Clock and output ─────────────────────────────────────────────────────────
-
 fn host_clock() -> u64 {
     u64::try_from(host::now_ns()).unwrap_or(0)
 }
 
 unsafe extern "C" fn host_output(stream: u32, ptr: *const u8, len: usize) {
-    // SAFETY: the runtime passes a valid byte range.
     host::write(stream, unsafe { bytes(ptr, len) });
 }
 
-// ── Initialization ───────────────────────────────────────────────────────────
-
-/// Configuration accepted by `baml_wasm_init`, as a JSON object. Every field
-/// is optional.
 #[derive(Default)]
 struct Config {
     max_heap_bytes: Option<usize>,
@@ -380,12 +305,9 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// `baml_wasm_init(config_ptr, config_len) -> i32`: applies JSON configuration
-/// and installs the host clock, output writer, and panic hook.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len: usize) -> i32 {
     clear_alloc_fail();
-    // SAFETY: the host passes a range inside linear memory.
     let text = unsafe { bytes(config_ptr, config_len) };
     with_state(|state| {
         if state.initialized {
@@ -428,24 +350,15 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
     })
 }
 
-/// Returns the linear-memory address of the linked program's `BAML_PROGRAM` descriptor.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_program_descriptor() -> *const u32 {
     &raw const BAML_PROGRAM
 }
 
-// ── Program registration ─────────────────────────────────────────────────────
-
-/// Builds the embedding's program description from a descriptor.
-///
-/// # Safety
-/// `desc` must point at a descriptor whose addresses lie in linear memory and
-/// stay valid for the life of the instance.
 unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     if desc.is_null() {
         return Ok(ProgramDesc::default());
     }
-    // SAFETY: the caller guarantees `PROGRAM_DESCRIPTOR_WORDS` readable words.
     let w = unsafe { std::slice::from_raw_parts(desc, PROGRAM_DESCRIPTOR_WORDS) };
     if ProgramDescriptor::words_for(w[PD_VERSION]).is_none() {
         return Err(format!(
@@ -457,12 +370,9 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     let static_metadata = if w[PD_STATIC_META_LEN] != 0 && w[PD_STATIC_TABLES_ADDR] != 0 {
         let count = w[PD_FN_PTRS_COUNT] as usize;
         let fn_ptrs_addr = addr(PD_FN_PTRS_ADDR);
-        // `program.o` emits 4-byte `FnPtr` entries directly in `__baml_static_fn_ptrs` —
-        // zero heap allocation or conversion needed.
         let fn_ptrs: &'static [*const u8] = if count == 0 || fn_ptrs_addr == 0 {
             &[]
         } else {
-            // SAFETY: static data segment lives for the lifetime of the wasm instance.
             unsafe { std::slice::from_raw_parts(fn_ptrs_addr as *const *const u8, count) }
         };
         Some(StaticMetadataDesc {
@@ -477,8 +387,6 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     let init_trampoline = if w[PD_INIT_TRAMPOLINE] == 0 {
         None
     } else {
-        // SAFETY: on wasm a function pointer is its table index, and the
-        // descriptor names a `TrampolineFn`.
         Some(unsafe { std::mem::transmute::<usize, TrampolineFn>(addr(PD_INIT_TRAMPOLINE)) })
     };
     Ok(ProgramDesc {
@@ -492,10 +400,6 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     })
 }
 
-/// `baml_wasm_register_program(descriptor) -> i32`: creates the heap, worker,
-/// and scheduler for the program at `descriptor` (pass
-/// `baml_wasm_program_descriptor()` for the statically linked program, or `0`
-/// for an empty runtime-only instance).
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u32) -> i32 {
     clear_alloc_fail();
@@ -513,18 +417,15 @@ pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u3
         return with_state(|state| fail(state, status::BUSY, "a program is already registered"));
     }
 
-    // SAFETY: the host passes a valid descriptor pointer or null.
     let desc = match unsafe { program_desc(descriptor) } {
         Ok(d) => d,
         Err(e) => return with_state(|state| fail(state, status::INVALID, e)),
     };
 
-    // SAFETY: the descriptor describes a loaded module that lives as long as the instance.
     match unsafe { Embedding::register_program(&desc) } {
         Ok(emb) => {
             EMBEDDING.with(|slot| *slot.borrow_mut() = Some(emb));
             if !descriptor.is_null() {
-                // SAFETY: `baml_wasm_register_hooks` is defined by `program.o`.
                 let rc = unsafe { baml_wasm_register_hooks(descriptor) };
                 if rc != status::OK {
                     return rc;
@@ -532,7 +433,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u3
             }
             with_state(|state| {
                 if !descriptor.is_null() {
-                    // SAFETY: `program_desc` checked `PROGRAM_DESCRIPTOR_WORDS`.
                     let w =
                         unsafe { std::slice::from_raw_parts(descriptor, PROGRAM_DESCRIPTOR_WORDS) };
                     state.pack_dispatch = w[PD_PACK_DISPATCH_ADDR] as usize;
@@ -545,8 +445,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u3
     }
 }
 
-/// `baml_wasm_program_info(out) -> i32`: writes a JSON description of the
-/// registered program's exported functions and pack dispatch mode to `out`.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     clear_alloc_fail();
@@ -554,7 +452,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     if table == 0 {
         return unsafe { write_result(out, br#"{"functions":[],"mode":"library"}"#) };
     }
-    // SAFETY: `table` was validated at registration time.
     let et = unsafe { &*(table as *const ExportTable) };
     let funcs: &[ExportedFunc] = if et.func_count == 0 {
         &[]
@@ -607,11 +504,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_program_info(out: *mut u32) -> i32 {
     unsafe { write_result(out, text.as_bytes()) }
 }
 
-// ── Calls ────────────────────────────────────────────────────────────────────
-
-/// `baml_wasm_call(name_ptr, name_len, args_ptr, args_len, mode) -> handle`:
-/// starts exported function `name` as a root task (`mode = 0`: JSON args;
-/// `mode = 1`: CLI argv JSON array; `mode = 2`: packed CLI entry dispatch).
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_call(
     name_ptr: *const u8,
@@ -621,7 +513,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_call(
     mode: u32,
 ) -> u32 {
     clear_alloc_fail();
-    // SAFETY: the host passes ranges inside linear memory.
     let (name_bytes, args_bytes) =
         unsafe { (bytes(name_ptr, name_len), bytes(args_ptr, args_len)) };
     let (Ok(name), Ok(args)) = (
@@ -649,7 +540,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_call(
             0 => emb.start_call_json(name, args).map(Handle::Running),
             1 | 2 => match parse_string_array(args) {
                 Ok(argv) if mode == 1 => emb.start_call_cli(name, &argv).map(Handle::Running),
-                // SAFETY: addresses come from the registered descriptor.
                 Ok(argv) => match unsafe { resolve_packed(dispatch, table, name, &argv) } {
                     Packed::Call { function, rest } => {
                         emb.start_call_cli(&function, &rest).map(Handle::Running)
@@ -709,7 +599,6 @@ enum Packed {
 }
 
 unsafe fn raw_str<'a>(ptr: *const u8, len: u64) -> &'a str {
-    // SAFETY: the tables hold valid ranges.
     std::str::from_utf8(unsafe { bytes(ptr, len as usize) }).unwrap_or("")
 }
 
@@ -768,7 +657,6 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
     let dispatch_target = |func: &ExportedFunc, sub: Option<&str>, rest: &[String]| -> Packed {
         let function = unsafe { raw_str(func.name_ptr.get(), func.name_len) }.to_owned();
         if func.param_count == 0 {
-            // Parameterless targets own their entire raw argv via `baml.sys.argv()`.
             return Packed::Call {
                 function,
                 rest: Vec::new(),
@@ -873,14 +761,6 @@ fn outcome_json(outcome: &CallOutcome) -> String {
     out
 }
 
-/// Cancels all in-flight calls and runs one bounded turn of cancellation
-/// cleanup hooks (such as dropping parked dynamic-load `_finish` operations so
-/// deferred reservations are released once any late host instantiation settles).
-///
-/// Returns `1` if more cleanup work remains (the turn yielded, or `EMBEDDING`
-/// was currently borrowed by an active `baml_wasm_tick` callback and cleanup
-/// has been deferred until that tick unwinds), or `0` once cleanup is idle.
-/// Exported by `baml-lld` for hosts that enable runtime compilation.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_close() -> i32 {
     with_state(|state| {
@@ -895,16 +775,12 @@ pub(crate) extern "C" fn baml_wasm_close() -> i32 {
             }
             yielded
         } else {
-            // Re-entered from a synchronous host callback during `baml_wasm_tick`;
-            // `baml_wasm_tick` will run cancellation cleanup before returning.
             true
         }
     });
     i32::from(more)
 }
 
-/// `baml_wasm_poll(handle, out) -> i32`: returns `0` while running, `1` once
-/// finished (writing a JSON outcome buffer `(ptr, len)` to `out`), or `-1`.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_poll(handle: u32, out: *mut u32) -> i32 {
     clear_alloc_fail();
@@ -930,7 +806,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_poll(handle: u32, out: *mut u32) -> i3
         }
     };
     let text = outcome_json(&outcome);
-    // SAFETY: the host passes 8 writable bytes at `out`.
     let rc = unsafe { write_result(out, text.as_bytes()) };
     if rc == status::OK {
         with_state(|state| {
@@ -945,9 +820,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_poll(handle: u32, out: *mut u32) -> i3
     }
 }
 
-/// `baml_wasm_discard(handle)`: drops a retained `Handle::Finished` entry
-/// (e.g. after `baml_wasm_poll` returned `ALLOC_FAIL` and the host gave up on
-/// reading the outcome) so completed outcomes do not leak across calls.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn baml_wasm_discard(handle: u32) {
     with_state(|state| {
@@ -957,10 +829,6 @@ pub(crate) extern "C" fn baml_wasm_discard(handle: u32) {
     });
 }
 
-// ── Driver ───────────────────────────────────────────────────────────────────
-
-/// `baml_wasm_tick(budget_ns, deadline_out) -> i32`: runs ready tasks without
-/// holding a `STATE` borrow across host callbacks.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_tick(budget_ns: i64, deadline_out: *mut i64) -> i32 {
     clear_alloc_fail();
@@ -994,7 +862,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_tick(budget_ns: i64, deadline_out: *mu
         DriverStatus::Idle { next_deadline_ns } => {
             if !deadline_out.is_null() {
                 let d = next_deadline_ns.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
-                // SAFETY: the host passes 8 writable bytes.
                 unsafe { deadline_out.write_unaligned(d) };
             }
             status::OK
@@ -1002,19 +869,14 @@ pub(crate) unsafe extern "C" fn baml_wasm_tick(budget_ns: i64, deadline_out: *mu
     }
 }
 
-/// `baml_wasm_last_error(out) -> i32`: writes the last synchronous error string
-/// into `out` and clears it, or returns `-1` if none.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_last_error(out: *mut u32) -> i32 {
     clear_alloc_fail();
     with_state(|state| match state.last_error.take() {
         None => status::NOT_FOUND,
-        // SAFETY: the host passes 8 writable bytes at `out`.
         Some(msg) => unsafe { write_result(out, msg.as_bytes()) },
     })
 }
-
-// ── Rust panics & allocation diagnostics ─────────────────────────────────────
 
 struct PanicMessage {
     len: Cell<usize>,
@@ -1024,7 +886,6 @@ struct PanicMessage {
 
 const PANIC_MESSAGE_CAP: usize = 1024;
 
-// SAFETY: wasm32 runtime runs on a single thread.
 unsafe impl Sync for PanicMessage {}
 
 static PANIC_MESSAGE: PanicMessage = PanicMessage {
@@ -1043,7 +904,6 @@ impl std::fmt::Write for PanicWriter {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let len = PANIC_MESSAGE.len.get();
         let n = s.len().min(PANIC_MESSAGE_CAP - len);
-        // SAFETY: single-threaded; no overlapping reference is live.
         unsafe {
             let buf = &mut *PANIC_MESSAGE.buf.get();
             buf[len..len + n].copy_from_slice(&s.as_bytes()[..n]);
@@ -1057,15 +917,11 @@ fn panic_hook(info: &std::panic::PanicHookInfo<'_>) {
     PANIC_MESSAGE.len.set(0);
     let _ = write!(PanicWriter, "runtime panic: {info}");
     let len = PANIC_MESSAGE.len.get();
-    // SAFETY: single-threaded; slice ends before next write.
     let bytes = unsafe { &(&*PANIC_MESSAGE.buf.get())[..len] };
     host::write(2, bytes);
     host::write(2, b"\n");
 }
 
-/// `baml_wasm_panic_message(out) -> i32`: after a trap, returns `(ptr, len)`
-/// of the recorded panic message (or falls back to the last failed allocation
-/// size if Rust aborted in `handle_alloc_error` without running the panic hook).
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn baml_wasm_panic_message(out: *mut u32) -> i32 {
     let mut len = PANIC_MESSAGE.len.get();
@@ -1080,7 +936,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_panic_message(out: *mut u32) -> i32 {
         );
         len = PANIC_MESSAGE.len.get();
     }
-    // SAFETY: the host passes 8 writable bytes at `out`.
     unsafe {
         out.write_unaligned(PANIC_MESSAGE.buf.get() as usize as u32);
         out.add(1).write_unaligned(len as u32);
@@ -1088,9 +943,6 @@ pub(crate) unsafe extern "C" fn baml_wasm_panic_message(out: *mut u32) -> i32 {
     status::OK
 }
 
-/// Global allocator delegating to `System`, recording only the size of a failed
-/// allocation in `last_alloc_fail` (cleared on every host entry point so a
-/// handled `try_reserve` never poisons a later trap's panic message).
 struct RecordingAlloc;
 
 impl RecordingAlloc {
@@ -1103,7 +955,6 @@ impl RecordingAlloc {
     }
 }
 
-// SAFETY: forwards to `System`, upholding the `GlobalAlloc` contract.
 unsafe impl GlobalAlloc for RecordingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         Self::record(layout, unsafe { std::alloc::System.alloc(layout) })

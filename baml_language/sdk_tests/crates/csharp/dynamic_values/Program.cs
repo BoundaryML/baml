@@ -7,10 +7,6 @@ var failures = new List<string>();
 
 if (args is ["runtime-type-twice"])
 {
-    // Every occurrence of a runtime declaration's key is one reference, and
-    // the engine keeps one key per declaration: a list naming one runtime
-    // class three times (twice inside `Widget | Widget[]`) arrives with the
-    // key four times and goes back with a fresh reference per occurrence.
     BamlValue types = Functions.RuntimeTypeTwice();
     Check(
         types.Kind == BamlValueKind.List,
@@ -32,7 +28,6 @@ if (args is ["runtime-type-twice"])
     return 0;
 }
 
-// Force registration before constructing context-free generated nominal values.
 CheckParity("null", BamlValue.Null);
 CheckParity("bool", BamlValue.Bool(true));
 CheckParity("int", BamlValue.Int(-17));

@@ -1,10 +1,3 @@
-// speedtest driver for Go workloads: ./workload JOBS WARMUP
-//
-// A workload's main.go is `package main` and defines `func Main() T`, with T an
-// int, a string or a bool. One that defines `func Setup() S` and
-// `func Run(S) T` has Setup called once, untimed, and Run timed instead.
-// The runner builds main.go with this file and one of entry_main.go or
-// entry_setup.go into one executable.
 package main
 
 import (
@@ -15,7 +8,6 @@ import (
 	"time"
 )
 
-// text renders a result the way BAML's string.from does.
 func text(value any) string {
 	switch v := value.(type) {
 	case string:
@@ -30,11 +22,8 @@ func text(value any) string {
 	panic(fmt.Sprintf("speedtest: unsupported result type %T", value))
 }
 
-// sink keeps every job's result alive so the compiler cannot drop the call.
 var sink any
 
-// measure verifies with one call, runs `warmup - 1` more untimed, then times
-// `jobs` calls with the monotonic clock and prints one JSON report line.
 func measure[T any](job func() T) {
 	jobs, _ := strconv.Atoi(os.Args[1])
 	warmup, _ := strconv.Atoi(os.Args[2])

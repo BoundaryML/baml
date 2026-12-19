@@ -2,8 +2,6 @@
 set -euo pipefail
 
 readonly installer_url="https://pkg.boundaryml.com/install.sh"
-# Later steps get the official manifest source explicitly: wrapper 0.3 rejects an
-# empty BAML_MANIFEST_BASE_URL instead of treating it as unset.
 readonly manifest_base_url="https://pkg.boundaryml.com/manifest/v1"
 readonly helper="${GITHUB_ACTION_PATH}/lib/wrapper-output.mjs"
 readonly bin_dir="${BAML_HOME}/bin"

@@ -1,60 +1,9 @@
-//! Array rest-pattern binding tests (B-531).
-//!
-//! Shared positive runtime cases live in
-//! `baml_src/array_rest_binding/array_rest_binding.baml`; positive compiler
-//! cases live in `baml_src/compiler/positive_compilation`. Keep inferred
-//! types and negative diagnostic assertions here.
-//!
-//! Semantics under test (the "Rust-parity subset"):
-//!   - `..` may carry a binding: `..let r`, `.._`, and pure bind chains
-//!     (`..let r: let s`), optionally ascribed with a list type
-//!     (`..let r: int[]`). The binding is typed as the *slice* (`elem[]`)
-//!     and binds a copy of the matched middle.
-//!   - Everything else after `..` is rejected with a targeted diagnostic:
-//!     bare type patterns (`..int`, `..int[]`), structural patterns
-//!     (`..[let x]`, `..Box { .. }`, `..[]`), or-patterns, and bind chains
-//!     ending in a structural link (`..let r: [let x]`).
-//!   - Non-list ascriptions on a rest binding are a plain type mismatch
-//!     against `elem[]` (`..let r: int` on `int[]`), and so are narrowing
-//!     ascriptions (`..let r: int[]` on `(int|string)[]`) — the slice's
-//!     runtime tag is always exactly `elem[]`, so narrowing never matches.
-//!
-//! The restriction could be expanded in the future; each rejected shape is
-//! blocked for a different reason:
-//!   - Nested array rests (`[a, ..[b, ..r], c]`) are SOUND today — the
-//!     flattener rewrites them into the outer flat shape before the
-//!     usefulness matrix runs. Rejected only to keep one spelling per
-//!     pattern (`[..[]]` = `[]` is the confusing poster child). Cheapest
-//!     to allow later.
-//!   - Type patterns and class destructures after `..` are statically dead:
-//!     runtime list type tests are invariant tag compares and the slice tag
-//!     is always `elem[]`. Nothing to enable unless list tests ever become
-//!     structural.
-//!   - Refutable forms (or-patterns of shapes, e.g. `..([] | [_])`) need a
-//!     rest-constraint column in the usefulness matrix first: TIR drops the
-//!     rest sub-pattern's DPat (`lower_array_pat` keeps only its bindings)
-//!     while MIR emits its runtime test, so allowing them today makes
-//!     "exhaustive" matches that fall through at runtime.
-//!
-//! These tests are written BEFORE ungating (test-first): with the blanket
-//! `RestSubPatternNotSupported` gate still in place, the positive tests and
-//! the message assertions below fail. They pass once the gate is replaced
-//! by the subset check.
-
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
 
-/// Stable prefix of the subset-rejection diagnostic. The full message is
-/// "rest pattern `..` can only carry a binding; write `..let name` or
-/// `..let name: T[]`".
 const REST_BINDING_ONLY: &str = "rest pattern `..` can only carry a binding";
 
-/// The old blanket-gate message. Must not appear anywhere once ungated.
 const OLD_GATE: &str = "rest pattern `..` cannot carry a sub-pattern";
-
-// ============================================================================
-// Positive: binding shapes that must compile clean
-// ============================================================================
 
 #[test]
 fn rest_binding_types_slice_as_element_list() {
@@ -82,11 +31,6 @@ function f(xs: int[]) -> int {
     );
 }
 
-/// A narrowing ascription can never match at runtime: the slice produced by
-/// `Array.slice` carries the scrutinee's element tag (`(int|string)[]` here),
-/// and runtime list type tests compare tags with invariant element positions.
-/// Accepting `..let r: int[]` would compile a statically-dead arm, so it must
-/// be rejected even though `int[]` is a subtype of the slice type.
 #[test]
 fn rest_binding_narrowing_ascription_is_rejected() {
     let mut db = make_db();
@@ -109,9 +53,6 @@ function f(xs: (int | string)[]) -> int {
     );
 }
 
-/// The same for an element type the caller picks: coverage counts the fixed
-/// elements alone, so an accepted `int[]` would stand for every `T[]`, and a
-/// `string` would be read as an `int`.
 #[test]
 fn rest_binding_ascription_must_take_every_instantiation() {
     let mut db = make_db();
@@ -132,12 +73,6 @@ function f<T>(xs: T[]) -> int {
     );
 }
 
-// ============================================================================
-// Or-patterns: rest bindings participate in the same-names rule
-// ============================================================================
-
-/// The same-names rule for or-patterns is a HIR diagnostic, so this test
-/// goes through `collect_diagnostics` rather than the TIR renderer.
 #[test]
 fn or_pattern_rest_binding_missing_in_sibling_is_rejected() {
     let db = baml_db::testing::setup_test_db(
@@ -162,10 +97,6 @@ function main() -> int { 0 }
     );
 }
 
-// ============================================================================
-// Refutability and exhaustiveness
-// ============================================================================
-
 #[test]
 fn rest_binding_with_prefix_is_refutable_in_let() {
     let mut db = make_db();
@@ -185,10 +116,6 @@ function f(xs: int[]) -> int {
         "prefix requires length >= 1, so the let is refutable, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Rejected shapes: targeted diagnostic, no cascades
-// ============================================================================
 
 #[test]
 fn rest_bare_type_pattern_is_rejected() {
@@ -353,10 +280,6 @@ function f() -> int {
         "binding-shaped rests pass the shape check even when the ascription is wrong, got:\n{output}"
     );
 }
-
-// ============================================================================
-// Nested-rest torture: exactly one diagnostic, no crashes, no cascades
-// ============================================================================
 
 #[test]
 fn nested_bare_rest_is_rejected_once() {

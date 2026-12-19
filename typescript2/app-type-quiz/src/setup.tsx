@@ -1,6 +1,3 @@
-// Choosing a sitting: until mastered by default, practice by count, and the
-// knobs behind both.
-
 import { useState } from 'react';
 import {
   type JudgeSettings,
@@ -26,17 +23,9 @@ export interface Chosen {
   knobs: KnobValues;
 }
 
-/** Abstain bars a learner may pick, as the confidence at which to commit. */
 const BARS = [0.5, 0.67, 0.75, 0.8];
-/** Certainties a rule may be required to reach. */
 const TARGETS = [0.75, 0.85, 0.95];
 
-/**
- * How often a case that can be shown beside its opposite is. Only a case
- * that turns on a strict relation has an opposite, which is about a third of
- * them, so the share of a whole sitting shown this way is about half of
- * whatever is chosen here.
- */
 const CONTRASTS: [number, string][] = [
   [0, 'Never'],
   [0.5, 'Half the time'],
@@ -53,12 +42,6 @@ export function Setup({
   onBack: () => void;
 }) {
   const [defaults] = useState(() => knobValues(defaultKnobs()));
-  // A number field hands back whatever was typed, including nothing and
-  // fractions of a question. The bounds on the input are a hint to a mouse
-  // and are not enforced against a keyboard, and what gets through is asked
-  // of an engine whose budget is a whole number of cases: a budget of zero
-  // ends the sitting before it starts, and 1.5 reaches the page as
-  // "Case 1 of 1.5" and is saved that way.
   const whole = (
     text: string,
     low: number,
@@ -82,13 +65,6 @@ export function Setup({
     setJudge(next);
     saveJudge(next);
   };
-  // Giving reasons is what a judge reads, so a sitting with one to ask asks
-  // for them: until the learner says otherwise, this follows the key rather
-  // than being sampled from it once. Setting a key and finding that nothing
-  // is judged — because the box happened to be drawn before the key was
-  // pasted — is the whole failure this is here to prevent. Without a key the
-  // marking would fall to the learner, which is a thing to opt into rather
-  // than to be handed.
   const [asking, setAsking] = useState<boolean | null>(null);
   const full = asking ?? judgeReady(judge);
   const chosen = wordsFor(judge.model);

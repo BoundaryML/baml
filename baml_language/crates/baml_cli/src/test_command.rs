@@ -27,12 +27,6 @@ use crate::{
     reporter::Reporter,
 };
 
-/// Run BAML tests.
-///
-/// With no filters, runs every test selected by the active profile, or every
-/// test when no profile is configured. In a workspace, runs the tests of the
-/// package you are in, or of every package from anywhere else. Use `--list` to
-/// discover the canonical IDs accepted by `--include` and `--exclude`.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = r#"SELECTORS:
   Test IDs are case-sensitive and canonical: `root[.namespace]::testset::test`.
@@ -98,10 +92,6 @@ pub struct TestArgs {
     #[command(flatten)]
     packages: PackagesArgs,
 
-    /// Apply a named test profile from `baml.toml`.
-    ///
-    /// Profile arguments establish the initial test set; command-line filters
-    /// further narrow it.
     #[arg(
         long,
         value_name = "NAME",
@@ -110,7 +100,6 @@ pub struct TestArgs {
     )]
     profile: Option<String>,
 
-    /// Do not apply the default profile configured in `baml.toml`.
     #[arg(
         long,
         default_value_t = false,
@@ -119,38 +108,21 @@ pub struct TestArgs {
     )]
     no_profile: bool,
 
-    /// List selected test IDs instead of running them.
-    ///
-    /// Each canonical ID is valid as an `--include` or `--exclude` selector.
     #[arg(long, default_value_t = false, help_heading = "Selection options")]
     list: bool,
 
     #[arg(long, short = 'i', help_heading = "Selection options")]
-    /// Include tests matching a canonical-ID selector. A direct include
-    /// bypasses incremental pruning; a profile include filters its candidates.
-    /// Repeatable.
     pub include: Vec<String>,
 
     #[arg(long, short = 'x', help_heading = "Selection options")]
-    /// Exclude tests matching a selector. Exclusions take precedence.
     pub exclude: Vec<String>,
 
-    /// Run every selected test, not only those the changes since `--since`
-    /// can affect, and without `--fail-fast` unless it is given.
-    ///
-    /// `--include` and `--exclude` still apply: `--all -x slow` runs every
-    /// test but the slow ones. Outside a git repository, `baml test` always
-    /// runs this way.
     #[arg(long, default_value_t = false, help_heading = "Selection options")]
     all: bool,
 
-    /// Accepted for compatibility: narrowing is the default; `--all` turns
-    /// it off.
     #[arg(long, hide = true)]
     incremental: bool,
 
-    /// Explicit global output options, injected by the top-level parser so
-    /// direct scalar values can override the selected profile's values.
     #[arg(skip)]
     pub(crate) cli_output: TestOutputOverrides,
 
@@ -169,15 +141,9 @@ pub struct TestArgs {
     )]
     pub log: LogFilter,
 
-    /// Explicit command-line log level, injected by the top-level parser so a
-    /// direct scalar value can override the selected profile's value.
     #[arg(skip)]
     pub(crate) cli_log: Option<LogFilter>,
 
-    /// Fail any single test that runs longer than this.
-    ///
-    /// Accepts durations such as `500ms`, `30s` or `15m`; `none` disables the
-    /// per-test deadline.
     #[arg(
         long = "test-timeout",
         value_name = "DURATION",
@@ -186,9 +152,6 @@ pub struct TestArgs {
     )]
     test_timeout: crate::optional_duration::OptionalDuration,
 
-    /// Run at most this many test bodies at once.
-    ///
-    /// Defaults to twice the available CPU parallelism.
     #[arg(
         long = "max-concurrency",
         value_name = "N",
@@ -197,37 +160,12 @@ pub struct TestArgs {
     )]
     max_concurrency: Option<u32>,
 
-    /// Compare with this git revision [default: HEAD].
-    ///
-    /// Compares the commit REV names with the working tree, including staged,
-    /// unstaged and untracked files, and runs only the tests the changes can
-    /// affect: every test whose code, or code it reaches, changed. A test
-    /// that shares mutable global state, files or other outside state with a
-    /// changed test also runs. A test that reads input from outside the source
-    /// (environment variables, the clock, randomness, processes, the network)
-    /// always runs. Runs every test when a non-`.baml` file under the project
-    /// root changed, or with `--all`. A direct `--include` bypasses pruning.
-    /// Profile includes filter the incremental selection. Excludes still apply.
-    ///
-    /// Tests run most likely affected first: tests that are new or edited,
-    /// then tests by how directly they call the edited functions.
     #[arg(long, value_name = "REV", help_heading = "Execution options")]
     since: Option<String>,
 
-    /// Run in registry order, ignoring `--since` priorities.
-    // ponytail: temporary, for profiling prioritization; remove with it.
     #[arg(long, hide = true, requires = "since")]
     no_prioritization: bool,
 
-    /// Stop starting tests after a failure; tests already running finish.
-    ///
-    /// On by default (`tiered`), except with `--all` or outside a git
-    /// repository. `tiered` keeps starting tests at least half as likely to
-    /// be affected by the change as the failing one, so related tests still
-    /// report; with nothing to compare with it acts as `immediate`.
-    /// `immediate` starts nothing new. `off` runs every test. A failure inside
-    /// a testset with a runner (such as `PassRate`) counts only once that
-    /// testset's own verdict fails.
     #[arg(
         long,
         value_enum,
@@ -239,18 +177,12 @@ pub struct TestArgs {
     )]
     fail_fast: Option<FailFast>,
 
-    /// `tiered`: after a failure at priority p, keep starting tests above
-    /// this fraction of p.
-    // ponytail: uncalibrated; tune with replays of real CI failures.
-    // Unset: the profile's, else 0.5.
     #[arg(long, hide = true)]
     fail_fast_ratio: Option<f64>,
 
-    /// Compile and run tests natively via Cranelift (AOT) instead of the VM.
     #[arg(long, help_heading = "Build options")]
     native: bool,
 
-    /// Compile and run tests inside a named recipe environment (e.g. Node.js Wasm or Cloudflare Workers).
     #[arg(
         long,
         value_enum,
@@ -268,14 +200,10 @@ pub struct TestArgs {
     shutdown: crate::shutdown::ShutdownArgs,
 }
 
-/// When `--fail-fast` stops starting tests.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum FailFast {
-    // Finish the tests related to the failure, then stop.
     Tiered,
-    // Start nothing new after the first failure.
     Immediate,
-    // Run every test.
     Off,
 }
 
@@ -291,26 +219,17 @@ impl FailFast {
 
 #[derive(Debug)]
 struct TestInvocation {
-    /// The package the tests are in, to name it in messages; `None` outside a
-    /// workspace.
     package: Option<String>,
     native: bool,
     recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
     list: bool,
-    /// The revision to compare with: `--since`, else `HEAD` unless `--all`
-    /// or there is none.
     since: Option<String>,
-    /// Whether `since` was chosen (on the command line or in the profile).
     since_explicit: bool,
-    /// Whether to run only the tests the changes since `since` can affect.
     narrow: bool,
     fail_fast: FailFast,
-    /// Whether `--fail-fast` was chosen (on the command line or in the
-    /// profile), not defaulted from `--since`.
     fail_fast_explicit: bool,
     fail_fast_ratio: f64,
-    /// What `[test.incremental]` vouches for.
     assumptions: baml_test_impact::Assumptions,
     no_prioritization: bool,
     profile_include: Vec<String>,
@@ -388,9 +307,6 @@ fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result
     for selector in selectors {
         let is_canonical_root =
             selector == "root" || selector.starts_with("root.") || selector.starts_with("root::");
-        // Canonical ids may contain a literal `/` inside a user-provided test
-        // name. Only diagnose the recognizable legacy shape: an unrooted
-        // two-column selector whose test tail used `/` for further nesting.
         if selector.contains('/')
             && selector.contains("::")
             && !selector.contains('*')
@@ -405,9 +321,6 @@ fn validate_selectors<'a>(selectors: impl Iterator<Item = &'a String>) -> Result
     Ok(())
 }
 
-/// Bundle of the engine + tokio runtime + cancellation token shared by every
-/// test invocation. Kept as a struct rather than separate arguments so the
-/// helper functions don't trip `clippy::too_many_arguments`.
 struct RunCtx<'a> {
     engine: &'a Arc<BexEngine>,
     rt: &'a tokio::runtime::Runtime,
@@ -417,7 +330,6 @@ struct RunCtx<'a> {
     shutdown_timeout: crate::optional_duration::OptionalDuration,
     test_timeout: crate::optional_duration::OptionalDuration,
     max_concurrency: Option<u32>,
-    /// Each leaf id's priority from `--since`; empty without it.
     priorities: &'a [(String, f64)],
     fail_fast: FailFast,
     fail_fast_ratio: f64,
@@ -455,29 +367,22 @@ fn finish_engine(
     ctx.unhandled_spawn_failures.load(Ordering::SeqCst)
 }
 
-/// The selected tests and, unless `--list`, how they went.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestReport {
     pub tests: Vec<TestResult>,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<TestSummary>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TestResult {
-    /// The package the test is in; absent outside a workspace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
-    /// The canonical ID, valid as an `--include` or `--exclude` selector.
     pub id: String,
-    /// Absent for `--list`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<TestStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
-    /// How likely the test is to be affected by the changes `--since` names,
-    /// from 0 to 1; absent without `--since`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<f64>,
 }
@@ -486,34 +391,27 @@ pub(crate) struct TestResult {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TestStatus {
     Pass,
-    /// Failed, but its testset runner still passed the suite.
     Tolerated,
     Fail,
-    /// Never started: `--fail-fast` stopped the run, or a `FailFast` runner
-    /// abandoned its testset.
     Skipped,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TestSummary {
-    /// The aggregate verdict of the testset runners.
     pub outcome: String,
     pub passed: usize,
     pub failed: usize,
     pub tolerated: usize,
-    /// Selected tests that never started; not counted in `total`.
     pub skipped: usize,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped_unknown: bool,
     pub total: usize,
     pub messages: Vec<String>,
-    /// Whether the run counts as failed, also when no test did.
     #[serde(skip)]
     command_failed: bool,
 }
 
 impl TestSummary {
-    /// For a package whose tests could not be started.
     fn could_not_run(package: &str) -> Self {
         Self {
             outcome: "fail".to_owned(),
@@ -527,7 +425,6 @@ impl TestSummary {
         self.total == 0 && self.skipped == 0 && !self.skipped_unknown
     }
 
-    /// Count `other`, the summary of another package, in this one.
     fn merge(&mut self, other: Self) {
         self.passed += other.passed;
         self.failed += other.failed;
@@ -544,7 +441,6 @@ impl TestSummary {
 }
 
 impl TestReport {
-    /// Add the results of another package.
     fn merge(&mut self, other: Self) {
         self.tests.extend(other.tests);
         match (&mut self.summary, other.summary) {
@@ -595,7 +491,6 @@ impl Report for TestReport {
         Ok(())
     }
 
-    /// One object per test, then a terminal `{"summary": ...}` frame.
     fn jsonl(&self) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = self
             .tests
@@ -627,7 +522,6 @@ impl TestArgs {
         let packages = scope.many(&self.packages)?;
         let several = packages.len() > 1;
 
-        // Every package's profile is read before any test runs.
         let profile_exists = self.profile.as_ref().is_none_or(|name| {
             packages
                 .iter()
@@ -643,7 +537,6 @@ impl TestArgs {
         let mut runs = Vec::new();
         for package in packages {
             let mut args = self.clone();
-            // A package without the profile uses its own default.
             if several
                 && let Some(name) = &args.profile
                 && !package.manifest.test.profiles.contains_key(name)
@@ -658,12 +551,10 @@ impl TestArgs {
             crate::output::init(invocation.output)?;
         }
 
-        // 1. Run each package's tests.
         let mut status = ExitCode::Success;
         let mut listed = false;
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
-        // The packages loaded so far, and whether any has compile errors.
         let mut loaded = Vec::new();
         let mut refused = false;
         let mut runs = runs.into_iter();
@@ -684,8 +575,6 @@ impl TestArgs {
                 let ran =
                     self.execute_package(session, invocation, &reporter, &mut part, &mut errors);
                 match errors {
-                    // Packages share dependencies, so the errors of all are
-                    // printed at the end, each once.
                     Some(_) if several => refused = true,
                     Some(errors) => eprintln!("{errors}"),
                     None => {}
@@ -695,7 +584,6 @@ impl TestArgs {
             let ran = match ran {
                 Ok(Some(ran)) => ran,
                 Ok(None) => continue,
-                // The other packages still have results to give.
                 Err(error) if several => {
                     crate::reporter::print_anyhow_error(&error);
                     ExitCode::Failure
@@ -718,7 +606,6 @@ impl TestArgs {
             }
             report.merge(part);
             if immediate && ran != ExitCode::Success {
-                // How many tests the packages after this one have is unknown.
                 if let Some(summary) = &mut report.summary
                     && runs.next().is_some()
                 {
@@ -739,7 +626,6 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        // 2. The compile errors, and one closing line for all of them.
         if refused {
             let (db, _) = build_db_from_packages(&loaded)?;
             let mut errors = baml_db::collect_diagnostics(&db);
@@ -770,8 +656,6 @@ impl TestArgs {
         Ok(status)
     }
 
-    /// Run or list one package's tests. A failure that leaves no summary has
-    /// been printed, or is in `errors` if the package doesn't compile.
     fn execute_package(
         &self,
         session: ProjectSession,
@@ -780,8 +664,6 @@ impl TestArgs {
         report: &mut TestReport,
         errors: &mut Option<String>,
     ) -> Result<ExitCode> {
-        // Narrowing analyzes the change on its own thread while the
-        // priorities are ranked and the engine compiles and starts.
         let impact = match &invocation.since {
             Some(rev) if invocation.narrow => Some(crate::since::spawn(
                 &session.resolved,
@@ -799,12 +681,7 @@ impl TestArgs {
 
         let db = &session.db;
         let package = session.package;
-        // ── 2. Diagnostics ─────────────────────────────────────────────
-        // Keep `baml test` quiet during the compile phase. `baml check`
-        // and `baml generate` own the compile/count progress lines.
         let diagnostics = baml_db::ProjectDiagnostics::collect(db);
-        // A refused world renders its errors as run/pack do; `test`
-        // reports the failure through its exit code.
         let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
             Ok(world) => world,
             Err(refused) => {
@@ -822,7 +699,6 @@ impl TestArgs {
             return self.execute_native(session, invocation, impact, ranking, reporter, report);
         }
 
-        // 3. Compile + engine + runtime
         let mut program = world
             .compile(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
@@ -873,11 +749,6 @@ impl TestArgs {
             fail_fast_ratio: invocation.fail_fast_ratio,
         };
 
-        // ── 5. Resolve the testset registry handle ─────────────────────────
-        // `testing.registry()` returns a live `testing.TestRegistry` handle
-        // for the root package (empty when it declares no tests). All
-        // discovery/filtering/execution then happens inside that package via
-        // `run_filtered` / `list_filtered`.
         reporter.spin("Discovering", "tests");
         let registry = match rt.block_on(
             engine.call_function_bound_args(
@@ -886,7 +757,7 @@ impl TestArgs {
                 FunctionCallContextBuilder::new(CallId::next())
                     .with_cancel_token(cancel.clone())
                     .build(),
-                false, // a handle to the live registry, not a deep copy
+                false,
             ),
         ) {
             Ok(handle @ BexExternalValue::Handle(_)) => Some(handle),
@@ -898,16 +769,12 @@ impl TestArgs {
                 None
             }
             Err(e) => {
-                // A failure resolving the registry (vs. a project with no
-                // tests, which returns Null) is a real error — don't silently
-                // continue as if there were no testset tests.
                 crate::reporter::print_error(format_args!("testset discovery failed: {e}"));
                 finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
                 return Ok(crate::ExitCode::Failure);
             }
         };
 
-        // Narrow the registry to the tests the change can affect.
         let selected_impact = match resolve_impact_selection(
             impact,
             &mut run_ctx.fail_fast,
@@ -931,7 +798,6 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        // 5. List mode
         if invocation.list {
             let testset_names = match &registry {
                 Some(reg) => match list_selected_testset_names(&run_ctx, reg, &invocation) {
@@ -954,16 +820,9 @@ impl TestArgs {
             return Ok(status);
         }
 
-        // 6. Execute
-        // Test execution writes per-test PASS/FAIL lines to stdout; clear the
-        // spinner so those lines don't fight with the ticks.
-
         let mut command_failed = false;
         let mut summary = TestSummary::default();
 
-        // Tests run inside the stdlib: a single `run_filtered` call
-        // expands, filters, runs (concurrently via spawn/await), and aggregates
-        // (honoring testset runners), returning a tolerated-aware flat report.
         if let Some(reg) = &registry {
             match run_filtered_report(&run_ctx, reg, &invocation) {
                 Ok(value) => match parse_flat_report(&value) {
@@ -1088,10 +947,6 @@ impl TestArgs {
         }
         self.cli_output.apply_to(&mut output);
 
-        // Without `--all`, run only what the changes since `--since` (else
-        // `HEAD`) can affect, failing fast; without a revision to compare
-        // with, as with `--all`, run everything. Tests named on the command
-        // line run whether or not they are affected.
         let all = self.all || profile_args.as_ref().is_some_and(|p| p.test.all);
         let chosen_since = self
             .since
@@ -1134,9 +989,6 @@ impl TestArgs {
             native,
             recipe,
             native_flags,
-            // Boolean flags compose naturally. Future value-taking scalar test
-            // options should use clap value-source tracking so an explicit CLI
-            // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
             since,
             since_explicit,
@@ -1207,8 +1059,6 @@ impl TestArgs {
         if tokens.is_empty() {
             return Ok(None);
         }
-        // Parse with the real top-level command grammar so options shown by
-        // `baml test --help` are validated the same way in a profile.
         let command = crate::commands::RuntimeCli::command();
         let matches = command
             .try_get_matches_from(
@@ -1244,8 +1094,6 @@ impl TestArgs {
         reporter: &Reporter,
         report: &mut TestReport,
     ) -> Result<ExitCode> {
-        // 1. Collect `--since` priorities and impact selection before synthesizing
-        //    the native test driver so both are baked directly into the driver call.
         let priorities = join_priorities(ranking, reporter);
         let mut fail_fast = invocation.fail_fast;
         let Ok(selected_impact) = resolve_impact_selection(
@@ -1263,8 +1111,6 @@ impl TestArgs {
         let max_concurrency = resolved_max_concurrency(self.max_concurrency);
         let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
 
-        // 2. Synthesize pure-delimiter-framed native test driver (never uses
-        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
         let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
         let driver_source = render_native_test_driver(
@@ -1291,7 +1137,6 @@ impl TestArgs {
             .db
             .add_test_driver(session.package, &driver_path, &driver_source)?;
 
-        // 3. Re-check with synthetic driver and lower to linked MIR.
         reporter.spin("Checking", "BAML sources");
         let linked = {
             let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
@@ -1315,7 +1160,6 @@ impl TestArgs {
         let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
             .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
 
-        // 4. Build native test runner executable into a tempdir (Dev profile).
         let roots = baml_cranelift::CompileRoots {
             funcs: vec![driver_target.func_id],
             types: Vec::new(),
@@ -1325,7 +1169,6 @@ impl TestArgs {
             func: driver_target.func_id,
             display_name: driver_target.display_name.clone(),
         };
-        // 4-5. Build and run child test runner (native binary or recipe runtime).
         let (mut child, _temp_guard, exe_display) = match invocation.recipe {
             Some(crate::recipe::Recipe::NodeWasm) => {
                 let runner = crate::wasm_build::compile_temp_wasm_runner(
@@ -1479,7 +1322,6 @@ impl TestArgs {
 
 const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
 
-/// Per-run collision-free delimiter framing for the native test driver.
 #[derive(Debug, Clone)]
 struct NativeTestFraming {
     begin_tag: String,
@@ -1505,7 +1347,6 @@ impl NativeTestFraming {
     ) -> std::io::Result<Option<String>> {
         let mut line_buf = Vec::new();
         let mut captured = String::new();
-        // 0 = before begin marker, 1 = capturing inside markers, 2 = completed
         let mut state = 0u8;
 
         loop {
@@ -1515,7 +1356,6 @@ impl NativeTestFraming {
                 break;
             }
             if state == 2 {
-                // Drain remaining stdout without retaining it so the child exits cleanly.
                 continue;
             }
             let line = String::from_utf8_lossy(&line_buf);
@@ -1833,8 +1673,6 @@ fn parse_native_flat_report_payload(
     })
 }
 
-/// Record each test's `--since` priority in the report, for tools that replay
-/// or audit the ordering.
 fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
     if priorities.is_empty() {
         return;
@@ -1843,9 +1681,6 @@ fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
         .iter()
         .map(|(id, priority)| (id.as_str(), *priority))
         .collect();
-    // As the runtime's `_Schedule.priority_of` reads them: exactly, then a
-    // repeat's `name#<n>` as `name`, then a computed name through a pattern
-    // with `*` segments (`root::*::inner`).
     let lookup = |id: &str| -> f64 {
         by_id
             .get(id)
@@ -1867,9 +1702,6 @@ fn attach_priorities(report: &mut TestReport, priorities: &[(String, f64)]) {
     }
 }
 
-/// Whether the change analysis's id `pattern` names the runtime id `id`,
-/// segment by segment: `*` stands for any one computed name, and `x` also
-/// matches a repeat `x#<n>`. Mirrors `testing._pattern_matches`.
 fn pattern_matches(pattern: &str, id: &str) -> bool {
     let want: Vec<&str> = pattern.split("::").collect();
     let have: Vec<&str> = id.split("::").collect();
@@ -1879,30 +1711,15 @@ fn pattern_matches(pattern: &str, id: &str) -> bool {
         })
 }
 
-/// Record the selected `--list` IDs.
 fn list_tests(tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
     report.tests = tests;
     ExitCode::Success
 }
 
-// ---------------------------------------------------------------------------
-// Testset entry points: a single BAML call does discovery + filtering +
-// concurrent execution + aggregation, returning a flat report.
-//
-// `testing.TestRegistry.run_filtered(registry, profile filters, CLI filters)` and
-// `testing.TestRegistry.list_filtered_ranked(...)` are defined in
-// baml_std/testing/registry.baml. `self` is passed as the first positional
-// argument (the live registry handle).
-// ---------------------------------------------------------------------------
-
-/// A panic in the `--since` analyses is a bug in them, never a reason to
-/// stop `baml test`: it falls back to what the command does without them.
 fn warn_analysis_panicked(reporter: &Reporter, analysis: &str, fallback: &str) {
     reporter.warning(format_args!("{analysis} panicked; {fallback}"));
 }
 
-/// Start ranking the tests for the changes since `rev` ([`change_priorities`])
-/// on a thread of its own, over its own handle on the session's database.
 fn spawn_change_priorities(
     session: &crate::project_session::ProjectSession,
     rev: &str,
@@ -1913,21 +1730,17 @@ fn spawn_change_priorities(
     let rev = rev.to_string();
     std::thread::Builder::new()
         .name("baml-test-priorities".into())
-        // Analysis recurses over syntax trees as deep as the compiler does.
         .stack_size(64 * 1024 * 1024)
         .spawn(move || change_priorities(&db, package, &root, &rev))
         .expect("spawning a thread")
 }
 
-/// Each test's priority for the changes since `rev`, by leaf id.
 fn change_priorities(
     db: &baml_db::ProjectDatabase,
     package: baml_db::SourceRoot,
     root: &std::path::Path,
     rev: &str,
 ) -> Result<Vec<(String, f64)>> {
-    // The ranking walks every body on this thread; infer them in parallel
-    // first, as `check` does.
     baml_db::prime_inference_parallel(db);
     let files = package.files(db).clone();
     let before = crate::since::files_at(
@@ -1952,8 +1765,6 @@ fn join_priorities(
     match ranking.map(std::thread::JoinHandle::join) {
         None => Vec::new(),
         Some(Ok(Ok(priorities))) => priorities,
-        // Ranking only orders the run: an error (a revision missing from
-        // the checkout, say) must not stop it.
         Some(Ok(Err(e))) => {
             reporter.warning(format_args!(
                 "test prioritization failed: {e:#}; running tests in registration order"
@@ -1971,9 +1782,6 @@ fn join_priorities(
     }
 }
 
-/// Join the background impact-analysis thread, render its selection note or
-/// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
-/// selection (or `Err(())` when impact analysis itself failed).
 fn resolve_impact_selection(
     impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
     fail_fast: &mut FailFast,
@@ -1994,8 +1802,6 @@ fn resolve_impact_selection(
         }
         Err(_) => {
             warn_analysis_panicked(reporter, "test impact analysis", "running every test");
-            // The fallback promises every test, so the default cutoff
-            // must not skip any.
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;
             }
@@ -2008,7 +1814,6 @@ fn resolve_impact_selection(
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
-            // Nothing to act on, unless the change to select by was chosen.
             if impact.uses_others && !since_explicit {
                 crate::reporter::print_note(format_args!(
                     "Selected every test{in_package}, because it uses code of other packages"
@@ -2047,11 +1852,6 @@ fn resolve_impact_selection(
 }
 
 fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
-    // Cap concurrently RUNNING test bodies, by default at twice the core
-    // count. The runner admits a leaf only when a slot is free, so a
-    // five-thousand-test corpus holds ~2N live VM threads instead of five
-    // thousand, which keeps per-thread GC costs bounded and keeps wall-clock
-    // timing assertions meaningful under full-corpus load.
     max_concurrency.map_or_else(
         || {
             i64::try_from(
@@ -2064,25 +1864,21 @@ fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
 }
 
 fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration) -> i64 {
-    // The stdlib treats a non-positive timeout as "no deadline".
     timeout.0.map_or(0, |limit| {
         i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
     })
 }
 
-/// Keep one package's summary in its report.
 fn finalize_test_report(
     mut summary: TestSummary,
     command_failed: bool,
     priorities: &[(String, f64)],
     report: &mut TestReport,
 ) -> ExitCode {
-    // No flat report was read: nothing ran, or the run itself failed.
     if summary.outcome.is_empty() {
         summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
     }
     summary.command_failed = command_failed;
-    // Tests that were selected but all skipped still report as skipped.
     let nothing_selected = summary.nothing_selected();
     report.summary = Some(summary);
     attach_priorities(report, priorities);
@@ -2093,7 +1889,6 @@ fn finalize_test_report(
     }
 }
 
-/// The closing line of a run.
 fn print_summary(summary: &TestSummary, reporter: &Reporter) {
     let &TestSummary {
         passed,
@@ -2131,8 +1926,6 @@ fn print_summary(summary: &TestSummary, reporter: &Reporter) {
         line
     };
     if command_failed {
-        // `reporter.finish` styles success — print as an error so the
-        // bold-red `Error:` carries the visual weight of "tests failed".
         crate::reporter::print_error(format_args!("test failures: {line}"));
     } else {
         reporter.finish("Finished", line);
@@ -2172,7 +1965,6 @@ fn run_filtered_report(
     result.map_err(|e| anyhow!("run_filtered failed: {e}"))
 }
 
-/// Keep only the impact-selected test sites in the live VM registry.
 fn retain_registry_sites(
     ctx: &RunCtx,
     registry: &BexExternalValue,
@@ -2199,9 +1991,6 @@ fn retain_registry_sites(
     Ok(())
 }
 
-/// How many selected tests each kind of reason accounts for, as
-/// ` (1 new, 2 reach changed code, 3 share mutable state)`, or nothing when
-/// no test was selected.
 fn reason_breakdown(
     reasons: &std::collections::BTreeMap<String, baml_test_impact::Reason>,
 ) -> String {
@@ -2232,14 +2021,8 @@ fn reason_breakdown(
     }
 }
 
-/// The share of all tests, selected only for their effects or for sharing
-/// state, past which [`avoidable_selection`] warns.
-// ponytail: uncalibrated threshold; tune against real projects.
 const AVOIDABLE_SHARE: f64 = 0.10;
 
-/// A warning when many tests were selected only because of effects or shared
-/// globals that `[test.incremental]` in baml.toml could rule out, naming the
-/// settings that would; `None` below [`AVOIDABLE_SHARE`].
 fn avoidable_selection(
     selected: &baml_test_impact::SelectedTests,
     assumptions: &baml_test_impact::Assumptions,
@@ -2250,8 +2033,6 @@ fn avoidable_selection(
     let mut avoidable = 0usize;
     let mut globals = 0usize;
     let mut effects: BTreeMap<&str, usize> = BTreeMap::new();
-    // Effects whose ignoring would deselect a test: not those of a test that
-    // a shared global keeps selected anyway.
     let mut ignorable = std::collections::BTreeSet::new();
     for reason in selected.reasons.values() {
         let (named, through_global) = match reason {
@@ -2369,14 +2150,6 @@ fn list_selected_testset_names(
         .collect())
 }
 
-/// Fold a flat report into the test report and its summary; returns whether
-/// the aggregate failed.
-///
-/// Both filtered and unfiltered runs go through the same aggregate path
-/// (filtered selections still run under their testset runners), so a failing
-/// leaf whose runner still passes the suite is reported as a *tolerated*
-/// failure: kept out of the hard `failed` count and not failing the command.
-/// Every test uses the canonical ID emitted by `baml test --list`.
 fn consume_flat_report(
     flat: FlatReport,
     report: &mut TestReport,
@@ -2390,8 +2163,6 @@ fn consume_flat_report(
     summary.total += flat.total;
     summary.outcome = flat.outcome;
 
-    // Durations come from the parallel `*_ms` arrays; a missing or negative
-    // entry (fallback-correlated identities, expansion sentinels) has none.
     let mut record = |names: Vec<String>, ms: &[i64], status| {
         report
             .tests
@@ -2412,11 +2183,6 @@ fn consume_flat_report(
     record(flat.failed_names, &flat.failed_ms, TestStatus::Fail);
     record(flat.skipped_names, &[], TestStatus::Skipped);
 
-    // An empty selection aggregates to a vacuous `pass` over zero tests; the
-    // caller's "no tests selected" guard speaks for it. A zero-test report
-    // with a non-pass outcome is still a real failure.
-    // A tolerated failure keeps its message in the report; only a failed
-    // aggregate also prints them.
     let aggregate_passed = summary.outcome == "pass";
     if !aggregate_passed {
         for message in &flat.messages {
@@ -2435,15 +2201,6 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Flat report parsing
-//
-// `FlatTestReport` (baml_std/testing/types.baml) is intentionally shallow:
-// primitive fields only, already aggregated (including the tolerated-failure
-// split), so the driver reads it directly instead of walking a nested,
-// union-wrapped `TestReport | TestSetReport` tree.
-// ---------------------------------------------------------------------------
-
 struct FlatReport {
     outcome: String,
     skipped_names: Vec<String>,
@@ -2455,10 +2212,6 @@ struct FlatReport {
     passed_names: Vec<String>,
     failed_names: Vec<String>,
     tolerated_names: Vec<String>,
-    /// Per-leaf durations parallel to the matching name arrays; may be
-    /// shorter (or empty) when identities came from the registry's fallback
-    /// correlation, and `-1` marks a leaf with no measured run — print the
-    /// duration only when a non-negative entry exists at the name's index.
     passed_ms: Vec<i64>,
     failed_ms: Vec<i64>,
     tolerated_ms: Vec<i64>,
@@ -2472,8 +2225,6 @@ fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
     };
     let strs = |k| fields.get(k).map(string_array_values).unwrap_or_default();
     let ints = |k| fields.get(k).map(int_array_values).unwrap_or_default();
-    // Counts are always present in a well-formed FlatTestReport; treat a missing
-    // one as an FFI contract break (parse fails -> reported, not silently zeroed).
     Some(FlatReport {
         outcome: fields
             .get("outcome")
@@ -2501,10 +2252,6 @@ fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
             .unwrap_or_default(),
     })
 }
-
-// ---------------------------------------------------------------------------
-// FFI value helpers
-// ---------------------------------------------------------------------------
 
 fn string_array(items: &[String]) -> BexExternalValue {
     BexExternalValue::Array {
@@ -2571,9 +2318,6 @@ fn string_array_values(value: &BexExternalValue) -> Vec<String> {
     }
 }
 
-/// Strip a leading `Union { value, … }` wrapper. Union-typed values (e.g. the
-/// `Outcome = "pass" | "fail" | "error"` field) come back wrapped when
-/// deep-copied across the FFI boundary.
 fn unwrap_union(value: &BexExternalValue) -> &BexExternalValue {
     match value {
         BexExternalValue::Union { value, .. } => unwrap_union(value),
@@ -2708,7 +2452,6 @@ mod tests {
 
     #[test]
     fn parse_flat_report_unwraps_union_wrapped_outcome() {
-        // Union-typed fields (Outcome) arrive wrapped across the FFI boundary.
         let wrapped_outcome = BexExternalValue::union(
             string("pass"),
             [WireTy::string(), WireTy::int()],
@@ -2751,10 +2494,6 @@ mod tests {
 
     #[test]
     fn consume_empty_report_folds_zero_counts_without_printing_pass() {
-        // A no-match selector aggregates to a vacuous `pass` over zero tests.
-        // Folding it must leave every counter at zero (so the caller's
-        // `total == 0` guard fires "no tests selected") and must NOT print a
-        // green aggregate pass line when nothing ran (B-628).
         let parsed =
             parse_flat_report(&flat_report("pass", 0, 0, 0, 0, Vec::new(), Vec::new())).unwrap();
         assert_eq!(consume(parsed), (0, 0, 0, 0, false));
@@ -2762,10 +2501,6 @@ mod tests {
 
     #[test]
     fn consume_empty_report_with_fail_outcome_still_propagates_failure() {
-        // The vacuous-pass skip must NOT swallow a report with no leaf that
-        // reports a failure: it has to fall through to the FAIL branch and
-        // set `command_failed`. The stdlib counts the failed verdict itself
-        // as one failure, which is the count this report carries.
         let parsed =
             parse_flat_report(&flat_report("fail", 0, 1, 0, 1, Vec::new(), Vec::new())).unwrap();
         assert_eq!(consume(parsed), (0, 1, 0, 1, true));
@@ -2773,7 +2508,6 @@ mod tests {
 
     #[test]
     fn consume_aggregate_pass_with_tolerated_failure() {
-        // PassRate-style: aggregate passes; the failing leaf is tolerated, not hard.
         let parsed =
             parse_flat_report(&flat_report("pass", 2, 0, 1, 3, Vec::new(), Vec::new())).unwrap();
         assert_eq!(consume(parsed), (2, 0, 1, 3, false));
@@ -2781,7 +2515,6 @@ mod tests {
 
     #[test]
     fn consume_aggregate_fail_keeps_tolerated_out_of_failed() {
-        // A hard sibling fails the command; tolerated stays separate from failed.
         let parsed = parse_flat_report(&flat_report(
             "fail",
             1,
@@ -2823,7 +2556,6 @@ args = ["--since", "HEAD", "--fail-fast-ratio", "0.8", "--no-prioritization"]
                 .unwrap()
                 .test
         };
-        // (Empty profile args parse to nothing, so pass a neutral flag.)
         let from_profile = cli(&["--log", "info"])
             .resolve_invocation(Some(manifest), root.path())
             .unwrap();
@@ -3004,12 +2736,10 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
         assert_eq!(flat.priorities.get("root::b"), Some(&0.75));
 
-        // Streaming reader extracts the exact same framed payload while discarding unrelated lines.
         let mut cursor = std::io::Cursor::new(stdout.as_bytes());
         let streamed = framing.read_payload_from(&mut cursor).unwrap().unwrap();
         assert_eq!(streamed, payload);
 
-        // Missing framing reports a crash/failure (never an empty green report).
         assert!(framing.extract_payload("panicked before report").is_none());
         let mut bad_cursor = std::io::Cursor::new(b"panicked before report\n".as_slice());
         assert!(

@@ -1,10 +1,3 @@
-// Conformance suite for the algebra: the rendering round trip in both
-// grammars the sites use, the kind bridge, the relation transfers, and the
-// sites, each checked against the compiler rather than against expectations
-// written by hand.
-
-// ─── a fixed corpus of types ─────────────────────────────────────────────────
-
 function box_decl() -> root.algebra.ClassDecl throws never {
     root.algebra.ClassDecl {
         name: "Box",
@@ -78,7 +71,6 @@ function rec_decl() -> root.algebra.AliasDecl throws never {
     })
 }
 
-/// An interface that asks for nothing, as the bank's do.
 function marker_decl() -> root.algebra.IfaceDecl throws never {
     root.algebra.IfaceDecl {
         name: "Marker",
@@ -88,7 +80,6 @@ function marker_decl() -> root.algebra.IfaceDecl throws never {
     }
 }
 
-/// An interface that requires `Marker`, so its existential sits below it.
 function narrower_decl() -> root.algebra.IfaceDecl throws never {
     root.algebra.IfaceDecl {
         name: "Narrower",
@@ -98,7 +89,6 @@ function narrower_decl() -> root.algebra.IfaceDecl throws never {
     }
 }
 
-/// A class that implements `Marker`, in an in-body block.
 function implementor_decl() -> root.algebra.ClassDecl throws never {
     root.algebra.ClassDecl {
         name: "Implementor",
@@ -123,12 +113,6 @@ function id_decl() -> root.algebra.AliasDecl throws never {
 class Corpus {
     name: string,
     ty: root.algebra.Ty,
-    /// What the compiler prints for the type when that differs from the
-    /// rendering: it flattens nested unions, spells defaulted interface pins,
-    /// drops the parentheses this renderer puts around a union or function
-    /// return type, and drops parameter names and `?` from function types.
-    /// Both spellings denote the same type; recording the difference means a
-    /// change in the compiler's printing is noticed.
     printed: string?,
 }
 
@@ -161,11 +145,6 @@ function int_or_string() -> root.algebra.Ty throws never {
     root.algebra.Union.new([root.algebra.Prim.int(), root.algebra.Prim.string()])
 }
 
-/// Types whose rendering must survive a trip through the compiler in both
-/// grammars. Every `Ty` variant except `Var` appears, and every constructor
-/// appears in every position where precedence could matter: union member,
-/// array element, map value, generic argument, interface argument and pin,
-/// function parameter, return, and throws type.
 function corpus() -> Corpus[] throws never {
     [
         entry("int", root.algebra.Prim.int()),
@@ -337,7 +316,6 @@ function corpus() -> Corpus[] throws never {
     ]
 }
 
-/// The compiler's reading of `ty`'s rendering as a class field.
 function spelled(ty: root.algebra.Ty) -> root.engine.Spelled throws never {
     root.engine.type_of_spelling(
         root.algebra.render_decls(root.algebra.decls_of(ty)),
@@ -354,8 +332,6 @@ function failure_text(name: string, spelled: root.engine.Spelled) -> string? thr
         let threw: root.engine.InitThrew => `${name}: ${threw.message}`,
     }
 }
-
-// ─── render is a fixed point of parse-then-print, in the field grammar ───────
 
 function fixed_point_failures() -> string[] throws never {
     corpus().filter_map((c) -> {
@@ -379,10 +355,6 @@ test "render: every corpus spelling is read back and printed as expected" {
     assert.equal(fixed_point_failures().join("\n"), "")
 }
 
-// ─── every corpus spelling parses in the let-annotation grammar ──────────────
-
-/// The `let` annotation grammar differs from the field grammar (it binds `|`
-/// looser than `->`), and it is the grammar the `Let` site uses.
 function let_grammar_failures() -> string[] throws never {
     corpus().filter_map((c) -> {
         let decls = root.algebra.render_decls(root.algebra.decls_of(c.ty));
@@ -409,8 +381,6 @@ test "render: every corpus spelling parses as a let annotation" {
     assert.equal(let_grammar_failures().join("\n"), "")
 }
 
-// ─── the parsed rendering is the type built through reflection's constructors ─
-
 function constructor_failures() -> string[] throws never {
     corpus().filter_map((c) -> {
         match (root.algebra.to_reflect(c.ty)) {
@@ -431,8 +401,6 @@ function constructor_failures() -> string[] throws never {
     })
 }
 
-/// Every primitive, literal, union, array and map entry must be reachable
-/// through the constructors, so a constructor arm cannot silently go dead.
 function unreachable_structural_entries() -> string[] throws never {
     corpus().filter_map((c) -> {
         let structural = match (c.ty) {
@@ -466,8 +434,6 @@ test "render: every structural corpus entry is constructor-reachable" {
     assert.equal(unreachable_structural_entries().join("\n"), "")
 }
 
-// ─── kinds ───────────────────────────────────────────────────────────────────
-
 function kind_failures() -> string[] throws never {
     corpus().filter_map((c) -> {
         match (root.algebra.expected_kind(c.ty)) {
@@ -488,8 +454,6 @@ function kind_failures() -> string[] throws never {
     })
 }
 
-/// Every `Kind` must be produced by some corpus entry, so a mis-mapped arm in
-/// `kind_of` cannot hide behind an unexercised kind.
 function kinds_never_seen() -> string[] throws never {
     let seen = corpus().filter_map((c) -> { root.algebra.expected_kind(c.ty) });
     [
@@ -519,8 +483,6 @@ test "kinds: the compiler classifies every corpus type as expected" {
 test "kinds: every kind appears in the corpus" {
     assert.equal(kinds_never_seen().join("\n"), "")
 }
-
-// ─── equivalence is canonical while spelling is not ──────────────────────────
 
 class Equivalence {
     left: root.algebra.Ty,
@@ -596,8 +558,6 @@ test "equivalence: the compiler identifies spellings the spec calls equivalent" 
     assert.equal(canonical_equalities().join("\n"), "")
 }
 
-// ─── relation transfers ──────────────────────────────────────────────────────
-
 function transfer_table_holds() -> bool throws never {
     let sub: root.algebra.Knowledge = root.algebra.Relation.Sub;
     let sup: root.algebra.Knowledge = root.algebra.Relation.Super;
@@ -622,7 +582,6 @@ function transfer_table_holds() -> bool throws never {
         && root.algebra.absorbing(none) == none
 }
 
-/// `in_union_with` declines when the extra member could absorb the difference.
 function union_context_declines_absorbers() -> bool throws never {
     let rule = root.bank.union_member_covariant();
     let base = root.algebra.pair(
@@ -651,11 +610,6 @@ function union_context_declines_absorbers() -> bool throws never {
     let member_of_side = root.algebra.knowledge(
         root.algebra.in_union_with(wide, root.algebra.Prim.string(), rule),
     );
-    // Overlapping a side without occurring in it. `true | bool` is `bool` and
-    // `true | false | bool` is `bool`, so adding `bool` to both sides of
-    // `true <: true | false` collapses them to one type; a guard that asks
-    // only whether `bool` is spelled there would let the step go on claiming a
-    // strict subtyping.
     let literals = root.algebra.pair(
         root.algebra.Lit.new(true),
         root.algebra.Union.new([root.algebra.Lit.new(true), root.algebra.Lit.new(false)]),
@@ -665,8 +619,6 @@ function union_context_declines_absorbers() -> bool throws never {
     let covers_literals = root.algebra.knowledge(
         root.algebra.in_union_with(literals, root.algebra.Prim.bool(), rule),
     );
-    // The same the other way round: the extra is the concrete type of a
-    // literal one side holds.
     let one_side_holds_a_literal = root.algebra.pair(
         root.algebra.Prim.string(),
         root.algebra.Union.new([root.algebra.Prim.string(), root.algebra.Lit.new(1)]),
@@ -676,8 +628,6 @@ function union_context_declines_absorbers() -> bool throws never {
     let covers_a_member = root.algebra.knowledge(
         root.algebra.in_union_with(one_side_holds_a_literal, root.algebra.Prim.int(), rule),
     );
-    // `unknown` holds every value, so nothing is disjoint from a side that is
-    // it.
     let top = root.algebra.pair(
         root.algebra.Never {},
         root.algebra.Top {},
@@ -704,8 +654,6 @@ test "relations: a union context declines an extra member that could absorb the 
     assert.is_true(union_context_declines_absorbers())
 }
 
-// ─── sites ───────────────────────────────────────────────────────────────────
-
 function site_names() -> root.algebra.SiteNames throws never {
     root.algebra.SiteNames {
         function_name: "probe",
@@ -718,11 +666,6 @@ function site_names() -> root.algebra.SiteNames throws never {
     }
 }
 
-/// A flow the algebra has an opinion about, and the verdict that opinion
-/// implies.
-/// A pair the algebra has an opinion about. What follows from the relation is
-/// the site's, not the fixture's: a flow site takes a subtype, and two
-/// `implements` blocks are rejected for an equivalence.
 class Flow {
     name: string,
     source: root.algebra.Ty,
@@ -827,8 +770,6 @@ function flows() -> Flow[] throws never {
             relation: root.algebra.Relation.Sub,
         },
         Flow {
-            // Concrete both sides, so this pair reaches the coherence site,
-            // where being the same type is what the compiler objects to.
             name: "generic of equivalent arguments",
             source: root.algebra.Class.new(box_decl(), [int_or_string()]),
             target: root.algebra.Class.new(box_decl(), [
@@ -887,8 +828,6 @@ function flows() -> Flow[] throws never {
     ]
 }
 
-/// The sites `flow` can be spelled at: all of them, unless it names a type
-/// variable, which only the probe's own function can bind.
 function sites_of(flow: Flow) -> root.algebra.SiteKind[] throws never {
     root.algebra.sites_for(root.algebra.all_sites(), flow.source, flow.target)
 }
@@ -916,9 +855,6 @@ function site_case(site: root.algebra.SiteKind, flow: Flow) -> root.engine.Case 
     }
 }
 
-/// What a probe's region must cover at `site`: the flowing expression, the
-/// whole body at the `Return` site, or the second of the two `implements`
-/// blocks, which is the one the compiler reports as conflicting.
 function expected_excerpt(
     site: root.algebra.SiteKind,
     flow: Flow,
@@ -936,8 +872,6 @@ function expected_excerpt(
     }
 }
 
-/// The bytes of every probe's region decode to exactly the expression the
-/// site says it covers, for every flow.
 function inexact_regions() -> string[] throws never {
     let names = site_names();
     flows().flat_map((flow) -> {
@@ -959,8 +893,6 @@ test "sites: every probe's region covers exactly the expression it claims" {
     assert.equal(inexact_regions().join("\n"), "")
 }
 
-/// Every site must agree with the algebra's verdict for every flow, with the
-/// rejection code and the region pinned.
 function site_disagreements() -> string[] throws never {
     flows().flat_map((flow) -> {
         sites_of(flow).filter_map((site) -> {
@@ -974,14 +906,6 @@ function site_disagreements() -> string[] throws never {
     })
 }
 
-/// Which sites each flow is asked at, so the two sweeps above cannot pass by
-/// asking nothing. Three answers appear. Six is a pair of concrete types,
-/// which can be implementation targets as well as flow. Five is a pair that
-/// cannot: a union, a literal, an interface, `never`, `unknown`, or a
-/// recursive alias is no target, so the coherence site drops out. Three is a
-/// pair naming a type variable, which only the sites whose target sits
-/// inside the probe's own function can spell — at the other two the name
-/// would be declared elsewhere and be a second, unrelated variable.
 function sites_asked() -> string throws never {
     flows()
         .map((flow) -> { `${flow.name}=${sites_of(flow).length()}` })

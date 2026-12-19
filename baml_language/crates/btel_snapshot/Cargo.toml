@@ -10,9 +10,6 @@ license = { workspace = true }
 workspace = true
 
 [features]
-# Capture and pool statistics: what a capture copied and shared, and how much
-# the pool's storages have allocated. Measurement only; nothing reads them in
-# production, and counting growth costs every arena push.
 stats = [  ]
 
 [dependencies]

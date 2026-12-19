@@ -1,7 +1,3 @@
-# Prek/pre-commit configuration
-# Install: prek install (or: pre-commit install)
-# Run manually: prek run --all-files
-
 fail_fast: false
 
 exclude: |
@@ -11,7 +7,6 @@ exclude: |
   )$
 
 repos:
-  # Fast built-in hooks (no network, no environment setup)
   - repo: builtin
     hooks:
       - id: no-commit-to-branch
@@ -23,8 +18,6 @@ repos:
         args: [--markdown-linebreak-ext=md]
         fail_fast: true
         files: ^baml_language/
-        # Exclude: snapshots, IDE test files, formatter case inputs (whose
-        # whitespace is what they pin), and special test files (class.rs, enum.rs)
         exclude: (baml_tests/projects/|lsp_actions_tests/test_files/|lsp2_actions_tests/test_files/|baml_fmt/tests/cases/|tests/fixtures/wasm_diff/|\.snap$|class\.rs$|enum\.rs$)
 
       - id: check-merge-conflict
@@ -39,9 +32,6 @@ repos:
 
   - repo: local
     hooks:
-      # Priority ordering:
-      # 1: Formatters and validators (fmt, stow) - format/validate generated code
-      # 2: Linters (clippy) - final checks on formatted code
 
       - id: grammar-single-source
         name: tmLanguage grammar single-source check
@@ -119,11 +109,3 @@ repos:
         priority: 4
         stages: [manual]
 
-      # Temporarily disabled while the Hawk check is paused in CI.
-      # - id: cargo-hawk
-      #   name: cargo hawk (dead public)
-      #   entry: bash -c 'cd baml_language && scripts/hawk'
-      #   language: system
-      #   pass_filenames: false
-      #   files: ^baml_language/(.*\.rs|.*Cargo\.toml|Cargo\.lock|hawk\.toml|scripts/hawk)$
-      #   priority: 5

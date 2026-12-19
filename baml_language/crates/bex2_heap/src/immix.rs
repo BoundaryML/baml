@@ -1,10 +1,3 @@
-//! Immix Old-Gen space: 32 KiB blocks divided into 256 × 128-byte lines,
-//! split into `scan_blocks` (pointer-bearing) and `noscan_blocks` (pointer-free
-//! leaves), with side bitmaps (`object_start_bitmap`, `mark_bitmap`,
-//! `line_mark_table`) and bounded opportunistic defragmentation.
-//!
-//! Zero header bits are added to `bex2_heap_types::ObjectHeader`!
-
 use crate::{
     addr::{AddrRange, HeapAddr},
     card_table::CardTable,
@@ -12,68 +5,42 @@ use crate::{
     va_arena::{HeapVaLayout, OldGenBacking},
 };
 
-/// Log2 of an Immix block size (`1 << 15 == 32 KiB`).
 pub const IMMIX_BLOCK_SHIFT: usize = 15;
-/// Byte size of one Immix block (`32 KiB`).
 pub const IMMIX_BLOCK_SIZE: usize = 1 << IMMIX_BLOCK_SHIFT;
 
-/// Log2 of an Immix line size (`1 << 7 == 128 B`).
 pub const IMMIX_LINE_SHIFT: usize = 7;
-/// Byte size of one Immix line (`128 B`).
 pub const IMMIX_LINE_SIZE: usize = 1 << IMMIX_LINE_SHIFT;
 
-/// Number of 128-byte lines per 32 KiB block (`256`).
 pub const LINES_PER_BLOCK: usize = IMMIX_BLOCK_SIZE / IMMIX_LINE_SIZE;
 
-/// Number of 16-byte object granules per 32 KiB block (`2048`).
 pub const GRANULES_PER_BLOCK: usize = IMMIX_BLOCK_SIZE / 16;
 
-/// Number of `u64` words in `object_start_bitmap` / `mark_bitmap` (`32 × 64 == 2048`).
 pub const BITMAP_WORDS: usize = GRANULES_PER_BLOCK / 64;
 
-/// Blocks with `0 < live_bytes < DEFRAG_LIVE_THRESHOLD` (25% of 32 KiB) are
-/// candidates for bounded opportunistic defragmentation on Major GC.
 pub const DEFRAG_LIVE_THRESHOLD: usize = IMMIX_BLOCK_SIZE / 4;
 
-/// Maximum live bytes evacuated during a single Major GC defragmentation pass
-/// (`4 MiB`), bounding STW defrag latency.
 pub const DEFRAG_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 
-/// Poison byte written into reclaimed Immix lines when `--features gc_verifier` is enabled.
 #[cfg(feature = "gc_verifier")]
 pub const POISON_BYTE: u8 = 0xDE;
 
-/// Lifecycle state of a committed 32 KiB Immix block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockState {
-    /// Empty and available in `free_blocks` (may have OS physical pages advised away).
     Free,
-    /// Currently active bump block or in use holding promoted/live objects.
     InUse,
-    /// Partially live with contiguous `0`-lines available in a pool's `recyclable` list.
     Recyclable,
-    /// Full (zero free lines available until next Major GC).
     Full,
-    /// Selected for opportunistic evacuation during Major GC defrag.
     Evacuating,
 }
 
-/// Side metadata for a single 32 KiB Immix block (zero bits in `ObjectHeader`!).
 pub struct ImmixBlockMeta {
     pub start_addr: usize,
     pub state: BlockState,
     pub is_noscan: bool,
-    /// True if OS physical pages were released via `madvise` while in `Free` state.
     pub pages_released: bool,
-    /// 1 bit per 16B granule: set iff a LIVE object starts at `start_addr + g * 16`.
-    /// After Major GC sweep, replaced directly with `mark_bitmap` so dead objects
-    /// (even those sharing a 128B line with a live neighbor) are never visited!
     pub object_start_bitmap: [u64; BITMAP_WORDS],
-    /// 1 bit per 16B granule: set during Major GC marking.
     pub mark_bitmap: [u64; BITMAP_WORDS],
-    /// 1 byte per 128B line: `1` if any live object touches this line, `0` if free.
     pub line_mark_table: [u8; LINES_PER_BLOCK],
-    /// Live byte count accumulated during Major GC marking (or promotions).
     pub live_bytes: u32,
 }
 
@@ -118,9 +85,6 @@ impl ImmixBlockMeta {
         (self.mark_bitmap[g >> 6] & (1u64 << (g & 63))) != 0
     }
 
-    /// Marks the object at `[addr, addr + size)` in `mark_bitmap` and marks
-    /// its exact occupied lines `[first_line ..= last_line]` in `line_mark_table`.
-    /// Returns `true` if newly marked (`false` if already marked).
     #[inline]
     pub fn mark_object(&mut self, addr: usize, size: usize) -> bool {
         debug_assert!(addr >= self.start_addr && addr + size <= self.end_addr());
@@ -142,8 +106,6 @@ impl ImmixBlockMeta {
         true
     }
 
-    /// Marks exact lines `[first_line ..= last_line]` occupied by a newly
-    /// promoted object at `[addr, addr + size)`.
     #[inline]
     pub fn mark_lines_for_promoted(&mut self, addr: usize, size: usize) {
         let first_line = (addr - self.start_addr) >> IMMIX_LINE_SHIFT;
@@ -155,15 +117,12 @@ impl ImmixBlockMeta {
         }
     }
 
-    /// Clears `mark_bitmap`, `line_mark_table`, and `live_bytes`
-    /// at the start of a Major GC.
     pub fn clear_marks(&mut self) {
         self.mark_bitmap = [0; BITMAP_WORDS];
         self.line_mark_table = [0; LINES_PER_BLOCK];
         self.live_bytes = 0;
     }
 
-    /// Resets a block completely to `Free` state (zero live objects).
     pub fn reset_to_free(&mut self) {
         self.state = BlockState::Free;
         self.object_start_bitmap = [0; BITMAP_WORDS];
@@ -172,14 +131,11 @@ impl ImmixBlockMeta {
         self.live_bytes = 0;
     }
 
-    /// Returns `true` if the block contains at least one unmarked (`0`) line.
     #[inline]
     pub fn has_free_lines(&self) -> bool {
         self.line_mark_table.contains(&0)
     }
 
-    /// O(1) backward search in `object_start_bitmap` for the highest set bit
-    /// `<= granule` (`0..GRANULES_PER_BLOCK`), using `leading_zeros()`.
     #[inline]
     pub fn find_object_start_le(&self, granule: usize) -> Option<usize> {
         debug_assert!(granule < GRANULES_PER_BLOCK);
@@ -204,8 +160,6 @@ impl ImmixBlockMeta {
         None
     }
 
-    /// Iterates every live object start address in `object_start_bitmap` whose
-    /// granule lies in `[start_granule, end_granule)`.
     #[inline]
     pub fn for_each_object_start_in_granules(
         &self,
@@ -242,7 +196,6 @@ impl ImmixBlockMeta {
         }
     }
 
-    /// Iterates every marked object start address in `mark_bitmap` across the whole block.
     #[inline]
     pub fn for_each_marked_object(&self, mut f: impl FnMut(usize)) {
         for (w_idx, &word) in self.mark_bitmap.iter().enumerate() {
@@ -256,14 +209,11 @@ impl ImmixBlockMeta {
         }
     }
 
-    /// Iterates every live object start address in `object_start_bitmap` across the whole block.
     #[inline]
     pub fn for_each_live_object(&self, f: impl FnMut(usize)) {
         self.for_each_object_start_in_granules(0, GRANULES_PER_BLOCK, f);
     }
 
-    /// Under `gc_verifier`, poisons every unmarked (`0`) 128-byte line in this block
-    /// with `0xDE` bytes so dangling references fail loudly on first touch.
     #[cfg(feature = "gc_verifier")]
     pub fn poison_free_lines(&self) {
         for (l, &m) in self.line_mark_table.iter().enumerate() {
@@ -277,14 +227,12 @@ impl ImmixBlockMeta {
     }
 }
 
-/// Per-category (`scan` vs `noscan`) Immix bump-allocation cursor over free line runs.
 pub struct ImmixPool {
     pub is_noscan: bool,
     pub active_block: Option<usize>,
     pub cursor: usize,
     pub limit: usize,
     pub next_line: usize,
-    /// Recyclable blocks (partially full, containing contiguous `0`-line runs).
     pub recyclable: Vec<usize>,
 }
 
@@ -308,25 +256,15 @@ impl ImmixPool {
     }
 }
 
-/// Immix Old-Gen space managing 32 KiB blocks over a target-specific
-/// [`OldGenBacking`] (contiguous VA on native, demand-grown 1 MiB chunks on wasm32).
 pub struct ImmixSpace {
     backing: OldGenBacking,
-    /// Number of blocks committed per chunk (64 = 2 MiB native, 32 = 1 MiB wasm, 8 = 256 KiB compact).
     chunk_blocks: usize,
-    /// Metadata for every committed block `[0 .. blocks.len())`.
     pub blocks: Vec<ImmixBlockMeta>,
-    /// Indices of committed empty blocks ready for reuse.
     pub free_blocks: Vec<usize>,
-    /// Pointer-bearing Old-Gen objects (`Instance`, `Array`, `Map`, `Tuple`, `Closure`, `Cell`, `Future`).
     pub scan_pool: ImmixPool,
-    /// Pointer-free leaf Old-Gen objects (`SmallString`, `String`, `StringSlice`, `Bytes`, `BigInt`, `MapIndex`, `Type`).
     pub noscan_pool: ImmixPool,
-    /// Bytes promoted into Old-Gen since the last Major GC.
     pub bytes_promoted_since_major: usize,
-    /// Total live Old-Gen bytes retained after the last Major GC.
     pub live_bytes_after_major: usize,
-    /// Total blocks evacuated across all Major GCs (telemetry).
     pub total_defrag_blocks: u64,
 }
 
@@ -350,8 +288,6 @@ impl ImmixSpace {
         self.backing.contains(HeapAddr::new(addr))
     }
 
-    /// Returns all committed Old-Gen address ranges whose cards should be
-    /// cleaned after a Major GC.
     pub fn committed_ranges(&self) -> Vec<AddrRange> {
         self.backing.committed_ranges(self.blocks.len())
     }
@@ -361,13 +297,11 @@ impl ImmixSpace {
         self.blocks.len() * IMMIX_BLOCK_SIZE
     }
 
-    /// Maximum number of 32 KiB blocks addressable in Old-Gen.
     #[inline]
     pub fn max_blocks(&self) -> usize {
         self.backing.max_blocks()
     }
 
-    /// Total free + uncommitted blocks still available before exhaustion.
     #[inline]
     pub fn available_free_blocks(&self, va: &HeapVaLayout) -> usize {
         self.backing
@@ -375,8 +309,6 @@ impl ImmixSpace {
             .saturating_add(self.free_blocks.len())
     }
 
-    /// Returns `true` when remaining free/uncommitted Immix blocks are low enough
-    /// that a Major GC should run to reclaim dead Old-Gen blocks proactively.
     #[inline]
     pub fn is_near_exhaustion(&self, va: &HeapVaLayout) -> bool {
         self.available_free_blocks(va) <= self.chunk_blocks
@@ -406,8 +338,6 @@ impl ImmixSpace {
         &mut self.blocks[idx]
     }
 
-    /// Commits a new chunk of 32 KiB blocks from `va_layout` and commits + cleans
-    /// (`CARD_CLEAN`) their matching 512B card-table entries.
     fn commit_chunk(&mut self, va: &HeapVaLayout, cards: &CardTable) {
         let cur = self.blocks.len();
         let (chunk_start, add) = self.backing.commit_chunk(va, cards, cur, self.chunk_blocks);
@@ -417,19 +347,11 @@ impl ImmixSpace {
             let addr = chunk_start.add(i * IMMIX_BLOCK_SIZE).as_usize();
             self.blocks.push(ImmixBlockMeta::new(addr));
         }
-        // Push in reverse so lowest-addressed blocks pop first.
         for i in (0..add).rev() {
             self.free_blocks.push(cur + i);
         }
     }
 
-    /// Returns `true` if `alloc_for_promotion` can satisfy a `size`-byte
-    /// promotion without exhausting the Old-Gen heap budget.
-    ///
-    /// On native targets `va.has_old_gen_budget()` is always `true`, so this
-    /// compiles down to a constant `true`. On wasm32, when the remaining heap
-    /// budget cannot commit a new page, this checks whether existing active,
-    /// recyclable, or free Immix blocks already have enough space.
     #[inline]
     pub fn has_promotion_headroom(&self, size: usize, is_noscan: bool, va: &HeapVaLayout) -> bool {
         if va.has_old_gen_budget() || !self.free_blocks.is_empty() {
@@ -470,11 +392,6 @@ impl ImmixSpace {
             .any(|&blk_idx| has_free_run(&self.blocks[blk_idx], 0))
     }
 
-    /// Bump-allocates `size` bytes (16B-aligned, `<= 8 KiB`) into the appropriate
-    /// (`scan` or `noscan`) Immix pool during STW promotion or defragmentation.
-    ///
-    /// Automatically sets `object_start_bitmap` and marks the exact occupied lines
-    /// in `line_mark_table`.
     pub fn alloc_for_promotion(
         &mut self,
         _stw: &StwGuard<'_>,
@@ -486,7 +403,6 @@ impl ImmixSpace {
         debug_assert!(size >= 16 && size.is_multiple_of(16) && size <= IMMIX_BLOCK_SIZE);
 
         loop {
-            // 1. Fast path: fits inside the current free line run of `active_block`.
             let pool = if is_noscan {
                 &mut self.noscan_pool
             } else {
@@ -504,14 +420,12 @@ impl ImmixSpace {
                 return addr;
             }
 
-            // 2. Try finding the next contiguous run of `0` lines in `active_block`.
             let mut found_run = false;
             if let Some(blk_idx) = pool.active_block {
                 let mut l = pool.next_line;
                 let lines_needed = size.div_ceil(IMMIX_LINE_SIZE);
                 let blk = &self.blocks[blk_idx];
                 while l < LINES_PER_BLOCK {
-                    // Skip marked lines.
                     while l < LINES_PER_BLOCK && blk.line_mark_table[l] != 0 {
                         l += 1;
                     }
@@ -529,7 +443,6 @@ impl ImmixSpace {
                     }
                 }
                 if !found_run {
-                    // Retire exhausted active block.
                     self.blocks[blk_idx].state = BlockState::Full;
                     pool.reset_active();
                 }
@@ -538,7 +451,6 @@ impl ImmixSpace {
                 continue;
             }
 
-            // 3. Acquire a recyclable block for this pool, or a fresh free block.
             let next_blk = {
                 let pool = if is_noscan {
                     &mut self.noscan_pool
@@ -579,8 +491,6 @@ impl ImmixSpace {
         }
     }
 
-    /// Allocates strictly into a **non-evacuating** fresh/free block during
-    /// Major GC bounded defragmentation (never into an `Evacuating` block!).
     pub fn alloc_for_defrag(
         &mut self,
         stw: &StwGuard<'_>,
@@ -589,12 +499,9 @@ impl ImmixSpace {
         va: &HeapVaLayout,
         cards: &CardTable,
     ) -> usize {
-        // Ensure active block isn't an evacuating block (cleared before defrag starts).
         let addr = self.alloc_for_promotion(stw, size, is_noscan, va, cards);
         let idx = self.block_index(addr);
-        // Mark the newly copied object in `mark_bitmap` too so sweep keeps it alive!
         self.blocks[idx].mark_object(addr, size);
-        // Avoid double-counting `live_bytes` (already added by `mark_lines_for_promoted`).
         #[allow(clippy::cast_possible_truncation)]
         {
             self.blocks[idx].live_bytes = self.blocks[idx].live_bytes.saturating_sub(size as u32);
@@ -602,8 +509,6 @@ impl ImmixSpace {
         addr
     }
 
-    /// Releases surplus empty blocks' physical RAM back to the OS while keeping
-    /// a small warm reserve of free blocks for upcoming promotions.
     pub fn release_surplus_free_pages(&mut self, va: &HeapVaLayout) {
         let keep_warm = self.chunk_blocks.min(32);
         if self.free_blocks.len() <= keep_warm {

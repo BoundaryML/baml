@@ -29,11 +29,9 @@ fn encode(snapshot: &Snapshot) -> Vec<u8> {
         .unwrap();
     bytes
 }
-/// A hand-built header: zero ID, the given child IDs, and an object count.
 fn header(children: &[[u8; 16]], objects: u32) -> Vec<u8> {
     header_at(btel_core::cas::VERSION, children, objects)
 }
-/// [`header`] for format `version`.
 fn header_at(version: u32, children: &[[u8; 16]], objects: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(&btel_core::cas::MAGIC);
@@ -50,15 +48,11 @@ fn decode(bytes: &[u8]) -> Result<DecodedBlob, BlobError> {
     decode_blob(bytes, &DecodeLimits::default())
 }
 
-/// Instance(Customer){name, tags: List[shared list, self-cycle cell], ...}
-/// covering the value and object kinds of an ordinary capture; media has
-/// tests of its own.
 fn rich_snapshot(pool: &SnapshotPool) -> Snapshot {
     let mut b = pool.try_acquire().unwrap();
     let declaration = b.declaration(&customer(), TypeTag::from_i64(42), false, None);
     let declaration = b.leaves().object(declaration).unwrap();
 
-    // The list contains itself: a cycle through a container.
     let list_slot = b.leaves().reserve().unwrap();
     let list = list_slot.id();
     let element_type = b.leaves().ty(RecordedTy::List(Box::new(int_type())));
@@ -69,7 +63,6 @@ fn rich_snapshot(pool: &SnapshotPool) -> Snapshot {
         V::Object(list),
     ];
     let mut object = b.list(element_type, items.into_iter(), |_, item| item);
-    // As a limit leaves a list whose source had nine items.
     let O::List { original_len, .. } = &mut object else {
         panic!("expected a list")
     };
@@ -155,7 +148,6 @@ fn every_value_kind_round_trips_with_verified_identity_and_preserved_graph() {
     };
     assert_eq!(*parameter_count, 3);
     assert_eq!(slots[1], DecodedValue::OmittedArg);
-    // Shared references keep one object; the list still contains itself.
     let (DecodedValue::Object(instance), DecodedValue::Object(list)) = (&slots[0], &slots[2])
     else {
         panic!("object slots")
@@ -233,8 +225,6 @@ fn content_changes_are_rejected_even_when_the_header_is_intact() {
     let pool = SnapshotPool::unbounded(Limits::default());
     let snapshot = rich_snapshot(&pool);
     let bytes = encode(&snapshot);
-    // "hello λ" appears in a string leaf; changing one letter keeps a
-    // well-formed blob with the original header ID.
     let at = bytes.windows(5).position(|w| w == b"hello").unwrap();
     let mut changed = bytes.clone();
     changed[at] = b'j';
@@ -242,7 +232,6 @@ fn content_changes_are_rejected_even_when_the_header_is_intact() {
         decode(&changed),
         Err(BlobError::IdMismatch { declared, .. }) if declared == snapshot.root_id()
     ));
-    // A different declared ID with unchanged content is also rejected.
     let mut header = bytes;
     header[12] ^= 1;
     assert!(matches!(decode(&header), Err(BlobError::IdMismatch { .. })));
@@ -261,9 +250,6 @@ fn malformed_blobs_fail_without_panicking() {
     let mut magic = bytes.clone();
     magic[0] = b'X';
     assert_eq!(decode(&magic), Err(BlobError::Magic));
-    // Earlier formats (attribute-carrying types; discovery-order numbering)
-    // and any after the newest readable one are rejected by version, before
-    // their content is read.
     let newest = btel_core::cas::READABLE_VERSIONS
         .iter()
         .max()
@@ -274,8 +260,6 @@ fn malformed_blobs_fail_without_panicking() {
         version[8..12].copy_from_slice(&other.to_le_bytes());
         assert_eq!(decode(&version), Err(BlobError::Version(other)));
     }
-    // Every single-byte corruption is either rejected or (for bytes the hash
-    // does not cover, e.g. none) detected; it must never panic.
     for index in 0..bytes.len() {
         let mut corrupt = bytes.clone();
         corrupt[index] = corrupt[index].wrapping_add(0x55);
@@ -285,10 +269,9 @@ fn malformed_blobs_fail_without_panicking() {
 
 #[test]
 fn out_of_range_references_are_structural_errors() {
-    // Header for an empty graph whose value root references object 0.
     let mut bytes = header(&[], 0);
-    bytes.push(0); // value root
-    bytes.push(7); // object reference
+    bytes.push(0);
+    bytes.push(7);
     bytes.extend_from_slice(&0_u32.to_le_bytes());
     assert!(
         matches!(decode(&bytes), Err(BlobError::Invalid(reason)) if reason.contains("out of range"))
@@ -321,9 +304,8 @@ fn limits_are_enforced_before_allocation() {
         }),
         Err(BlobError::Limit("decoded bytes"))
     );
-    // A declared length far beyond the input is rejected before allocating.
     let mut huge = header(&[], 0);
-    huge.push(1); // argument root
+    huge.push(1);
     huge.extend_from_slice(&3_u64.to_le_bytes());
     huge.extend_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(decode(&huge), Err(BlobError::Truncated));
@@ -353,15 +335,10 @@ fn type_blob(ty: OwnedType) -> Vec<u8> {
     encode(&b.finish(V::Type(id), &mut Shaper::default()))
 }
 
-/// What `btel-core` makes of the writer's types by depth and size: a description at most
-/// [`MAX_DECODED_DEPTH`] deep is decoded, a deeper one stays encoded, and one past
-/// `max_type_bytes` is refused; and none of it recurses deeply on the caller's stack.
 #[test]
 fn type_descriptions_are_bounded_and_large_ones_never_recurse_on_the_caller() {
     let limits = DecodeLimits::default();
-    // A list of an int is one level per list and one for the int.
     let deepest_decoded = MAX_DECODED_DEPTH - 1;
-    // Serializing and dropping deep types recurses too: build them elsewhere.
     let (shallow, deepest, too_deep, too_long) = on_large_stack(move || {
         (
             type_blob(nested_list(3)),
@@ -373,7 +350,6 @@ fn type_descriptions_are_bounded_and_large_ones_never_recurse_on_the_caller() {
     let expected = on_large_stack(move || {
         [3, deepest_decoded, deepest_decoded + 1].map(|depth| described(&nested_list(depth)))
     });
-    // Decode on a thread with the default 2 MiB stack, in debug builds too.
     let decoded = std::thread::Builder::new()
         .stack_size(2 << 20)
         .spawn(move || {
@@ -402,9 +378,6 @@ fn type_descriptions_are_bounded_and_large_ones_never_recurse_on_the_caller() {
     assert_eq!(too_long, Err(BlobError::Limit("type description bytes")));
 }
 
-/// A long but shallow type, such as a union of classes named by their
-/// definitions, decodes whole, on a 2 MiB stack too; the groups it names
-/// are the blob's children, in order.
 #[test]
 fn long_shallow_types_decode_whole() {
     use crate::{Carried, TypeIdentity, definition};
@@ -464,7 +437,6 @@ fn long_shallow_types_decode_whole() {
 
 #[test]
 fn map_entry_keys_hash_like_the_producer() {
-    // Keys and values from separate entry ranges must verify independently.
     let pool = SnapshotPool::unbounded(Limits::default());
     let mut b = pool.try_acquire().unwrap();
     let key = b.leaves().ty(int_type());
@@ -504,17 +476,15 @@ fn invalid_because(bytes: &[u8], reason: &str) -> bool {
 
 #[test]
 fn objects_must_be_numbered_in_first_reference_order() {
-    // The root's first reference names object 1 before object 0.
     let mut skipped = header(&[], 2);
-    skipped.extend_from_slice(&[0, 7]); // value root: object reference
+    skipped.extend_from_slice(&[0, 7]);
     skipped.extend_from_slice(&1_u32.to_le_bytes());
     assert!(invalid_because(&skipped, "precedes a first reference to 0"));
 
-    // Object 1 is defined but never referenced.
     let mut unreferenced = header(&[], 2);
     unreferenced.extend_from_slice(&[0, 7]);
     unreferenced.extend_from_slice(&0_u32.to_le_bytes());
-    unreferenced.extend_from_slice(&[5, 0, 5, 0]); // two null cells
+    unreferenced.extend_from_slice(&[5, 0, 5, 0]);
     assert!(invalid_because(
         &unreferenced,
         "object 1 is not referenced before its definition"
@@ -524,21 +494,19 @@ fn objects_must_be_numbered_in_first_reference_order() {
 #[test]
 fn child_blobs_must_be_distinct_and_referenced() {
     let mut unused = header(&[[1; 16]], 0);
-    unused.extend_from_slice(&[0, 0]); // null value root
+    unused.extend_from_slice(&[0, 0]);
     assert!(invalid_because(&unused, "unreferenced child blob"));
 
     let mut duplicate = header(&[[1; 16], [1; 16]], 0);
     duplicate.extend_from_slice(&[0, 0]);
     assert!(invalid_because(&duplicate, "duplicate child blob"));
 
-    // A declared child table longer than the input is rejected before reading it.
     let mut truncated = header(&[], 0);
     truncated.truncate(truncated.len() - 8);
     truncated.extend_from_slice(&u32::MAX.to_le_bytes());
     assert_eq!(decode(&truncated), Err(BlobError::Truncated));
 }
 
-/// An argument root with one slot holding `value`.
 fn one_slot(children: &[[u8; 16]], value: &[u8]) -> Vec<u8> {
     let mut bytes = header(children, 0);
     bytes.push(1);
@@ -577,7 +545,6 @@ fn references_to_other_blobs_follow_first_use_and_never_replace_a_root() {
         &one_slot(&[[1; 16]], &node),
         "a child's root is referenced as a node"
     ));
-    // Well formed, so only the zero ID in the hand-built header is wrong.
     let mut node = slot(12, 0);
     node.extend_from_slice(&3_u32.to_le_bytes());
     assert!(matches!(
@@ -690,7 +657,6 @@ fn media_round_trips_each_source_with_its_content() {
 
 #[test]
 fn malformed_media_is_rejected() {
-    // A value root naming object 0, then that object's bytes.
     let blob = |object: &[u8]| {
         let mut bytes = header(&[], 1);
         bytes.extend_from_slice(&[0, 7]);
@@ -698,7 +664,6 @@ fn malformed_media_is_rejected() {
         bytes.extend_from_slice(object);
         bytes
     };
-    // Base64 content of `declared` bytes, written as `value`.
     let base64 = |declared: u64, value: &[u8]| {
         let mut object = vec![9, 0, 0, 2];
         object.extend_from_slice(&declared.to_le_bytes());
@@ -723,14 +688,12 @@ fn malformed_media_is_rejected() {
         &blob(&base64(8, &int)),
         "media content is not a string"
     ));
-    // Well formed, so only the zero ID in the hand-built header is wrong.
     assert!(matches!(
         decode(&blob(&base64(2, &string("ab")))),
         Err(BlobError::IdMismatch { .. })
     ));
 }
 
-/// A hand-built blob with the ID its content hashes to.
 fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
     let Err(BlobError::IdMismatch { computed, .. }) = decode(&bytes) else {
         panic!("a hand-built blob decodes to an ID mismatch")
@@ -739,7 +702,6 @@ fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// A value root holding a redacted value with `body`, in format `version`.
 fn redacted_root(version: u32, body: &[u8]) -> Vec<u8> {
     let mut bytes = header_at(version, &[], 0);
     bytes.extend_from_slice(&[0, 13]);
@@ -767,8 +729,6 @@ fn redactions_decode_from_format_6_with_their_reason() {
         redaction_of(&seal(redacted_root(6, &pattern))),
         Redaction::Pattern("openai-api-key".into())
     );
-    // A reason this reader does not know is kept, with whatever it carries
-    // skipped, and its blob still verifies.
     assert_eq!(
         redaction_of(&seal(redacted_root(6, &[7, 1, 2, 3]))),
         Redaction::Unknown { kind: 7 }
@@ -786,7 +746,6 @@ fn malformed_redactions_are_rejected() {
     assert!(invalid_because(&redacted_root(6, &[0, 0]), "carries bytes"));
     assert!(invalid_because(&redacted_root(6, &[1]), "rule ID is empty"));
     assert!(invalid_because(&redacted_root(6, &[1, 0xff]), "not UTF-8"));
-    // A body longer than the input is rejected before it is read.
     let mut long = redacted_root(6, &[0]);
     long.truncate(long.len() - 5);
     long.extend_from_slice(&u32::MAX.to_le_bytes());

@@ -49,11 +49,6 @@ function isBamlEditor(editor: TextEditor): boolean {
 export class WebviewPanel {
   public static currentPanel: WebviewPanel | undefined;
   private readonly _panel: VSCodeWebviewPanel;
-  /**
-   * The playground server port this panel was built for. Its port mapping
-   * and the WS URL baked into its HTML both name it, so a panel serves one
-   * port for its whole life; a request for another port gets a new panel.
-   */
   public readonly port: number;
   private _disposables: Disposable[] = [];
   private _openTarget: OpenPlaygroundTarget;
@@ -67,7 +62,6 @@ export class WebviewPanel {
     this.port = port;
     this._openTarget = openTarget;
 
-    // Dispose listener
     this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
     this._panel.webview.onDidReceiveMessage(
       (message: {
@@ -115,8 +109,6 @@ export class WebviewPanel {
       current.forwardActiveEditorCursorPosition();
       return;
     }
-    // Another port is another server (the language server was restarted):
-    // this panel's port mapping and WS URL name a process that is gone.
     current?.dispose();
 
     const panel = window.createWebviewPanel(
@@ -126,7 +118,6 @@ export class WebviewPanel {
       {
         enableScripts: true,
         localResourceRoots: [Uri.joinPath(extensionUri, 'dist', 'playground')],
-        // Map the playground server port so scripts/WS can reach it.
         portMapping: [{ extensionHostPort: port, webviewPort: port }],
         retainContextWhenHidden: true,
       },
@@ -134,7 +125,6 @@ export class WebviewPanel {
 
     WebviewPanel.currentPanel = new WebviewPanel(panel, port, openTarget);
 
-    // Show a loading message while we load the packaged playground shell.
     panel.webview.html = `<!DOCTYPE html>
 <html><body style="display:flex;align-items:center;justify-content:center;height:100vh;color:#888;font-family:sans-serif;">
 <p>Loading playground\u2026</p>

@@ -1,10 +1,3 @@
-/**
- * Media-file helpers shared by the workbench and editor backends.
- *
- * Text files (.baml, .toml, .json) are stored as raw content strings.
- * Media files (.png, .jpg, etc.) are stored as data-URL strings.
- */
-
 export const MIME_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
   svg: 'image/svg+xml', webp: 'image/webp', ico: 'image/x-icon', bmp: 'image/bmp',
@@ -23,14 +16,12 @@ export function isMediaPath(filename: string): boolean {
   return ext in MIME_TYPES;
 }
 
-/** Encode binary data as a data URL. */
 export function toDataUrl(data: Uint8Array, mime: string): string {
   let binary = '';
   for (const byte of data) binary += String.fromCharCode(byte);
   return `data:${mime};base64,${btoa(binary)}`;
 }
 
-/** Decode a data URL back to binary. */
 export function fromDataUrl(dataUrl: string): Uint8Array {
   const base64 = dataUrl.split(',')[1] ?? '';
   const binary = atob(base64);

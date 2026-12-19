@@ -1,9 +1,5 @@
 "use server";
 
-// Saving BCS proposals. Each action checks the viewer on the server before it calls Convex with
-// the secret, so a forged form post saves nothing. A refused save (stale, empty page, not set up)
-// returns its reason with what the editor submitted, so the form shows both and nothing typed or
-// uploaded is lost.
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { api } from "../../../convex/_generated/api";
@@ -11,7 +7,6 @@ import { currentViewer } from "@/lib/bcs-auth";
 import { BCS_STATUSES, type BcsStatus, bcsCall, bcsPagePath } from "@/lib/bcs-convex";
 import type { BcsPageFormat } from "@/lib/bcs-render";
 
-/** What a BCS form shows after a submission: nothing, or why it was refused and the draft. */
 export type FormState = {
   error?: string;
   values?: {
@@ -25,9 +20,7 @@ export type FormState = {
     shepherds?: string;
     implementedBy?: string;
   };
-  // The version to save over next time, after someone else saved one meanwhile.
   baseVersion?: number;
-  // Changes on every refused submission, so the form re-renders with the draft.
   attempt?: number;
 };
 
@@ -41,10 +34,6 @@ function status(value: FormDataEntryValue | null): BcsStatus {
   return BCS_STATUSES.find((each) => each === value) ?? "draft";
 }
 
-/**
- * The page's content and format: an uploaded file (whose extension decides the format), else what
- * was pasted, in the format the editor picked.
- */
 async function pageSource(form: FormData): Promise<{ format: BcsPageFormat; content: string }> {
   const file = form.get("file");
   if (file instanceof File && file.size > 0) {
@@ -62,7 +51,6 @@ function chosenFormat(form: FormData): BcsPageFormat {
   return form.get("format") === "html" ? "html" : "markdown";
 }
 
-/** The version the editor's form was opened at, which the save is refused against if stale. */
 function baseVersion(form: FormData): number | undefined {
   const value = Number(form.get("baseVersion"));
   return Number.isInteger(value) && value > 0 ? value : undefined;
@@ -73,7 +61,6 @@ function optional(value: FormDataEntryValue | null): string | undefined {
   return text || undefined;
 }
 
-/** The message for a refused save, with what to do after someone else saved meanwhile. */
 function refusal(failure: { kind: string; message: string; currentVersion?: number }): string {
   return failure.kind === "stale" && failure.currentVersion
     ? `Someone saved v${failure.currentVersion} while you were editing. Your draft is kept below: ` +
@@ -107,7 +94,6 @@ export async function createProposal(_previous: FormState, form: FormData): Prom
   redirect(`/bcs/${created.value}`);
 }
 
-/** Saves a new version with one page replaced: its content, format, and for a sub-page, parent. */
 export async function savePage(
   number: number,
   slug: string,
@@ -132,7 +118,6 @@ export async function savePage(
   if (!saved.ok) {
     return {
       error: refusal(saved.failure),
-      // "" keeps an explicit top-level choice, so the form shows it again.
       values: { ...source, note, parentSlug: parentSlug ?? "" },
       baseVersion: saved.failure.kind === "stale" ? saved.failure.currentVersion : undefined,
       attempt: Date.now(),
@@ -142,7 +127,6 @@ export async function savePage(
   redirect(bcsPagePath(number, slug));
 }
 
-/** Saves a new version with a new sub-page. */
 export async function addPage(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const source = await pageSource(form);
@@ -172,7 +156,6 @@ export async function addPage(number: number, _previous: FormState, form: FormDa
   redirect(bcsPagePath(number, slug));
 }
 
-/** Saves a new version without a sub-page. */
 export async function removePage(
   number: number,
   slug: string,
@@ -202,7 +185,6 @@ export async function removePage(
   redirect(bcsPagePath(number, ""));
 }
 
-/** Renames the proposal, when the editor changed the title from what the form showed. */
 export async function updateProposal(
   number: number,
   _previous: FormState,
@@ -225,7 +207,6 @@ export async function updateProposal(
   return {};
 }
 
-/** Changes the proposal's status, from the header. */
 export async function setStatus(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const chosen = BCS_STATUSES.find((each) => each === form.get("status"));
@@ -252,7 +233,6 @@ function logins(value: FormDataEntryValue | null): string[] {
     .filter(Boolean);
 }
 
-/** Sets who shepherds the proposal, and who implemented it: GitHub logins, comma-separated. */
 export async function setPeople(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const shepherds = String(form.get("shepherds") ?? "");
@@ -275,10 +255,8 @@ export async function setPeople(number: number, _previous: FormState, form: Form
   return { attempt: Date.now() };
 }
 
-/** What a comment form shows after a submission: why it was refused, with the draft, or that it posted. */
 export type CommentState = { error?: string; body?: string; posted?: number };
 
-/** Starts a thread on a page, or on one of its blocks when the form carries one. */
 export async function addComment(
   number: number,
   page: string,
@@ -307,7 +285,6 @@ export async function addComment(
   return { posted: Date.now() };
 }
 
-/** Replies to the thread named by the form's commentId, written while reading `version`. */
 export async function replyToComment(
   number: number,
   version: number,
@@ -333,7 +310,6 @@ export async function replyToComment(
   return { posted: Date.now() };
 }
 
-/** Resolves the thread named by the form's commentId, or reopens it when `resolved` is "false". */
 export async function setCommentResolved(
   number: number,
   _previous: CommentState,
@@ -361,7 +337,6 @@ function commentType(value: FormDataEntryValue | null): "discussion" | "concern"
   return value === "concern" || value === "question" ? value : "discussion";
 }
 
-/** Rewrites the viewer's own comment named by the form's commentId. */
 export async function editComment(number: number, _previous: CommentState, form: FormData): Promise<CommentState> {
   const viewer = await viewerOrFail();
   const body = String(form.get("body") ?? "");
@@ -380,7 +355,6 @@ export async function editComment(number: number, _previous: CommentState, form:
   return { posted: Date.now() };
 }
 
-/** Deletes the viewer's own comment named by the form's commentId. */
 export async function deleteComment(number: number, _previous: CommentState, form: FormData): Promise<CommentState> {
   const viewer = await viewerOrFail();
   const removed = await bcsCall((convex, secret) =>
@@ -398,7 +372,6 @@ export async function deleteComment(number: number, _previous: CommentState, for
 
 const REACTIONS = ["thumbsUp", "thumbsDown", "heart", "thinking"] as const;
 
-/** Adds or takes back the viewer's reaction (the form's reaction) on the form's commentId. */
 export async function toggleReaction(number: number, _previous: CommentState, form: FormData): Promise<CommentState> {
   const viewer = await viewerOrFail();
   const reaction = REACTIONS.find((each) => each === form.get("reaction"));
@@ -417,7 +390,6 @@ export async function toggleReaction(number: number, _previous: CommentState, fo
   return { posted: Date.now() };
 }
 
-/** Takes or changes the viewer's stance on a version; "clear" withdraws it. */
 export async function setStance(
   number: number,
   version: number,
@@ -450,7 +422,6 @@ export async function setStance(
   return { attempt: Date.now() };
 }
 
-/** Records a decision on the proposal, from the comment thread named by sourceCommentId if any. */
 export async function recordDecision(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const title = String(form.get("title") ?? "");
@@ -489,7 +460,6 @@ export async function removeDecision(number: number, _previous: FormState, form:
   return { attempt: Date.now() };
 }
 
-/** Opens an issue on the proposal, from the comment thread named by sourceCommentId if any. */
 export async function openIssue(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const title = String(form.get("title") ?? "");
@@ -514,7 +484,6 @@ export async function openIssue(number: number, _previous: FormState, form: Form
   redirect(`/bcs/${number}/issues`);
 }
 
-/** Resolves (with the form's resolution), reopens, or reassigns the form's issueId, per its `change`. */
 export async function updateIssue(number: number, _previous: FormState, form: FormData): Promise<FormState> {
   const viewer = await viewerOrFail();
   const change = form.get("change");
@@ -533,7 +502,6 @@ export async function updateIssue(number: number, _previous: FormState, form: Fo
     })
   );
   if (!saved.ok) {
-    // What was typed comes back, so a refused resolution or assignee can be corrected.
     return { error: saved.failure.message, values: { content: resolution, shepherds: assignedTo }, attempt: Date.now() };
   }
   revalidatePath(`/bcs/${number}/issues`);

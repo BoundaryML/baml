@@ -1,9 +1,3 @@
-//! Public-path `reflect.Package.compile` cold-cost and dispatch parity benches.
-//!
-//! `runtime_stdlib_dispatch` includes a fresh Package.compile on each sample.
-//! Compare its 0-iteration and 100k-iteration medians to derive dispatch cost
-//! with the compile constant cancelled; `static_stdlib_dispatch` is the same
-//! loop compiled into the host image and uses the same delta calculation.
 #![allow(clippy::disallowed_methods)]
 
 use std::{path::Path, sync::Arc};
@@ -57,7 +51,6 @@ fn main() {
         return;
     }
     if std::env::var_os("DIVAN_MAX_TIME").is_none() {
-        // SAFETY: single-threaded before divan or the engine reads the env.
         unsafe { std::env::set_var("DIVAN_MAX_TIME", "3") };
     }
 

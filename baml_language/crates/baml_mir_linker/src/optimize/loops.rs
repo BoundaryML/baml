@@ -1,30 +1,16 @@
-//! Loop passes: hoist what a loop's test recomputes on every trip
-//! ([`hoist_invariants`]), then test the loop at its bottom instead of its
-//! top ([`rotate_loops`]).
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::loops`.
-
 use baml_bcu::mir::{
     BasicBlock, BlockId, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
     Terminator, cfg::LoopCfg, memory,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Most statements a loop test may hold and still be copied.
 const MAX_TEST_STATEMENTS: usize = 8;
 
-/// A loop whose test can move to the bottom.
 struct Rotation {
-    /// The test: the header, then each single-entry block its `goto`s and
-    /// calls lead through, the last of which ends in the branch that leaves
-    /// the loop.
     test: Vec<usize>,
-    /// The header's predecessors inside the loop.
     latches: Vec<usize>,
 }
 
-/// Rotate every loop whose header is a small test reached by an unconditional
-/// back edge.
 pub(super) fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
     for _ in 0..body.blocks.len() {
         let Some(rotation) = find_rotation(body) else {
@@ -229,13 +215,6 @@ fn rotate(body: &mut MirFunctionBody, arity: usize, rotation: &Rotation) {
     body.blocks.extend(copies);
 }
 
-// ============================================================================
-// Invariant hoisting
-// ============================================================================
-
-/// Move what a loop's test recomputes identically on every trip into a new
-/// block in front of the loop: `len` of a container, a field read, and the
-/// arithmetic over them, when nothing the loop does can change the result.
 pub(super) fn hoist_invariants(
     body: &mut MirFunctionBody,
     arity: usize,

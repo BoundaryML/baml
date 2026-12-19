@@ -1,4 +1,3 @@
-"""Samply profiling + profile diff (symbolication via atos)."""
 
 import gzip
 import json
@@ -8,8 +7,6 @@ import subprocess
 import sys
 from collections import Counter
 
-
-# ── Profile loading ──────────────────────────────────────────────────────
 
 def load_profile(path):
     opener = gzip.open if path.endswith(".gz") else open
@@ -30,8 +27,6 @@ def _find_lib_idx(profile, binary_path):
             return i
     return None
 
-
-# ── Symbolication (expensive — once per binary) ─────────────────────────
 
 def _collect_addresses(profile, binary_path):
     lib_idx = _find_lib_idx(profile, binary_path)
@@ -87,8 +82,6 @@ def _symbolicate_binary(binary_path, profiles):
     return _resolve_addresses(binary_path, all_addrs)
 
 
-# ── Per-profile name map ────────────────────────────────────────────────
-
 def _build_name_map(profile, binary_path, addr_cache):
     lib_idx = _find_lib_idx(profile, binary_path)
     name_map = {}
@@ -112,8 +105,6 @@ def _build_name_map(profile, binary_path, addr_cache):
                     pass
     return name_map
 
-
-# ── Sample counting ──────────────────────────────────────────────────────
 
 def _normalize(name):
     name = re.sub(r"::h[0-9a-f]+\b", "", name)
@@ -165,8 +156,6 @@ def _count_samples(profile, name_map):
     return leaf, inclusive
 
 
-# ── Diff display ─────────────────────────────────────────────────────────
-
 def _print_diff(name, base_leaf, base_total, curr_leaf, curr_total, top_n=10, out=None):
     if out is None:
         out = sys.stdout
@@ -209,10 +198,7 @@ def _print_diff(name, base_leaf, base_total, curr_leaf, curr_total, top_n=10, ou
             print(f"{delta:>+8.2f}  {bp:>6.2f}%  {cp:>6.2f}%  {_shorten(n)}", file=out)
 
 
-# ── Public batch API ─────────────────────────────────────────────────────
-
 def diff_profiles_batch(pairs, base_bin, curr_bin, top_n=10, out=None):
-    """Diff multiple profile pairs with shared symbolication (2 atos calls total)."""
     if out is None:
         out = sys.stdout
 

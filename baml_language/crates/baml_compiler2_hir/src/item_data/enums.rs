@@ -6,14 +6,10 @@ use crate::{
     loc::EnumLoc,
 };
 
-/// Span-free semantic data for an `enum` declaration.
-///
-/// Enums carry no type expressions, so there is no `TypeRefStore` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumData {
     pub name: Name,
     pub variants: Vec<EnumVariantData>,
-    /// The enum's lowered `@@` attributes.
     pub attrs: EnumAttrs,
     pub docstring: Option<String>,
 }
@@ -21,19 +17,14 @@ pub struct EnumData {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumVariantData {
     pub name: Name,
-    /// The variant's lowered `@` attributes.
     pub attrs: EnumVariantAttrs,
     pub docstring: Option<String>,
 }
 
-/// Spans for an `Enum`, parallel to [`EnumData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the enum's name token.
     pub name_span: TextRange,
-    /// Name span per variant, parallel to [`EnumData::variants`].
     pub variant_name_spans: Vec<TextRange>,
 }
 

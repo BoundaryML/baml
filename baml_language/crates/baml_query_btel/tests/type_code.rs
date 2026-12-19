@@ -1,10 +1,3 @@
-//! `baml_code(v)`: BAML code that rebuilds a recorded type.
-//!
-//! Each call below passes a type built at run time to `Pick`. The test
-//! renders every recorded type with `baml_code`, runs the code in a second
-//! program that makes the same calls, and checks that the second recording
-//! names the same definitions: the code rebuilt exactly the recorded types.
-
 mod support;
 
 use std::fmt::Write as _;
@@ -77,7 +70,6 @@ function main(n: int) -> int {
 }
 "#;
 
-/// The raw definition ids in `value`, in document order, with repeats.
 fn ids(value: &Json) -> Vec<String> {
     fn walk(value: &Json, out: &mut Vec<String>) {
         match value {
@@ -117,7 +109,6 @@ async fn recorded_runtime_types_rebuild_from_their_code() {
          ORDER BY start_time",
     );
     assert_eq!(recorded.rows.len(), 7);
-    // A runtime class or enum named like a declared one doesn't shadow it.
     assert!(
         text(&recorded.rows[6][1])
             .ends_with("reflect.Type.of<map<string, Resume_2 | Resume | Mood_2>>()\n}"),
@@ -125,7 +116,6 @@ async fn recorded_runtime_types_rebuild_from_their_code() {
         text(&recorded.rows[6][1])
     );
 
-    // The simplest case, spelled out.
     assert_eq!(
         text(&recorded.rows[0][1]),
         r#"{
@@ -140,7 +130,6 @@ async fn recorded_runtime_types_rebuild_from_their_code() {
 }"#
     );
 
-    // Run every rendering, and make the same calls with what it builds.
     let mut rebuilt = String::from("function main(n: int) -> int {\n");
     for (at, row) in recorded.rows.iter().enumerate() {
         write!(
@@ -179,7 +168,6 @@ async fn recorded_runtime_types_rebuild_from_their_code() {
         );
     }
 
-    // An instance's code is its class's; other values have none.
     let echo = sql(
         &mut first_index,
         "SELECT baml_code(type_args['T']), baml_code(output_value), \

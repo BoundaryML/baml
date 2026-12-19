@@ -6,10 +6,6 @@ mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativePathBuf;
 
-/// An absolute, normalized path in BAML's slash-oriented VFS domain.
-///
-/// VFS paths always start with `/` and never contain empty, `.` or `..`
-/// components. They are logical paths, not host operating-system paths.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VfsPathBuf(String);
 

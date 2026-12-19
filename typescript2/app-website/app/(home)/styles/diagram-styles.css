@@ -1,9 +1,4 @@
-/* The /diagram-styles board, dark styles only. Every diagram draws its colors, borders, radii, and fonts from the theme it
-   sits in, so the same diagram can be shown in each style. Motion is small and loops; with reduced
-   motion it all holds still. No theme uses gradients; the dot and line grids are patterns. */
-
 .ds-theme {
-  /* Midnight, the current style, is the base. The other themes override what differs. */
   --ds-page: #000;
   --ds-ground: #0a0a0a;
   --ds-card: #111;
@@ -41,7 +36,6 @@
   background: var(--ds-page);
 }
 
-/* Clover: the brand's darkest clover as the ground, with pasture green as the accent. */
 .ds-theme-clover {
   --ds-page: var(--color-clover-900);
   --ds-ground: #2c0f46;
@@ -62,7 +56,6 @@
   --font-lexend: var(--font-geist);
 }
 
-/* Terminal: one monospace face, square corners, dashed frames, and a line grid. */
 .ds-theme-terminal {
   --ds-ground: #000;
   --ds-card: #070707;
@@ -91,7 +84,6 @@
   font-family: var(--font-jetbrains-mono), ui-monospace, monospace;
 }
 
-/* Ink: warm charcoal and paper-white type, a serif for headings and numbers, hairlines and no shadows. */
 .ds-theme-ink {
   --ds-page: #161318;
   --ds-ground: #1b181e;
@@ -112,7 +104,6 @@
   --radius-2xl: 6px;
 }
 
-/* Bold outline: thick outlines, hard offset shadows in clover, and pixel numbers. */
 .ds-theme-outline {
   --ds-page: #0b0810;
   --ds-ground: #121016;
@@ -133,9 +124,7 @@
   --font-lexend: var(--font-geist-pixel);
 }
 
-/* Glass: frosted panels over the brand's dusk painting. */
 .ds-theme-glass {
-  /* A flat tint over the painting keeps text readable on the bright sky. */
   --ds-page:
     linear-gradient(rgb(8 5 14 / 0.55), rgb(8 5 14 / 0.55)), #0b0712
     url("/paint/baml-dusk-field.jpg") center / cover no-repeat;
@@ -156,7 +145,6 @@
   --radius-2xl: 20px;
 }
 
-/* Arcade: pixel type, square corners, two-pixel borders, and hard shadows, with pasture as the accent. */
 .ds-theme-arcade {
   --ds-page: #0c0613;
   --ds-ground: #120a1c;
@@ -184,7 +172,6 @@
   --font-jetbrains-mono: var(--font-geist-pixel);
 }
 
-/* Mono: black and white only. Red is the one color, and only for failure. */
 .ds-theme-mono {
   --ds-ground: #000;
   --ds-card: #0a0a0a;
@@ -232,7 +219,6 @@
   filter: var(--ds-logo-filter);
 }
 
-/* In a board, a diagram fills its cell and centers its content, so cells in a row line up. */
 .ds-cell > figure {
   display: flex;
   flex-direction: column;
@@ -240,9 +226,6 @@
   height: 100%;
 }
 
-/* A beam: a short lit stretch of a path that runs from its start to its end. Paths use pathLength="1",
-   so --len is a share of the path, and --max is the longest layer of the same beam, so every layer's
-   head arrives together. */
 .ds-beam {
   stroke-dasharray: var(--len) 3;
   stroke-dashoffset: var(--len);

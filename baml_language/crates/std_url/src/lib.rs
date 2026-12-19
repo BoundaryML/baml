@@ -23,7 +23,6 @@ use crate::bindings::{
 
 pub struct Natives;
 
-/// RFC 3986 unreserved characters (`A-Za-z0-9-._~`) stay unescaped.
 const RFC3986_UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -97,8 +96,6 @@ fn strip_sensitive(url: &mut ::url::Url) {
     url.set_fragment(None);
 }
 
-/// Diagnostic-safe URL rendering: strips credentials, query, and fragment, and
-/// bounds opaque URL inspection to at most one nested hierarchical `blob:` URL.
 fn redacted_url(parsed: &::url::Url) -> String {
     if parsed.cannot_be_a_base() {
         if parsed.scheme() == "blob"
@@ -639,7 +636,6 @@ mod tests {
 
     #[test]
     fn redaction_locality_and_host_port_invariants() {
-        // Hierarchical credentials & query tokens are stripped from diagnostics.
         let http =
             ::url::Url::parse("https://alice:supersecret@example.com/a?token=secret123#f").unwrap();
         let err = to_file_path_impl(&http).unwrap_err();
@@ -647,7 +643,6 @@ mod tests {
         assert_eq!(err.input, "https://example.com/a");
         assert!(!err.message.contains("supersecret") && !err.message.contains("secret123"));
 
-        // Opaque blob URL redacts inner credentials; deeply nested schemes stay O(1).
         let blob =
             ::url::Url::parse("blob:https://alice:supersecret@example.com/id?token=x#f").unwrap();
         assert_eq!(
@@ -668,7 +663,6 @@ mod tests {
             "mailto:<redacted>"
         );
 
-        // Remote / UNC file URLs are rejected; Unix local paths round-trip.
         let unc = ::url::Url::parse("file://fileserver/share/doc.txt").unwrap();
         assert_eq!(
             to_file_path_impl(&unc).unwrap_err().kind,
@@ -683,7 +677,6 @@ mod tests {
             );
         }
 
-        // Clearing host on non-special URLs with credentials/port is rejected; plain clears cleanly.
         let with_user = ::url::Url::parse("foo://user@example.com/a").unwrap();
         assert_eq!(
             with_host_impl(&with_user, Some("")).unwrap_err().kind,
@@ -704,7 +697,6 @@ mod tests {
             "foo:///a"
         );
 
-        // Port bounds and cannot-be-a-base checks.
         assert_eq!(
             with_port_impl(&http, Some(-1)).unwrap_err().kind,
             ErrorKind::InvalidPort

@@ -1,13 +1,6 @@
 #ifndef BAML_DETAIL_PROTO_H_
 #define BAML_DETAIL_PROTO_H_
 
-// The typed wire layer over the generated protobuf-lite bindings for the
-// bridge_ctypes CFFI schemas (checked-in under bridge_cpp/pb/, pinned to
-// the repo's vendored protoc). The helpers here normalize outbound values
-// (union unwrap, arm naming) for the codec layer and release the engine
-// references they carry. Copies are deliberate and visible (contract:
-// coarse-grained boundary, measurable copies).
-
 #include <baml/detail/loader.h>
 
 #include <algorithm>
@@ -25,7 +18,6 @@
 
 namespace baml {
 
-// Private lowering used by the generated, strongly typed baml_options facade.
 struct invocation_options {
   std::function<uint64_t()> trace_key;
   std::function<void(::baml_bridge::cffi::v1::InboundValue&)> encode_cancel;
@@ -36,25 +28,11 @@ namespace detail {
 
 namespace pb = ::baml_bridge::cffi::v1;
 
-// The engine refuses a wire message nested more than this many messages
-// deep: prost's recursion limit, bridge_ctypes' `WIRE_NESTING_LIMIT`.
 inline constexpr std::size_t wire_nesting_limit = 100;
 
-// The messages that enclose a call argument's `InboundValue`
-// (`CallFunctionArgs` -> `InboundMapEntry`), and a callback's result or
-// thrown value (`HostCallCompletion`): bridge_ctypes' `ARGUMENT_DEPTH` and
-// `RESULT_DEPTH`.
 inline constexpr std::size_t argument_depth = 2;
 inline constexpr std::size_t result_depth = 1;
 
-// The most levels an encode follows a value down, where each list, map and
-// class opens one. A level costs the wire at least two messages (a list item
-// is an `InboundListValue` and an `InboundValue`; a map entry or class field
-// adds an `InboundMapEntry`), so a value nested deeper than this can never
-// cross. It bounds the encoder's recursion, which otherwise follows the
-// value down however deep it goes, on whatever stack the encode runs on;
-// whether a value that stays inside it crosses is `require_fits_wire`'s
-// exact measure.
 inline constexpr std::size_t value_nesting_limit = wire_nesting_limit / 2;
 
 [[noreturn]] inline void refuse_too_deep() {
@@ -63,16 +41,8 @@ inline constexpr std::size_t value_nesting_limit = wire_nesting_limit / 2;
                      " nested messages the wire carries");
 }
 
-// How many levels the encode running on this thread is inside. An encode
-// never leaves the thread it starts on (an argument encodes on the caller's
-// thread, a callback's result on the callback's), so a count per thread is
-// the count per encode.
 inline thread_local std::size_t encode_nesting_depth = 0;
 
-// One level of the value being encoded, open for the guard's lifetime. Every
-// encoder that nests an InboundValue inside another holds one while it
-// writes the children; opening the level past `value_nesting_limit` refuses
-// the value.
 class encode_level {
  public:
   encode_level() {
@@ -84,9 +54,6 @@ class encode_level {
   encode_level& operator=(const encode_level&) = delete;
 };
 
-// How many messages a type nests below itself, as the decoder counts them
-// (bridge_ctypes' `baml_ty_depth`). A primitive is 1 (`BamlTyPrimitive`);
-// `list<int>` is 3 (`BamlTyList`, `BamlTy`, `BamlTyPrimitive`).
 inline std::size_t baml_ty_depth(const pb::BamlTy& ty) {
   const auto nested = [](const pb::BamlTy& child) {
     return 1 + baml_ty_depth(child);
@@ -220,8 +187,6 @@ inline std::size_t prompt_depth(const pb::BamlValuePromptAst& prompt) {
 
 inline std::size_t inbound_value_depth(const pb::InboundValue& value);
 
-// What an `InboundMapEntry` nests: its value, or an `InboundEnumValue` key,
-// the one key kind that is a message.
 inline std::size_t inbound_entry_depth(const pb::InboundMapEntry& entry) {
   const std::size_t key =
       entry.key_case() == pb::InboundMapEntry::kEnumKey ? 1 : 0;
@@ -230,10 +195,6 @@ inline std::size_t inbound_entry_depth(const pb::InboundMapEntry& entry) {
                              : 0);
 }
 
-// How many messages `value` nests below itself, counting its own type
-// statement and the payload of every leaf, exactly as the decoder counts
-// them (bridge_ctypes' `inbound_value_depth`). A scalar is 0; a list of
-// scalars is 2 (`InboundListValue`, `InboundValue`).
 inline std::size_t inbound_value_depth(const pb::InboundValue& value) {
   const std::size_t statement =
       value.has_value_type() ? 1 + baml_ty_depth(value.value_type()) : 0;
@@ -248,12 +209,10 @@ inline std::size_t inbound_value_depth(const pb::InboundValue& value) {
     case pb::InboundValue::kBigintValue:
     case pb::InboundValue::kJsNumberValue:
       break;
-    // `InboundEnumValue`, `BamlHandle`: one message, no nesting.
     case pb::InboundValue::kEnumValue:
     case pb::InboundValue::kHandle:
       payload = 1;
       break;
-    // `InboundListValue` -> each `InboundValue`.
     case pb::InboundValue::kListValue: {
       std::size_t items = 0;
       for (const pb::InboundValue& item : value.list_value().values())
@@ -261,7 +220,6 @@ inline std::size_t inbound_value_depth(const pb::InboundValue& value) {
       payload = 1 + items;
       break;
     }
-    // `InboundMapValue` -> `InboundMapEntry` -> `InboundValue`.
     case pb::InboundValue::kMapValue: {
       std::size_t entries = 0;
       for (const pb::InboundMapEntry& entry : value.map_value().entries())
@@ -269,7 +227,6 @@ inline std::size_t inbound_value_depth(const pb::InboundValue& value) {
       payload = 1 + entries;
       break;
     }
-    // `InboundClassValue` -> `InboundMapEntry` -> `InboundValue`.
     case pb::InboundValue::kClassValue: {
       std::size_t fields = 0;
       for (const pb::InboundMapEntry& field : value.class_value().fields())
@@ -290,18 +247,12 @@ inline std::size_t inbound_value_depth(const pb::InboundValue& value) {
   return (std::max)(statement, payload);
 }
 
-// Refuses `value` unless it fits the wire `enclosing` messages below the
-// message that carries it (`argument_depth` or `result_depth`).
 inline void require_fits_wire(const pb::InboundValue& value,
                               std::size_t enclosing) {
   if (enclosing + inbound_value_depth(value) > wire_nesting_limit)
     refuse_too_deep();
 }
 
-// Calls `visit` on every class, enum, alias, interface and enum-variant
-// message under `ty` (the messages whose `head` names a declaration), once
-// per occurrence. Unset singular children are skipped: reaching one through
-// its mutable accessor would create it.
 template <typename Visit>
 void for_each_nominal(pb::BamlTy& ty, const Visit& visit) {
   const auto walk = [&](pb::BamlTy& child) { for_each_nominal(child, visit); };
@@ -382,21 +333,12 @@ void for_each_nominal(pb::BamlTy& ty, const Visit& visit) {
   }
 }
 
-// A `live` head is a key in the engine's handle table, owned like an engine
-// handle: each occurrence the engine sends is one reference the host holds.
-// The host never resolves one; two live heads are the same declaration to
-// the host only when their keys are equal.
-//
-// Releases the reference of every `live` head under `ty`. Walks its own copy.
 inline void release_live_heads(pb::BamlTy ty) {
   for_each_nominal(ty, [](const auto& nominal) {
     if (nominal.has_live()) api().handle_release(nominal.live());
   });
 }
 
-// `ty` with a fresh reference per `live` head, as a host stating a type must
-// send it (the engine takes one per occurrence). On failure releases the
-// clones it made and leaves the caller's references alone.
 inline pb::BamlTy restate_live_heads(pb::BamlTy ty) {
   std::vector<uint64_t> cloned;
   try {
@@ -415,7 +357,6 @@ inline pb::BamlTy restate_live_heads(pb::BamlTy ty) {
   return ty;
 }
 
-// Calls `visit` on every type value in `value`, through its containers.
 template <typename Visit>
 void for_each_type_value(pb::BamlOutboundValue& value, const Visit& visit) {
   switch (value.value_case()) {
@@ -448,23 +389,14 @@ void for_each_type_value(pb::BamlOutboundValue& value, const Visit& visit) {
   }
 }
 
-// Whether a handle of `type` is a host key: the host's own registration,
-// never an engine row.
 inline bool is_host_handle(pb::BamlHandleType type) {
   return type == pb::HOST_VALUE_CALLABLE || type == pb::HOST_VALUE_OPAQUE;
 }
 
-// A host key the engine sends comes with a pin, an engine row that keeps the
-// engine's references to the key while the host reads it. The wire it came on
-// releases it once (0 is none).
 inline void release_pin(const pb::BamlOutboundHandle& handle) {
   if (handle.pin() != 0) api().handle_release(handle.pin());
 }
 
-// Decoding only borrows a value's type values and pins: no typed codec keeps
-// one, `baml::value` restates its own type values, and nothing holds a pin
-// past the wire. So the wire they arrived on releases them once decoding is
-// done, however it ends.
 inline void release_borrowed(const pb::BamlOutboundValue& value) {
   switch (value.value_case()) {
     case pb::BamlOutboundValue::kTyValue:
@@ -509,7 +441,6 @@ inline void release_borrowed(const pb::BamlOutboundValue& value) {
   }
 }
 
-// Calls `visit` on every host-key handle in `value`, through its containers.
 template <typename Visit>
 void for_each_host_handle(pb::BamlOutboundValue& value, const Visit& visit) {
   if (value.has_handle_value() &&
@@ -532,8 +463,6 @@ void for_each_host_handle(pb::BamlOutboundValue& value, const Visit& visit) {
                          visit);
 }
 
-// Explicitly owned callback state can be carried to another thread by SDK
-// bindings.
 struct invocation_state {
   uint64_t key;
   pb::BamlOutboundValue cancel;
@@ -581,12 +510,6 @@ inline invocation_state::~invocation_state() {
   release_control_value(cancel);
 }
 
-// A thrown BAML value with the engine references the engine handed over
-// with it: one per handle occurrence and per `live` head of a type value.
-// Every copy of an error shares it, and the last one released lets the
-// references go. Reading the value decodes a clone with references of its
-// own, so it reads any number of times; a host re-sending it restates it
-// with clones of its own too.
 struct thrown_value {
   explicit thrown_value(pb::BamlOutboundValue owned) : wire(std::move(owned)) {}
   ~thrown_value() {
@@ -601,7 +524,6 @@ struct thrown_value {
   pb::BamlOutboundValue wire;
 };
 
-// Takes the references `value` carries.
 inline std::shared_ptr<const thrown_value> take_thrown_value(
     pb::BamlOutboundValue& value) {
   pb::BamlOutboundValue owned;
@@ -609,9 +531,6 @@ inline std::shared_ptr<const thrown_value> take_thrown_value(
   return std::make_shared<const thrown_value>(std::move(owned));
 }
 
-// A copy whose engine handles are its own. Its type values stay borrowed
-// from `value`: decoding keeps none, and restating one clones its own. Its
-// host keys carry no pin: `value` holds those.
 inline pb::BamlOutboundValue clone_control_value(
     const pb::BamlOutboundValue& value) {
   pb::BamlOutboundValue result(value);
@@ -658,7 +577,6 @@ inline pb::BamlOutboundValue current_trace_context() {
   return value;
 }
 
-// Human-readable arm name for decode diagnostics.
 inline const char* arm_name(pb::BamlOutboundValue::ValueCase c) {
   switch (c) {
     case pb::BamlOutboundValue::kNullValue:
@@ -702,9 +620,6 @@ inline const char* arm_name(pb::BamlOutboundValue::ValueCase c) {
   return "?";
 }
 
-// variant variants carry metadata the C++ surface drops (Python parity):
-// resolve to the innermost non-union value. A variant with no inner value
-// resolves to the default instance, whose arm is VALUE_NOT_SET (= null).
 inline const pb::BamlOutboundValue& unwrap(const pb::BamlOutboundValue& v) {
   const pb::BamlOutboundValue* cur = &v;
   while (cur->value_case() == pb::BamlOutboundValue::kUnionVariantValue) {
@@ -713,7 +628,7 @@ inline const pb::BamlOutboundValue& unwrap(const pb::BamlOutboundValue& v) {
   return *cur;
 }
 
-}  // namespace detail
-}  // namespace baml
+}
+}
 
-#endif  // BAML_DETAIL_PROTO_H_
+#endif

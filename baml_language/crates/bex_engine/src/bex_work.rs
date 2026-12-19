@@ -1,6 +1,3 @@
-//! Engine work registration, handle-release observation, and opportunistic GC.
-//! Scheduling state contains no heap pointers and can be inspected without a
-//! heap permit. Moving GC cannot.
 use std::sync::{Arc, Mutex, Weak};
 
 use bex_heap::BexHeap;
@@ -22,8 +19,6 @@ pub(crate) struct CleanupVersion {
     releases: usize,
 }
 
-/// Only a running coordinator can have a deadline. Suspending or closing it
-/// removes that deadline as part of the state transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scheduling {
     Disarmed,
@@ -67,18 +62,12 @@ struct State {
     worker: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// Per-engine work tracking and idle-collection scheduling.
 pub(crate) struct BexWork {
     state: Mutex<State>,
     heap: Weak<BexHeap>,
     wake: Arc<Notify>,
 }
 
-/// Counts root-call and producer lifetimes, and registry work until settlement
-/// or removal. A retained settled entry can stay rooted without its guard.
-/// Future and task guards deliberately overlap: cancellation can settle the
-/// future while its producer is still unwinding or waiting for admission.
-/// This prevents idle cleanup; heap access still requires a heap permit.
 #[must_use = "work must own its guard until its entire lifecycle ends"]
 pub(crate) struct BexWorkGuard {
     bex_work: Arc<BexWork>,
@@ -92,9 +81,6 @@ impl Drop for BexWorkGuard {
         s.revision = s.revision.wrapping_add(1);
         let mut wake = false;
         if s.work == 0 && s.scheduling.is_running() {
-            // A coordinator asleep until an earlier deadline finds this later
-            // one when it wakes. Only one waiting with no deadline must be
-            // woken; waking it on every call cost two thread wake-ups a call.
             wake = s.scheduling.deadline().is_none();
             s.scheduling = Scheduling::Waiting(Instant::now() + IDLE_DELAY);
         }
@@ -145,13 +131,9 @@ impl BexWork {
         let current = self.version(s);
         if current.releases != s.observed_releases {
             s.observed_releases = current.releases;
-            // A release while already waiting must not postpone the existing
-            // deadline. On WASM it may only be observed at the next admission.
             if s.work == 0 && current != s.collected {
                 #[cfg(not(target_arch = "wasm32"))]
                 let deadline = Instant::now() + IDLE_DELAY;
-                // WASM has no observer while idle: service newly observed root
-                // releases at this admission instead of delaying another call.
                 #[cfg(target_arch = "wasm32")]
                 let deadline = Instant::now();
                 s.scheduling.arm(deadline);
@@ -159,7 +141,6 @@ impl BexWork {
         }
     }
 
-    /// Registers work until the returned guard drops.
     pub(crate) fn register_work(self: &Arc<Self>) -> BexWorkGuard {
         let mut s = self.lock();
         self.refresh(&mut s);
@@ -167,9 +148,6 @@ impl BexWork {
         let deadline_passed = s.scheduling.deadline().is_some_and(|d| d <= now);
         let idle_due_on_entry = s.work == 0 && deadline_passed && self.version(&s) != s.collected;
         s.work += 1;
-        // A deadline still ahead stays armed: the coordinator wakes at it,
-        // finds this work and disarms. A passed one may have an idle
-        // collection waiting to park, which this wake tells to give way.
         if deadline_passed {
             s.scheduling.disarm();
         }
@@ -183,7 +161,6 @@ impl BexWork {
         }
     }
 
-    /// Whether any root call, task or unsettled future still holds a guard.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_work(&self) -> bool {
         self.lock().work != 0
@@ -193,8 +170,6 @@ impl BexWork {
         self.version(&self.lock())
     }
 
-    /// Called for every full GC while it still owns exclusive heap access.
-    /// Never consume a root release or work completion newer than this token.
     pub(crate) fn collected(&self, version: CleanupVersion) {
         let mut s = self.lock();
         s.collected = version;
@@ -254,9 +229,6 @@ impl BexWork {
     #[cfg(not(target_arch = "wasm32"))]
     async fn run(self: Arc<Self>, engine: Weak<BexEngine>) {
         loop {
-            // Arm the notification before reading state; notifications are
-            // coalesced, state is authoritative. Drop this waiter before the
-            // acquisition attempt creates its own waiter.
             let fired = {
                 let notified = self.wake.notified();
                 tokio::pin!(notified);
@@ -288,16 +260,12 @@ impl BexWork {
                 return;
             };
             Box::pin(engine.try_idle_gc()).await;
-            drop(engine); // No strong engine reference across a timer/event wait.
+            drop(engine);
             let mut s = self.lock();
             if s.scheduling.deadline().is_some_and(|d| d <= Instant::now()) {
                 if s.work == 0 {
-                    // Keep cleanup pending after timeout/contention; one bounded
-                    // retry per idle delay, not a busy loop at an expired deadline.
                     s.scheduling = Scheduling::Waiting(Instant::now() + IDLE_DELAY);
                 } else {
-                    // Work started while the deadline was armed. Its guard
-                    // arms a new one when the last work ends.
                     s.scheduling.disarm();
                 }
             }
@@ -316,8 +284,6 @@ impl BexEngine {
         {
             return;
         }
-        // Embedders without a Tokio runtime still get entry/safe-point GC.
-        // A later call on a runtime can start the single idle worker.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -346,8 +312,6 @@ impl BexEngine {
             return;
         }
         let _checking = GcCheckGuard(&self.checking_gc);
-        // The admitted entry is parked with its VM inputs rooted in the
-        // entry frame. No active heap permit is held across collection.
         if idle_due || self.heap.should_gc() {
             let reason = if idle_due {
                 "idle_on_entry"
@@ -378,8 +342,6 @@ impl BexEngine {
         }
         let _checking = GcCheckGuard(&self.checking_gc);
         let cycle = bex_heap::GcCycleProfiler::start();
-        // Idle GC is passive: do not set the VM park-request flag. If an active
-        // permit remains, cancel this request instead of forcing its VM to yield.
         let guard = tokio::select! {
             biased;
             () = &mut changed => return,
@@ -388,8 +350,6 @@ impl BexEngine {
                 guard
             }
         };
-        // Admission updates the same lifecycle state before obtaining a heap permit.
-        // Once this check succeeds, a later caller can wait for this collection.
         if !self.bex_work.due() {
             return;
         }
@@ -441,8 +401,6 @@ mod tests {
             .unwrap()
     }
 
-    // Advance the paused clock only after spawned tasks have consumed queued
-    // notifications. Yielding never waits for a timer or advances time itself.
     async fn settle() {
         for _ in 0..10 {
             tokio::task::yield_now().await;
@@ -523,7 +481,6 @@ mod tests {
         advance(IDLE_DELAY * 10).await;
         assert_eq!(engine.heap.gc_budget().full_collections, 1);
 
-        // No BAML call follows this bridge-handle release.
         drop(kept);
         advance(IDLE_DELAY).await;
         assert_eq!(engine.heap.gc_budget().full_collections, 2);
@@ -562,7 +519,6 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Acquire)
         );
         assert_eq!(engine.heap.gc_budget().full_collections, 0);
-        // Cancellation of acquire_many must release partial semaphore claims.
         let another = engine
             .heap_permit_manager
             .new_permit(())
@@ -576,9 +532,6 @@ mod tests {
         engine.shutdown().await;
     }
 
-    /// Only arming a deadline from nothing is news to the coordinator. Calls
-    /// that start and end while a quiet interval counts down move the
-    /// deadline without waking it.
     #[tokio::test(start_paused = true)]
     async fn calls_inside_a_quiet_interval_do_not_wake_the_coordinator() {
         use futures::FutureExt;
@@ -683,7 +636,6 @@ mod tests {
                 }
             }
             drop(permit);
-            // Settlement alone cannot claim a queued/cancelling producer exited.
             advance(IDLE_DELAY * 2).await;
             assert_eq!(engine.heap.gc_budget().full_collections, outcome);
             drop(producer);
@@ -732,9 +684,6 @@ mod tests {
             assert_eq!(engine.heap.gc_budget().full_collections, 1);
             assert_eq!(engine.bex_work.lock().work, 0);
 
-            // Read through the registry after moving GC, with no host handle
-            // rooting the future. Repeated settlement must preserve the error
-            // and must not release a second work guard.
             let permit = engine
                 .heap_permit_manager
                 .new_permit(())
@@ -752,8 +701,6 @@ mod tests {
             advance(IDLE_DELAY * 2).await;
             assert_eq!(engine.heap.gc_budget().full_collections, 1);
 
-            // Shutdown can prune retained roots, then be cancelled before its
-            // final GC. The root-release atomic must preserve that cleanup.
             let epoch = engine.heap.root_release_epoch();
             let shutdown = engine.begin_shutdown().await.unwrap();
             assert!(
@@ -790,9 +737,6 @@ mod tests {
                 CancellationToken::new(),
                 "cancelled-error-test".into(),
             );
-            // Model f.cancel() winning before the producer's engine-error
-            // fallback. It settles the heap object without removing the entry.
-            // SAFETY: the registry roots ptr and permit excludes moving GC.
             let bex_vm_types::Object::Future(future) = (unsafe { ptr.get() }) else {
                 panic!("expected a future");
             };
@@ -871,7 +815,6 @@ mod tests {
         let engine = engine();
         drop(tiny(&engine).await);
         let worker = engine.bex_work.lock().worker.as_ref().unwrap().id();
-        // Exercise the same RAII transition as cancellation of shutdown().
         let shutdown = engine.begin_shutdown().await.unwrap();
         advance(IDLE_DELAY * 2).await;
         assert_eq!(engine.heap.gc_budget().full_collections, 0);
@@ -922,7 +865,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn cooperative_entry_remembers_expired_idle_deadline() {
-        // No worker: model WASM's bookkeeping and next-entry decision.
         let heap = BexHeap::new(vec![]);
         let bex_work = BexWork::new(&heap);
         drop(bex_work.register_work());

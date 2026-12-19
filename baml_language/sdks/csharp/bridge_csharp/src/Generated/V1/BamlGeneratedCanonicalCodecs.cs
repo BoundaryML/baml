@@ -354,13 +354,6 @@ internal sealed class BamlGeneratedUnionCodec<T0, T1>(
     }
 }
 
-/// <summary>
-/// A tuple whose slot types are only known once a generic call binds its type
-/// parameters: a native <c>ValueTuple</c> over them. It crosses as the
-/// declared tuple type built from its slots, so the engine
-/// checks every slot; the generated delegates convert between the host value
-/// and the slot carriers, each slot through its own codec.
-/// </summary>
 internal sealed class BamlGeneratedSlotTupleCodec<T>(
     byte[] tupleMetadata,
     int arity,

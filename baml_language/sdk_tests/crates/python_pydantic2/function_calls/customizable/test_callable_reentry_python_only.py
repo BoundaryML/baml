@@ -1,4 +1,3 @@
-"""Python-only callable reentry: asyncio, ContextVars, and thread semantics."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ import pytest
 from baml_sdk import host_callable_tests as baml
 
 
-# SDK_PARITY_LINT(skip): sync callback re-entry differs between Python and Node
 def test_sync_callback_reenters_sync_baml_python_only():
     calls = []
 
@@ -25,7 +23,6 @@ def test_sync_callback_reenters_sync_baml_python_only():
     assert calls == [("outer", 6), ("leaf", 6)]
 
 
-# SDK_PARITY_LINT(skip): Node cannot synchronously drive an application loop
 def test_sync_callback_can_run_async_baml_with_its_own_application_loop_python_only():
     async def work(value):
         async def leaf(item):
@@ -40,7 +37,6 @@ def test_sync_callback_can_run_async_baml_with_its_own_application_loop_python_o
     assert baml.call_int_callback_sync(callback, 6) == 7
 
 
-# SDK_PARITY_LINT(skip): Python loop/ContextVar and Node AsyncLocalStorage assertions
 @pytest.mark.asyncio
 async def test_async_callback_reenters_async_baml_python_only():
     loop = asyncio.get_running_loop()
@@ -61,7 +57,6 @@ async def test_async_callback_reenters_async_baml_python_only():
     assert request.get() == "A"
 
 
-# SDK_PARITY_LINT(skip): sync callback re-entry differs between Python and Node
 @pytest.mark.asyncio
 async def test_async_callback_reenters_sync_baml_python_only():
     async def callback(value):
@@ -71,7 +66,6 @@ async def test_async_callback_reenters_sync_baml_python_only():
     assert await baml.call_int_callback(callback, 6) == 7
 
 
-# SDK_PARITY_LINT(skip): sync callback re-entry differs between Python and Node
 @pytest.mark.asyncio
 async def test_sync_callback_of_async_entry_reenters_sync_baml_python_only():
     def callback(value):
@@ -80,7 +74,6 @@ async def test_sync_callback_of_async_entry_reenters_sync_baml_python_only():
     assert await baml.call_int_callback(callback, 6) == 7
 
 
-# SDK_PARITY_LINT(skip): sync callback re-entry differs between Python and Node
 def test_same_callback_recurses_through_baml_without_reusing_an_entry_python_only():
     seen = []
 

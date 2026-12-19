@@ -1,8 +1,3 @@
-//! Go sdk-test crate. One `go test ./...` per fixture, declared below and
-//! expanded by `sdk_test_harness_runner::go::test_suite!`.
-//!
-//! The `fixture` rows must match `sdk_test_harness_runner::fixtures::SHARED`;
-//! the generated `fixture_manifest::matches_corpus` test enforces it.
 #[cfg(test)]
 sdk_test_harness_runner::go::test_suite! {
     fixture docstrings_etc;
@@ -10,8 +5,6 @@ sdk_test_harness_runner::go::test_suite! {
     fixture llm_functions;
     fixture type_shapes;
     fixture unsupported_only;
-    // No `baml_src`: built from a hand-constructed SymbolPool to exercise
-    // cross-package import collisions BAML source cannot express.
     synthetic package_edges;
 }
 
@@ -21,9 +14,6 @@ mod generated_formatting_tests {
 
     #[test]
     fn every_generator_owned_go_file_is_gofmt_clean() {
-        // Sourced from the suite's own list rather than repeated: a fixture
-        // named here but never generated would contribute zero files and slip
-        // past the `checked > 0` floor below.
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut checked = 0;
 

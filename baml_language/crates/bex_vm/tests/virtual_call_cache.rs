@@ -1,15 +1,8 @@
-//! Interface calls the per-site dispatch cache answers: the VM enters the
-//! callee directly, a generic impl's frame shares the cached type arguments,
-//! and a site remembers the receiver object it last dispatched on. These run
-//! with telemetry off, where that path is taken, and with the dispatch fast
-//! path on and off.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
 use bex_vm::{BexVm, VmExecState};
 
-/// Run `main` with the fast path on and off; both must agree.
 fn run(source: &str) -> i64 {
     let results = [true, false].map(|fast_path| {
         let program = compile_source(source);
@@ -31,9 +24,6 @@ fn run(source: &str) -> i64 {
     results[0]
 }
 
-/// Adapter chains (`filter`, `map`, `reduce`, `take`) call their source's
-/// `next` through the cache on every element, with new adapter objects
-/// each round, and a `for` loop over a user iterator does the same.
 #[test]
 fn iterator_adapters_and_user_iterators_agree_with_plain_loops() {
     let source = r#"
@@ -119,9 +109,6 @@ fn iterator_adapters_and_user_iterators_agree_with_plain_loops() {
     assert_eq!(run(source), 1);
 }
 
-/// One site calling a generic impl on two instantiations in turn: each call
-/// reads its own receiver's type argument, and a `let type` in the body (a
-/// write to the frame's type arguments) stays in that call.
 #[test]
 fn generic_impl_calls_keep_their_own_type_arguments() {
     let source = r#"

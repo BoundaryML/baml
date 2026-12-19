@@ -1,19 +1,3 @@
-//! Which `narrow`s of a body its type tests prove.
-//!
-//! A `narrow` reads a value at a smaller type than its source declares and
-//! tests nothing, so something before it must have shown that the value is
-//! of that type. This walks the body forward over every path and keeps, for
-//! each value, the types it can still be: what its place declares, less what
-//! the tests passed on the way there rule out. A `narrow` is proven when each
-//! type left is a subtype of the one narrowed to.
-//!
-//! Only a local and the slots of a tuple in a local keep what a test showed.
-//! A field, an element or a captured variable is another task's to write at
-//! any time, so each read of one is a value of its declared type, whatever
-//! an earlier read was.
-//!
-//! Subtyping and disjointness are the checker's own relations.
-
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -31,36 +15,24 @@ use crate::{
     Operand, Place, Rvalue, StatementKind, SwitchKey, Terminator, TypeTest, UnaryOp,
 };
 
-/// Numbers of places of the body.
 type Places = BTreeSet<usize>;
-/// Numbers of what a value can still be. Empty where no value gets.
 type Possible = BTreeSet<usize>;
 
-/// The index of the type parameter last bound to each slot by the body.
 type Frame = BTreeMap<u32, u32>;
 
-/// One thing a value can be.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Member {
-    /// Of this type: never a union, an alias, an enum or `bool`, each of
-    /// which is its own members.
     Is(DeclRuntimeTy),
-    /// Of this kind, as a test of the tag alone shows: some list, not of what.
     OfKind(SwitchKey),
-    /// A tuple of this many slots, not of what.
     TupleOf(usize),
-    /// Each of these at once, none of which says another: a `T` that is also
-    /// a `string`, a value of one interface that is also of a second.
     All(Possible),
 }
 
-/// A `narrow` whose source can still be something else.
 pub(super) struct Unproven {
     pub(super) site: Site,
     pub(super) destination: Place,
     pub(super) source: Operand,
     pub(super) to: DeclRuntimeTy,
-    /// What the source can be that the type narrowed to does not hold.
     pub(super) rest: Vec<DeclRuntimeTy>,
 }
 
@@ -78,14 +50,10 @@ fn read_local(operand: &Operand) -> Option<Local> {
     }
 }
 
-/// The types met in a body, each once, with the relations between them.
 struct Types<'a, 'db, L: ?Sized> {
     lookup: &'a L,
     facts: &'a Facts<'db>,
-    /// The type parameters the function has a slot for, in slot order.
     params: &'a [ParamTy],
-    /// Those bound in the body (`let type T = ..`) that its locals name, by
-    /// index.
     scoped: HashMap<u32, ParamTy>,
     all: RefCell<Vec<Member>>,
     ids: RefCell<HashMap<Member, usize>>,
@@ -112,7 +80,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         self.id(Member::Is(ty.clone()))
     }
 
-    /// A value that is `member` and also `other`.
     fn both(&self, member: usize, other: usize) -> usize {
         let parts = |id: usize| match self.get(id) {
             Member::All(parts) => parts,
@@ -135,7 +102,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether every value of `member` is a `sup`, as a run-time test decides.
     fn is_subtype(&self, member: usize, sup: &DeclRuntimeTy) -> bool {
         let key = (member, self.type_id(sup));
         if let Some(known) = self.subtypes.borrow().get(&key) {
@@ -151,11 +117,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         is
     }
 
-    /// Whether a `narrow` may read every value of `member` at `ty`: as a
-    /// supertype of it, as a tuple whose every slot reads so, or as a list or
-    /// map of `unknown`s. No test finds an `int[]` to be an `unknown[]`, for
-    /// one can be written what the other cannot, but a tuple is never written
-    /// and lowering only reads what a pattern takes apart.
     fn reads_at(&self, member: usize, ty: &DeclRuntimeTy) -> bool {
         if self.is_subtype(member, ty) {
             return true;
@@ -184,7 +145,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether no value is both a `member` and a `ty`.
     fn are_disjoint(&self, member: usize, ty: &DeclRuntimeTy) -> bool {
         let key = (member, self.type_id(ty));
         if let Some(known) = self.disjoint.borrow().get(&key) {
@@ -192,15 +152,11 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
         let is = Member::Is(ty.clone());
         let are = match (self.get(member), ty) {
-            // The checker's relation is about `==`, which an enum may make
-            // true of two variants. A test tells them apart.
             (
                 Member::Is(DeclRuntimeTy::EnumVariant(a, left)),
                 DeclRuntimeTy::EnumVariant(b, right),
             ) => (&a, &left) != (b, right),
             (Member::Is(own), _) => {
-                // Only a class can implement `Panic`, in its own body: a type
-                // whose values are panics has none in common with a `string`.
                 let panic = SwitchKey::Int(typetag::PANIC);
                 let own_is_panic = self.kind_matches(&Member::Is(own.clone()), panic);
                 let are_panics = own_is_panic.zip(self.kind_matches(&is, panic));
@@ -225,7 +181,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         self.members(&ty.unwrap_or(DeclRuntimeTy::Unknown))
     }
 
-    /// `ty` as the set of types it is the union of.
     fn members(&self, ty: &DeclRuntimeTy) -> Possible {
         let mut members = Possible::new();
         self.add_members(ty, &mut Vec::new(), &mut members);
@@ -287,10 +242,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// What a value that can be `possible` can be where `test` failed, and
-    /// where it passed.
     fn sides(&self, frame: &Frame, possible: &Possible, test: &TypeTest) -> [Possible; 2] {
-        // With no arguments, the test is whether the value is of the class.
         if let TypeTest::Class { class, args } = test
             && args.is_empty()
         {
@@ -306,8 +258,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         [failed, self.all_both(possible, &self.members(&tested))]
     }
 
-    /// The type `test` decides membership in, where `frame` holds what is
-    /// bound.
     fn tested(&self, frame: &Frame, test: &TypeTest) -> DeclRuntimeTy {
         let resolve = |template| {
             let template = self.lookup.resolve_template(template);
@@ -332,8 +282,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// The type parameter `slot` holds. One that no local's type names, or
-    /// that differs by the path taken, is made up: it equals no other.
     fn param_in(&self, frame: &Frame, slot: u32) -> ParamTy {
         if let Some(param) = self.params.get(slot as usize) {
             return param.clone();
@@ -345,10 +293,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
             .unwrap_or_else(|| ParamTy::new(index, baml_base::Name::new("_")))
     }
 
-    /// What `possible` can be past a test on a value's kind: each member of
-    /// that kind where the test `passed`, each of another where it did not.
-    /// A member whose kind is not known stays, and is also of the kind where
-    /// the test passed.
     fn of_kind(&self, possible: &Possible, key: SwitchKey, passed: bool) -> Possible {
         let mut left = Possible::new();
         for &member in possible {
@@ -370,7 +314,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         left
     }
 
-    /// The type every value of kind `key` is of, where its kind says it all.
     fn only_type_of(&self, key: SwitchKey) -> Option<DeclRuntimeTy> {
         let db = self.lookup.db();
         match key {
@@ -394,8 +337,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether every value of `member` is of kind `key`, or none is. `None`
-    /// where that is not known.
     fn kind_matches(&self, member: &Member, key: SwitchKey) -> Option<bool> {
         use DeclRuntimeTy as T;
         let is_panic = |head: &DeclName| layout::class_head_is_panic(self.lookup.db(), head);
@@ -441,11 +382,9 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         };
         match (kind, key) {
             (kind, key) if kind == key => Some(true),
-            // A panic is an instance of some class.
             (SwitchKey::Class(class), SwitchKey::Int(typetag::PANIC)) => {
                 self.lookup.resolve_type_def(class).as_ref().map(is_panic)
             }
-            // A panic may be an instance of any class that is one.
             (SwitchKey::Int(typetag::PANIC), SwitchKey::Class(class)) => {
                 let head = self.lookup.resolve_type_def(class);
                 head.filter(|head| !is_panic(head)).map(|_| false)
@@ -454,7 +393,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// How many slots every value of `member` has, where that is known.
     fn length(&self, member: &Member) -> Option<usize> {
         match member {
             Member::Is(DeclRuntimeTy::Tuple(slots)) => Some(slots.len()),
@@ -464,8 +402,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// What `possible` can be where a length is not `arity`, and where it is.
-    /// A value not known to be a tuple may be a list of that length.
     fn of_length(&self, possible: &Possible, arity: usize) -> [Possible; 2] {
         let mut sides = [Possible::new(), Possible::new()];
         for &id in possible {
@@ -488,14 +424,12 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         sides
     }
 
-    /// Whether one of `possible` spells out the slots of a tuple.
     fn may_be_tuple(&self, possible: &Possible) -> bool {
         possible
             .iter()
             .any(|member| matches!(self.get(*member), Member::Is(DeclRuntimeTy::Tuple(_))))
     }
 
-    /// What slot `field` of `tuples` can be, where each spells its slots.
     fn slot_of(&self, tuples: &Possible, field: usize) -> Option<Possible> {
         let mut held = Possible::new();
         for tuple in tuples {
@@ -507,7 +441,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         Some(held)
     }
 
-    /// What a value that can be `possible`, and also `held`, can be.
     fn all_both(&self, possible: &Possible, held: &Possible) -> Possible {
         let mut both = Possible::new();
         for &member in possible {
@@ -525,7 +458,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         both
     }
 
-    /// What `add_shown` makes of one place.
     fn shown_at(
         &self,
         known: &BTreeMap<usize, Possible>,
@@ -542,10 +474,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         })
     }
 
-    /// Where two paths meet, what one side of a test shows beyond `met`,
-    /// which holds either way: on each path, what is known there with what
-    /// the test shows added. Only the places a test names can differ from
-    /// `met`, so only those are visited.
     fn shown_on_both(
         &self,
         here: &BTreeMap<usize, Possible>,
@@ -575,8 +503,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         side
     }
 
-    /// Adds what is `shown` of places to what is known of them, both of
-    /// which hold.
     fn add_shown(&self, known: &mut BTreeMap<usize, Possible>, shown: &BTreeMap<usize, Possible>) {
         for (place, shown) in shown {
             match known.get_mut(place) {
@@ -589,8 +515,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether `member` names a type parameter the body binds, which a later
-    /// binding can make another type.
     fn names_bound_param(&self, member: usize) -> bool {
         let bound = |param: &ParamTy| !self.params.contains(param);
         match self.get(member) {
@@ -600,7 +524,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// A type every value of `member` is of, to name it by.
     fn one_type_of(&self, member: usize) -> DeclRuntimeTy {
         match self.get(member) {
             Member::Is(ty) => ty,
@@ -609,7 +532,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether every value of `member` is falsy.
     fn is_falsy(&self, member: usize) -> bool {
         match self.get(member) {
             Member::Is(DeclRuntimeTy::Null) => true,
@@ -625,46 +547,31 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
     }
 }
 
-/// The places the body copies or tests that only this body writes, numbered.
 struct Numbered<'a> {
     ids: HashMap<&'a Place, usize>,
     places: Vec<&'a Place>,
-    /// What each place's declaration says its value can be.
     declared: Vec<Possible>,
-    /// Whether more than one block names the place.
     carried: Vec<bool>,
-    /// The locals more than one block names. Without dropping the others at
-    /// the end of each block, the largest bodies take minutes.
     carried_locals: BTreeSet<Local>,
 }
 
-/// What a local that came from one value says of it.
 #[derive(Clone, PartialEq)]
 enum Says {
-    /// A `bool`: what the named places can be where it is false, and where
-    /// it is true. `None` where it never is.
     When([Option<BTreeMap<usize, Possible>>; 2]),
-    /// The kind of the value the places hold.
     KindOf(Places),
-    /// The variant index of the enum value the places hold.
     VariantOf(Places),
-    /// The length of the value the places hold.
     LengthOf(Places),
 }
 
-/// What holds at a point.
 #[derive(Clone, Default, PartialEq)]
 struct Known {
-    /// Per place, the others that hold the same value.
     same: BTreeMap<usize, Places>,
-    /// What a place can be, where that is less than it declares.
     possible: BTreeMap<usize, Possible>,
     says: BTreeMap<Local, Says>,
     frame: Frame,
 }
 
 impl Known {
-    /// `place` and the places that hold its value.
     fn holders(&self, place: usize) -> Places {
         let mut holders = self.same.get(&place).cloned().unwrap_or_default();
         holders.insert(place);
@@ -682,7 +589,6 @@ impl Known {
         self.says_nothing_of(place);
     }
 
-    /// Forgets what any local says of `place`.
     fn says_nothing_of(&mut self, place: usize) {
         for says in self.says.values_mut() {
             match says {
@@ -698,7 +604,6 @@ impl Known {
         }
     }
 
-    /// Forgets what reads `local`, which is written.
     fn write(&mut self, numbered: &Numbered<'_>, local: Local) {
         for (place, at) in numbered.places.iter().enumerate() {
             if at.base_local() == Some(local) {
@@ -708,7 +613,6 @@ impl Known {
         self.says.remove(&local);
     }
 
-    /// `place` now holds what `holders` hold.
     fn join(&mut self, place: usize, holders: &Places) {
         for &holder in holders {
             if holder == place {
@@ -735,14 +639,12 @@ impl Known {
         }
     }
 
-    /// Drops what no other block can ask about.
     fn leave(&mut self, numbered: &Numbered<'_>) {
         let carried = |place: &usize| numbered.carried[*place];
         self.same.retain(|place, others| {
             others.retain(carried);
             carried(place) && !others.is_empty()
         });
-        // What is all a place declares says nothing.
         let adds = |place: &usize, possible: &mut Possible| {
             carried(place) && numbered.declared[*place] != *possible
         };
@@ -762,14 +664,11 @@ impl Known {
         });
     }
 
-    /// What holds on both of two paths that meet.
     fn meet<'db, L: BcuLookup<'db> + ?Sized>(
         &self,
         other: &Self,
         types: &Types<'_, 'db, L>,
     ) -> Self {
-        // What is less than declared on both: a place missing on either side
-        // can be all it declares.
         fn either(
             here: &BTreeMap<usize, Possible>,
             there: &BTreeMap<usize, Possible>,
@@ -800,8 +699,6 @@ impl Known {
                     Says::LengthOf(here & there)
                 }
                 (here @ (None | Some(Says::When(_))), there @ (None | Some(Says::When(_)))) => {
-                    // What a side shows: `None` where the local never is
-                    // it, else the places it narrows (none without a test).
                     static NOTHING: BTreeMap<usize, Possible> = BTreeMap::new();
                     fn shown(says: Option<&Says>, at: usize) -> Option<&BTreeMap<usize, Possible>> {
                         match says {
@@ -839,7 +736,6 @@ impl Known {
                             (Some(here), Some(there)) => Some(either(&here, &there)),
                             (here, there) => here.or(there),
                         };
-                        // Only what it adds to what holds either way.
                         if let Some(side) = &mut side {
                             side.retain(|place, says| possible.get(place) != Some(says));
                         }
@@ -857,7 +753,6 @@ impl Known {
             };
             says.insert(*local, met);
         }
-        // A slot bound to different parameters holds no one of them.
         let frame = self
             .frame
             .iter()
@@ -880,15 +775,10 @@ struct Walk<'a, 'db, L: ?Sized> {
 }
 
 impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
-    /// The places that hold what `place` reads, those copied from it and the
-    /// same slot of a base that holds the same value, and what that value
-    /// can be.
     fn value_of(&self, known: &Known, place: &Place) -> (Places, Possible) {
         self.value_besides(known, place, &mut Vec::new())
     }
 
-    /// [`Self::value_of`], for a value in a tuple whose slots `seen` are
-    /// being asked about already.
     fn value_besides<'p>(
         &'p self,
         known: &Known,
@@ -922,8 +812,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Some(possible) => possible.clone(),
             None => self.declared(place),
         };
-        // A test of one slot can leave fewer tuple types, and so fewer types
-        // for another: no slot is ever written.
         let places = holders.iter().map(|holder| self.numbered.places[*holder]);
         for slot in places.chain([place]) {
             let Place::Field { base, field } = slot else {
@@ -943,7 +831,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         (holders, possible)
     }
 
-    /// [`Self::value_of`] what `operand` reads, or of the constant it is.
     fn operand_value(&self, known: &Known, operand: &Operand) -> (Places, Possible) {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.value_of(known, place),
@@ -955,7 +842,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// What the declaration of `place` says its value can be.
     fn declared(&self, place: &Place) -> Possible {
         match self.numbered.ids.get(place) {
             Some(id) => self.numbered.declared[*id].clone(),
@@ -963,7 +849,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// `known`, where the value `holders` hold can only be `possible`.
     fn knowing(mut known: Known, holders: &Places, possible: &Possible) -> Known {
         for holder in holders {
             known.possible.insert(*holder, possible.clone());
@@ -971,9 +856,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         known
     }
 
-    /// Where a slot of a tuple was shown to be no value of one of the tuple
-    /// types it can be, the tuple is not of that type: no slot is ever
-    /// written.
     fn narrow_tuples(&self, known: &mut Known) {
         let slots: Vec<(usize, Possible)> = known
             .possible
@@ -1007,8 +889,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// [`Self::narrow_tuples`], for what a later branch on each `bool` that
-    /// another block names will show.
     fn narrow_tuples_said(&self, known: &mut Known) {
         let is_slot = |place: &usize| matches!(self.numbered.places[*place], Place::Field { .. });
         let mut says = std::mem::take(&mut known.says);
@@ -1033,7 +913,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         known.says = says;
     }
 
-    /// The two sides of a test that leaves `when_false` and `when_true`.
     fn sides(holders: &Places, when_false: &Possible, when_true: &Possible) -> Says {
         Says::When([when_false, when_true].map(|possible| {
             (!possible.is_empty()).then(|| {
@@ -1045,7 +924,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }))
     }
 
-    /// The `int` that `operand` is, where that is known.
     fn int_value(&self, known: &Known, operand: &Operand) -> Option<i64> {
         let place = match operand {
             Operand::Constant(Constant::Int(value)) => return Some(*value),
@@ -1060,7 +938,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// What the boolean or tag `value` computes says of the value it reads.
     fn says(&self, known: &Known, value: &Rvalue) -> Option<Says> {
         match value {
             Rvalue::Use(Operand::Constant(Constant::Bool(value))) => {
@@ -1129,7 +1006,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 op: IntrinsicOp::BindType { slot, param },
                 ..
             } => {
-                // A value shown to be a `T` was one of what `T` was before.
                 let stays = |_: &usize, possible: &mut Possible| {
                     !possible.iter().any(|is| self.types.names_bound_param(*is))
                 };
@@ -1147,16 +1023,12 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             _ => return,
         };
         let Place::Local(destination) = destination else {
-            // Nothing is kept of any other place that is written.
             return;
         };
-        // All is read before the write.
         let says = self.says(known, value);
         let (holders, possible) = match value {
             Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
                 let (holders, possible) = self.operand_value(known, operand);
-                // MIR does not state the type of a function constant. What is
-                // written is of the type the destination declares.
                 let stated = match operand {
                     Operand::Constant(constant) => {
                         constant_ty(self.types.lookup, constant).is_some()
@@ -1168,7 +1040,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             _ => (Places::new(), None),
         };
         let written = self.numbered.ids.get(&Place::Local(*destination)).copied();
-        // A local copied onto itself keeps its value.
         if written.is_some_and(|written| holders.contains(&written)) {
             return;
         }
@@ -1185,7 +1056,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
         if let Some(says) = says {
             known.says.insert(*destination, says);
-            // What it says of the value just written over is of no use.
             for (place, at) in self.numbered.places.iter().enumerate() {
                 if at.base_local() == Some(*destination) {
                     known.says_nothing_of(place);
@@ -1194,7 +1064,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         }
     }
 
-    /// Where each branch of `terminator` goes, and what holds there.
     fn edges(&self, mut known: Known, terminator: &Terminator) -> Vec<(BlockId, Known)> {
         match terminator {
             Terminator::Branch {
@@ -1277,9 +1146,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Some(Says::KindOf(holders)) => (holders.clone(), true),
             Some(Says::VariantOf(holders)) => (holders.clone(), false),
             _ => {
-                // Direct integer value switch (`switch copy _1 { 92 => bb1, 34 => bb1, ... }`):
-                // each arm proves the switched operand equals its singleton integer literal,
-                // and `otherwise` excludes all matched integer literals.
                 let (holders, possible) = self.operand_value(known, discriminant);
                 if holders.is_empty()
                     || !arms.iter().all(|(key, _)| matches!(key, SwitchKey::Int(_)))
@@ -1311,14 +1177,12 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                     .collect();
             }
         };
-        // Nothing says what the switched value is.
         let Some(holder) = holders.first() else {
             return to_every_target();
         };
         let (_, possible) = self.value_of(known, self.numbered.places[*holder]);
         let side = |possible: &Possible, key: SwitchKey, passed: bool| {
             if on_kind {
-                // No value's own tag is the one a panic test asks for.
                 return match (key, passed) {
                     (SwitchKey::Int(typetag::PANIC), true) => Possible::new(),
                     (SwitchKey::Int(typetag::PANIC), false) => possible.clone(),
@@ -1348,7 +1212,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             .collect()
     }
 
-    /// Whether `member` is the variant a switch on the variant index keys `key`.
     fn is_variant(&self, member: &Member, key: SwitchKey) -> Option<bool> {
         let (name, variant) = match member {
             Member::Is(DeclRuntimeTy::EnumVariant(name, variant)) => (name, variant),
@@ -1370,8 +1233,6 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
     }
 }
 
-/// The type parameters the body binds (`let type T = ..`) that its locals
-/// name, by index.
 fn scoped_params(body: &MirFunctionBody) -> HashMap<u32, ParamTy> {
     let params = RefCell::new(HashMap::new());
     for local in &body.locals {
@@ -1387,13 +1248,6 @@ fn scoped_params(body: &MirFunctionBody) -> HashMap<u32, ParamTy> {
     params.into_inner()
 }
 
-/// The `narrow`s of `body` that no test before them proves, and the
-/// `narrow_bind`s whose test does not show the type they bind.
-/// The places of `bound` whose value can reach a `narrow`: those a copy,
-/// a binding or a tuple slot joins to a narrowed one. What a test shows of
-/// any other place proves no `narrow`, and tracking it is what makes large
-/// bodies slow: their state grows with every tested place, and every join
-/// of paths merges all of it.
 fn reaching_narrows<'p>(
     body: &'p MirFunctionBody,
     bound: &'p [Place],
@@ -1440,8 +1294,6 @@ fn reaching_narrows<'p>(
                         }
                     }
                 }
-                // A length, tag or variant says what its place holds once
-                // compared, and a comparison reads what the other side is.
                 Rvalue::Len(place) | Rvalue::TypeTag(place) | Rvalue::Discriminant(place) => {
                     union(destination, place, &mut ids, &mut parent);
                 }
@@ -1459,8 +1311,6 @@ fn reaching_narrows<'p>(
             narrowed.push(source);
         }
     }
-    // A bound destination of a `NarrowBind` is a local the walk joins to its
-    // source.
     for block in &body.blocks {
         if let Some(Terminator::NarrowBind {
             source,
@@ -1477,7 +1327,6 @@ fn reaching_narrows<'p>(
             }
         }
     }
-    // A slot and the tuple it is in narrow each other.
     let mut pending: Vec<&Place> = bound.iter().chain(narrowed.iter().copied()).collect();
     while let Some(place) = pending.pop() {
         if let Place::Field { base, .. } = place {
@@ -1545,7 +1394,6 @@ pub(super) fn unproven<'db>(
         carried_locals: BTreeSet::new(),
     };
     let mut bound = Vec::new();
-    // The one block that names a place or a local, or `None` for several.
     let mut place_blocks: HashMap<Place, Option<BlockId>> = HashMap::new();
     let mut local_blocks: HashMap<Local, Option<BlockId>> = HashMap::new();
     for block in &body.blocks {
@@ -1580,7 +1428,6 @@ pub(super) fn unproven<'db>(
         if let Some(Terminator::Switch { discriminant, .. }) = &block.terminator {
             bound.extend(read(discriminant).cloned());
         }
-        // A condition or a switched value is read where no place above is.
         let conditions = match &block.terminator {
             Some(Terminator::Branch { condition, .. }) => read_local(condition),
             Some(Terminator::Switch { discriminant, .. }) => read_local(discriminant),
@@ -1613,8 +1460,6 @@ pub(super) fn unproven<'db>(
                 .or_insert(Some(block.id));
         }
     }
-    // A tuple copied out of another is narrowed by a later test of the outer
-    // one's other slots, so what it is a slot of is kept.
     for statement in body.blocks.iter().flat_map(|block| &block.statements) {
         if let StatementKind::Assign {
             destination: Place::Local(inner),
@@ -1637,8 +1482,6 @@ pub(super) fn unproven<'db>(
         if !reaching.contains(place) {
             continue;
         }
-        // Another task or a capturing closure can write any other place
-        // (including a captured local's cell).
         let is_own = match place {
             Place::Local(local) => !body.local(*local).is_captured,
             Place::Field { base, .. } => matches!(
@@ -1671,7 +1514,6 @@ pub(super) fn unproven<'db>(
             .collect(),
         ..Known::default()
     });
-    // In reverse postorder, so that a block waits for those before it.
     let successors: Vec<Vec<usize>> = body
         .blocks
         .iter()
@@ -1692,7 +1534,6 @@ pub(super) fn unproven<'db>(
         let id = BlockId(id);
         let block = body.block(id);
         let mut known = entries[id.0].clone().expect("a queued block was entered");
-        // What holds wherever in the block a throw may leave it.
         let mut raised = known.clone();
         for statement in &block.statements {
             walk.step(&mut known, &statement.kind);
@@ -1709,7 +1550,6 @@ pub(super) fn unproven<'db>(
             edges.push((handler, raised));
         }
         for (target, mut arriving) in edges {
-            // Entering a handler writes the error it was entered with.
             if let Some(landing) = body.block(target).landing {
                 arriving.write(&walk.numbered, landing.error_local);
                 arriving.write(&walk.numbered, landing.context_local);
@@ -1731,12 +1571,10 @@ pub(super) fn unproven<'db>(
 
     let mut found = Vec::new();
     for block in &body.blocks {
-        // Nothing enters an unreached block.
         let Some(mut known) = entries[block.id.0].clone() else {
             continue;
         };
         let mut report = |site, destination: &Place, source: &Operand, possible: Possible| {
-            // A destination of no stated type is one no rule judges.
             let Some(to) = crate::dispatch::place_ty(lookup, body.declared(), destination) else {
                 return;
             };
@@ -1796,10 +1634,6 @@ mod tests {
         tests::{as_function, judge_function},
     };
 
-    /// How many `narrow`s the verifier finds unproven in the body of `blocks`,
-    /// whose parameters are `_1` and `_2: int | string | null`, `_3: bool`,
-    /// `_4`, a list of the first, `_5`, a tuple of the first and an `int`,
-    /// `_6: unknown`, and `_7: (int, int) | (string, string)`.
     fn unproven(blocks: &str) -> usize {
         let source = format!(
             "fn f(a: int | string | null) -> int {{
@@ -2046,10 +1880,6 @@ mod tests {
         }
     }
 
-    /// A body with many tests of values that never reach its one `narrow`,
-    /// inside a loop, as generated code has: one dispatch loop over every
-    /// block. Tracking those values made each join of paths cost the
-    /// product of the tests and the places, which took minutes.
     #[test]
     fn tests_that_reach_no_narrow_stay_cheap() {
         use std::fmt::Write as _;
@@ -2064,7 +1894,6 @@ mod tests {
                 "let _{copy}: int | string | null\nlet _{test}: bool"
             )
             .unwrap();
-            // Each value is named in two blocks, so the walk carries it.
             let (copied, tested, next) = (2 * i + 1, 2 * i + 2, 2 * i + 3);
             write!(
                 blocks,
@@ -2101,9 +1930,6 @@ mod tests {
 
     #[test]
     fn int_literal_switch_proves_or_pattern_narrow_and_rejects_unmatched_narrow() {
-        // SEED-01: `match (b) { 92 | 34 | 10 => b, _ => 0 }` lowers to a direct
-        // integer `switch` whose arms all target `bb1`, where `b` is narrowed
-        // to `92 | 34 | 10`.
         let valid_source = "fn classify(b: int) -> int {
             let _0: int
             let _1: int
@@ -2127,8 +1953,6 @@ mod tests {
         valid_fn.arity = 1;
         assert_eq!(judge_function(&valid_fn, Rule::UntestedNarrow), (0, false));
 
-        // Soundness check: narrowing to only `92 | 34` when `10` also targets `bb1`
-        // must still be rejected as an untested narrow.
         let invalid_source = "fn classify_bad(b: int) -> int {
             let _0: int
             let _1: int
@@ -2155,11 +1979,6 @@ mod tests {
 
     #[test]
     fn captured_local_in_int_literal_switch_is_never_narrowed_without_rebind() {
-        // Soundness check: if `b` is captured by a closure (`let updater = (x: int) -> { b = x }`),
-        // MIR accesses `b` through its cell (`*_1`). Switching on `*_1` directly or
-        // on a snapshot `_3 = copy *_1` and then narrowing `*_1` MUST be rejected as
-        // `UntestedNarrow` because a closure call could mutate the cell between the
-        // switch and the arm body. Narrowing the rebound snapshot `_3` IS sound.
         let cell_direct_bad = "fn classify_cell_direct_bad(b: int) -> int {
             let _0: int
             let _1: int

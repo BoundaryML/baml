@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run all Python checks: lint, type-check, and tests.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 

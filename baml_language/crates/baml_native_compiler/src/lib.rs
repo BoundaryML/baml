@@ -1,18 +1,3 @@
-//! Prebuilt native static archive (`libbaml_native_compiler.a` / `baml_native_compiler.lib`)
-//! for in-process `reflect.Package.compile` on native Cranelift binaries.
-//!
-//! Linked into a native executable ONLY when `baml_cranelift::compile` reports
-//! `NativeObject::reaches_runtime_compile == true`:
-//! - Ordinary native binaries never link this archive (**0 bytes** of compiler).
-//! - Binaries reaching `reflect.Package.compile` emit a call to
-//!   [`baml_native_compiler_init`] from `baml_program_init`, which registers
-//!   the C-ABI compile/free callbacks with `bex2_runtime`.
-//! - Compiles only the single dynamic package against precompiled stdlib
-//!   interfaces and mounted `PackageInterface` stubs via
-//!   `baml_db::dynamic::compile_dynamic_package` +
-//!   `baml_cranelift::compile_dynamic_scion`, returning a single-pass
-//!   relocatable [`bex2_abi::Scion`].
-
 #![allow(unsafe_code)]
 
 use baml_bcu::mir::OptLevel;
@@ -37,9 +22,6 @@ fn err_response(code: &str, message: impl Into<String>) -> ScionCompileResponse 
     }])
 }
 
-/// Normalizes a package-relative source path to forward slashes and rejects
-/// empty paths, NUL bytes, absolute paths, Windows drive prefixes, or `..`
-/// traversal components.
 fn normalize_relative_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("empty file path".to_owned());
@@ -85,8 +67,6 @@ fn validate_package_root_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Compiles a [`ScionCompileRequest`] into a relocatable native [`bex2_abi::Scion`]
-/// (`ArenaImage` + `ScionCode::Native`) for the current host architecture.
 pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
     if let Err(msg) = validate_package_root_name(&req.package_name) {
         return err_response("E_INVALID_PACKAGE_NAME", msg);
@@ -199,7 +179,6 @@ mod c_abi {
         if req_ptr.is_null() || out_ptr.is_null() || out_len.is_null() {
             return -1;
         }
-        // SAFETY: caller guarantees `req_ptr` is readable for `req_len` bytes.
         let slice = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
         let resp =
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -230,13 +209,10 @@ mod c_abi {
         let Ok(layout) = Layout::from_size_align(bytes.len(), 1) else {
             return -1;
         };
-        // SAFETY: `bytes.len() > 0` and alignment is 1.
         let dst = unsafe { alloc(layout) };
         if dst.is_null() {
             return -1;
         }
-        // SAFETY: `dst` is freshly allocated with size `bytes.len()`, and `out_ptr`/`out_len`
-        // are valid writable pointers checked non-null above.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
             *out_ptr = dst;
@@ -250,17 +226,12 @@ mod c_abi {
             return;
         }
         if let Ok(layout) = Layout::from_size_align(len, 1) {
-            // SAFETY: `ptr` was allocated by `baml_native_compile_scion` with `Layout::from_size_align(len, 1)`.
             unsafe { dealloc(ptr, layout) };
         }
     }
 
-    /// Entrypoint called by `baml_program_init` in native binaries that reach
-    /// `reflect.Package.compile`. Installs the in-process Cranelift scion compiler
-    /// into `bex2_runtime`.
     #[unsafe(no_mangle)]
     pub extern "C" fn baml_native_compiler_init() {
-        // SAFETY: registers valid `extern "C"` function pointers with `bex2_runtime`.
         unsafe {
             baml_rt_register_native_compiler(baml_native_compile_scion, baml_native_free_buffer);
         }

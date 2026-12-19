@@ -1,11 +1,7 @@
-//! Windows-only atomic-replacement behavior the BAML corpus cannot set up: the
-//! host must mark the destination read-only, or hold it open with a share mode
-//! that withholds `FILE_SHARE_DELETE`, before the BAML program runs.
 #![cfg(windows)]
 
 use bex_external_types::BexExternalValue;
 
-/// Read-only Windows destinations fail with a specific diagnostic instead of retrying.
 #[tokio::test]
 async fn atomic_replacement_rejects_read_only_windows_destinations() {
     let tmp = tempfile::tempdir().unwrap();
@@ -51,8 +47,6 @@ async fn atomic_replacement_waits_for_windows_readers_to_release_destination() {
         }}
         "#,
     ));
-    // Allow other readers and writers, but withhold FILE_SHARE_DELETE until
-    // the BAML program starts its replacement attempt.
     let reader = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0x1 | 0x2)

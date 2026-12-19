@@ -1,6 +1,3 @@
-//! Pre-declared Cranelift function/data symbols, runtime helper imports,
-//! anchor stubs, and read-only declaration snapshots for parallel codegen.
-
 use std::{
     marker::PhantomData,
     ops::{ControlFlow, Deref},
@@ -44,7 +41,6 @@ use crate::{
 
 type EmitResult<T> = Result<T, CompileError>;
 
-/// How a declared runtime import is called.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RtLink {
     Anchored { stub: CraneliftFuncId },
@@ -52,8 +48,6 @@ pub(crate) enum RtLink {
     Naked,
 }
 
-/// One imported C-ABI function (a `baml_rt_*` helper or a BEP-092 `rust
-/// function`) with its signature and calling route.
 #[derive(Debug, Clone)]
 pub(crate) struct RuntimeCallSpec {
     pub rt_func_id: CraneliftFuncId,
@@ -63,7 +57,6 @@ pub(crate) struct RuntimeCallSpec {
 }
 
 impl RuntimeCallSpec {
-    /// Returns the function ID compiled BAML code should call.
     #[inline]
     pub(crate) const fn call_target(&self) -> CraneliftFuncId {
         match self.link {
@@ -73,7 +66,6 @@ impl RuntimeCallSpec {
     }
 }
 
-/// Return-shape markers for [`Rt`], one per [`RtRet`] variant.
 pub(crate) mod ret {
     macro_rules! markers {
         ($($name:ident),*) => {$(
@@ -86,7 +78,6 @@ pub(crate) mod ret {
     );
 }
 
-/// A runtime helper whose [`RtRet`] is the marker `R`.
 #[derive(Debug, Clone)]
 pub(crate) struct Rt<R>(RuntimeCallSpec, PhantomData<R>);
 
@@ -98,9 +89,6 @@ impl<R> Deref for Rt<R> {
     }
 }
 
-/// Constructs a C-ABI [`AbiParam`], attaching `uext` (`ArgumentExtension::Uext`)
-/// to `types::I8` (`bool`) parameters and returns so upper register bits are
-/// zero-extended across the C/Rust boundary (`NB-79`).
 #[inline]
 fn c_abi_param(ty: ir::Type) -> AbiParam {
     if ty == types::I8 {
@@ -110,7 +98,6 @@ fn c_abi_param(ty: ir::Type) -> AbiParam {
     }
 }
 
-/// Expands a backend-neutral [`AbiType`] to 64-bit native CLIF parameter/return types.
 const fn abi_type_to_clif(ty: AbiType) -> &'static [ir::Type] {
     match ty {
         AbiType::Ptr | AbiType::Usize | AbiType::I64 => &[types::I64],
@@ -148,7 +135,6 @@ fn declare_rt_sig<M: Module>(
     })
 }
 
-/// Declares a runtime helper from its [`baml_native_plan::runtime_imports`] descriptor.
 fn declare_rt_abi<M: Module>(
     module: &mut M,
     c_conv: CallConv,
@@ -170,7 +156,6 @@ fn declare_rt_abi<M: Module>(
     declare_rt_sig(module, name, sig, ret, kind)
 }
 
-/// Declares a BEP-092 `rust function` import (and its anchor stub if anchored).
 fn declare_bep092_fn<M: Module>(
     module: &mut M,
     c_conv: CallConv,
@@ -199,13 +184,8 @@ fn declare_bep092_fn<M: Module>(
     declare_rt_sig(module, name, sig, ret, kind)
 }
 
-/// A pointer-sized word.
 const P: ir::Type = types::I64;
 
-/// Generates [`RuntimeFuncs`] from [`baml_native_plan::with_runtime_imports!`].
-///
-/// `PackMain` (`baml_rt_main`) is handled separately by `CompiledSymbols::c_main_fn`
-/// and skipped here; `NativeAsync` rows are `Option<Rt<_>>`.
 macro_rules! define_cranelift_runtime_funcs {
     (@ty Always $ret:ident) => { Rt<ret::$ret> };
     (@ty NativeAsync $ret:ident) => { Option<Rt<ret::$ret>> };
@@ -267,7 +247,6 @@ macro_rules! define_cranelift_runtime_funcs {
         $variant:ident / $field:ident : $kind:ident $sym:literal ( $($p:ident),* ) -> ( $($r:ident),* ) [$ret:ident],
             $effects:expr, $avail:ident;
     )*) => {
-        /// All `baml_rt_*` C-ABI runtime helpers imported by compiled code.
         #[derive(Debug, Clone)]
         #[allow(dead_code)]
         pub(crate) struct RuntimeFuncs {
@@ -278,7 +257,6 @@ macro_rules! define_cranelift_runtime_funcs {
             #[cfg(test)]
             const FIELDS: &[Option<&str>] = &[$(define_cranelift_runtime_funcs!(@field $avail $field)),*];
 
-            /// Declares every helper (and the anchor stubs of anchored ones) in table order.
             pub(crate) fn declare<M: Module>(
                 module: &mut M,
                 c_conv: CallConv,
@@ -290,7 +268,6 @@ macro_rules! define_cranelift_runtime_funcs {
                 Ok(Self { $($field),* })
             }
 
-            /// Looks up a declared runtime helper by its backend-neutral [`RtImport`].
             pub(crate) fn get(&self, imp: RtImport) -> &RuntimeCallSpec {
                 match imp {
                     $(RtImport::$variant => define_cranelift_runtime_funcs!(@lookup $avail self.$field, $sym),)*
@@ -306,11 +283,8 @@ macro_rules! define_cranelift_runtime_funcs {
 
 baml_native_plan::with_runtime_imports!(define_cranelift_runtime_funcs);
 
-/// Pre-declared C-ABI hook adapter function IDs for a reachable class.
 pub(crate) type ClassHookFuncs = Hooks<(CompiledFuncId, CraneliftFuncId)>;
 
-/// Read-only snapshot of every declared Cranelift function and data symbol so
-/// parallel rayon workers can lower MIR to CLIF without locking `ObjectModule`.
 #[derive(Debug, Clone)]
 pub(crate) struct SymbolDecls {
     pub funcs: FxHashMap<CraneliftFuncId, (Signature, bool)>,
@@ -318,7 +292,6 @@ pub(crate) struct SymbolDecls {
 }
 
 impl SymbolDecls {
-    /// Imports `cl_func_id` into `func` matching `ObjectModule::declare_func_in_func`.
     pub(crate) fn import_func_in_func(
         &self,
         cl_func_id: CraneliftFuncId,
@@ -338,7 +311,6 @@ impl SymbolDecls {
         })
     }
 
-    /// Imports `data_id` into `func` matching `ObjectModule::declare_data_in_func`.
     pub(crate) fn import_data_in_func(
         &self,
         data_id: DataId,
@@ -358,18 +330,12 @@ impl SymbolDecls {
     }
 }
 
-/// How compiled scion code obtains a live runtime thin pointer (`ClassObject`,
-/// `EnumObject`, `InterfaceObject`, `EnumVariantObject`, `RawFunctionObject`,
-/// `TypeObject`, or `StringObject`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PtrSource {
-    /// Local object baked directly into the scion's `PackageArena`: take its address.
     DirectAddr(DataId),
-    /// Foreign object patched into an 8-byte `data` slot at graft time: load `i64`.
     IndirectSlot(DataId),
 }
 
-/// Pre-declared arena `DataId`s for dynamic scion compilation (`ScionModule`).
 #[derive(Debug, Clone)]
 pub(crate) struct ScionSlots {
     pub class_ptrs: FxHashMap<TypeDefId, PtrSource>,
@@ -378,24 +344,14 @@ pub(crate) struct ScionSlots {
     pub variant_ptrs: FxHashMap<(TypeDefId, u32), PtrSource>,
     pub raw_func_ptrs: FxHashMap<FuncId, PtrSource>,
     pub lambda_func_ptrs: FxHashMap<CompiledFuncId, DataId>,
-    /// Direct calls to mounted foreign functions: 8-byte `data` slot holding `TrampolineFn`.
     pub foreign_func_entries: FxHashMap<FuncId, DataId>,
-    /// 1-to-1 with `reach.static_types`: direct address of baked `TypeObject`.
     pub type_ptrs: Vec<DataId>,
-    /// 1-to-1 with `reach.static_types`: 4-byte `data` slot patched with `OwnTypeIndex`.
     pub type_index_slots: Vec<DataId>,
-    /// Keyed by `reach.strings` index for long strings (`> SmallStringObject::MAX_LEN`).
     pub long_string_ptrs: FxHashMap<usize, DataId>,
-    /// 8-byte `data` slot holding runtime `TypeTag` (`OwnTag` or `ForeignTag`) per class/enum.
     pub type_tag_slots: FxHashMap<TypeDefId, DataId>,
-    /// 4-byte `data` slot holding runtime global slot index (`OwnGlobal` or `ForeignGlobal`).
     pub global_slot_slots: FxHashMap<GlobalId, DataId>,
-    /// 4-byte `data` slot patched with `FixupValue::OwnPackageId`.
     pub own_package_id_slot: DataId,
-    /// Direct address of baked `TypeKey::Unknown` (`TypeObject`).
     pub unknown_type_data: DataId,
-    /// Per local interface with associated types or `requires` edges:
-    /// `(iface_alloc, assoc_names, requires_type_ids)`.
     pub interface_meta: Vec<(
         bex2_heap_types::AllocationId,
         Vec<String>,
@@ -403,23 +359,12 @@ pub(crate) struct ScionSlots {
     )>,
 }
 
-/// Symbol exported by `libbaml_native_compiler.a` to register in-process
-/// `CompilerHooks` during `baml_program_init` when `reaches_runtime_compile` is true.
 pub(crate) const NATIVE_COMPILER_INIT_SYMBOL: &str = "baml_native_compiler_init";
 
-/// Maximum number of nominal implementors to expand as an inline dispatch chain
-/// at a `VirtualCall` site. Mega-interfaces (e.g., `baml.ToString` with 200+
-/// implementors) fall back to `baml_rt_virtual_resolve` instead of emitting
-/// multi-kilobyte linear compare chains at every call site, while always
-/// keeping builtin/async-I/O implementors inline for zero-Rust-frame dispatch.
 pub(crate) const MAX_INLINE_NOMINAL_CASES: usize = 8;
 
-/// Cache key for precomputed inline nominal dispatch cases on a `VirtualCall`.
 pub(crate) type NominalCasesKey = (TypeDefId, Box<[TyTemplate]>, String);
 
-/// Precomputes capped inline nominal dispatch cases once per reachable
-/// `(interface, interface_args, method)` tuple so `Terminator::VirtualCall`
-/// lowering does an O(1) lock-free lookup instead of O(R^2) scanning per site.
 fn precompute_nominal_cases(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -430,7 +375,6 @@ fn precompute_nominal_cases(
         let LocalTypeDecl::Interface(idecl) = &program.type_def(iface_id).1.decl else {
             continue;
         };
-        // Collect distinct `interface_args` among zero-arity rules for this interface.
         let mut arg_sets: Vec<&[TyTemplate]> = Vec::new();
         for &ri in rule_indices {
             let rule = &program.impl_rules[ri].1;
@@ -439,7 +383,6 @@ fn precompute_nominal_cases(
             }
         }
         for iface_generics in arg_sets {
-            // Pass 1 (O(R)): count matching rules per nominal class head.
             let mut match_counts: FxHashMap<TypeDefId, usize> = FxHashMap::default();
             for &ri in rule_indices {
                 let r = &program.impl_rules[ri].1;
@@ -532,94 +475,59 @@ fn precompute_nominal_cases(
     cache
 }
 
-/// Complete table of pre-declared Cranelift symbols for one compilation unit.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
     pub c_conv: CallConv,
-    /// `true` iff `bex2_scheduler::switch` implements green-thread stack switching for this target
-    /// (`aarch64` everywhere, plus non-Windows `x86_64`).
     pub supports_stack_switch: bool,
     pub runtime: RuntimeFuncs,
 
-    /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
     pub internal_funcs: Vec<CraneliftFuncId>,
-    /// Uniform C-ABI `TrampolineFn` per `CompiledFuncId` that needs one.
     pub trampolines: FxHashMap<CompiledFuncId, CraneliftFuncId>,
 
-    /// Pre-serialized `StaticProgramMetadata` plan & deterministic table indices
-    /// (populated for static AOT objects; `None` for dynamic scions).
     pub static_meta_plan: Option<StaticMetadataPlan>,
 
-    /// Borsh-encoded `StaticProgramMetadata` blob (`__baml_static_meta`).
     pub static_meta_data: Option<DataId>,
-    /// Relocated compiled function pointer array (`__baml_static_fn_ptrs`).
     pub static_fn_ptrs_data: Option<DataId>,
-    /// Static lock-free compiled function symbol table (`__baml_fn_symtab`).
     pub fn_symtab_data: Option<DataId>,
-    /// `StaticRuntimeTables` descriptor (`__baml_static_tables`).
     pub static_tables_data: Option<DataId>,
 
-    /// Each [`RuntimeTable`] (indexed by `RuntimeTable as usize`), declared iff non-empty.
     runtime_tables: [Option<DataId>; RuntimeTable::ALL.len()],
-    /// Exported writable `.bss` `*const ClassObject` descriptor slots parallel to `static_meta_plan.class_symbols`.
     pub class_symbol_data: Vec<DataId>,
-    /// Exported writable `.bss` `*const EnumObject` descriptor slots parallel to `static_meta_plan.enum_symbols`.
     pub enum_symbol_data: Vec<DataId>,
-    /// Read-only relocated pointer array `__baml_class_symbol_slots` (one slot per class).
     pub class_symbol_slots_data: Option<DataId>,
-    /// Read-only relocated pointer array `__baml_enum_symbol_slots` (one slot per enum).
     pub enum_symbol_slots_data: Option<DataId>,
 
-    /// Inline static `SmallStringObject` `.rodata` keyed by `reach.strings` index
-    /// (for strings `<= SmallStringObject::MAX_LEN`).
     pub small_string_data: FxHashMap<usize, DataId>,
-    /// Raw `.rodata` byte blobs parallel to `reach.raw_bytes` (panic messages & `Uint8Array`).
     pub raw_bytes_data: Vec<DataId>,
 
-    /// Class hook C-ABI adapter functions per class.
     pub class_hook_funcs: FxHashMap<TypeDefId, ClassHookFuncs>,
 
-    /// Declared external BEP-092 `rust function` symbols (+ anchor stubs for non-bare calls).
     pub bep092_rust_funcs: FxHashMap<FuncId, RuntimeCallSpec>,
 
-    /// Exported `baml_program_init` function (or local scion `$init` entry if any).
     pub program_init_fn: Option<CraneliftFuncId>,
-    /// Optional `baml_native_compiler_init()` import called from `baml_program_init`
-    /// when the static program reaches `reflect.Package.compile`.
     pub native_compiler_init_fn: Option<CraneliftFuncId>,
-    /// Exported C `main` entrypoint and imported `baml_rt_main` target, emitted
-    /// only for standalone packed executables (`pack.is_some()`).
     pub c_main_fn: Option<(CraneliftFuncId, CraneliftFuncId)>,
-    /// Exported `.rodata` root symbols (static AOT only).
     pub export_table_data: Option<DataId>,
     pub pack_dispatch_data: Option<DataId>,
     pub stack_maps_data: Option<DataId>,
     pub unwind_table_data: Option<DataId>,
     pub global_count_data: Option<DataId>,
 
-    /// Present iff compiling a dynamic [`bex2_abi::Scion`] via [`ScionModule`].
     pub scion: Option<ScionSlots>,
 
-    /// Precomputed capped inline nominal dispatch cases per
-    /// `(iface, iface_generics, method)` for `Terminator::VirtualCall` (static AOT only).
     pub nominal_cases_cache: FxHashMap<NominalCasesKey, Vec<(TypeDefId, FuncId)>>,
 
-    /// Read-only declaration snapshot for parallel workers.
     pub decls: SymbolDecls,
 }
 
-/// Builds the internal BAML calling convention signature (`CallConv::Tail`):
-/// `([closure_ptr: I64 if is_closure], targ0_hdr, targ0_pay, ..., param0.., ...) -> ret`.
-///
-/// `mutator` is carried in the target pinned register (`x21` on `AArch64`, `r15` on `x86_64`).
 pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
     if spec.is_closure() {
-        sig.params.push(AbiParam::new(types::I64)); // closure_ptr
+        sig.params.push(AbiParam::new(types::I64));
     }
     for _ in 0..spec.type_arity {
-        sig.params.push(AbiParam::new(types::I64)); // type_arg_hdr
-        sig.params.push(AbiParam::new(types::I64)); // type_arg_pay
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
     }
     for &abi in &spec.param_abis {
         sig.params
@@ -630,7 +538,6 @@ pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
     sig
 }
 
-/// A `c_conv` signature with plain `params` and `returns`.
 fn c_sig(c_conv: CallConv, params: &[ir::Type], returns: &[ir::Type]) -> Signature {
     let mut sig = Signature::new(c_conv);
     sig.params.extend(params.iter().map(|&t| AbiParam::new(t)));
@@ -639,30 +546,22 @@ fn c_sig(c_conv: CallConv, params: &[ir::Type], returns: &[ir::Type]) -> Signatu
     sig
 }
 
-/// Uniform C-ABI `TrampolineFn` signature:
-/// `(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64; 6], &[])
 }
 
-/// C-ABI signature for `CleanupFn`: `(mutator: *mut c_void, obj: *mut u8)`.
 pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64; 2], &[])
 }
 
-/// C-ABI signature for `baml_program_init`: `(mutator: *mut c_void)`.
 pub(crate) fn program_init_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64], &[])
 }
 
-/// C-ABI signature for the exported `main` entrypoint:
-/// `(argc: c_int, argv: *const *const c_char) -> c_int`.
 pub(crate) fn c_main_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I32, types::I64], &[types::I32])
 }
 
-/// C-ABI signature for `baml_rt_main`:
-/// `(argc: c_int, argv: *const *const c_char, export_table, pack_dispatch, stack_maps, unwind_table, init_fn, global_count) -> c_int`.
 fn rt_main_sig(c_conv: CallConv) -> Signature {
     let i64 = types::I64;
     c_sig(
@@ -672,12 +571,6 @@ fn rt_main_sig(c_conv: CallConv) -> Signature {
     )
 }
 
-/// Packages whose class and enum descriptors Rust glue may link against by
-/// symbol: each ordinary package with reachable Rust code, and everything it
-/// depends on, since bindings name only the package's own and imported types.
-///
-/// The standard library's glue is left out. It names only its own types, and
-/// each of its packages is linked once, so it never meets a duplicate.
 fn packages_named_by_rust_glue(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -702,7 +595,6 @@ fn packages_named_by_rust_glue(
 }
 
 impl CompiledSymbols {
-    /// Returns the static metadata plan (only valid in static AOT mode).
     #[inline]
     pub(crate) fn static_meta_plan(&self) -> &StaticMetadataPlan {
         self.static_meta_plan
@@ -710,12 +602,10 @@ impl CompiledSymbols {
             .expect("static_meta_plan only present in static AOT mode")
     }
 
-    /// The `.bss` table `t`, or `None` when it has no slots.
     pub(crate) fn table(&self, t: RuntimeTable) -> Option<DataId> {
         self.runtime_tables[t as usize]
     }
 
-    /// Pre-declares all functions and static data symbols in deterministic order.
     pub(crate) fn declare<M: Module>(
         module: &mut M,
         program: &baml_mir_linker::LinkedMirProgram,
@@ -736,7 +626,6 @@ impl CompiledSymbols {
                 ));
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
-        // 1. Internal compiled BAML functions.
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
         for spec in &reach.funcs {
             let sig = internal_baml_sig(spec);
@@ -744,7 +633,6 @@ impl CompiledSymbols {
             internal_funcs.push(cl_id);
         }
 
-        // 2. Uniform C-ABI trampolines.
         let t_sig = trampoline_sig(c_conv);
         let mut trampolines = FxHashMap::default();
         for &compiled_func_id in &reach.trampoline_funcs {
@@ -754,8 +642,6 @@ impl CompiledSymbols {
             trampolines.insert(compiled_func_id, cl_id);
         }
 
-        // 3. Class hook adapters (FromJson, ToJson, Eq, Hash, ToString share `TrampolineFn`;
-        //    Cleanup keeps its dedicated `CleanupFn` signature).
         let cleanup_sig = cleanup_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
@@ -777,11 +663,9 @@ impl CompiledSymbols {
             class_hook_funcs.insert(tid, cf);
         }
 
-        // 3b. BEP-092 external `rust function` symbols (+ anchor stubs).
         let mut bep092_rust_funcs = FxHashMap::default();
         for spec in reach.rust_fns() {
             let (params, ret, kind) = match &spec.abi {
-                // `([ctx,] scalars...)`; anchored when it catches a Rust panic.
                 RustCallAbi::BareScalar {
                     params,
                     ret,
@@ -804,16 +688,13 @@ impl CompiledSymbols {
                         RtKind::Leaf
                     },
                 ),
-                // `(ctx, argv, out)`
                 RustCallAbi::MarshaledSync { .. } => (vec![P; 2], RtRet::Out, RtKind::Anchored),
-                // `(ctx, argv) -> *mut NativeAsyncOp`
                 RustCallAbi::Async { .. } => (vec![P; 2], RtRet::Int, RtKind::Anchored),
             };
             let call = declare_bep092_fn(module, c_conv, &spec.symbol_name, &params, ret, kind)?;
             bep092_rust_funcs.insert(spec.fid, call);
         }
 
-        // 4. Build & Borsh-serialize StaticProgramMetadata and declare runtime pointer tables.
         let bep092_handles: FxHashMap<FuncId, CraneliftFuncId> = bep092_rust_funcs
             .iter()
             .map(|(&fid, spec)| (fid, spec.rt_func_id))
@@ -888,8 +769,6 @@ impl CompiledSymbols {
                     let did = if total == 1 || named_by_glue[i] {
                         module.declare_data(sym, Linkage::Export, true, false)?
                     } else {
-                        // No Rust glue names this copy, so it only needs a slot
-                        // of its own, without `DuplicateDefinition`.
                         let local_sym = format!("{sym}__dup{i}");
                         module.declare_data(&local_sym, Linkage::Local, true, false)?
                     };
@@ -913,7 +792,6 @@ impl CompiledSymbols {
             Some(module.declare_data("__baml_enum_symbol_slots", Linkage::Local, false, false)?)
         };
 
-        // 5. Inline static SmallStringObjects (<= 29 bytes) in `.rodata`.
         let mut small_string_data = FxHashMap::default();
         for (i, text) in reach.strings.iter().enumerate() {
             if text.len() <= SmallStringObject::MAX_LEN {
@@ -923,7 +801,6 @@ impl CompiledSymbols {
             }
         }
 
-        // 6. Raw `.rodata` byte blobs (runtime panic messages & `Rvalue::Uint8Array` literals).
         let mut raw_bytes_data = Vec::with_capacity(reach.raw_bytes.len());
         for i in 0..reach.raw_bytes.len() {
             let sym = format!("__baml_raw_bytes_{i}");
@@ -931,7 +808,6 @@ impl CompiledSymbols {
             raw_bytes_data.push(did);
         }
 
-        // 8. Exported entry symbols.
         let init_sig = program_init_sig(c_conv);
         let program_init_fn =
             module.declare_function(PROGRAM_INIT_SYMBOL, Linkage::Export, &init_sig)?;
@@ -963,7 +839,6 @@ impl CompiledSymbols {
 
         let nominal_cases_cache = precompute_nominal_cases(program, reach, &static_meta_plan);
 
-        // Snapshot all declarations into a read-only table for parallel workers.
         let mut funcs_snap = FxHashMap::default();
         for (fid, decl) in module.declarations().get_functions() {
             funcs_snap.insert(fid, (decl.signature.clone(), decl.linkage.is_final()));
@@ -1010,8 +885,6 @@ impl CompiledSymbols {
         })
     }
 
-    /// Pre-declares all functions and baked `ArenaImage` data/patch slots for
-    /// a dynamic package compiled via [`ScionModule`].
     #[allow(clippy::too_many_lines)]
     pub(crate) fn declare_scion(
         module: &mut ScionModule,
@@ -1036,7 +909,6 @@ impl CompiledSymbols {
 
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
-        // 1. Internal compiled BAML functions (root package only).
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
         for spec in &reach.funcs {
             let sig = internal_baml_sig(spec);
@@ -1044,7 +916,6 @@ impl CompiledSymbols {
             internal_funcs.push(cl_id);
         }
 
-        // 2. Uniform C-ABI trampolines.
         let t_sig = trampoline_sig(c_conv);
         let mut trampolines = FxHashMap::default();
         for &compiled_func_id in &reach.trampoline_funcs {
@@ -1054,7 +925,6 @@ impl CompiledSymbols {
             trampolines.insert(compiled_func_id, cl_id);
         }
 
-        // 3. Class hook adapters (only for local classes in the dynamic package).
         let c_sig = cleanup_hook_sig(c_conv);
         let mut class_hook_funcs = FxHashMap::default();
         for &tid in &reach.types {
@@ -1079,7 +949,6 @@ impl CompiledSymbols {
             class_hook_funcs.insert(tid, cf);
         }
 
-        // 4. Optional `$init` entry point for the dynamic package.
         let has_init = reach
             .init_funcs
             .iter()
@@ -1093,7 +962,6 @@ impl CompiledSymbols {
             None
         };
 
-        // 5. Bake all local declarations, types, strings, and raw_bytes into `module.arena()`.
         let mut func_symbols: FxHashMap<
             CompiledFuncId,
             bex2_heap_types::Symbol<bex2_abi::HostSymbol>,
@@ -1130,10 +998,8 @@ impl CompiledSymbols {
             &hook_symbols,
         );
 
-        // 6. Collect all foreign items actually referenced by MIR in `reach.funcs`.
         let refs = collect_scion_foreign_refs(plan, reach);
 
-        // 7. Register every baked arena object and patch slot as a local Cranelift `DataId`.
         let mut small_string_data = FxHashMap::default();
         let mut small_keys: Vec<usize> = baked.small_strings.keys().copied().collect();
         small_keys.sort_unstable();
@@ -1336,7 +1202,6 @@ impl CompiledSymbols {
             module.register_rw_data("__baml_own_pkg_id", baked.own_package_id_slot)?;
         let unknown_type_data = type_ptrs[reach.static_types.index(&TypeKey::Unknown)];
 
-        // Snapshot all declarations into a read-only table for parallel workers.
         let mut funcs_snap = FxHashMap::default();
         for (fid, decl) in module.declarations().get_functions() {
             funcs_snap.insert(fid, (decl.signature.clone(), decl.linkage.is_final()));
@@ -1408,8 +1273,6 @@ impl CompiledSymbols {
         self.internal_funcs[compiled_func_id.as_usize()]
     }
 
-    /// Returns the 8-byte `data` slot holding the `TrampolineFn` pointer of a
-    /// foreign mounted function when compiling a dynamic scion.
     #[inline]
     pub(crate) fn scion_foreign_func_entry(&self, fid: FuncId) -> Option<DataId> {
         self.scion
@@ -1417,8 +1280,6 @@ impl CompiledSymbols {
             .and_then(|s| s.foreign_func_entries.get(&fid).copied())
     }
 
-    /// Returns every anchor stub with the import it wraps (runtime helpers, then
-    /// BEP-092 `rust function`s).
     pub(crate) fn all_anchor_specs(
         &self,
         reach: &ReachableSet,
@@ -1434,9 +1295,6 @@ impl CompiledSymbols {
             .collect()
     }
 
-    /// Returns the `CraneliftFuncId::as_u32()` set of all leaf imports (runtime
-    /// helpers and stdlib bare-scalar BEP-092 functions): calls to them are not
-    /// safepoints.
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn non_safepoint_func_ids(&self) -> FxHashSet<u32> {
         self.runtime
@@ -1546,7 +1404,6 @@ fn collect_scion_foreign_refs(
 }
 
 pub(crate) trait CallValAbiClifExt {
-    /// The CLIF words this value occupies at an internal call boundary.
     fn clif_types(self) -> &'static [ir::Type];
 }
 
@@ -1563,12 +1420,8 @@ impl CallValAbiClifExt for CallValAbi {
 
 pub(crate) trait ScalarAbiClifExt {
     fn clif_type(self) -> ir::Type;
-    /// Converts a boxed scalar's `i64` payload to this ABI's register value.
     fn unbox_payload(self, b: &mut FunctionBuilder<'_>, pay: ir::Value) -> ir::Value;
-    /// Converts a register value (an `i8` or `i64` bool) to a boxed scalar's
-    /// `i64` payload.
     fn box_payload(self, b: &mut FunctionBuilder<'_>, v: ir::Value) -> ir::Value;
-    /// A fresh zero of this ABI's register type.
     fn zero(self, b: &mut FunctionBuilder<'_>) -> ir::Value;
 }
 
@@ -1612,8 +1465,6 @@ mod tests {
 
     use super::RuntimeFuncs;
 
-    /// Every helper is called by codegen or named by a heap op's lowering
-    /// (`[field(` in the `baml_bcu` heap-op table).
     #[test]
     fn all_runtime_call_specs_are_referenced_in_cranelift() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");

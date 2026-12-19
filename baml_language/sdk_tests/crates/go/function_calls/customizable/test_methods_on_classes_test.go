@@ -26,8 +26,6 @@ var (
 	_ func(string) baml_sdk.MethodSelfEdgesMethodSelfEdgesRoundTripImageOption = baml_sdk.WithMethodSelfEdgesMethodSelfEdgesRoundTripImageExpectedReceiver
 )
 
-// Direct synchronous Go port of the canonical Python/TypeScript/Rust
-// instance-method round trips. Go has one context-aware synchronous surface.
 func Test_instance_methods_on_classes_round_trip(t *testing.T) {
 	ctx := context.Background()
 	greeter, err := baml_sdk.MethodsOnClassesGreeterCreate(ctx, "hopper")
@@ -42,8 +40,6 @@ func Test_instance_methods_on_classes_round_trip(t *testing.T) {
 	}
 }
 
-// Direct port of Python test_opt_box_method_matrix. Go exposes the static BAML
-// method as a package helper because Go has no associated functions.
 func Test_instance_method_optional_arguments(t *testing.T) {
 	ctx := context.Background()
 	box, err := baml_sdk.OptBoxMake(ctx, 3)
@@ -228,9 +224,6 @@ func Test_instance_method_media_receiver_default_and_ownership_round_trip(t *tes
 	if err != nil || gotMime == nil || *gotMime != mime {
 		t.Fatalf("round-tripped MIME = %#v, %v", gotMime, err)
 	}
-	// Reusing both values proves the constructor owner and the independently
-	// cloned outbound owner remain valid after the call transaction releases
-	// its temporary inbound clone.
 	if _, err := value.RoundTripImage(ctx, image); err != nil {
 		t.Fatalf("reuse original media: %v", err)
 	}

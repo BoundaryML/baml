@@ -1,20 +1,3 @@
-//! Open-world coherence devirtualization over a [`LinkedMirProgram`].
-//!
-//! Because BAML enforces global coherence, a **fully concrete** class
-//! instantiation `C<A1, ...>` implements a **fully concrete** interface
-//! `I<B1, ...>` via at most one `implements` block in the entire universe —
-//! even under open-world dynamic grafting. Whenever a receiver at a
-//! `VirtualCall` or `VirtualFieldAccess` traces back to a fully concrete
-//! `AggregateKind::Class` literal and matches a rule in `program.impl_rules`
-//! (with all generic bounds discharged), we rewrite the virtual dispatch into
-//! a direct `Constant::Function(target_func_id)` call or direct `Place::Field`
-//! access.
-//!
-//! Receivers whose concrete type is unknown or parameterized (e.g., generic
-//! `TypeVar` parameters, interface parameters, or classes with non-concrete
-//! `TypeArgRef` templates) are **never** devirtualized, preserving open-world
-//! grafting soundness.
-
 use baml_base::Name;
 use baml_bcu::{
     FuncId, FuncKey, LocalFunc, LocalTypeDecl, LocalTypeDef, TypeDefId,
@@ -30,32 +13,24 @@ use rustc_hash::FxHashMap;
 use super::{defines, predecessors, terminator_defines, terminator_unwind};
 use crate::types::PackageIdx;
 
-/// How far back a receiver is traced within single-predecessor chains.
 const MAX_TRACE: usize = 64;
 
-/// How many single-assignment copies `only_class` follows.
 const MAX_COPIES: usize = 8;
 
-/// Recursion depth guard for discharging impl generic parameter bounds.
 const MAX_BOUND_DEPTH: usize = 16;
 
-/// Read-only index of `program.impl_rules` keyed by `interface: TypeDefId`.
 pub(crate) struct ImplIndex<'a> {
     by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>>,
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
-    /// Each function's call layout, copied before `program.funcs` is
-    /// mutated in parallel.
     func_layouts: Vec<CallLayout>,
 }
 
-/// Concrete class a receiver is statically known to hold.
 #[derive(Clone, Debug)]
 pub(crate) struct KnownClass {
     pub(crate) class: TypeDefId,
     pub(crate) args: Vec<RealizedTy>,
 }
 
-/// Resolved target of a devirtualized interface method call.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedMethod {
     pub(crate) func_id: FuncId,
@@ -83,8 +58,6 @@ impl<'a> ImplIndex<'a> {
         self.func_layouts.get(id.as_usize())
     }
 
-    /// Match a fully concrete class instantiation against `iface`, discharging
-    /// all generic parameter bounds on the rule.
     pub(crate) fn resolve_rule(
         &self,
         concrete: &RealizedTy,
@@ -140,7 +113,6 @@ impl<'a> ImplIndex<'a> {
                 continue;
             };
 
-            // Verify requested interface generic args match the instantiated rule.
             if !req_args.is_empty() {
                 let args_match = rule.interface_args.iter().zip(req_args).all(|(pat, req)| {
                     substitute_template_realized(pat, &bound_args).is_some_and(|r| r == *req)
@@ -150,7 +122,6 @@ impl<'a> ImplIndex<'a> {
                 }
             }
 
-            // Verify requested associated-type bindings match.
             let assoc_match = req_assoc.iter().all(|(req_name, req_ty)| {
                 rule.interface_assoc
                     .iter()
@@ -162,7 +133,6 @@ impl<'a> ImplIndex<'a> {
                 continue;
             }
 
-            // Discharge all generic parameter bounds on the rule.
             if !self.discharge_bounds(rule, &bound_args, depth) {
                 continue;
             }
@@ -195,8 +165,6 @@ impl<'a> ImplIndex<'a> {
                     return false;
                 };
 
-                // An interface existential directly matching the bound interface
-                // satisfies the bound.
                 if let RealizedTy::Interface(id, args, assoc) = param_ty
                     && *id == bound.interface
                     && args.len() == req_args.len()
@@ -228,8 +196,6 @@ impl<'a> ImplIndex<'a> {
         true
     }
 
-    /// Attempt to reduce a ground associated-type projection
-    /// `(base as iface).member` via `program.impl_rules`.
     pub(crate) fn reduce_projection(
         &self,
         base: &RealizedTy,
@@ -244,9 +210,6 @@ impl<'a> ImplIndex<'a> {
         substitute_template_realized(assoc_tmpl, &bound_args)
     }
 
-    /// Resolve a concrete class's implementation of `method` on `iface`,
-    /// checking `rule.methods` first and falling back to the interface's
-    /// declared default method.
     pub(crate) fn resolve_method(
         &self,
         class: &KnownClass,
@@ -264,7 +227,6 @@ impl<'a> ImplIndex<'a> {
             });
         }
 
-        // Fall back to interface default method (`[Self, interface_args..]`).
         let (_, td) = self.type_defs.get(iface.name.as_usize())?;
         let LocalTypeDecl::Interface(iface_decl) = &td.decl else {
             return None;
@@ -288,7 +250,6 @@ impl<'a> ImplIndex<'a> {
         })
     }
 
-    /// Resolve the physical class field slot for an interface field access.
     pub(crate) fn resolve_field_slot(
         &self,
         class: &KnownClass,
@@ -299,7 +260,6 @@ impl<'a> ImplIndex<'a> {
         let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
         let (rule, _) = self.resolve_rule(&concrete, iface)?;
 
-        // Verify the interface declaration's field_index matches `field` when present.
         if let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
             && let LocalTypeDecl::Interface(iface_decl) = &td.decl
             && let Some(declared_field) = iface_decl.fields.get(field_index as usize)
@@ -313,9 +273,6 @@ impl<'a> ImplIndex<'a> {
     }
 }
 
-/// Run open-world coherence devirtualization across functions in parallel,
-/// reusing a prebuilt [`ImplIndex`]. When `filter` is `Some(mask)`, only
-/// functions with `mask[idx] == true` are revisited.
 pub(crate) fn devirtualize_funcs(
     index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
@@ -352,9 +309,6 @@ fn devirtualize_function(index: &ImplIndex<'_>, func: &mut MirFunction) {
     }
 }
 
-/// Devirtualize `VirtualFieldAccess` statements and `VirtualCall` terminators
-/// in a single block. `preds_cache` is populated lazily once per body when a
-/// virtual operation is encountered.
 pub(crate) fn devirtualize_block(
     index: &ImplIndex<'_>,
     body: &mut MirFunctionBody,
@@ -364,7 +318,6 @@ pub(crate) fn devirtualize_block(
 ) -> bool {
     let mut changed = false;
 
-    // 1. Virtual field reads -> direct `Place::Field` reads via `field_links`.
     let mut stmt_idx = 0;
     while stmt_idx < body.blocks[block.0].statements.len() {
         let maybe_access = match &body.blocks[block.0].statements[stmt_idx].kind {
@@ -441,7 +394,6 @@ pub(crate) fn devirtualize_block(
         stmt_idx += 1;
     }
 
-    // 2. Virtual method call terminator -> direct `Terminator::Call`.
     if devirtualize_call_terminator(index, body, arity, block, preds_cache).is_some() {
         changed = true;
     }
@@ -449,9 +401,6 @@ pub(crate) fn devirtualize_block(
     changed
 }
 
-/// If `block` ends in a `VirtualCall` whose receiver traces to a concrete
-/// class matching an `ImplRule` (or interface default), replace the terminator
-/// with a direct `Terminator::Call` and return the replaced `VirtualCall`.
 pub(crate) fn devirtualize_call_terminator(
     index: &ImplIndex<'_>,
     body: &mut MirFunctionBody,
@@ -484,7 +433,6 @@ pub(crate) fn devirtualize_call_terminator(
     let resolved = index.resolve_method(&class, &iface, &method)?;
     let target_layout = index.func_layout(resolved.func_id)?;
 
-    // Map value arguments into the target function's parameter layout.
     let value_slice = &args[ntypeargs..];
     let (values, trace_arg) = if has_trace {
         let (last, rest) = value_slice.split_last()?;
@@ -507,7 +455,6 @@ pub(crate) fn devirtualize_call_terminator(
         direct_values.push(trace);
     }
 
-    // Emit `LoadType` statements for the owner frame type arguments.
     let mut new_args: Vec<Operand> =
         Vec::with_capacity(resolved.owner_frame.len() + ntypeargs + direct_values.len());
     for tmpl in &resolved.owner_frame {
@@ -549,9 +496,6 @@ pub(crate) fn devirtualize_call_terminator(
     body.blocks[block.0].terminator.replace(direct)
 }
 
-/// Trace `receiver` backward from just before `at` to a concrete class
-/// construction (`AggregateKind::Class` with all `type_arg_templates` fully
-/// concrete).
 pub(crate) fn trace_concrete_class(
     body: &MirFunctionBody,
     arity: usize,
@@ -623,8 +567,6 @@ fn trace_along_chain(
             return concrete_class_from_rvalue(value);
         }
 
-        // Stop if this block's landing pad writes `local`: we cannot assume a
-        // predecessor's assignment to `local` survived into the handler.
         if body.blocks[block.0]
             .landing
             .is_some_and(|l| l.error_local == local || l.context_local == local)
@@ -634,9 +576,6 @@ fn trace_along_chain(
 
         match preds[block.0].as_slice() {
             [only] if !visited.contains(only) => {
-                // Never trace backward across an unwind edge: a throw in `only`
-                // can transfer control to `block` before a later statement in
-                // `only` executes.
                 let pred_block = &body.blocks[only.0];
                 let reaches_via_unwind = pred_block.unwind == Some(block)
                     || pred_block
@@ -663,9 +602,6 @@ fn trace_along_chain(
     None
 }
 
-/// If `local` (non-parameter, non-captured) is written in exactly one place in
-/// `body` (by a concrete class literal or a copy chain from one), return that
-/// concrete class. Handles receivers constructed before a loop.
 fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<KnownClass> {
     for _ in 0..MAX_COPIES {
         if local.0 <= arity || body.locals[local.0].is_captured {
@@ -713,8 +649,6 @@ fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<
     None
 }
 
-/// Match a `TyTemplate` pattern against a concrete `RealizedTy`, binding
-/// `TypeArgRef(slot)` leaves into `bindings`.
 fn match_template(
     pattern: &TyTemplate,
     concrete: &RealizedTy,
@@ -824,8 +758,6 @@ fn match_template(
     }
 }
 
-/// Realize a `TyTemplate` by substituting `TypeArgRef(slot)` from `bindings`.
-/// Returns `None` on out-of-range slots or unreduced projections.
 fn substitute_template_realized(tmpl: &TyTemplate, bindings: &[RealizedTy]) -> Option<RealizedTy> {
     let mut cloned = tmpl.clone();
     let mut out_of_bounds = false;

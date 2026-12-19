@@ -1,7 +1,3 @@
-//! Roundtrip coverage for the symbol-collision suite — three distinct
-//! `Bar` classes at different namespace depths plus the consumers
-//! (`Ipsum`, `Deep`) that compose all three.
-
 use baml_sdk::symbol_collisions::a::b::c::d::{make_deep_sync, round_trip_deep_sync};
 use baml_sdk::symbol_collisions::fizz::buzz::foo::{
     make_fizz_buzz_foo_bar_sync, round_trip_fizz_buzz_foo_bar_sync,

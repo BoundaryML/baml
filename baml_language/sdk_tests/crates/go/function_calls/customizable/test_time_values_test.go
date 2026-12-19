@@ -197,7 +197,6 @@ func Test_baml_time_go_constructed_values_round_trip_at_numeric_boundaries(t *te
 	if got, err := baml_sdk.GoTimeTestsRoundTripDuration(ctx, duration); err != nil || !bigIntEqual(got.Nanoseconds, negative) {
 		t.Fatalf("duration round trip = %#v, %v", got, err)
 	}
-	// BAML ints are int64; these days lie past the 63-bit inline range.
 	for _, days := range []int64{-4_611_686_018_427_387_905, -1, 0, 4_611_686_018_427_387_904} {
 		got, err := baml_sdk.GoTimeTestsRoundTripPlainDate(ctx, baml.TimePlainDate{Days: days})
 		if err != nil || got.Days != days {

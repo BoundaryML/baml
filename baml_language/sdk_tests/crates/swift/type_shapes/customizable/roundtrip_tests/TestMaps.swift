@@ -1,9 +1,3 @@
-// Roundtrip coverage for `Baml.maps` — port of python_pydantic2
-// `roundtrip_tests/test_maps.py`.
-//
-// Like Python, round_trip_enum_keyed_map / round_trip_map_container
-// stay unported (enum-keyed outbound map keys don't round-trip yet —
-// see the NOTE in test_maps.py).
 import XCTest
 import Baml
 

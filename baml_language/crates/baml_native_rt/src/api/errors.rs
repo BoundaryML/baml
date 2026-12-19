@@ -1,5 +1,3 @@
-//! What a Rust function can raise.
-
 use std::fmt;
 
 use super::{
@@ -11,29 +9,15 @@ use crate::{
     ffi,
 };
 
-/// Why a BAML function that Rust called did not return.
-///
-/// The generated crate has its own `Throws`, which this converts into.
 #[derive(Debug)]
 pub enum CallError<E = !> {
-    /// The function threw its declared error.
     Error(E),
     Panic(Panic),
 }
 
-/// An error class, or the generated enum of several.
-///
-/// # Safety
-/// `catch` must accept every value the BAML type allows, or panic, and `throw`
-/// must return such a value.
 pub unsafe trait Thrown: Sized + Send + 'static {
-    /// # Safety
-    /// `raw` must be a live value, and the collector must not run. `roots` must
-    /// belong to the async operation that caught it.
     unsafe fn catch(raw: RawVal, roots: Roots) -> Self;
 
-    /// # Safety
-    /// As for [`IntoBaml::encode`].
     unsafe fn throw(self, roots: Roots) -> RawVal;
 }
 
@@ -47,7 +31,6 @@ unsafe impl<T: ReadOwned<T> + IntoBaml<T> + BamlType + Send> Thrown for T {
     }
 }
 
-/// Strings and bytes have another name in Rust than as a BAML type.
 macro_rules! thrown_as {
     ($($value:ty => $ty:ty;)*) => {$(
         unsafe impl Thrown for $value {
@@ -67,8 +50,6 @@ thrown_as! {
     BamlBytes => Bytes;
 }
 
-/// An error of a type that Rust cannot describe, such as that of a callback
-/// that `throws E`. All you can do is return it from the function that caught it.
 pub struct AnyError(Caught);
 
 impl fmt::Debug for AnyError {
@@ -88,22 +69,17 @@ unsafe impl Thrown for AnyError {
     }
 }
 
-/// What a BAML function raised, in the table of the Rust function that called it.
 struct Caught {
     op: u64,
     slot: u32,
 }
 
 impl Caught {
-    /// # Safety
-    /// `roots` must belong to an async operation, and keep `slot` until it ends.
     unsafe fn new(roots: Roots, slot: u32) -> Self {
         let op = unsafe { ffi::baml_native_rt_async_id(roots.op) };
         Self { op, slot }
     }
 
-    /// `None` if `roots` belongs to another operation, so someone kept this
-    /// until after its function ended.
     unsafe fn get(&self, roots: Roots) -> Option<RawVal> {
         unsafe {
             let is_same = !roots.op.is_null() && ffi::baml_native_rt_async_id(roots.op) == self.op;
@@ -112,12 +88,10 @@ impl Caught {
     }
 }
 
-/// A BAML panic, such as [`DivisionByZero`] or one that a BAML function raised.
 pub struct Panic(Repr);
 
 enum Repr {
     New {
-        /// Index in the runtime's table of well-known classes.
         class: usize,
         fields: Vec<Json>,
     },
@@ -134,15 +108,10 @@ impl fmt::Debug for Panic {
 }
 
 impl Panic {
-    /// # Safety
-    /// Entry `slot` of `roots`, which belongs to an async operation, must hold
-    /// a panic and stay until the operation ends.
     pub(super) unsafe fn caught(roots: Roots, slot: u32) -> Self {
         Self(Repr::Caught(unsafe { Caught::new(roots, slot) }))
     }
 
-    /// # Safety
-    /// As for [`IntoBaml::encode`].
     pub(super) unsafe fn encode(self, roots: Roots) -> RawVal {
         let (class, fields) = match self.0 {
             Repr::New { class, fields } => (class, fields),
@@ -178,7 +147,6 @@ impl Panic {
     }
 }
 
-/// An `int | bigint`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Integer {
     Int(i64),
@@ -224,7 +192,6 @@ impl From<Option<BamlStr>> for Json {
     }
 }
 
-/// The classes of `baml.panics`, in the order of the runtime's table.
 macro_rules! panics {
     ($dollar:tt $($name:ident { $($field:ident: $ty:ty),* })*) => {
         $(
@@ -248,7 +215,6 @@ macro_rules! panics {
             $($name,)*
         }
 
-        /// Lets `?` and `.into()` turn each panic into the package's `Throws`.
         #[doc(hidden)]
         #[macro_export]
         macro_rules! __baml_throws_panics {
@@ -297,7 +263,6 @@ mod tests {
 
     use super::{FIELDS, NAMES};
 
-    /// BAML cannot see which class an index stands for before it is wrong.
     #[test]
     fn panic_classes_match_the_runtime_table() {
         let ours = NAMES.iter().copied().zip(FIELDS.iter().copied());

@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -42,10 +41,6 @@ mod test_backing {
     }
 }
 
-// The exported natives use hyper on native targets and the host's fetch on
-// wasm. Native test builds compile both backends and test the host-fetch
-// backend against an in-process host, without changing what a native build
-// exports.
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
@@ -62,8 +57,6 @@ pub use fetch::{Natives, http};
 
 use crate::bindings::time::Duration as BamlDuration;
 
-/// Converts signed little-endian two's-complement nanosecond bytes into an
-/// optional timeout duration. Non-positive values mean "no timeout" (`None`).
 pub(crate) fn optional_timeout_from_le_bytes(bytes: &[u8]) -> Option<Duration> {
     let &last = bytes.last()?;
     if (last & 0x80) != 0 {
@@ -89,7 +82,6 @@ pub(crate) fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
     }
 }
 
-/// Lower-cases header names and joins repeated headers with `", "`.
 pub(crate) fn collect_response_headers<'a>(
     headers: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<(String, String)> {
@@ -107,29 +99,21 @@ pub(crate) fn collect_response_headers<'a>(
     grouped
 }
 
-/// Errors and limits the native and host-fetch backends share, so both raise
-/// the same message for the same mistake.
 pub(crate) mod messages {
-    /// Reading a response body a second time.
     pub(crate) const BODY_CONSUMED: &str = "Response body has already been consumed";
 
-    /// A request whose method is empty.
     pub(crate) const NO_METHOD: &str = "Invalid HTTP method '': the request has no method set";
 
-    /// How much of a non-2xx body `send_sse` quotes in its error.
     pub(crate) const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
 
-    /// The error `send_sse` raises for a non-2xx response, quoting its body.
     pub(crate) fn sse_status_error(status: i64, body: &str) -> String {
         format!("SSE request failed with status {status}: {body}")
     }
 }
 
-/// Shared WHATWG-compliant incremental Server-Sent Events parser.
 pub(crate) mod sse {
     use std::{fmt::Write as _, sync::Arc};
 
-    /// One parsed Server-Sent Event.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) struct SseEvent {
         pub(crate) event: String,
@@ -137,15 +121,6 @@ pub(crate) mod sse {
         pub(crate) id: Option<Arc<str>>,
     }
 
-    /// Result of parsing up to one bounded batch from [`SseParser`].
-    ///
-    /// - Complete events parsed before a size limit was exceeded are returned in
-    ///   `events` alongside `error = Some(...)` so callers can deliver all valid
-    ///   preceding events before surfacing the terminal error.
-    /// - When a chunk contains multiple valid events whose combined size exceeds
-    ///   [`MAX_SSE_BATCH_BYTES`], parsing pauses cleanly at the event boundary and
-    ///   returns `has_more = true` so the caller can deliver the current batch and
-    ///   resume into a fresh batch via [`SseParser::drain_batch`] without erroring.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub(crate) struct SseFeedResult {
         pub(crate) events: Vec<SseEvent>,
@@ -154,30 +129,14 @@ pub(crate) mod sse {
     }
 
     const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
-    /// Maximum retained byte length of a single incomplete or complete SSE line.
     pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
-    /// Maximum accumulated byte size of one pending SSE event before dispatch.
     pub(crate) const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
-    /// Maximum cumulative byte size of all dispatched events returned in one batch.
-    /// Guards against CWE-400 amplification (e.g. a large sticky `id:` repeated
-    /// across thousands of tiny events in a single chunk) by splitting into
-    /// bounded batches rather than aborting valid multi-event chunks.
     pub(crate) const MAX_SSE_BATCH_BYTES: usize = 16 * 1024 * 1024;
-    /// Fixed per-event overhead charged against `MAX_SSE_BATCH_BYTES` so bursts
-    /// of empty `data:\n\n` events remain bounded in memory as well.
     const SSE_EVENT_OVERHEAD_BYTES: usize = 64;
 
-    /// Incremental WHATWG `text/event-stream` parser:
-    /// - Strips a single leading UTF-8 BOM (even when split across chunks).
-    /// - Scans buffered lines in `O(N)` time per chunk (single trailing drain).
-    /// - Handles `\n`, `\r\n`, and standalone `\r` line endings.
-    /// - Joins `data:` lines into one buffer (`data: String`) instead of retaining
-    ///   a `Vec<String>` per line (prevents CWE-400 per-line header amplification).
-    /// - Enforces bounded incomplete-line, pending-event, and per-batch memory limits.
     #[derive(Default)]
     pub(crate) struct SseParser {
         buffer: Vec<u8>,
-        /// First byte in `buffer` not yet scanned for a line terminator.
         scan_pos: usize,
         bom_checked: bool,
         event_type: String,
@@ -189,14 +148,11 @@ pub(crate) mod sse {
 
     enum DispatchOutcome {
         Done,
-        /// Current batch is full; pause before consuming this event boundary so
-        /// the next `drain_batch` call delivers it in a fresh batch.
         PauseForNextBatch,
         Overflow(String),
     }
 
     impl SseParser {
-        /// Releases all buffered bytes, pending event storage, and sticky `id`.
         pub(crate) fn reset(&mut self) {
             *self = Self::default();
         }
@@ -215,8 +171,6 @@ pub(crate) mod sse {
             self.feed_chunk(chunk, false)
         }
 
-        /// Appends `chunk`, optionally marks EOF (flushing any partial final line),
-        /// and parses up to one bounded batch.
         pub(crate) fn feed_chunk(&mut self, chunk: &[u8], eof: bool) -> SseFeedResult {
             self.buffer.extend_from_slice(chunk);
             if eof {
@@ -225,38 +179,28 @@ pub(crate) mod sse {
             self.parse_batch(eof)
         }
 
-        /// Marks EOF on the internal buffer so any partial final line is terminated
-        /// once before parsing remaining batches (preserving leading BOM detection
-        /// so a single-chunk EOF payload starting with a UTF-8 BOM still strips it).
         pub(crate) fn mark_eof(&mut self) {
             if !self.buffer.is_empty() && self.buffer.last() != Some(&b'\n') {
                 self.buffer.push(b'\n');
             }
         }
 
-        /// Resumes parsing buffered bytes into a fresh batch after a previous
-        /// call returned `has_more = true`.
         pub(crate) fn drain_batch(&mut self, eof: bool) -> SseFeedResult {
             self.parse_batch(eof)
         }
 
-        /// Ends the stream cleanly on EOF: a partial last line is processed and
-        /// any pending event is dispatched even without a closing blank line.
-        /// Must NOT be called on mid-stream errors or timeouts.
         pub(crate) fn finish(&mut self) -> SseFeedResult {
             self.mark_eof();
             self.parse_batch(true)
         }
 
         fn parse_batch(&mut self, eof: bool) -> SseFeedResult {
-            // WHATWG HTML §9.2.6: strip one leading UTF-8 BOM (U+FEFF) from the stream.
             if !self.bom_checked {
                 if self.buffer.starts_with(&UTF8_BOM) {
                     self.buffer.drain(..3);
                     self.scan_pos = 0;
                     self.bom_checked = true;
                 } else if !eof && self.buffer.len() < 3 && UTF8_BOM.starts_with(&self.buffer) {
-                    // Could still be a partial BOM across chunk boundary; wait for more bytes.
                     return SseFeedResult::default();
                 } else if eof || !self.buffer.is_empty() {
                     self.bom_checked = true;
@@ -287,8 +231,6 @@ pub(crate) mod sse {
                             continue;
                         }
                         DispatchOutcome::PauseForNextBatch => {
-                            // Keep this blank line at the head of `self.buffer` so the
-                            // next `drain_batch` dispatches the pending event first.
                             if pos > 0 {
                                 self.buffer.drain(..pos);
                             }
@@ -322,9 +264,6 @@ pub(crate) mod sse {
             if pos > 0 {
                 self.buffer.drain(..pos);
             }
-            // Exclude a single trailing `\r` held across a chunk boundary for CRLF
-            // detection so an exact `MAX_SSE_LINE_BYTES` line ending in `\r\n` does
-            // not spuriously overflow.
             let effective_len = self.buffer.len() - usize::from(self.buffer.last() == Some(&b'\r'));
             if effective_len > MAX_SSE_LINE_BYTES {
                 self.clear_on_overflow();
@@ -336,7 +275,6 @@ pub(crate) mod sse {
                     has_more: false,
                 };
             }
-            // Hold a trailing `\r` unscanned so the next chunk determines whether `\n` follows.
             self.scan_pos = if self.buffer.last() == Some(&b'\r') {
                 self.buffer.len() - 1
             } else {
@@ -437,7 +375,6 @@ pub(crate) mod sse {
                     value.clone_into(&mut self.event_type);
                 }
                 "data" => {
-                    // Account for the joining `\n` between data lines as well.
                     let added = value.len().saturating_add(usize::from(self.has_data));
                     self.event_bytes = self.event_bytes.saturating_add(added);
                     if self.event_bytes > MAX_SSE_EVENT_BYTES {
@@ -479,8 +416,6 @@ pub(crate) mod sse {
         out.push('"');
     }
 
-    /// Encodes a batch of events as the JSON array `SseStream.next()` returns:
-    /// `[{"event": ..., "data": ..., "id": ...}, ...]`, keys in that order.
     pub(crate) fn encode_sse_batch(events: &[SseEvent]) -> String {
         let mut out = String::from("[");
         for (i, e) in events.iter().enumerate() {
@@ -508,7 +443,6 @@ pub(crate) mod sse {
                 return Some((i, 1));
             }
             if b == b'\r' {
-                // Hold a trailing '\r' until the next chunk shows whether "\n" follows.
                 if i + 1 == bytes.len() {
                     return None;
                 }

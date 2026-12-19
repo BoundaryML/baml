@@ -1,11 +1,3 @@
-//! Typed runtime panic, error, and `baml.errors.Context` construction API.
-//!
-//! Raw-string exceptions are unrepresentable at compile time: all runtime
-//! faults enter through [`OSWorker::throw_panic`], [`OSWorker::throw_error`],
-//! [`OSWorker::raise_exception`], or [`OSWorker::rethrow_exception`], each of
-//! which guarantees a typed `InstanceObject` (with `IS_PANIC` set automatically
-//! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
-
 use std::{
     ptr,
     sync::{
@@ -25,15 +17,10 @@ use crate::{
     worker::OSWorker,
 };
 
-/// Process-global PC-to-symbol fallback resolver (e.g. `dladdr` outside signal
-/// context) for non-BAML frames when populating `baml.errors.StackTrace`.
 pub type SymbolResolverFn = fn(usize) -> Option<String>;
 
 static SYMBOL_RESOLVER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 
-/// Immutable, `start_pc`-sorted table of compiled BAML function ranges published
-/// once via a single `AtomicPtr` swap so readers (including fatal signal handlers)
-/// perform zero allocations, zero locks, and zero dynamic-loader calls.
 struct FnSymbolTable {
     ptr: *const CompiledFnSymbol,
     len: usize,
@@ -42,20 +29,6 @@ struct FnSymbolTable {
 static FN_SYMBOL_TABLE: AtomicPtr<FnSymbolTable> = AtomicPtr::new(ptr::null_mut());
 static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Registers static `.rodata` [`CompiledFnSymbol`] entries (called at startup from
-/// `baml_rt_register_fn_symbols`, outside signal context). Entries are copied,
-/// merged with any previously registered entries, sorted by `start_pc`, and
-/// published atomically for lock-free binary search during crashes and panics.
-///
-/// Re-registering an identical or already-present set of symbols is a no-op and
-/// skips allocating/leaking a new table snapshot.
-///
-/// # Safety
-///
-/// For every entry in `entries` with `start_pc != 0`, `code_size != 0`,
-/// `name_len != 0`, and `!name_ptr.is_null()`, `entry.name_ptr` must point to
-/// `entry.name_len` valid UTF-8 bytes that remain valid for the entire lifetime
-/// of the process (`'static`, e.g., static `.rodata` emitted by `baml_cranelift`).
 pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
     if entries.is_empty() {
         return;
@@ -68,7 +41,6 @@ pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
     let prev_slice: &[CompiledFnSymbol] = if prev.is_null() {
         &[]
     } else {
-        // SAFETY: previously published tables are leaked for the process lifetime.
         unsafe { std::slice::from_raw_parts((*prev).ptr, (*prev).len) }
     };
 
@@ -88,12 +60,9 @@ pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
         return;
     }
 
-    // Use stable sort so existing `prev_slice` entries win ties deterministically.
     merged.sort_by_key(|e| (e.start_pc.get(), std::cmp::Reverse(e.code_size)));
     merged.dedup_by_key(|e| e.start_pc.get());
 
-    // Skip leaking/publishing a duplicate snapshot when registration adds no
-    // new or changed records (e.g. repeated embedded `run_packed_cli` sessions).
     let unchanged = !prev.is_null()
         && merged.len() == prev_slice.len()
         && merged.iter().zip(prev_slice.iter()).all(|(a, b)| {
@@ -106,8 +75,6 @@ pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
         return;
     }
 
-    // Leak the sorted table for the lifetime of the process so lock-free readers
-    // (including async signal handlers) can dereference it without hazard pointers.
     let leaked: &'static [CompiledFnSymbol] = Box::leak(merged.into_boxed_slice());
     let header = Box::into_raw(Box::new(FnSymbolTable {
         ptr: leaked.as_ptr(),
@@ -116,15 +83,12 @@ pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
     FN_SYMBOL_TABLE.store(header, Ordering::Release);
 }
 
-/// Lock-free, zero-allocation, async-signal-safe lookup of `pc` in the registered
-/// compiled BAML function symbol table. Returns `(utf8_name_bytes, offset_from_start)`.
 #[inline]
 pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
     let header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
     if header.is_null() {
         return None;
     }
-    // SAFETY: `header` and its backing slice are leaked `'static` and immutable.
     let entries = unsafe { std::slice::from_raw_parts((*header).ptr, (*header).len) };
     let idx = entries.partition_point(|e| e.start_pc.get() <= pc);
     if idx == 0 {
@@ -136,20 +100,14 @@ pub fn lookup_compiled_fn_symbol(pc: usize) -> Option<(&'static [u8], usize)> {
     if offset >= entry.code_size as usize {
         return None;
     }
-    // SAFETY: `entry.name_ptr` points to `'static` `.rodata` UTF-8 bytes of `name_len`.
     let name = unsafe { std::slice::from_raw_parts(entry.name_ptr.get(), entry.name_len as usize) };
     Some((name, offset))
 }
 
-/// Installs a process-wide PC symbol fallback resolver, unconditionally
-/// overriding any previously registered resolver.
 pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
     SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
 }
 
-/// Installs a default process-wide PC symbol fallback resolver only when the
-/// host has not already registered one (never overrides host-configured naming
-/// or redaction policies).
 pub fn register_default_symbol_resolver(resolver: SymbolResolverFn) {
     let _ = SYMBOL_RESOLVER.compare_exchange(
         ptr::null_mut(),
@@ -162,27 +120,19 @@ pub fn register_default_symbol_resolver(resolver: SymbolResolverFn) {
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn resolve_symbol(pc: usize) -> Option<String> {
-    // 1. Prefer the lock-free compiled BAML symbol table (works on macOS,
-    //    Linux gnu/musl including stripped binaries, and Windows).
     let lookup_pc = pc.saturating_sub(1);
     if let Some((name_bytes, offset)) = lookup_compiled_fn_symbol(lookup_pc) {
         let name = String::from_utf8_lossy(name_bytes);
         return Some(format!("{name} + 0x{offset:x}"));
     }
-    // 2. Fallback to optional runtime symbol resolver (e.g. `dladdr` on Unix)
-    //    for non-BAML frames.
     let raw = SYMBOL_RESOLVER.load(Ordering::Acquire);
     if raw.is_null() {
         return None;
     }
-    // SAFETY: `SYMBOL_RESOLVER` is only populated via `register_symbol_resolver`.
     let f: SymbolResolverFn = unsafe { std::mem::transmute(raw) };
     f(pc)
 }
 
-/// Walks the active compiled `AnchorSegment` chain (the same frame-pointer chain
-/// used by Stop-The-World GC root scanning) to collect up to `max_frames` return
-/// PCs ordered from innermost (throwing frame) to outermost caller.
 #[cfg(not(target_arch = "wasm32"))]
 fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: usize) -> Vec<usize> {
     const MAX_FRAME_STEP: usize = 16 * 1024 * 1024;
@@ -191,8 +141,6 @@ fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: us
     let mut seg_guard = 0usize;
     while !seg.is_null() && pcs.len() < max_frames && seg_guard < 64 {
         seg_guard += 1;
-        // SAFETY: `anchor_head` links live stack-allocated `AnchorSegment` frames
-        // owned by the active `OSWorker` on the current thread.
         let (stop_fp, mut pc, mut fp, prev) = unsafe {
             (
                 (*seg).stop_fp.get(),
@@ -208,7 +156,6 @@ fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: us
             if pc != 0 {
                 pcs.push(pc);
             }
-            // SAFETY: compiled BAML frames preserve frame pointers (`[saved_fp, saved_lr]`).
             let next_fp = unsafe { *(fp as *const usize) };
             let next_pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
             if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
@@ -222,7 +169,6 @@ fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: us
     pcs
 }
 
-/// Typed runtime panic variants matching the 15 `baml.panics.*` stdlib classes.
 #[derive(Debug, Clone, Copy)]
 pub enum RtPanic<'a> {
     DivisionByZero {
@@ -262,7 +208,6 @@ pub enum RtPanic<'a> {
     Todo(&'a str),
 }
 
-/// Typed runtime error variants matching `baml.errors.*` and `baml.json.*` classes.
 #[derive(Debug, Clone, Copy)]
 pub enum RtError<'a> {
     InvalidArgument(&'a str),
@@ -278,15 +223,11 @@ pub enum RtError<'a> {
     },
 }
 
-/// Compact trap codes emitted by Cranelift for cold `baml_rt_trap(worker, code, arg0, arg1)`.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RtTrap {
-    /// `arg0 = dividend (i64)`, `arg1 = 0`.
     DivisionByZero = 0,
-    /// `arg0 = shift_count (i64)`, `arg1 = 0`.
     NegativeBitShift = 1,
-    /// `arg0 = index (i64)`, `arg1 = length (i64)`.
     IndexOutOfBounds = 2,
 }
 
@@ -302,8 +243,6 @@ impl RtTrap {
     }
 }
 
-/// Reads field slot `field_idx` of a `ClassObject` instance if it is an `InstanceObject`
-/// with at least `field_idx + 1` fields.
 #[inline]
 unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
     if unsafe { value_layout(val) } != Some(ObjectLayout::Instance) {
@@ -321,8 +260,6 @@ unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
 }
 
 impl OSWorker {
-    /// Allocates an instance of `cls` and writes `fields` into its slots with
-    /// full GC rooting and write barriers.
     pub fn alloc_instance_with_fields(
         &mut self,
         cls: ThinPtr<ClassObject>,
@@ -352,7 +289,6 @@ impl OSWorker {
         inst
     }
 
-    /// Allocates an instance of `kind` with one value per field.
     pub fn alloc_well_known_with_fields(
         &mut self,
         kind: WellKnownClass,
@@ -362,7 +298,6 @@ impl OSWorker {
         self.alloc_instance_with_fields(cls, fields)
     }
 
-    /// Allocates string (or null) field values and constructs a [`WellKnownClass`] instance.
     fn alloc_well_known_strs(&mut self, kind: WellKnownClass, fields: &[Option<&str>]) -> Value {
         let mark = self.root_mark();
         let mut rooted = [0usize; 3];
@@ -383,7 +318,6 @@ impl OSWorker {
         inst
     }
 
-    /// Allocates a typed `baml.panics.*` [`Value`] (with `IS_PANIC` set by `ClassKind::PANIC`).
     pub fn alloc_panic(&mut self, panic: RtPanic<'_>) -> Value {
         match panic {
             RtPanic::DivisionByZero { dividend } => {
@@ -446,7 +380,6 @@ impl OSWorker {
         }
     }
 
-    /// Allocates a typed `baml.errors.*` or `baml.json.*` [`Value`].
     pub fn alloc_error(&mut self, err: RtError<'_>) -> Value {
         match err {
             RtError::InvalidArgument(msg) => {
@@ -470,12 +403,7 @@ impl OSWorker {
         }
     }
 
-    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
-    /// capturing live compiled BAML stack frames from `self.header.anchor_head`
-    /// whenever a native symbol resolver is registered.
     pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
-        // Walk the live frame-pointer chain BEFORE allocating any GC objects so
-        // no collection can occur while reading `AnchorSegment` slots.
         #[cfg(not(target_arch = "wasm32"))]
         let captured_names: Vec<String> = {
             let anchor_head = self.header.anchor_head.get().cast_const();
@@ -483,7 +411,6 @@ impl OSWorker {
                 || !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null();
             if !anchor_head.is_null() && has_symbols {
                 let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
-                // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
                 pcs.reverse();
                 pcs.into_iter()
                     .map(|pc| resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}")))
@@ -517,8 +444,6 @@ impl OSWorker {
                 .runtime
                 .resolve_or_synth_well_known(WellKnownClass::StackFrame);
             let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-            // `alloc_type` returns an interned immortal `TypeObject` (never moved or collected),
-            // and `alloc_array` roots all inputs across its own allocations.
             let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
 
             let empty_file = self.alloc_string_val("");
@@ -550,7 +475,6 @@ impl OSWorker {
         ctx
     }
 
-    /// Allocates `(panic_instance, Context)` using `cause` as the context's `cause` link.
     pub fn build_panic_with_cause(&mut self, panic: RtPanic<'_>, cause: Value) -> (Value, Value) {
         let mark = self.root_mark();
         let r_cause = self.push_root(cause);
@@ -563,16 +487,11 @@ impl OSWorker {
         (live_exc, ctx)
     }
 
-    /// Allocates `(panic_instance, Context)` chained onto the current `handling_ctx`.
     pub fn build_panic_with_context(&mut self, panic: RtPanic<'_>) -> (Value, Value) {
         let cause = self.ext.handling_ctx;
         self.build_panic_with_cause(panic, cause)
     }
 
-    /// Raises an arbitrary BAML value as a new exception, eagerly attaching a
-    /// `baml.errors.Context` (retargeting any pending `preserve_error_context`
-    /// transfer recorded for this value inside the active handler, or otherwise
-    /// chaining `cause = self.ext.handling_ctx`).
     pub fn raise_exception(&mut self, value: Value) {
         let handling = self.ext.handling_ctx;
         let retarget_src = if !self.ext.transfer_ctx.is_null()
@@ -608,8 +527,6 @@ impl OSWorker {
         self.set_exception_with_context(live_val, ctx);
     }
 
-    /// Rethrows `value` with its existing `context` (synthesizing a fresh
-    /// `Context` only if `context` is unexpectedly null).
     pub fn rethrow_exception(&mut self, value: Value, context: Value) {
         if !context.is_null() {
             self.set_exception_with_context(value, context);
@@ -618,21 +535,16 @@ impl OSWorker {
         }
     }
 
-    /// Allocates a typed `baml.panics.*` instance and raises it with context.
     pub fn throw_panic(&mut self, panic: RtPanic<'_>) {
         let exc = self.alloc_panic(panic);
         self.raise_exception(exc);
     }
 
-    /// Allocates a typed `baml.errors.*` or `baml.json.*` instance and raises it with context.
     pub fn throw_error(&mut self, err: RtError<'_>) {
         let exc = self.alloc_error(err);
         self.raise_exception(exc);
     }
 
-    /// Records that `dst` is a conversion of `src` inside the active catch
-    /// handler (`baml.errors.UnknownError._preserve_context`), so a subsequent
-    /// `throw dst` from that handler preserves `src`'s stack trace and `cause`.
     pub fn preserve_error_context(&mut self, src: Value, dst: Value) {
         if src.to_words() == dst.to_words() {
             return;
@@ -667,13 +579,10 @@ mod fn_symtab_tests {
             name_ptr: AbiPtr::new(NAME.as_ptr()),
         };
 
-        // SAFETY: `NAME` is `'static` UTF-8 bytes.
         unsafe { register_compiled_fn_symbols(&[entry]) };
         let first_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
         assert!(!first_header.is_null());
 
-        // Re-registering the exact same entry must not publish a new leaked snapshot.
-        // SAFETY: `NAME` is `'static` UTF-8 bytes.
         unsafe { register_compiled_fn_symbols(&[entry]) };
         let second_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
         assert_eq!(first_header, second_header);

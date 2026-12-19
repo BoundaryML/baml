@@ -14,7 +14,6 @@ doctest = false
 workspace = true
 
 [features]
-# Deterministic crash points for recovery tests only.
 fault-injection = [  ]
 
 [dependencies]

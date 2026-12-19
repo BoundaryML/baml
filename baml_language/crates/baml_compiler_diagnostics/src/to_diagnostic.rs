@@ -1,8 +1,3 @@
-//! Implementation of `ToDiagnostic` for all BAML error types.
-//!
-//! This module provides conversions from the various compiler error types
-//! to the unified `Diagnostic` type.
-
 use baml_base::Span;
 
 use crate::{
@@ -12,11 +7,6 @@ use crate::{
     runtime_type,
 };
 
-/// The diagnostic for a parse error in `file_id`.
-///
-/// The ids predate the typed parser and are kept: an unexpected token is
-/// E0010, an escape sequence that does not decode is E0109 and a directive
-/// problem is E0105.
 pub fn typed_parse_error_diagnostic(
     error: &baml_parser::ParseError,
     file_id: baml_base::FileId,
@@ -70,15 +60,7 @@ pub fn typed_parse_error_diagnostic(
     diag.with_phase(DiagnosticPhase::Parse)
 }
 
-// ============================================================================
-// TypeError
-// ============================================================================
-
 impl<C: ErrorContext> TypeError<C> {
-    /// Convert this type error to a `Diagnostic`.
-    ///
-    /// Takes mapping functions to resolve types and locations from the
-    /// error's context to displayable strings and spans.
     pub fn to_diagnostic(
         &self,
         ty_fn: impl Fn(&C::Ty) -> String,
@@ -320,10 +302,6 @@ impl<C: ErrorContext> TypeError<C> {
     }
 }
 
-// ============================================================================
-// NameError
-// ============================================================================
-
 impl ToDiagnostic for NameError {
     fn to_diagnostic(&self) -> Diagnostic {
         let diag = match self {
@@ -421,7 +399,7 @@ mod tests {
 
         let diag = error.to_diagnostic(Clone::clone, |s| *s);
         assert_eq!(diag.code(), "E0001");
-        assert_eq!(diag.annotations.len(), 2); // primary + info span
+        assert_eq!(diag.annotations.len(), 2);
         assert!(diag.related_info.is_empty());
         assert_eq!(diag.phase, DiagnosticPhase::Type);
     }
@@ -446,7 +424,7 @@ mod tests {
         let diag = error.to_diagnostic();
         assert_eq!(diag.code(), "E0011");
         assert!(diag.message.contains("duplicate"));
-        assert_eq!(diag.annotations.len(), 2); // primary + secondary
+        assert_eq!(diag.annotations.len(), 2);
         assert_eq!(diag.phase, DiagnosticPhase::Validation);
     }
 }

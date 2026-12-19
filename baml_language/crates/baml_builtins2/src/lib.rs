@@ -1,55 +1,24 @@
-//! Builtin `.baml` stub files for the compiler2 pipeline.
-//!
-//! All sources live under `baml_std/` and are embedded at compile time via
-//! `include_str!` — no filesystem reads at runtime, works on both native and WASM.
-//!
-//! # Layout: a folder is a namespace
-//!
-//! Each directory below `baml_std/` is a package. A folder in a package is a
-//! namespace, as in every other package.
-//!
-//! # Virtual path
-//!
-//! Builtin virtual path is `<builtin>/<package>/<relative_path>`. The HIR derives
-//! package and namespace from path segments (see `baml_compiler2_hir::file_package`).
-
-/// A builtin `.baml` file: package, path within package, and embedded contents.
 pub struct BuiltinFile {
-    /// Package name (e.g. `"baml"`).
     pub package: &'static str,
-    /// Relative path within the package directory (e.g. `"containers.baml"`,
-    /// `"env/env.baml"`). Its folders are its namespace.
     pub relative_path: &'static str,
-    /// File contents embedded at compile time via `include_str!`.
     pub contents: &'static str,
 }
 
 impl BuiltinFile {
-    /// Build the virtual path for this builtin file.
-    /// e.g. `"<builtin>/baml/env/env.baml"`.
     pub fn virtual_path(&self) -> String {
         format!("<builtin>/{}/{}", self.package, self.relative_path)
     }
 
-    /// The namespace of this file within its package.
-    /// e.g. `"env/env.baml"` → `["env"]`, `"containers.baml"` → `[]`.
     pub fn namespace_path(&self) -> Vec<baml_base::Name> {
         baml_base::namespace::namespace_path(std::path::Path::new(self.relative_path))
     }
 }
 
-/// Package name for the main std package (baml types and namespaces).
 pub const PACKAGE_BAML: &str = "baml";
-/// Absolute path to the `baml_std/` source tree, captured at compile time via
-/// `CARGO_MANIFEST_DIR`. Used by `baml_builtins2_codegen` to produce clickable
-/// file paths in build-script diagnostic messages (stderr only, never in
-/// generated code or committed artifacts).
 pub const BAML_STD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/baml_std");
 
-/// YAML documentation for BAML language-reference topics, embedded at compile time.
 pub const BAML_KEYWORDS_YAML: &str = include_str!("../keyword_docs/baml_keywords.yaml");
 
-/// YAML crosswalk documentation for TypeScript/JS keywords, embedded at compile time.
 pub const TS_KEYWORDS_YAML: &str = include_str!("../keyword_docs/ts_keywords.yaml");
 
 mod language_docs;
@@ -58,7 +27,6 @@ pub use language_docs::{
     typescript_crosswalk_topic,
 };
 
-/// Builtin registration macro: package, relative virtual path, filesystem include path.
 macro_rules! builtin {
     ($pkg:literal, $fs_path:literal) => {
         BuiltinFile {
@@ -69,22 +37,11 @@ macro_rules! builtin {
     };
 }
 
-/// A builtin package's `baml.toml`, embedded at compile time.
-///
-/// The stdlib describes its own package graph the way every package does:
-/// `[package]` names the package and `[dependencies]` lists the packages it
-/// reaches, by the name it spells them with. The loader
-/// (`baml_db::ProjectDatabase::ensure_stdlib_sources`) builds the stdlib
-/// roots and their edges from these, so no compiler code names a stdlib
-/// package or hardcodes its dependencies.
 pub struct BuiltinManifest {
-    /// Package name (the directory under `baml_std/`).
     pub package: &'static str,
-    /// The manifest text.
     pub contents: &'static str,
 }
 
-/// Manifest registration macro: package directory under `baml_std/`.
 macro_rules! manifest {
     ($pkg:literal) => {
         BuiltinManifest {
@@ -94,33 +51,10 @@ macro_rules! manifest {
     };
 }
 
-/// Declares the builtin packages once and derives every per-package table
-/// from that single list.
-///
-/// The name tables are separate constants rather than projections of [`ALL`]
-/// or [`MANIFESTS`] on purpose: `ALL` embeds every stdlib source file, so
-/// reading package names off it would link the whole stdlib text into
-/// binaries (like the pack host) that only need the names.
 macro_rules! stdlib_packages {
     ($($pkg:literal),+ $(,)?) => {
-        /// Every builtin package's manifest. One entry per package directory,
-        /// in the order the packages first appear in [`ALL`]; the files of a
-        /// package listed here are the `ALL` entries with that `package`.
         pub const MANIFESTS: &[BuiltinManifest] = &[$(manifest!($pkg)),+];
 
-        /// The standard-library / builtin package names, in [`MANIFESTS`]
-        /// order.
-        ///
-        /// This is the single authoritative answer to "which packages ship as
-        /// builtins"; a test keeps it equal to the packages contributing files
-        /// to [`ALL`], in first-appearance order.
-        ///
-        /// Every such package is a compiler-build constant (no user file can
-        /// contribute to it), so each one's typed `PackageInterface` is a pure
-        /// function of stdlib source + compiler code. That is the soundness
-        /// foundation for caching it under the compiler fingerprint and seeding
-        /// it back (B-694). Callers that serialize per-package data key it in a
-        /// sorted map, so the order here never leaks into stored bytes.
         pub const STDLIB_PACKAGE_NAMES: &[&str] = &[$($pkg),+];
     };
 }
@@ -143,9 +77,7 @@ stdlib_packages!(
     "codex",
 );
 
-/// All builtin `.baml` files, in registration order.
 pub const ALL: &[BuiltinFile] = &[
-    // --- Root namespace ---
     builtin!("baml", "containers.baml"),
     builtin!("baml", "sortable.baml"),
     builtin!("baml", "conversions.baml"),
@@ -158,7 +90,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "null.baml"),
     builtin!("baml", "string.baml"),
     builtin!("baml", "uint8array.baml"),
-    // --- Namespaced ---
     builtin!("baml", "errors/errors.baml"),
     builtin!("baml", "errors/unknown_error.baml"),
     builtin!("baml", "errors/stack_trace.baml"),
@@ -209,7 +140,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "crypto/aes_gcm_siv.baml"),
     builtin!("baml", "crypto/chacha20poly1305.baml"),
     builtin!("baml", "crypto/sha2.baml"),
-    // --- reflect package ---
     builtin!("reflect", "reflect.baml"),
     builtin!("reflect", "type.baml"),
     builtin!("reflect", "kinds.baml"),
@@ -218,22 +148,15 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("reflect", "interface/interface.baml"),
     builtin!("reflect", "function/function.baml"),
     builtin!("reflect", "errors/errors.baml"),
-    // --- trace package ---
     builtin!("trace", "trace.baml"),
-    // --- testing package ---
     builtin!("testing", "types.baml"),
     builtin!("testing", "registry.baml"),
     builtin!("testing", "runners.baml"),
-    // --- assert package ---
     builtin!("assert", "assert.baml"),
-    // --- log package ---
     builtin!("log", "log.baml"),
-    // --- ai package (specs, journal, runner, client interface) ---
     builtin!("ai", "content/content.baml"),
     builtin!("ai", "events/events.baml"),
     builtin!("ai", "journal.baml"),
-    // Render-context surface (`ai.Context`, `ai.Role`, `ai.OutputFormat`,
-    // `ai.ContextClient`) — the `ctx` object LLM prompt bodies touch.
     builtin!("ai", "context.baml"),
     builtin!("ai", "spec.baml"),
     builtin!("ai", "tools/tools.baml"),
@@ -246,21 +169,13 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("ai", "errors/errors.baml"),
     builtin!("ai", "internal/helpers.baml"),
     builtin!("ai", "internal/harness.baml"),
-    // Provider auth sys-ops (`ai.internal._gcp_*` / `ai.internal._aws_*`),
-    // implemented in `crates/sys_auth`.
     builtin!("ai", "internal/auth.baml"),
-    // `ai.internal` is where the package's PRIVATE free functions live, so that
-    // `baml describe ai` / `ai.wire` / `ai.errors` / `ai.clients` list only the
-    // public surface. Each file backs the like-named public namespace.
     builtin!("ai", "internal/media_output.baml"),
     builtin!("ai", "internal/media_resolve.baml"),
     builtin!("ai", "internal/wire.baml"),
     builtin!("ai", "internal/clients.baml"),
     builtin!("ai", "internal/http_errors.baml"),
-    // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
-    // lives here; the render-context classes sit in ai/context.baml.
     builtin!("ai", "internal/prompt.baml"),
-    // --- provider client packages ---
     builtin!("openai", "decisions.baml"),
     builtin!("openai", "internal/decisions/decisions.baml"),
     builtin!("openai", "responses.baml"),
@@ -294,7 +209,6 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("codex", "cli.baml"),
     builtin!("codex", "internal/cli.baml"),
     builtin!("codex", "internal/content.baml"),
-    // ai.mcp: MCP servers as ordinary ai tools (part of the ai package).
     builtin!("ai", "mcp/mcp.baml"),
     builtin!("ai", "internal/mcp.baml"),
 ];

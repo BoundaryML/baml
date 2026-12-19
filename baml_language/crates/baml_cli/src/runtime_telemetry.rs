@@ -1,11 +1,8 @@
-//! Runtime recording configuration, separate from CLI usage analytics.
 use std::{path::Path, sync::Arc};
 
 use bex_engine::{BexEngine, EngineError, TelemetryRecording};
 use sys_native::SysOpsExt;
 
-/// Use the CLI's resolved project root.
-/// Engine telemetry-off mode ignores the destination without creating files.
 pub(crate) fn create_engine(
     program: bex_vm_types::Program,
     argv: Vec<String>,
@@ -31,7 +28,6 @@ pub(crate) fn create_engine_with_context(
     build: Option<bex_engine::BuildProvider>,
     launch_context: btel_types::context::Context,
 ) -> Result<BexEngine, EngineError> {
-    // `--hot` compares each save with this.
     let hotswap_baseline = baml_env::hotswap_enabled().then(|| {
         bex_project::hotswap_fingerprint::declaration_fingerprints(
             sources
@@ -39,7 +35,6 @@ pub(crate) fn create_engine_with_context(
                 .map(|(path, text)| (path.as_str(), text.as_str())),
         )
     });
-    // Disabled recording must not validate or discover an unused destination.
     if btel_settings::mode::from_env()
         .map_err(|error| EngineError::Other(error.to_string()))?
         .is_none()
@@ -63,7 +58,6 @@ pub(crate) fn create_engine_with_context(
         boundary.api_url.as_deref(),
     )
     .unwrap_or_else(|| {
-        // At the top of the workspace, for every package in it.
         TelemetryRecording::local_files(
             crate::project_load::baml_home(project_root),
             btel_settings::publisher::RecordingConfig::default(),
@@ -90,8 +84,6 @@ pub(crate) fn create_engine_with_context(
     )
 }
 
-/// The session's `.baml` sources keyed by path relative to the project root,
-/// stored with each recording.
 pub(crate) fn session_sources(
     session: &crate::project_session::ProjectSession,
 ) -> Vec<(String, String)> {

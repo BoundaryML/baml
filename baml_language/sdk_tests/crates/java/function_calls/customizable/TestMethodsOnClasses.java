@@ -1,14 +1,3 @@
-// Static + instance method coverage (methods_on_classes.Greeter).
-//
-// `raises_test.DocLoader` pins the *shape* of method bindings, but its bodies
-// always throw, so they are never invoked. `Greeter` has non-throwing bodies,
-// so this exercises the full host->engine round-trip for both flavors:
-//   - static   -> `Greeter.create(name)`          (no receiver)
-//   - instance -> `g.who()` / `g.greet(arg)`      (receiver is `self`)
-// each with its `_async` sibling returning `CompletableFuture<T>`.
-//
-// Port of python_pydantic2/function_calls/customizable/test_methods_on_classes.py.
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -23,10 +12,6 @@ class TestMethodsOnClasses {
 
     @Test
     void test_methods_on_classes_method_bindings_exist() {
-        // java-port note: Python asserts `callable(Greeter.create)` etc. on the
-        // (un)bound attributes. The Java analog is that each binding resolves as
-        // a method reference at compile time (static bindings hang off the class;
-        // instance bindings take the receiver as the unbound first parameter).
         Function<String, Greeter> create = Greeter::create;
         Function<String, CompletableFuture<Greeter>> createAsync = Greeter::create_async;
         Function<Greeter, String> who = Greeter::who;

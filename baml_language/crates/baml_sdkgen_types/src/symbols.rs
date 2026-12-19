@@ -12,43 +12,24 @@ pub enum Symbol {
     TypeAlias(TypeAlias),
 }
 
-/// Where the symbol was defined in user BAML source.
 #[derive(Clone, Debug)]
 pub struct Origin {
-    /// Path of the defining `.baml` file, relative to the
-    /// `baml_src/` root. Same string form as keys in
-    /// `_inlinedbaml.py`'s FILES dict.
     pub source_file_path: String,
-    /// Byte offset of the symbol's definition start within that
-    /// file. Used as the secondary sort key when ordering symbols
-    /// inside an emitter leaf.
     pub span_start: u32,
 }
 
 #[derive(Clone)]
 pub struct Function {
     pub name: baml_base::Name,
-    /// `TypeVar`s declared on this function. Empty for non-generic functions.
-    /// Mirrors AST `FunctionDef.generic_params`. Inner `Ty::TypeVar`
-    /// references in `arguments` / `return_type` resolve against this list.
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub arguments: Vec<FunctionArgument>,
     pub return_type: super::Ty,
 
-    /// The function's inferred throws contract as a resolved `Ty`, or `None`
-    /// when the function throws nothing (`callable_throws` → `Never`). A
-    /// declared `throws` clause, when present, wins over inference; otherwise
-    /// this is the inferred escaping-throws set. A `throws A | B` resolves to
-    /// `Ty::Union([A, B])`. Generators derive the unqualified leaf names from
-    /// this for the `Raises:` docstring block (32d).
     pub throws: Option<super::Ty>,
 
-    // TODO: add other APIs here that impact code-gen
     pub watchers: Vec<(baml_base::Name, super::Ty)>,
 
-    /// Source-origin info: the defining `.baml` file and byte span start.
-    /// Used by the emitter to order symbols deterministically within a leaf.
     pub origin: Origin,
 }
 
@@ -58,11 +39,6 @@ pub struct FunctionArgument {
     pub docstring: Option<String>,
     pub ty: super::Ty,
     pub default: Option<FunctionArgumentDefault>,
-    /// True for compiler-injected parameters (`on_event` on LLM functions and
-    /// their `@stream` companions; the injected `client` never reaches the
-    /// pool). Generators that cannot represent an injected parameter's type
-    /// may omit it — its default fills in at the VM boundary — but must never
-    /// drop a user-declared parameter, whatever its name or shape.
     pub injected: bool,
 }
 
@@ -83,28 +59,12 @@ pub enum DefaultLiteral {
 #[derive(Clone)]
 pub struct Class {
     pub name: super::Name,
-    /// `TypeVar`s declared on this class. Empty for non-generic classes.
-    /// Mirrors AST `ClassDef.generic_params`. Inner `Ty::TypeVar`
-    /// references in `properties` / methods resolve against this list.
     pub generic_params: Vec<baml_base::Name>,
     pub docstring: Option<String>,
     pub properties: Vec<ClassProperty>,
-    /// How an instance crosses the host boundary: a host builds and reads a
-    /// `Fields` class as plain data; any other is the engine's own, held by
-    /// reference (a capability) or carried as its own wire value (media, a
-    /// prompt), and never built by a host.
     pub crossing: baml_type::ClassCrossing,
-    /// `@@json.omit_nulls`: optional fields holding `null` are not written. A
-    /// `json` field keeps its `null`.
     pub json_omit_nulls: bool,
-    /// Static methods on this class. Source-declaration order is
-    /// preserved by the pool builder; the emitter sorts at fan-out
-    /// time. Static vs. instance is encoded structurally — kind is
-    /// implied by which vec the method lives in.
     pub static_methods: Vec<Function>,
-    /// Instance methods on this class. The receiver (`self`) is **not**
-    /// in `Function::arguments` — it's a Python convention prepended at
-    /// render time.
     pub instance_methods: Vec<Function>,
     pub origin: Origin,
 }
@@ -114,12 +74,8 @@ pub struct ClassProperty {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
     pub ty: super::Ty,
-    /// `@json.rename`: the field's JSON key.
     pub json_rename: Option<String>,
-    /// `@json.flatten`: the field holds every key no other field took.
     pub json_flatten: bool,
-    /// `@json.fallback`: the field holds the whole object, and its class is
-    /// the union member no other member's literals match.
     pub json_fallback: bool,
 }
 
@@ -136,7 +92,6 @@ pub struct EnumVariant {
     pub name: baml_base::Name,
     pub docstring: Option<String>,
     pub value: String,
-    /// `@json.rename`: the variant's JSON string.
     pub json_rename: Option<String>,
 }
 
@@ -144,7 +99,6 @@ pub struct EnumVariant {
 pub struct TypeAlias {
     pub name: super::Name,
     pub resolves_to: super::Ty,
-    /// Whether this type alias is recursive (i.e., references itself).
     pub recursive: bool,
     pub origin: Origin,
 }
@@ -160,12 +114,6 @@ impl Symbol {
     }
 }
 
-/// Validate map keys throughout a complete generator-facing symbol pool.
-///
-/// This is the authoritative alias-aware check: it follows canonical alias
-/// declaration targets by fully-qualified name, rejects missing or cyclic
-/// targets, and accepts string-denoting keys. Generic declaration parameters
-/// remain open; their actual key values are checked at the host boundary.
 pub fn validate_symbol_pool_map_keys(pool: &SymbolPool) -> Result<(), CodegenTypeError> {
     for symbol in pool.values() {
         match symbol {
@@ -299,8 +247,6 @@ impl WalkAllUnions for Ty {
                 unions.extend(value.walk_all_unions());
                 unions.extend(error.walk_all_unions());
             }
-            // Codegen types are canonical at the compiler boundary, but keep
-            // this public symbol traversal total for manually assembled pools.
             Ty::Union(members) | Ty::Tuple(members) => {
                 for member in members {
                     unions.extend(member.walk_all_unions());
@@ -366,8 +312,6 @@ fn map_key_resolves_to_string(
 ) -> bool {
     match key {
         Ty::String | Ty::Literal(baml_base::Literal::String(_), ..) => true,
-        // A generic declaration such as `Map<K, V>.from_entries` has no
-        // concrete key type yet. Do not reject its entire containing pool.
         Ty::TypeVar(_) => true,
         Ty::Never => true,
         Ty::Union(members) => members

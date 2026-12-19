@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(value = 30, unit = TimeUnit.SECONDS)
 class TestTupleStreams {
 
-    /** Drain `next` until `Done`, returning every partial in order. */
     private static List<Object> drain(Supplier<Object> next) {
         List<Object> partials = new ArrayList<>();
         while (true) {
@@ -43,7 +42,6 @@ class TestTupleStreams {
         assertEquals(List.of(new Tuple2_StringInt("a", 1)), partials.get(0));
     }
 
-    // SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
     @Test
     void test_tuples_stream_items() {
         List<Tuple2_StringInt> expected = List.of(new Tuple2_StringInt("a", 1), new Tuple2_StringInt("b", 2));
@@ -59,7 +57,6 @@ class TestTupleStreams {
         assertEquals(expected, Fns.stream_tuple_items("x"));
     }
 
-    // SDK_PARITY_LINT(skip): C# streams tuples from its own tuples fixture
     @Test
     void test_tuples_stream_final() {
         Tuple2_IntString expected = new Tuple2_IntString(1, "a");

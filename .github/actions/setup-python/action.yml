@@ -22,21 +22,10 @@ runs:
       uses: actions/setup-python@v7
       with:
         python-version: ${{ inputs.python-version }}
-        # cache: ${{ inputs.cache == 'true' && 'pip' || '' }}
 
     - name: Setup uv
       if: inputs.use-uv == 'true'
       uses: astral-sh/setup-uv@v8.1.0
-      # with:
-      # enable-cache: ${{ inputs.cache }}
-      # cache-dependency-glob: |
-      #   **/requirements*.txt
-      #   **/requirements*.in
-      #   **/constraints*.txt
-      #   **/constraints*.in
-      #   **/pyproject.toml
-      #   **/uv.lock
-      #   !**/node_modules/**
 
     - name: Install Python build tools
       if: inputs.use-uv == 'true'

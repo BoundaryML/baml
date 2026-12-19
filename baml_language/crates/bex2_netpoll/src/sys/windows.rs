@@ -1,6 +1,3 @@
-//! Windows `SysPoller` adapter stub (`wepoll`/IOCP-compatible API surface so
-//! cross-compilation stays green on Windows targets).
-
 use std::{
     io,
     sync::{Condvar, Mutex},

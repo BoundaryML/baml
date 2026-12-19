@@ -1,12 +1,3 @@
-//! Same-process query benchmark, run by `tools/btel_query_bench.py`.
-//!
-//! `PROJECT ITERATIONS SQL...`: opens one `Index` for `PROJECT` and keeps it,
-//! as the playground does. Reports the first refresh, then for each SQL
-//! statement its first run and `ITERATIONS` repeated refresh-and-query runs
-//! against an unchanged source. Prints one JSON line.
-//!
-//! Examples link the crate's `fault-injection` dev feature: each refresh
-//! checks an unset environment variable at a few transaction boundaries.
 #![allow(clippy::print_stdout, clippy::cast_precision_loss)]
 use std::{path::Path, time::Instant};
 
@@ -17,7 +8,6 @@ fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1e3
 }
 
-/// Peak resident set size in bytes, from `/proc/self/status`.
 fn peak_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;

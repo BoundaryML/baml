@@ -1,11 +1,3 @@
-//! Rust functions as function values.
-//!
-//! A direct call of a `rust function` is compiled into its caller, so nothing
-//! compiled exists that a value such as `paths.map(baml.fs.exists)` could point
-//! to. The linker therefore gives each one a child that only calls it, in
-//! [`MirFunction::lambdas`]. Native backends compile the child of a function
-//! that is used as a value.
-
 use baml_bcu::{
     FuncId,
     mir::{
@@ -27,8 +19,6 @@ pub(crate) fn add_rust_values(program: &mut LinkedMirProgram) {
     }
 }
 
-/// `(a, b) -> { function<T>(a, b) }`. A Rust function has no default arguments,
-/// so every argument is there.
 fn caller_of(id: FuncId, function: &MirFunction) -> MirFunction {
     let type_arity = function
         .signature

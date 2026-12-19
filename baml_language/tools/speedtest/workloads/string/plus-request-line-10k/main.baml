@@ -1,5 +1,3 @@
-// The request line an HTTP client builds, as one chain of string `+` with
-// `to_string()` for the ints, 10,000 times.
 function main() -> int {
   let names = ["apple", "pear", "plum", "fig", "kiwi"];
   let families = ["FR", "VG", "DY"];

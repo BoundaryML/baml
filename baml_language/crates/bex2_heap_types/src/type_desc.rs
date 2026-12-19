@@ -1,27 +1,8 @@
-//! A type as an arena image describes it.
-//!
-//! A `TyTemplate` or `RealizedTy` has no fixed layout, so an image cannot
-//! hold one as bytes. It holds a [`TypeDesc`] instead, and whoever places
-//! the image builds the type from it.
-
 use baml_type::FunctionParamMode;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::ImageTypeId;
 
-/// A type, in terms of the image's other types and of the declarations it
-/// names.
-///
-/// `Head` is how a declaration is named. Like a
-/// [`FixupValue`](crate::FixupValue)'s target, it is named differently
-/// while an image is being defined (a [`Symbol`](crate::Symbol)) and once
-/// it is laid out. Either way it is the declaration itself and not its
-/// number among the image's own, so that it can come to name one of a
-/// package the image depends on. A laid-out image has no way to say that
-/// yet: there, a head is one of the image's own declarations.
-///
-/// A `TypeArgRef` or `AssociatedTypeProjection` is only meaningful in a
-/// template.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum TypeDesc<Head> {
     Null,
@@ -57,9 +38,7 @@ pub enum TypeDesc<Head> {
     LiteralInt(i64),
     LiteralBool(bool),
     LiteralString(String),
-    /// The float's bits (`f64::to_bits`).
     LiteralFloat(u64),
-    /// In base ten.
     LiteralBigInt(String),
     Function {
         params: Vec<FunctionParamDesc>,
@@ -75,10 +54,7 @@ pub enum TypeDesc<Head> {
     Unknown,
     Never,
     Type,
-    /// The type argument in this slot of whatever the template is
-    /// instantiated for.
     TypeArgRef(u32),
-    /// `(base as interface<args, assoc>).member`, not yet resolved.
     AssociatedTypeProjection {
         base: ImageTypeId,
         interface: Head,
@@ -88,7 +64,6 @@ pub enum TypeDesc<Head> {
     },
 }
 
-/// A parameter of a [`TypeDesc::Function`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct FunctionParamDesc {
     pub name: Option<String>,
@@ -97,8 +72,6 @@ pub struct FunctionParamDesc {
 }
 
 impl<Head> TypeDesc<Head> {
-    /// The same type with the declaration it names, if it names one,
-    /// renamed by `rename`, which may have no name for it.
     pub fn try_map_head<Renamed, E>(
         self,
         rename: impl FnOnce(Head) -> Result<Renamed, E>,

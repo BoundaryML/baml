@@ -7,28 +7,19 @@ use crate::{
     type_ref::{TypeRefBuilder, TypeRefId, TypeRefSourceMap, TypeRefStore},
 };
 
-/// Span-free semantic data for a `type X<...> = ...` declaration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeAliasData {
     pub name: Name,
-    /// Generic type parameters, each with its conjunction of bounds.
     pub generic_params: Vec<GenericParamData>,
-    /// The type-reference arena owned by this alias. Scoped to the item, so
-    /// edits to sibling items cannot renumber these ids.
     pub type_refs: TypeRefStore,
-    /// Root of the aliased type. `None` when the RHS was omitted or unparseable.
     pub value: Option<TypeRefId>,
     pub docstring: Option<String>,
 }
 
-/// Spans for a `TypeAlias`, parallel to [`TypeAliasData`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeAliasSourceMap {
-    /// Full source span of the declaration.
     pub span: TextRange,
-    /// Span of the alias's name token.
     pub name_span: TextRange,
-    /// Spans for every node in [`TypeAliasData::type_refs`].
     pub type_refs: TypeRefSourceMap,
 }
 

@@ -1,4 +1,3 @@
-/** Recorded values are independently inspected by the local SQL audit. */
 import { expect, it } from 'vitest';
 import { trace } from './baml_sdk/index.js';
 import { Greeter } from './baml_sdk/methods_on_classes/index.js';
@@ -9,7 +8,6 @@ import { isTestRuntime } from './test_runtime.js';
 const options = (name: string) => trace.span_sync({ inputs: true, output: true, error: true })
   .context_sync({ metadata: { probe: 'common_types', case: name } });
 
-// SDK_PARITY_LINT(skip): Node observations are checked alongside Python by local SQL.
 it.runIf(isTestRuntime('node'))('host_common_types_typescript_only', async () => {
   const native = new Greeter({ name: 'hello' });
   const generic = new GenericBox({ value: 7, $types: { T: 'int' } });
@@ -68,14 +66,11 @@ it.runIf(isTestRuntime('node'))('host_common_types_typescript_only', async () =>
   }
 });
 
-// SDK_PARITY_LINT(skip): checks the Node capture adapter's wire output directly.
 it.runIf(isTestRuntime('node'))('host_capture_wire_stays_decodable_typescript_only', async () => {
   const captureUrl = new URL('./host_capture.js', import.meta.resolve('@boundaryml/baml-bridge')).href;
   const { capture } = await import(/* @vite-ignore */ captureUrl);
-  // A lone surrogate drops only its own string, not the whole observation.
   expect(JSON.parse(capture({ ok: 1, path: '\u{1F600}'.slice(0, 1) })))
     .toEqual(['map', [['ok', ['number', 1]], ['path', ['unavailable']]]]);
-  // Depth markers and array holes count against the value budget.
   let nested: unknown = Array(256).fill(Array(255).fill(0));
   for (let i = 0; i < 7; i++) nested = [nested];
   for (const value of [nested, Array(256).fill(new Array(255))]) {

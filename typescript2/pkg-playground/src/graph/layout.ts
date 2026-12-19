@@ -18,9 +18,6 @@ import type { WorkflowEdge, WorkflowNode } from './types';
 
 const elk = new ELK();
 
-// Default node sizes by type — these are the *outer* (wrapper) sizes ELK
-// uses for routing. The visible card sits NODE_BUFFER px inside on each
-// side so arrow tips and selection rings have clearance.
 const NODE_SIZES: Record<string, { w: number; h: number }> = {
   base: { h: 50, w: 180 },
   diamond: { h: 50, w: 180 },
@@ -28,39 +25,12 @@ const NODE_SIZES: Record<string, { w: number; h: number }> = {
   llm: { h: 60, w: 200 },
 };
 
-/**
- * Visual buffer reserved on every side of a node — ELK routes edges to
- * the wrapper edge (this far outside the visible card), so arrow tips
- * and selection halos don't overlap the card border.
- */
 export const NODE_BUFFER = 6;
 
-/**
- * A container with more than this many direct children in a chain would
- * otherwise extend forever in one direction. Above it, we let ELK *wrap*
- * the layering (see {@link wrappingOptions}). Short graphs are untouched.
- */
 const WRAP_CHILD_THRESHOLD = 6;
 
-/**
- * Target width:height ratio for a wrapped container. Higher = wider rows
- * before wrapping; lower = squarer. ELK cuts the chain to approach this.
- */
 const WRAP_ASPECT_RATIO = 2.3;
 
-/**
- * ELK layered "wrapping": instead of one infinite row, cut a long chain
- * where a single edge crosses and stack the pieces into rows (a serpentine
- * layout), targeting {@link WRAP_ASPECT_RATIO}. Returns no options (wrapping
- * off) until a container exceeds {@link WRAP_CHILD_THRESHOLD} children, so
- * small/branching graphs keep their current layout.
- *
- * `dagre` (mermaid's engine) has no equivalent — this is ELK-specific.
- *
- * `wrap === false` disables this entirely (returns no options), so a long
- * chain extends unbounded in a single row/column — full horizontal or full
- * vertical, no aspect-ratio cap.
- */
 function wrappingOptions(
   childCount: number,
   wrap: boolean,
@@ -68,10 +38,7 @@ function wrappingOptions(
   if (!wrap || childCount <= WRAP_CHILD_THRESHOLD) return {};
   return {
     'org.eclipse.elk.aspectRatio': String(WRAP_ASPECT_RATIO),
-    // Tighten the corridor reserved for the wrap-around edges (default 10)
-    // so stacked rows sit closer together.
     'org.eclipse.elk.layered.wrapping.additionalEdgeSpacing': '5',
-    // Aspect-ratio-driven cutting honours elk.aspectRatio below.
     'org.eclipse.elk.layered.wrapping.cutting.strategy': 'ARD',
     'org.eclipse.elk.layered.wrapping.strategy': 'SINGLE_EDGE',
   };
@@ -116,10 +83,6 @@ function nodeSize(node: WorkflowNode): { w: number; h: number } {
 
     return base;
   })();
-  // Deeper nodes lay out smaller (semantic-zoom hierarchy) — matches the
-  // depth-scaled font/padding in the node components. Skip scaling for nodes
-  // that render a result/image/error preview, whose content doesn't shrink, so
-  // the box stays sized to it. Groups auto-size from children. Buffer is fixed.
   const hasPreview =
     previewHeight > 0 || !!node.data.errorMessage || !!node.data.hasResult;
   const s = hasPreview
@@ -191,7 +154,6 @@ function buildElkNodes(
         'elk.padding': `[top=${topPadding},left=12,bottom=12,right=12]`,
         'spacing.nodeNode': '30',
         'spacing.nodeNodeBetweenLayers': '40',
-        // Wrap long sequential chains (e.g. many //# steps) into rows.
         ...wrappingOptions(children.length, wrap),
       };
       elkNode.labels = [
@@ -207,8 +169,6 @@ function buildElkNodes(
         elkNode.width = 120;
         elkNode.height = 60;
       }
-      // Attach edges whose LCA is this group — ELK uses them for
-      // layer ordering and spacing within the group.
       const groupEdges = edgesByOwner.get(node.id);
       if (groupEdges && groupEdges.length > 0) {
         elkNode.edges = groupEdges;
@@ -216,9 +176,6 @@ function buildElkNodes(
     } else {
       elkNode.width = size.w;
       elkNode.height = size.h;
-      // FIXED_SIDE: each port is locked to a side (W/E or N/S) but ELK
-      // is free to spread ports along that side. With one port per edge,
-      // multiple outgoing edges no longer pile through the same exit.
       elkNode.layoutOptions = {
         'org.eclipse.elk.portConstraints': 'FIXED_SIDE',
       };
@@ -258,10 +215,6 @@ export function graphValuePreviewHeight(node: WorkflowNode): number {
   );
 }
 
-// ── Edge LCA (lowest common ancestor) ───────────────────────────────
-// Placing each edge on the deepest group containing both endpoints
-// gives ELK correct local context for layer ordering and spacing.
-
 function getAncestorChain(
   nodeId: string,
   nodeById: Map<string, WorkflowNode>,
@@ -290,8 +243,6 @@ function findLCA(
   return 'root';
 }
 
-// ── Public API ──────────────────────────────────────────────────────
-
 export async function layoutGraph(
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
@@ -310,9 +261,6 @@ export async function layoutGraph(
   );
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
 
-  // Count outgoing/incoming edges per (non-group) node so we can declare
-  // one ELK port per edge — that lets ELK spread multiple branches out
-  // along the side rather than forcing them all through one exit point.
   const portsByNode = new Map<string, { incoming: number; outgoing: number }>();
   for (const e of validEdges) {
     if (!groupNodeIds.has(e.source)) {
@@ -327,7 +275,6 @@ export async function layoutGraph(
     }
   }
 
-  // Per-edge port index counters — give each edge a unique slot.
   const sourceIdx = new Map<string, number>();
   const targetIdx = new Map<string, number>();
   const edgePortIds = new Map<
@@ -335,7 +282,6 @@ export async function layoutGraph(
     { sourcePort: string; targetPort: string }
   >();
 
-  // Distribute edges to their LCA group for better within-group layout.
   const edgesByOwner = new Map<string, ElkExtendedEdge[]>();
   for (const e of validEdges) {
     const lca = findLCA(e.source, e.target, nodeById, groupNodeIds);
@@ -386,15 +332,12 @@ export async function layoutGraph(
       'spacing.edgeNode': '20',
       'spacing.nodeNode': '30',
       'spacing.nodeNodeBetweenLayers': '50',
-      // Wrap a long top-level chain (function with many sequential steps).
       ...wrappingOptions(rootChildren.length, wrap),
     },
   };
 
   const layouted = await elk.layout(elkGraph);
 
-  // Extract node positions. ELK returns parent-relative coordinates,
-  // which is exactly what ReactFlow expects for nodes inside groups.
   const positionMap = new Map<
     string,
     { x: number; y: number; w: number; h: number }
@@ -415,7 +358,6 @@ export async function layoutGraph(
 
   extractPositions(layouted.children);
 
-  // ── Compute absolute positions for handle selection ─────────────────
   const absPositions = new Map<
     string,
     { x: number; y: number; w: number; h: number }
@@ -440,11 +382,6 @@ export async function layoutGraph(
     });
   }
 
-  // ── Extract ELK's orthogonal edge routes ─────────────────────────
-  // ELK reports edge sections in coordinates relative to the edge's
-  // OWNER container (the LCA group we attached the edge to). We collect
-  // every edge along with its owner so we can translate to absolute
-  // flow coordinates before handing the polyline to the edge component.
   type ElkSection = {
     startPoint?: { x: number; y: number };
     endPoint?: { x: number; y: number };
@@ -474,16 +411,10 @@ export async function layoutGraph(
     const srcPos = absPositions.get(edge.source);
     const tgtPos = absPositions.get(edge.target);
 
-    // Default handles match ELK's port sides (West/East horizontally;
-    // North/South vertically). If we have ELK routing, the visible path
-    // comes from the polyline below — the handle just anchors the edge
-    // ends in React Flow's coordinate model.
     const sourceHandle = isHorizontal ? 'right-source' : 'bottom-source';
     const targetHandle = isHorizontal ? 'left-target' : 'top-target';
 
     if (elkInfo) {
-      // Owner offset: edges owned by 'root' need no offset; edges owned
-      // by a group are shifted by that group's absolute position.
       const ownerAbs =
         elkInfo.ownerId === 'root'
           ? { x: 0, y: 0 }
@@ -505,8 +436,6 @@ export async function layoutGraph(
         }));
         return [start, ...bends, end];
       });
-      // De-dupe consecutive identical points (ELK occasionally emits these
-      // and they create zero-length segments that read as visual artifacts).
       const deduped = points.filter((p, i, arr) => {
         if (i === 0) return true;
         const prev = arr[i - 1]!;
@@ -521,8 +450,6 @@ export async function layoutGraph(
       };
     }
 
-    // Fallback: no ELK route available — keep direction-heuristic handles
-    // so getSmoothStepPath at least picks a reasonable side.
     if (!srcPos || !tgtPos) return { ...edge, sourceHandle, targetHandle };
     const dx = tgtPos.x + tgtPos.w / 2 - (srcPos.x + srcPos.w / 2);
     const dy = tgtPos.y + tgtPos.h / 2 - (srcPos.y + srcPos.h / 2);
@@ -538,9 +465,6 @@ export async function layoutGraph(
     return { ...edge, sourceHandle: sH, targetHandle: tH };
   });
 
-  // Apply positions and lock the React Flow wrapper to ELK's assumed
-  // size. For non-group nodes the wrapper includes a NODE_BUFFER inset
-  // so the visible card sits inside the edge-routing boundary.
   const laidNodes = nodes.map((node) => {
     const pos = positionMap.get(node.id);
     if (!pos) return node;

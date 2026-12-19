@@ -9,9 +9,6 @@ import { defineConfig, type Plugin } from "vite";
 const pkgRoot = dirname(fileURLToPath(import.meta.url));
 const run = promisify(exec);
 
-// Regenerate the grammar JSON whenever a typed source under src/ changes, so the
-// preview always reflects the latest rules. Vite already watches the emitted
-// JSON (it is imported by preview/main.ts) and full-reloads on rewrite.
 function regenerateGrammar(): Plugin {
   const build = () =>
     run("pnpm exec tsx scripts/build.ts", { cwd: pkgRoot }).catch((e) => {
@@ -96,7 +93,6 @@ function snapshotPreviewApi(): Plugin {
             try {
               snapshot = await readFile(snapshotPath(name), "utf8");
             } catch {
-              // Missing snapshots are represented as empty text in the UI.
             }
 
             res.setHeader("content-type", "application/json");
@@ -149,7 +145,6 @@ function snapshotPreviewApi(): Plugin {
 
 export default defineConfig({
   root: resolve(pkgRoot, "preview"),
-  // Allow importing the generated JSON that lives one level up from `preview/`.
   server: { fs: { allow: [pkgRoot] } },
   plugins: [regenerateGrammar(), snapshotPreviewApi()],
 });

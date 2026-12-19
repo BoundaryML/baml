@@ -1,13 +1,4 @@
-// Conformance suite for the sampler and the naive models: scoring and hinges
-// behave; every model override names a rule, is keyed by a rule of the kind
-// of step it applies to, and produces a trap somewhere in the bank; and what
-// a session serves is verified, balanced, and predictable from nothing but
-// the answer.
-
-// ─── scoring ─────────────────────────────────────────────────────────────────
-
 function weights_for(name: string, w: root.engine.Weight) -> root.engine.Weights throws never {
-    // `{ name: w }` would key the map by the literal string "name".
     let entries: map<string, root.engine.Weight> = {};
     entries.set(name, w);
     root.engine.Weights { entries }
@@ -100,8 +91,6 @@ test "score: entries add up" {
     assert.is_true(entries_add_up())
 }
 
-// ─── the sampler's primitives ────────────────────────────────────────────────
-
 function unit_stays_in_range() -> bool throws never {
     root.engine
         .streams(root.engine.seed_from(11), 500)
@@ -118,7 +107,6 @@ function streams_are_distinct() -> bool throws never {
     distinct(states.map((state) -> { state.to_string() })).length() == states.length()
 }
 
-/// A casting with nothing in it.
 function nothing() -> root.engine.Casting throws never {
     root.engine.Casting {
         rules: [],
@@ -127,7 +115,6 @@ function nothing() -> root.engine.Casting throws never {
     }
 }
 
-/// A candidate with nothing but a score, for the picker.
 function scored(score: float) -> root.engine.Scored throws never {
     root.engine.Scored {
         item: "synthetic",
@@ -149,8 +136,6 @@ function pick_of_nothing_is_null() -> bool throws never {
     root.engine.pick([], root.engine.seed_from(1)) == null
 }
 
-/// With scores `0` and `ln 3` the second candidate has weight 3 against 1,
-/// so it should be picked about three times in four.
 function picks_of_the_heavier() -> Share throws never {
     let pair = [scored(0.0), scored(baml.Float.ln(3.0))];
     let seeds = root.engine.streams(root.engine.seed_from(5), 400);
@@ -182,13 +167,6 @@ function draw_respects_count_and_caps() -> bool throws never {
             == 0
 }
 
-/// The answers a sitting is planned around are an even draw and nothing
-/// more: over four thousand of them the two come up equally often and one
-/// says nothing about the next.
-///
-/// Not exactly balanced, deliberately. A balanced list gives its last answer
-/// away entirely and its second to last often, so a learner counting answers
-/// would be right without reading the program.
 function schedule_is_even_and_seeded() -> bool throws never {
     let long = root.engine.schedule(root.engine.seed_from(9), 4000).value;
     let compiling = long
@@ -210,8 +188,6 @@ function schedule_is_even_and_seeded() -> bool throws never {
             == 0
 }
 
-/// Within two points of a half, which four thousand draws pin to well under
-/// a standard deviation.
 function near_half(part: int, whole: int) -> bool throws never {
     (part * 1.0 / (whole * 1.0) - 0.5).abs() <= 0.02
 }
@@ -248,10 +224,6 @@ test "schedule: an even draw, seeded, and empty for zero length" {
     assert.is_true(schedule_is_even_and_seeded())
 }
 
-// ─── a seed sweep over the bank ──────────────────────────────────────────────
-
-/// Every candidate the bank produces for the first `per_item` seeds of each
-/// item.
 function sweep(per_item: int) -> root.engine.Candidate[] throws never {
     root.bank.items().flat_map((item) -> {
         let id = item.id();
@@ -277,8 +249,6 @@ function distinct(names: string[]) -> string[] throws never {
     )
 }
 
-// ─── models ──────────────────────────────────────────────────────────────────
-
 function override_keys(model: root.algebra.Model) -> string[] throws never {
     model.believes
         .keys()
@@ -299,8 +269,6 @@ function overrides_naming_no_rule() -> string[] throws never {
     })
 }
 
-/// The rules the bank's facts use as asserted steps and as transferred
-/// steps.
 class StepKinds {
     asserted: string[],
     transferred: string[],
@@ -331,9 +299,6 @@ function step_kinds(per_fact: int) -> StepKinds throws never {
     }
 }
 
-/// A belief override applies only to an asserted step and a transfer
-/// override only to a transferred one, so an override keyed by a rule of the
-/// other kind would never fire.
 function overrides_of_wrong_kind() -> string[] throws never {
     let kinds = step_kinds(4);
     root.bank.models().flat_map((model) -> {
@@ -359,13 +324,11 @@ function overrides_of_wrong_kind() -> string[] throws never {
     })
 }
 
-/// A rule used both ways would make an override on it half-apply.
 function rules_used_both_ways() -> string[] throws never {
     let kinds = step_kinds(4);
     kinds.asserted.filter((name) -> { kinds.transferred.includes(name) })
 }
 
-/// An override that never turns a case into a trap is dead.
 function dead_overrides() -> string[] throws never {
     let candidates = sweep(8);
     root.bank.models().flat_map((model) -> {
@@ -383,7 +346,6 @@ function dead_overrides() -> string[] throws never {
     })
 }
 
-/// How many of `cases` compile.
 class Share {
     hits: int,
     total: int,
@@ -400,10 +362,6 @@ function compiling_share(cases: root.engine.Candidate[]) -> Share throws never {
     }
 }
 
-/// Models trapped by compiling and by rejected cases. A model that accepts
-/// strictly less or strictly more than the spec is trapped in one direction
-/// only; the bank must hold at least one that is not, or a learner who has
-/// recognised a trap has also learnt its answer.
 function two_sided_models() -> string[] throws never {
     let candidates = sweep(8);
     root.bank.models().filter_map((model) -> {
@@ -438,9 +396,6 @@ test "models: some model is trapped in both directions" {
     assert.is_true(two_sided_models().length() > 0)
 }
 
-// ─── what a session serves ───────────────────────────────────────────────────
-
-/// A 120-turn session at a fixed seed with the default weights.
 function selected() -> root.engine.Turn[] throws never {
     root.engine.session(
         root.bank.items(),
@@ -465,8 +420,6 @@ function within(share: Share, low: float, high: float) -> bool throws never {
     p >= low && p <= high
 }
 
-/// `null` when `share` sits in `[low, high]`, else a line saying how it
-/// does not.
 function check(label: string, share: Share, low: float, high: float) -> string? throws never {
     if (within(share, low, high)) {
         null
@@ -511,9 +464,6 @@ function served_kinds(turns: root.engine.Turn[]) -> root.engine.VerdictKind[] th
     })
 }
 
-/// The verdict at a step must not be guessable from the step's index or
-/// from the step before: a parity guess and a "same as last time" guess
-/// must both land near one half.
 function serial_report(turns: root.engine.Turn[]) -> string[] throws never {
     let kinds = served_kinds(turns);
     let n = kinds.length();
@@ -551,8 +501,6 @@ function serial_report(turns: root.engine.Turn[]) -> string[] throws never {
     .filter_map((line) -> { line })
 }
 
-/// Every turn of the fixed session has a case, and the schedule is honoured
-/// outright: the budget's re-draws must leave no turn to fall back.
 function session_health(turns: root.engine.Turn[]) -> string[] throws never {
     let served = root.engine.served(turns);
     let fallbacks = served
@@ -600,7 +548,6 @@ function unverified_items_served(turns: root.engine.Turn[]) -> string[] throws n
     )
 }
 
-/// Every served case, through the compiler.
 function served_disagreements(turns: root.engine.Turn[]) -> string[] throws never {
     root.engine.served(turns).filter_map((turn) -> {
         let outcome = root.engine.verify(turn.chosen.candidate.case);
@@ -623,14 +570,10 @@ function boring_share(turns: root.engine.Turn[]) -> float throws never {
     boring * 1.0 / (cases.length() * 1.0)
 }
 
-/// Report the same empty-string comparison as the individual tests, with a
-/// label that identifies the assertion when several share one session.
 function assert_session_report(label: string, report: string[]) -> void throws never {
     assert.equal(`${label}: ${report.join("\n")}`, `${label}: `)
 }
 
-/// Generate the fixed session twice for determinism, then reuse the first
-/// session for each independent report. Reporting only reads the turns.
 function check_selected_session() -> void throws never {
     let turns = selected();
     assert.equal(

@@ -179,8 +179,6 @@ fn assert_logs(
                         .as_ref()
                         .is_some_and(|map| log.pc < map.code_bytes)
                 );
-                // The event carries the line a reader resolves from the definition's line
-                // table, so a file without the definition still places it.
                 let own_file = function.source_span.as_ref().map(|span| span.file_id);
                 let resolved = btel_core::reader::source_map::SourceMap::from_wire(
                     function.source_map.as_ref().unwrap(),

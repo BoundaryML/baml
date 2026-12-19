@@ -50,8 +50,6 @@ impl BexHeap {
     #[inline]
     pub fn verify_quick(&self) {}
 
-    /// Create a HeapPtr from a raw pointer.
-    /// In non-debug mode, just wraps the pointer.
     #[inline]
     pub(crate) unsafe fn make_heap_ptr(&self, ptr: *mut Object) -> HeapPtr {
         unsafe { HeapPtr::from_ptr(ptr) }

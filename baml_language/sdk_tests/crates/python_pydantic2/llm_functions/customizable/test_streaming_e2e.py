@@ -1,34 +1,8 @@
-"""Keyless streaming smokes — string-typed and class-typed `T`.
-
-Exercises the full streaming path — bridge → BAML LLM client → HTTP → SSE →
-StreamAccumulator → SAP → `Stream.next()/final()` → bridge — without hitting
-OpenAI. The `@replay_server` decorator (see `replay_harness.py`) runs each test
-against an in-process BAML server replaying a checked-in SSE recording, with the
-env-driven `StreamStub` client pointed at it:
-
-  * string `T` — `stream_e2e_extract(text) -> string` (Stream<string, string>)
-  * class  `T` — `stream_e2e_extract_doc(text) -> StreamingDoc { title, body, word_count }`
-
-The recordings stream many SSE chunks, so each `next()` yields >= 10 partials
-before `Done` (asserted below). The class-typed tests are the
-deterministic, bridge-level regression guard for the class-typed streaming bug
-(thoughts/sam-projects/bridge-generics/streaming, doc 00).
-
-Re-record the SSE fixtures (needs a real key):
-
-    INSTA_UPDATE=always infisical run -- cargo nextest run -p sdk_test_llm_recordings
-"""
 from replay_harness import replay_server
-
-
-# ---------------------------------------------------------------------------
-# String-typed `T` — Stream<string, string>.
-# ---------------------------------------------------------------------------
 
 
 @replay_server(recording_path="replay_extract_string")
 def test_streaming_e2e_stream():
-    """Sync `next()` yields a stream of partials and drains to `Done`."""
     from baml_sdk.ai.stream import Done
     from baml_sdk.lorem import stream_e2e_extract_stream_sync
 
@@ -47,7 +21,6 @@ def test_streaming_e2e_stream():
 
 @replay_server(recording_path="replay_extract_string")
 async def test_streaming_e2e_stream_async():
-    """Async sibling over the pyo3-tokio path: `next()` / `final()`."""
     from baml_sdk.ai.stream import Done
     from baml_sdk.lorem import stream_e2e_extract_stream
 
@@ -66,7 +39,6 @@ async def test_streaming_e2e_stream_async():
 
 @replay_server(recording_path="replay_extract_string")
 def test_streaming_e2e_stream_collect_in_baml():
-    """BAML-driven counterpart: the `Partial | Done` union stays engine-side."""
     from baml_sdk.lorem import stream_e2e_collect_sync, StreamE2ECollectResult
 
     result = stream_e2e_collect_sync("ignored-by-replay-server")
@@ -77,16 +49,8 @@ def test_streaming_e2e_stream_collect_in_baml():
     assert isinstance(result.final_call, str)
 
 
-# ---------------------------------------------------------------------------
-# Class-typed `T` — Stream<StreamingDoc, StreamingDoc>. The case the
-# plain-`string` tests above deliberately avoid; the regression guard for the
-# class-typed streaming bug (doc 00).
-# ---------------------------------------------------------------------------
-
-
 @replay_server(recording_path="replay_extract_doc")
 def test_streaming_e2e_stream_doc():
-    """Sync `next()` yields >= 10 doc partials; `final()` is a typed `StreamingDoc`."""
     from baml_sdk.ai.stream import Done
     from baml_sdk.lorem import stream_e2e_extract_doc_stream_sync, StreamingDoc
 
@@ -105,7 +69,6 @@ def test_streaming_e2e_stream_doc():
 
 @replay_server(recording_path="replay_extract_doc")
 async def test_streaming_e2e_stream_doc_async():
-    """Async sibling over the pyo3-tokio path for a class `T`."""
     from baml_sdk.ai.stream import Done
     from baml_sdk.lorem import stream_e2e_extract_doc_stream, StreamingDoc
 
@@ -124,8 +87,6 @@ async def test_streaming_e2e_stream_doc_async():
 
 @replay_server(recording_path="replay_extract_doc")
 def test_streaming_e2e_stream_doc_collect_in_baml():
-    """BAML-driven counterpart: the `Partial | Done` union stays engine-side;
-    only the concrete `StreamingDoc` crosses the FFI boundary."""
     from baml_sdk.lorem import stream_e2e_collect_doc_sync, StreamingDoc
 
     result = stream_e2e_collect_doc_sync("ignored-by-replay-server")

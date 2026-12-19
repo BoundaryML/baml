@@ -1,14 +1,3 @@
-//! Unit tests for Phase 8: `Instance::class_type_args` and method-frame seeding.
-//!
-//! These tests exercise:
-//! - an instance carrying its class type args (8.1)
-//! - `AllocInstance { ntypeargs }` populating `class_type_args` from the stack (8.2)
-//! - A method-like function body reading `TypeArgRef(0)` when the frame has
-//!   been seeded with `[RuntimeTy::int()]` (simulating the 8.5 path) (8.5)
-//!
-//! The tests inject synthetic bytecode directly into a compiled `Program`
-//! (produced by `compile_source`) so no compiler pipeline is required.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -20,21 +9,16 @@ use bex_vm_types::{
     types::{Class, Function, FunctionKind, FunctionOrigin, Program},
 };
 
-/// Minimal valid BAML source — provides error/panic class objects.
 const STUB_SOURCE: &str = r#"
 function _stub() -> int { 42 }
 "#;
 
-/// The identity of an injected test function named `name`: a free function at
-/// the root namespace (a pooled function's package is its owner, which these
-/// tests never bind).
 fn test_identity(name: &str) -> bex_vm_types::types::FunctionIdentity {
     bex_vm_types::types::FunctionIdentity::Declared(bex_vm_types::types::FnPath::Free(
         bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
     ))
 }
 
-/// Add a synthetic bytecode function to an existing `Program`.
 fn inject_function(
     program: &mut Program,
     fn_name: &str,
@@ -83,7 +67,6 @@ fn inject_function(
     fn_obj_idx
 }
 
-/// Run the function at `function_index` to completion and return the result + VM.
 fn run_fn(program: Program, function_index: usize) -> (Value, BexVm) {
     let mut vm =
         BexVm::from_program(program, Arc::new(AtomicBool::new(false))).expect("from_program");
@@ -98,15 +81,10 @@ fn run_fn(program: Program, function_index: usize) -> (Value, BexVm) {
     }
 }
 
-// ─── 8.1 + 8.2 ── AllocInstance with ntypeargs stores class_type_args ────────
-
-/// `AllocInstance { class_obj, ntypeargs: 1 }` should pop the top `Object::Type`
-/// and store it as the resulting instance's class type args.
 #[test]
 fn alloc_instance_ntypeargs_stores_class_type_args() {
     let mut program = compile_source(STUB_SOURCE);
 
-    // Add a synthetic class to the object pool.
     let class_ptr_idx = program.add_object(Object::Class(Box::new(Class {
         is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
@@ -127,7 +105,6 @@ fn alloc_instance_ntypeargs_stores_class_type_args() {
         redact: false,
     })));
 
-    // Function: push RuntimeTy::int() as a type arg, then AllocInstance with ntypeargs=1.
     let fn_name = "user.test_alloc_typearg";
     let function_index = inject_function(
         &mut program,
@@ -163,7 +140,6 @@ fn alloc_instance_ntypeargs_stores_class_type_args() {
     }
 }
 
-/// `AllocInstance { class_obj, ntypeargs: 0 }` should leave `class_type_args` empty.
 #[test]
 fn alloc_instance_ntypeargs_zero_gives_empty_class_type_args() {
     let mut program = compile_source(STUB_SOURCE);
@@ -218,18 +194,10 @@ fn alloc_instance_ntypeargs_zero_gives_empty_class_type_args() {
     }
 }
 
-// ─── 8.5 ── frame.type_args seeded from receiver class_type_args ─────────────
-
-/// Manually seed `frame.type_args = [RuntimeTy::int()]` on a method frame and verify
-/// that `LoadType(TypeArgRef(0))` returns `Object::Type(int)`.
-///
-/// This simulates what `execute_call_from_locals_offset` does in Phase 8.5
-/// when a `BoundMethod` callee has a receiver with `class_type_args = [RuntimeTy::int()]`.
 #[test]
 fn method_frame_type_args_seeded_with_class_type_args() {
     let mut program = compile_source(STUB_SOURCE);
 
-    // Method body: LoadType(TypeArgRef(0)) + Return.
     let fn_name = "user.method_body";
     let function_index = inject_function(
         &mut program,
@@ -244,12 +212,11 @@ fn method_frame_type_args_seeded_with_class_type_args() {
     let function_ptr = vm.heap.compile_time_ptr(function_index);
     vm.set_entry_point(function_ptr, &[]);
 
-    // Simulate 8.5: seed frame.type_args with the receiver's class_type_args.
     {
         use bex_vm::Frame;
         let frame = vm.frames.last_mut().expect("entry frame");
         if let Frame::Bytecode(bf) = frame {
-            bf.type_args = vec![RealizedTy::int()].into(); // receiver.class_type_args = [int]
+            bf.type_args = vec![RealizedTy::int()].into();
         } else {
             panic!("entry frame should be Bytecode");
         }
@@ -278,7 +245,6 @@ fn method_frame_type_args_seeded_with_class_type_args() {
     }
 }
 
-/// Seed `frame.type_args = [RuntimeTy::string()]` and confirm `TypeArgRef(0)` yields string.
 #[test]
 fn method_frame_type_args_seeded_string() {
     let mut program = compile_source(STUB_SOURCE);
@@ -327,13 +293,6 @@ fn method_frame_type_args_seeded_string() {
     }
 }
 
-// ─── Regression ── `map`/`flat_map` tag the result with `U`, not the receiver `T`
-
-/// `[int].map(x -> string)` must stamp the result array's runtime `element_ty`
-/// with the closure return type `U` (= `string`), NOT the receiver element type
-/// `T` (= `int`). MIR prepends the receiver's class type args ahead of the
-/// method's own `<U, E>`, so the frame's type args are `[T, U, E]`; the result
-/// element type is the second-to-last (`U`), not `.first()` (`T`).
 #[test]
 fn map_result_element_ty_is_closure_return_not_receiver() {
     let program = compile_source(

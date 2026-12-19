@@ -1,10 +1,3 @@
-//! Live-engine tests for class / enum / map conversions.
-//!
-//! The `BamlValue` impls here are written by hand in exactly the shape the
-//! Rust SDK generator emits — this file is the executable spec for the
-//! emitted impl blocks, proven against a real engine before the generator
-//! produces them.
-
 use std::{collections::HashMap, convert::Infallible, sync::OnceLock};
 
 mod common;
@@ -116,7 +109,6 @@ fn ensure_runtime() {
     INIT.get_or_init(|| {
         common::locate_dev_engine();
         let files = HashMap::from([("main.baml".to_string(), BAML_SRC.to_string())]);
-        // The vfs rejects trailing slashes (macOS's temp_dir ends in one).
         let root = std::env::temp_dir();
         let root = root.to_string_lossy();
         let root = root.trim_end_matches('/');
@@ -133,7 +125,6 @@ fn call<R: BamlValue>(
         .unwrap_or_else(|e| panic!("{fqn} failed: {e}"))
 }
 
-/// The argument `name`, stated as its own Rust type's BAML type.
 fn own<T: BamlValue>(
     arguments: &mut encode::Arguments,
     name: &str,
@@ -142,12 +133,6 @@ fn own<T: BamlValue>(
     arguments.value(name, value, &ty_of::<T>())
 }
 
-// ---------------------------------------------------------------------------
-// Hand-written impls in the exact shape the generator emits.
-// ---------------------------------------------------------------------------
-
-/// A class crossing by reference (`reflect.Package`): the engine's instance
-/// behind a private handle, equal and hashed as that instance.
 struct Package(RuntimeInstance);
 
 impl Clone for Package {
@@ -190,8 +175,6 @@ impl __BamlValuePrivate for Package {
     }
 }
 
-/// A `reflect.Package` built from fields, which the engine refuses: the
-/// instance is the runtime's own.
 struct PackageByFields;
 
 impl __BamlValuePrivate for PackageByFields {
@@ -304,9 +287,6 @@ impl __BamlValuePrivate for TreeNode {
     }
 }
 
-/// Generic class shape: a `<T: BamlValue>` struct whose instance carries
-/// its concrete type argument on the wire (`class_ty.type_args`), exactly
-/// as the Rust SDK generator emits it.
 #[derive(Debug, Clone, PartialEq)]
 struct Wrapper<T: BamlValue> {
     inner: T,
@@ -317,8 +297,6 @@ impl<T: BamlValue> __BamlValuePrivate for Wrapper<T> {
         self.to_baml_in(&Self::baml_ty(), encoder)
     }
 
-    /// An instance is stated with the type arguments of the slot it fills,
-    /// and each field fills its declared type under them.
     fn to_baml_in(
         &self,
         slot: &wire::BamlTy,
@@ -343,8 +321,6 @@ impl<T: BamlValue> __BamlValuePrivate for Wrapper<T> {
     }
 }
 
-/// A class whose field type is narrower than its Rust type spells: `tags`
-/// is a `Vec<String>` stated `"a"[]`.
 #[derive(Debug, Clone, PartialEq)]
 struct Tagged {
     tags: Vec<String>,
@@ -380,21 +356,14 @@ impl __BamlValuePrivate for Tagged {
     }
 }
 
-/// The literal type `"a"`.
 fn literal_a() -> wire::BamlTy {
     literal_ty(wire::baml_ty_literal::Literal::StringValue("a".to_string()))
 }
 
-/// The wire `BamlTy` for a concrete `T` — a generated SDK reaches it via
-/// this same private trait.
 fn ty_of<T: BamlValue>() -> wire::BamlTy {
     <T as __BamlValuePrivate>::baml_ty()
 }
 
-/// Generic union enum shape (`T | string` → `TOrString<T>`): the `TypeVar`
-/// arm holds a bare `T` and carries no `From` (a blanket `From<T>` would
-/// overlap the concrete arm's `From<String>`); the concrete arm keeps its
-/// `From`.
 #[derive(Debug, Clone, PartialEq)]
 enum TOrString<T: BamlValue> {
     T(T),
@@ -433,8 +402,6 @@ impl<T: BamlValue> __BamlValuePrivate for TOrString<T> {
     }
 }
 
-/// A generic class carrying a generic-union field (`Mixed<T> { choice: T |
-/// string | null }` → `Option<TOrString<T>>`).
 #[derive(Debug, Clone, PartialEq)]
 struct Mixed<T: BamlValue> {
     choice: Option<TOrString<T>>,
@@ -459,9 +426,6 @@ impl<T: BamlValue> __BamlValuePrivate for Mixed<T> {
     }
 }
 
-/// Synthesized union enum shape: one variant per (null-stripped) arm,
-/// `From` per payload arm, inbound encodes the bare arm value, decode
-/// trial-matches arms in declared order (wire kinds / FQNs / literal
 #[derive(Debug, Clone, PartialEq)]
 enum IntOrString {
     Int(i64),
@@ -550,7 +514,6 @@ impl __BamlValuePrivate for PointOrString {
     }
 }
 
-/// String-literal arms become unit variants carrying their wire value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum DraftOrSent {
     Draft,
@@ -588,21 +551,15 @@ impl __BamlValuePrivate for DraftOrSent {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Round trips through the live engine.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn runtime_instances_cross_as_their_handle() {
     let package: Package = call("user.current_package", |_| Ok(()));
-    // Sent back, the handle is the engine's own instance again.
     let has_point: bool = call("user.package_has_point", |arguments| {
         own(arguments, "p", &package)?;
         Ok(())
     });
     assert!(has_point);
 
-    // Built from its fields, it is refused: the instance is the runtime's.
     let refused = runtime::invoke_sync::<bool, Infallible>("user.package_has_point", |arguments| {
         own(arguments, "p", &PackageByFields)?;
         Ok(vec![])
@@ -770,8 +727,6 @@ fn round_trips_map_preserving_order() {
         Ok(())
     });
     assert_eq!(result, map);
-    // IndexMap equality is order-insensitive; entry order is part of the
-    // contract, so pin it separately.
     assert_eq!(
         result.keys().collect::<Vec<_>>(),
         ["zebra", "aardvark", "mongoose"]
@@ -812,9 +767,6 @@ fn round_trips_recursive_class_through_box() {
 #[test]
 fn round_trips_generic_class_carrying_its_type_arg() {
     ensure_runtime();
-    // `rt_wrapper<T>(w: Wrapper<T>) -> Wrapper<T>`: the instance carries its
-    // concrete `T` in `class_ty.type_args`, and the generic call binds `T`
-    // explicitly — the full generic-class-through-generic-function path.
     let int_wrapped = Wrapper { inner: 5i64 };
     let out = runtime::invoke_sync::<Wrapper<i64>, Infallible>("user.rt_wrapper", |arguments| {
         own(arguments, "w", &int_wrapped)?;
@@ -823,8 +775,6 @@ fn round_trips_generic_class_carrying_its_type_arg() {
     .expect("rt_wrapper<int> succeeds");
     assert_eq!(out, int_wrapped);
 
-    // A nested generic instance (`Wrapper<Wrapper<string>>`) exercises the
-    // recursive `class_ty.type_args` construction.
     let nested = Wrapper {
         inner: Wrapper {
             inner: "hi".to_string(),
@@ -844,8 +794,6 @@ fn round_trips_generic_class_carrying_its_type_arg() {
 #[test]
 fn round_trips_generic_union_field() {
     ensure_runtime();
-    // `rt_mixed<T>(m: Mixed<T>) -> Mixed<T>`: the union field `T | string |
-    // null` round-trips each arm, with `T` bound to int.
     let cases = [
         Mixed {
             choice: Some(TOrString::T(7i64)),
@@ -865,21 +813,11 @@ fn round_trips_generic_union_field() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Host callables: closures crossing into BAML, exactly as the Rust SDK
-// generator will emit them (the executable spec for that emission).
-// ---------------------------------------------------------------------------
-
-/// The param spec the generated binding describes a `(int) -> string`
-/// callable with: one required (positional) parameter.
 static HC_ONE_INT: &[baml_bridge::HostParam] = &[baml_bridge::HostParam {
     name: "x",
     optional: false,
 }];
 
-/// The function type the generated binding states for an `(int) -> string`
-/// callback parameter whose effect the closure decides: the open throws
-/// clause stated `unknown`.
 fn int_to_string_callback() -> CallableTy {
     CallableTy::new(
         vec![function_param(None, ty_of::<i64>())],
@@ -888,7 +826,6 @@ fn int_to_string_callback() -> CallableTy {
     )
 }
 
-/// The function type of an `(int) -> string throws E` callback parameter.
 fn int_to_string_callback_throwing<E: BamlValue>() -> CallableTy {
     CallableTy::new(
         vec![function_param(None, ty_of::<i64>())],
@@ -912,8 +849,6 @@ fn host_callable_round_trips_sync_and_async() {
     });
     assert_eq!(result.unwrap(), "got 5");
 
-    // A future-returning closure is driven on the bridge's dispatch
-    // runtime, even on the sync call path.
     let async_cb = |x: i64| async move { format!("async {x}") };
     let result = runtime::invoke_sync::<String, Infallible>("user.hc_call", |arguments| {
         arguments.callable("callback", async_cb, HC_ONE_INT, int_to_string_callback())?;
@@ -940,7 +875,6 @@ fn host_callable_optionals_deliver_by_name() {
         },
     ];
     ensure_runtime();
-    // An omitted optional arrives as `None`; the host default fills it.
     let cb =
         |x: i64, y: Option<i64>, z: Option<i64>| x * 100 + y.unwrap_or(8) * 10 + z.unwrap_or(9);
     let result = runtime::invoke_sync::<Vec<i64>, Infallible>("user.hc_optionals", |arguments| {
@@ -968,8 +902,6 @@ fn host_callable_optionals_deliver_by_name() {
 #[test]
 fn host_callable_typed_throw_propagates_as_the_declared_class() {
     ensure_runtime();
-    // The closure's error type IS the declared BAML throws class — it
-    // crosses as that real class and lands in `Error::Thrown`.
     let cb = |_x: i64| -> Result<String, Point> {
         Err(Point {
             x: 1,
@@ -1003,7 +935,6 @@ fn host_callable_typed_throw_propagates_as_the_declared_class() {
     }
 }
 
-/// An arbitrary host error with no BAML representation.
 #[derive(Debug, Clone, PartialEq)]
 struct Boom(String);
 
@@ -1023,10 +954,6 @@ fn host_callable_opaque_throw_rehydrates_the_original() {
         let raised = raised.clone();
         move |_x: i64| -> Result<String, Boom> { Err(raised.clone()) }
     };
-    // `baml.errors.HostCallable` is a normal throws member: decode with
-    // `E = HostCallable` and the throw arrives as `Error::Thrown` like any
-    // other declared error class — metadata 1:1 with the BAML instance,
-    // plus the rehydrated original the BAML side holds only as a handle.
     let err =
         runtime::invoke_sync::<String, baml_bridge::HostCallable>("user.hc_call", |arguments| {
             arguments.callable("callback", cb, HC_ONE_INT, int_to_string_callback())?;
@@ -1038,14 +965,10 @@ fn host_callable_opaque_throw_rehydrates_the_original() {
         panic!("expected the HostCallable throw, got {err}");
     };
     assert_eq!(value.message, "nope");
-    // Erased in BAML; retained on the Rust side. The original comes back
-    // both by borrow (`downcast_ref`) and owned (`original` → `Arc::downcast`)
-    // — the concrete type stands in for the erased `class_name` metadata.
     assert_eq!(value.downcast_ref::<Boom>(), Some(&raised));
     assert_eq!(*value.original().downcast::<Boom>().unwrap(), raised);
 }
 
-/// A second host-error type, distinct from [`Boom`].
 #[derive(Debug)]
 struct Splat;
 
@@ -1065,10 +988,6 @@ fn host_callable_opaque_throw_decodes_into_typed_hostcallable() {
         let raised = raised.clone();
         move |_x: i64| -> Result<String, Boom> { Err(raised.clone()) }
     };
-    // A caller that statically knows the host-error type decodes straight
-    // into `HostCallable<Boom>`: `from_baml` validates the rehydrated
-    // original really is a `Boom`, so `original()` is a `Arc<Boom>` with no
-    // runtime downcast at the use site.
     let err = runtime::invoke_sync::<String, baml_bridge::HostCallable<Boom>>(
         "user.hc_call",
         |arguments| {
@@ -1089,10 +1008,6 @@ fn host_callable_opaque_throw_decodes_into_typed_hostcallable() {
 #[test]
 fn host_callable_typed_decode_rejects_wrong_type() {
     ensure_runtime();
-    // The callback throws a `Boom`, but the caller optimistically decodes as
-    // `HostCallable<Splat>`. The rehydrated original is not a `Splat`, so
-    // `from_baml`'s validating downcast fails and `decode_result` folds it
-    // into `Error::Runtime` — the same fallback as any non-declared throw.
     let cb = |_x: i64| -> Result<String, Boom> { Err(Boom("wrong type".to_string())) };
     let err = runtime::invoke_sync::<String, baml_bridge::HostCallable<Splat>>(
         "user.hc_call",
@@ -1114,9 +1029,6 @@ fn host_callable_typed_decode_rejects_wrong_type() {
 #[test]
 fn host_callable_opaque_throw_is_catchable_in_baml() {
     ensure_runtime();
-    // BAML's `catch (e)` intercepts the `baml.errors.HostCallable` throw
-    // and can read its `class_name` metadata (`hc_catches` returns
-    // `"caught:" + e.class_name`).
     let cb = |_x: i64| -> Result<String, Boom> { Err(Boom("boom from host".to_string())) };
     let result = runtime::invoke_sync::<String, Infallible>("user.hc_catches", |arguments| {
         arguments.callable(
@@ -1129,18 +1041,11 @@ fn host_callable_opaque_throw_is_catchable_in_baml() {
         Ok(vec![])
     })
     .expect("the BAML catch must recover");
-    // `class_name` is the full, compiler-dependent `type_name` — assert the
-    // catch fired and read the field, not the exact string.
     assert!(
         result.starts_with("caught:") && result.contains("Boom"),
         "{result}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Literal and enum-variant slots: a value is stated under the type its slot
-// declares, which is narrower than its Rust type's own.
-// ---------------------------------------------------------------------------
 
 fn tags() -> Vec<String> {
     vec!["a".to_string(), "a".to_string()]
@@ -1157,8 +1062,6 @@ fn literal_list_is_stated_as_declared() {
         }),
         tags()
     );
-    // The list's own Rust type, `string[]`, is wider than its slot: a value
-    // stated so does not inhabit `"a"[]`.
     let widened = runtime::invoke_sync::<Vec<String>, Infallible>("user.rt_tags", |arguments| {
         own(arguments, "t", &tags())?;
         Ok(vec![])
@@ -1233,8 +1136,6 @@ fn callback_result_fills_its_declared_return_type() {
 
 #[test]
 fn class_fqn_drift_fails_loudly() {
-    // Decoding an `Other` as `Point` must be a hard FQN mismatch, never a
-    // positional coercion.
     ensure_runtime();
     let result = runtime::invoke_sync::<Point, Infallible>("user.make_other", |arguments| {
         own(arguments, "x", &1i64)?;
@@ -1582,8 +1483,6 @@ fn a_union_arm_failing_partway_keeps_the_next_arms_references() {
         Ok(())
     });
     assert!(has_point);
-    // An engine object has one key, whose ownership the decoded value holds:
-    // once it goes, nothing the failed arm took is left.
     drop(package);
     assert!(!still_held(&original[0]));
     let raw: Raw = call("user.package_and_string", |_| Ok(()));
@@ -1643,7 +1542,6 @@ fn a_tuple_is_not_a_list() {
 
 #[test]
 fn wrong_wire_kind_fails_loudly() {
-    // Decoding a class value as an enum is a wire-kind mismatch.
     ensure_runtime();
     let result = runtime::invoke_sync::<Color, Infallible>("user.make_point", |arguments| {
         own(arguments, "x", &1i64)?;
@@ -1656,12 +1554,6 @@ fn wrong_wire_kind_fails_loudly() {
     ));
 }
 
-// ---------------------------------------------------------------------------
-// The callback completion contract: one outcome per fault.
-// ---------------------------------------------------------------------------
-
-/// The function type of an `(int) -> int` callback whose effect the closure
-/// decides.
 fn int_to_int_callback() -> CallableTy {
     CallableTy::new(
         vec![function_param(None, ty_of::<i64>())],
@@ -1670,9 +1562,6 @@ fn int_to_int_callback() -> CallableTy {
     )
 }
 
-/// A callback that forwards a BAML panic from a nested call sends it back as
-/// the value BAML threw: a panic stays a panic, never a catchable host error
-/// and never the callable's broken contract.
 #[test]
 fn host_callable_forwards_a_nested_panic_as_a_panic() {
     ensure_runtime();
@@ -1697,9 +1586,6 @@ fn host_callable_forwards_a_nested_panic_as_a_panic() {
     }
 }
 
-/// A callback that forwards a nested call's BAML error sends it back thrown,
-/// as the class it is: under a callable declaring that class, the caller
-/// catches it typed.
 #[test]
 fn host_callable_forwards_a_nested_error_as_thrown() {
     ensure_runtime();
@@ -1728,9 +1614,6 @@ fn host_callable_forwards_a_nested_error_as_thrown() {
     }
 }
 
-/// A callback's declared error is thrown as the declared throws type, which
-/// can be narrower than its Rust type spells: a `Wrapper<Vec<String>>` thrown
-/// where `Wrapper<"a"[]>` is declared is stated `Wrapper<"a"[]>`, and fits.
 #[test]
 fn host_callable_throws_as_the_declared_throws_type() {
     ensure_runtime();
@@ -1752,11 +1635,6 @@ fn host_callable_throws_as_the_declared_throws_type() {
     }
 }
 
-/// A host error the runtime transported comes back to the host as a
-/// `HostCallable`. Thrown by a callback again, it is raised as the host's
-/// own exception (the runtime builds a fresh `baml.errors.HostCallable` around
-/// the same original); sent as a value, it is refused: only the runtime
-/// builds that class.
 #[test]
 fn host_callable_errors_are_raised_again_never_sent_as_values() {
     ensure_runtime();

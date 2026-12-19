@@ -1,5 +1,3 @@
-// The same request line as `template-request-line-10k`, built by joining a
-// 24-element array of strings with `join("")`, 10,000 times.
 function main() {
   const names = ["apple", "pear", "plum", "fig", "kiwi"];
   const families = ["FR", "VG", "DY"];

@@ -1,5 +1,3 @@
-# The request line an HTTP client builds, as one chain of string `+` with
-# `str()` for the ints, 10,000 times.
 def main():
     names = ["apple", "pear", "plum", "fig", "kiwi"]
     families = ["FR", "VG", "DY"]

@@ -1,31 +1,3 @@
-// A clap-style command-line parser in pure BAML, laid out like clap:
-//
-//   lexer.baml        argv into flags, clusters and values (clap_lex)
-//   arg.baml          Arg and ArgAction (builder)
-//   command.baml      Command (builder)
-//   parser.baml       the parse loop (parser)
-//   arg_matcher.baml  matches while they are built (parser)
-//   validator.baml    conflicts and requirements (parser)
-//   matches.baml      ArgMatches (parser)
-//   error.baml        Error and ErrorKind (error)
-//   help.baml         usage and help (output)
-//   suggestions.baml  "did you mean" (parser/features)
-//
-// It depends only on the standard library. Declare a command, then
-// parse the arguments that follow the program name:
-//
-//   let cmd = Command.new("tool").about("Does things").subcommand(
-//       Command.new("check").arg(Arg.new("backend").long("backend").value_name("URL")),
-//   );
-//   let matches = cmd.try_get_matches_from(args);   // throws Error
-//   matches.subcommand_name()                       // "check"
-//   matches.subcommand_matches("check")?.get_one("backend")
-//
-// It follows clap's behavior for the features it has; `tests.baml` and
-// the conformance test against clap itself pin that down. One setting
-// goes beyond clap: `external_subcommand_passthrough`, for a launcher
-// that hands commands on to another program.
-
 class Command {
     name: string,
     about_text: string?,
@@ -41,11 +13,8 @@ class Command {
     is_hidden: bool,
     help_override: string?,
     after_help_text: string?,
-    // The subcommands leading here from the root, outermost first. Set when built.
     path: string[],
-    // The root's name. Set when built.
     root_name: string,
-    // The command as usage lines name it. Set when built.
     usage_name: string,
     is_built: bool,
 
@@ -97,22 +66,11 @@ class Command {
         self
     }
 
-    // A word that is not a declared subcommand becomes an external one:
-    // its name is the word and every argument after it is kept
-    // verbatim, unread.
     function allow_external_subcommands(self, yes: bool) -> Command {
         self.externals_allowed = yes;
         self
     }
 
-    // Beyond clap, for a launcher that hands external subcommands to
-    // another program with its own options. Implies
-    // `allow_external_subcommands`, and:
-    // - options this command does not declare are accepted in front of
-    //   an external subcommand, because they are that program's;
-    // - global args are also read out of the external subcommand's
-    //   arguments, up to any `--`, as if it were one level deeper; one
-    //   given again there is deeper still, so the last wins.
     function external_subcommand_passthrough(self, yes: bool) -> Command {
         self.passes_externals_through = yes;
         self.externals_allowed = self.externals_allowed || yes;
@@ -139,19 +97,16 @@ class Command {
         self
     }
 
-    // Replaces the generated help.
     function override_help(self, text: string) -> Command {
         self.help_override = text;
         self
     }
 
-    // Printed after the generated help.
     function after_help(self, text: string) -> Command {
         self.after_help_text = text;
         self
     }
 
-    // Parses the arguments that follow the program name.
     function try_get_matches_from(self, args: string[]) -> ArgMatches throws Error {
         self.build();
         let raw = RawArgs.new(args);
@@ -161,20 +116,15 @@ class Command {
         matcher.matches
     }
 
-    // Parses the process's arguments. BAML runs a program as
-    // `<binary> <entry function> args...`, so the first two are skipped.
     function try_get_matches(self) -> ArgMatches throws Error {
         let argv = baml.sys.argv();
         self.try_get_matches_from(argv.slice(2, argv.length()))
     }
 
-    // Finishes the command tree: the built-in help and version args,
-    // the `help` subcommand, and each command's inherited global args.
     function build(self) -> null {
         self._build([], self.name, self.name, [])
     }
 
-    // `inherited` are the parent's global args.
     function _build(
         self,
         path: string[],
@@ -190,7 +140,6 @@ class Command {
         self.root_name = root_name;
         self.usage_name = usage_name;
         self._number_args();
-        // Inherited args keep the place in help they have in the parent.
         self._inherit(inherited);
         self._add_builtin_args();
         self._add_help_subcommand();
@@ -198,7 +147,6 @@ class Command {
             arg.is_global
         });
         for (let sub in self.subcommand_list) {
-            // The help subcommand only names other subcommands.
             let passed = if (sub._is_builtin_help(self)) {
                 []
             } else {
@@ -209,14 +157,10 @@ class Command {
         null
     }
 
-    // A subcommand's usage names what must come before it: this
-    // command and its required args.
     function _usage_name_of(self, sub: Command) -> string {
         [self.usage_name].concat(Usage.required(self)).concat([sub.name]).join(" ")
     }
 
-    // Positionals are numbered by declaration, and so are options, for
-    // the order help lists them in.
     function _number_args(self) -> null {
         let positional_index = 1;
         let display_order = 0;
@@ -268,7 +212,6 @@ class Command {
         null
     }
 
-    // Takes the parent's global args this command does not declare itself.
     function _inherit(self, globals: Arg[]) -> null {
         for (let global in globals) {
             if (self.find_arg(global.id) == null) {
@@ -282,13 +225,10 @@ class Command {
         self.name == "help" && parent.has_builtin_help_subcommand()
     }
 
-    // Whether `help` is the built-in subcommand, which prints help for
-    // the subcommand path that follows it.
     function has_builtin_help_subcommand(self) -> bool {
         !self.help_subcommand_disabled && self.has_subcommands()
     }
 
-    // The global args that have a value at any level.
     function _used_global_ids(self, matches: ArgMatches) -> string[] {
         let own = self.arg_list
             .filter((arg: Arg) -> bool {
@@ -300,7 +240,6 @@ class Command {
         let below: string[] = match (matches.sub) {
             null => [],
             let sub: SubCommand => match (self.find_subcommand(sub.name)) {
-                // An external subcommand holds only this command's globals.
                 null => self._used_global_ids(sub.matches),
                 let cmd: Command => cmd._used_global_ids(sub.matches),
             },
@@ -364,7 +303,6 @@ class Command {
         })
     }
 
-    // The command as usage names it: `tool check`.
     function get_bin_name(self) -> string {
         [self.root_name].concat(self.path).join(" ")
     }

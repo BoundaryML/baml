@@ -1,15 +1,3 @@
-//! Class and enum definitions ([`sys_types::ClassDefinition`],
-//! [`sys_types::EnumDefinition`]) and class parse schemas ([`ParseClass`])
-//! read out of heap declarations.
-//!
-//! The one reader behind every definition table: the engine's program-wide
-//! tables, its per-call runtime-type and runtime-package overlays, and
-//! schema-aligned parsing. A class definition keeps every field with its
-//! `skip` flag, and each consumer (output-format rendering, the JSON schema)
-//! leaves skipped fields out itself; a parse schema holds only the fields the
-//! parser reads, typed at one instantiation. An enum leaves out skipped
-//! variants, which no consumer reads.
-
 use bex_sap::sap_model::{ParseClass, ParseClassFields, ParseField, ParseTy};
 use bex_vm_types::{Class, Enum, RealizedTy, RuntimeTy, TyTemplate, TypeHead};
 use sys_types::{
@@ -17,7 +5,6 @@ use sys_types::{
     EnumVariantDefinition, SapTy, SapTyTemplate,
 };
 
-/// The definition of `class`, every field included.
 #[must_use]
 pub fn class_definition(class: &Class) -> ClassDefinition {
     ClassDefinition {
@@ -52,10 +39,6 @@ pub fn class_definition(class: &Class) -> ClassDefinition {
     }
 }
 
-/// The parse schema of one instantiation of `class`: the fields the parser
-/// reads (not `@skip` ones), typed by `field_types`, which holds every field's
-/// type realized at the instantiation's type arguments, in declaration order.
-/// `unfillable` names the first `@skip` field whose type has no empty value.
 #[must_use]
 pub fn parse_class(
     class: &Class,
@@ -89,7 +72,6 @@ pub fn parse_class(
     })
 }
 
-/// The definition of `enm`, its skipped variants included and marked.
 #[must_use]
 pub fn enum_definition(enm: &Enum) -> EnumDefinition {
     EnumDefinition {
@@ -112,10 +94,6 @@ pub fn enum_definition(enm: &Enum) -> EnumDefinition {
     }
 }
 
-/// A declaration's type with each head as the tagged name it identifies.
-///
-/// Total by invariant: a live declaration's heads are resolved pointers to
-/// declarations, so each yields its identity and its own name.
 #[must_use]
 pub fn lane_ty(ty: &RuntimeTy) -> SapTy {
     ty.try_map_heads(&mut TypeHead::to_tagged_name)
@@ -124,15 +102,12 @@ pub fn lane_ty(ty: &RuntimeTy) -> SapTy {
         })
 }
 
-/// [`lane_ty`] for a realized type, by the same invariant: schema-aligned
-/// parsing's lane, whose types are realized at a parse target's arguments.
 #[must_use]
 pub fn lane_realized_ty(ty: &RealizedTy) -> ParseTy {
     ty.try_map_heads(&mut TypeHead::to_tagged_name)
         .unwrap_or_else(|head| unreachable!("a live type names a declaration: {head}"))
 }
 
-/// [`lane_ty`] for a field's symbolic template, by the same invariant.
 #[must_use]
 pub fn lane_template(template: &TyTemplate) -> SapTyTemplate {
     template

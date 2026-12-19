@@ -50,23 +50,11 @@ public enum BamlTypeDescriptorKind : int
     Handle = 14,
     Prompt = 15,
     Type = 16,
-    /// <summary>
-    /// A type the SDK has no projection for, which a value's type can still
-    /// name: the interface of a <c>Shape[]</c>, the function type of a list
-    /// of closures, or a declaration the runtime created. Two opaque
-    /// descriptors are equal exactly when they are spelled alike; a runtime
-    /// declaration is spelled by a reference (the engine's one key for it)
-    /// or, beside a value, by a display label only.
-    /// </summary>
     Opaque = 17,
-    /// <summary>The type no value has, as the item type of an empty <c>never[]</c>.</summary>
     Never = 18,
     Tuple = 19,
 }
 
-/// <summary>
-/// An immutable, type-erased BAML value.
-/// </summary>
 public sealed class BamlValue : IEquatable<BamlValue>
 {
     private static readonly byte[] UnknownTypeMetadata = new BamlTy
@@ -931,8 +919,6 @@ public sealed class BamlTypeDescriptor : IEquatable<BamlTypeDescriptor>
 {
     private readonly IReadOnlyList<BamlTypeDescriptor> arguments;
 
-    // An opaque type's canonical wire encoding: its identity, compared byte for
-    // byte, with no structure published.
     private readonly byte[]? opaque;
 
     private BamlTypeDescriptor(
@@ -1142,9 +1128,6 @@ public sealed class BamlTypeDescriptor : IEquatable<BamlTypeDescriptor>
             BamlTy.TyOneofCase.Resource => Leaf(BamlTypeDescriptorKind.Handle),
             BamlTy.TyOneofCase.PromptAst => Leaf(BamlTypeDescriptorKind.Prompt),
             BamlTy.TyOneofCase.MetaType => Leaf(BamlTypeDescriptorKind.Type),
-            // An element type may name an interface or a function type though
-            // no value has one; the SDK projects neither, so it keeps the
-            // type's identity only. Re-sending reads the original type bytes.
             BamlTy.TyOneofCase.Interface or BamlTy.TyOneofCase.Function =>
                 new(BamlTypeDescriptorKind.Opaque, opaque: type.ToByteArray()),
             BamlTy.TyOneofCase.Never => Leaf(BamlTypeDescriptorKind.Never),
@@ -1186,8 +1169,6 @@ public sealed class BamlTypeDescriptor : IEquatable<BamlTypeDescriptor>
 
     private static BamlTypeDescriptor Leaf(BamlTypeDescriptorKind kind) => new(kind);
 
-    // A runtime declaration has no name to project: its descriptor keeps the
-    // wire spelling (a `live` key, or a display label) as its identity only.
     private static BamlTypeDescriptor Unnamed(BamlTy type) =>
         new(BamlTypeDescriptorKind.Opaque, opaque: type.ToByteArray());
 
@@ -1196,10 +1177,6 @@ public sealed class BamlTypeDescriptor : IEquatable<BamlTypeDescriptor>
         IEnumerable<BamlTypeDescriptor>? arguments = null) =>
         Nominal(BamlTypeDescriptorKind.Handle, fqn, arguments);
 
-    /// <summary>
-    /// A handle to an instance of a runtime declaration, identified by the
-    /// type annotation it arrived with; it has no name.
-    /// </summary>
     internal static BamlTypeDescriptor CreateUnnamedHandle(byte[] annotation) =>
         new(BamlTypeDescriptorKind.Handle, opaque: annotation);
 

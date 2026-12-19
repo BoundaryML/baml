@@ -1,9 +1,3 @@
-//! BEX Sys - System operations for the BEX runtime.
-//!
-//! This crate provides external I/O operations (file system, network, shell)
-//! that the BEX engine can dispatch to. Operations receive and return
-//! `BexExternalValue` directly.
-
 use std::{
     future::Future,
     pin::Pin,
@@ -14,12 +8,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-// Re-export BexExternalValue and BexValue for ops
 pub use bex_external_types::{
     AsBexExternalValue, BexExternalValue, Handle, HostCallCompletion, HostException, HostOutcome,
 };
 pub use bex_heap::BexHeap;
-// Re-export SysOp for convenience
 pub use bex_vm_types::{
     BexRustData, Meter, MeteredMutex, OpOutput, RetainedBytes, RetainedFootprint, RustDataArc,
     SysOp, TestRustData, http, resource,
@@ -31,23 +23,13 @@ pub mod network;
 pub mod process_signals;
 pub mod sse;
 
-/// Outcome of [`resolve_name`].
 pub enum ResolveOutcome<'a, T> {
-    /// A unique match was found via exact, `user.{name}`, or unambiguous
-    /// suffix lookup. The `&str` is the canonical key in the map.
     Found(&'a str, &'a T),
-    /// No exact or `user.{name}` match, and two or more keys end with
-    /// `.{name}` — caller should treat as not found *or* as an error,
-    /// depending on the surface (CLI: not found; client `$new`: error,
-    /// since clients must be unique within a package).
     Ambiguous,
-    /// No match at all.
     NotFound,
 }
 
 impl<'a, T> ResolveOutcome<'a, T> {
-    /// Treat `Ambiguous` and `NotFound` identically. Right for surfaces
-    /// where suffix-scan ambiguity is just "no match" UX.
     pub fn found(self) -> Option<(&'a str, &'a T)> {
         match self {
             Self::Found(k, v) => Some((k, v)),
@@ -56,27 +38,6 @@ impl<'a, T> ResolveOutcome<'a, T> {
     }
 }
 
-/// Canonical function-name resolver shared by every lookup surface
-/// (engine call dispatch, `baml run`/`baml pack` CLI, sysop LLM-function
-/// + client-`$new` lookups).
-///
-/// All user code is namespaced under the `user` package, so user-defined
-/// identifiers can be referred to either by their qualified name
-/// (`user.main`) or their bare display name (`main`). LLM functions
-/// declared inside a namespace (e.g. `lorem/`) also need to resolve
-/// from bare-name companion calls that pre-date the namespace prefix.
-///
-/// The rule, applied in order, is:
-///   1. Exact match.
-///   2. Try `user.{name}` (compiler2 always namespaces user code under
-///      `user`).
-///   3. Unambiguous suffix match on `.{name}`. Two or more suffix matches
-///      yield `Ambiguous` so callers can choose between "not found" UX
-///      and a hard error (synthesized constructors require uniqueness).
-///
-/// Lookups that pass a fully qualified name hit step 1 and never observe
-/// 2 or 3. Lookups that pass a bare name fall through to whichever step
-/// matches.
 pub fn resolve_name<'a, T>(
     map: &'a std::collections::HashMap<String, T>,
     name: &str,
@@ -99,10 +60,6 @@ pub fn resolve_name<'a, T>(
     ResolveOutcome::Found(first.0.as_str(), first.1)
 }
 
-/// Types generated from the stdlib `.baml` sources.
-/// NOTE: sys_ops also generates the same code via its own build.rs because the
-/// generated IO traits contain blanket impls that must live in the crate that
-/// defines the SysOps struct (orphan rule).
 #[allow(warnings, clippy::all, clippy::pedantic)]
 pub mod generated {
 
@@ -118,11 +75,6 @@ pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/io_generated.rs"));
 }
 
-/// Typed async IO trait generated from `.baml` IO `rust function` definitions.
-///
-/// Provides a clean async interface to all sys-ops without VM plumbing
-/// (`BexHeap`, `SysOpContext`, `CallId`). The adapter implementation lives in
-/// `sys_ops` and bridges to the `SysOpFn` pointers.
 #[allow(warnings, clippy::all, clippy::pedantic)]
 pub mod runtime_io {
     pub use bex_external_types::BexExternalValue;
@@ -132,24 +84,12 @@ pub mod runtime_io {
     include!(concat!(env!("OUT_DIR"), "/runtime_io.rs"));
 }
 
-// ============================================================================
-// CallId — opaque per-call identifier
-// ============================================================================
-
-/// Opaque per-call identifier. Passed to every `sys_op` for call correlation.
-///
-/// The playground uses this to associate fetch logs with the function call
-/// that triggered them. Callers that don't need tracking pass `CallId::next()`.
-/// Use `CallId::next()` for a unique ID per call (e.g. from bridges with concurrent calls).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CallId(pub u64);
 
-// Start at 1M to reserve lower IDs for internal/test use
 static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1_000_000);
 
 impl CallId {
-    /// Returns a fresh call ID that is unique across the process. Use this from
-    /// bridges (e.g. Python) when multiple overlapping calls can occur.
     #[inline]
     pub fn next() -> Self {
         CallId(
@@ -160,49 +100,26 @@ impl CallId {
     }
 }
 
-// ============================================================================
-// Operation Errors
-// ============================================================================
-
 impl std::fmt::Display for CallId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "CallId({})", self.0)
     }
 }
 
-/// Errors that can occur during external operation execution. Every error
-/// is tied to the operation (`fn_name`) that was being called; the inner
-/// `payload` says who produced it, which decides how the engine lands it and
-/// whom a mismatch with the declared throws type blames.
 #[derive(Debug, PartialEq, Clone)]
 pub struct OpError {
     pub fn_name: SysOp,
     pub payload: OpErrorPayload,
 }
 
-/// Payload of an [`OpError`], by producer:
-/// - [`Self::Vm`]: a typed error of a runtime op (catchable `BamlError`,
-///   panic, internal fault, or pre-built thrown value), delivered through the
-///   VM's exception-unwinding path.
-/// - [`Self::Engine`]: an error value a runtime op built as external data
-///   (the reflect compile ops' diagnostics). Hydrated as the op's own value;
-///   one outside the op's declared throws type is the op's fault.
-/// - [`Self::Host`]: what a host callback completed with, decoded from the
-///   one completion channel. The engine judges it against the callable's
-///   declared throws type; a miss is the callable's breach of contract,
-///   `baml.panics.HostContractViolation`.
 #[derive(Debug, PartialEq, Clone)]
 pub enum OpErrorPayload {
     Vm(bex_vm_types::errors::VmRustFnError),
-    /// Boxed because `BexExternalValue` is ~3x the size of `VmRustFnError`;
-    /// keeping it inline would bloat every `OpError` on the hot success path.
     Engine(Box<BexExternalValue>),
     Host(HostOutcome),
 }
 
 impl OpErrorPayload {
-    /// Short, human-facing summary for `Display`. The engine reads the
-    /// payload structurally — this is purely for diagnostic output.
     fn display_summary(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         fn thrown(
             f: &mut std::fmt::Formatter<'_>,
@@ -264,10 +181,6 @@ impl OpError {
         }
     }
 
-    /// Construct an `OpError` for `fn_name` with any error convertible to
-    /// `VmRustFnError`. The `Into` bound lets sysop impls pass
-    /// `VmBamlError::X { ... }` / `VmPanic::X { ... }` (auto-converted via
-    /// their `From` impls) or a `VmRustFnError` directly.
     pub fn new(fn_name: SysOp, kind: impl Into<bex_vm_types::errors::VmRustFnError>) -> Self {
         Self {
             fn_name,
@@ -275,8 +188,6 @@ impl OpError {
         }
     }
 
-    /// An error value a runtime op built as external data; the engine lands
-    /// it as the op's own and holds it to the op's declared throws type.
     pub fn engine_thrown(fn_name: SysOp, value: BexExternalValue) -> Self {
         Self {
             fn_name,
@@ -284,9 +195,6 @@ impl OpError {
         }
     }
 
-    /// What a host callback completed with, for the engine to judge against
-    /// the callable's declared throws type. Only a decoder of the completion
-    /// channel calls this.
     pub fn host_outcome(fn_name: SysOp, outcome: HostOutcome) -> Self {
         Self {
             fn_name,
@@ -294,10 +202,6 @@ impl OpError {
         }
     }
 
-    /// How a decoded completion ends the host-call op: the returned value, or
-    /// the error the op fails with. A host's outcome is the engine's to judge;
-    /// a contract the host found broken is the callable's panic; a bridge
-    /// failure is fatal, as every fault of the bridge's own is.
     pub fn from_completion(
         fn_name: SysOp,
         completion: HostCallCompletion,
@@ -326,19 +230,12 @@ pub use bex_vm_types::{
     errors::{VmBamlError, VmInternalError, VmPanic, VmRustFnError},
 };
 
-/// Sysop-body error carrier: an [`OpError`] without the `fn_name`.
-///
-/// Used as the error type of [`SysOpOutput::Async`] futures so the body
-/// never has to know which [`SysOp`] variant it belongs to; the glue layer
-/// attaches `fn_name` at the [`SysOpOutput::into_result`] boundary.
 #[derive(Debug)]
 pub struct OpErrorBody {
     pub payload: OpErrorPayload,
 }
 
 impl OpErrorBody {
-    /// Attach the originating [`SysOp`], yielding a full [`OpError`] ready
-    /// for [`SysOpResult`].
     pub fn into_op_error(self, fn_name: SysOp) -> OpError {
         OpError {
             fn_name,
@@ -353,10 +250,6 @@ impl std::fmt::Display for OpErrorBody {
     }
 }
 
-/// Blanket `?`-coercion: any error type that converts into
-/// [`VmRustFnError`] (i.e. [`VmBamlError`], [`VmPanic`], [`VmRustFnError`]
-/// itself, etc.) auto-converts into an [`OpErrorBody`] with payload
-/// [`OpErrorPayload::Vm`].
 impl<E: Into<bex_vm_types::errors::VmRustFnError>> From<E> for OpErrorBody {
     fn from(kind: E) -> Self {
         Self {
@@ -365,12 +258,6 @@ impl<E: Into<bex_vm_types::errors::VmRustFnError>> From<E> for OpErrorBody {
     }
 }
 
-/// `?` conversion for sysop bodies that await a `SysOpResult::Async` future
-/// (whose error type is the full [`OpError`]) inside an `async_op` closure
-/// returning `Result<_, OpErrorBody>`. Preserves the payload verbatim
-/// (host-throw value or VM error); `fn_name` is dropped because the
-/// surrounding closure will have its own [`SysOp`] attached at the
-/// [`SysOpOutput::into_result`] boundary.
 impl From<OpError> for OpErrorBody {
     fn from(op_err: OpError) -> Self {
         Self {
@@ -379,36 +266,19 @@ impl From<OpError> for OpErrorBody {
     }
 }
 
-// ============================================================================
-// Operation Results
-// ============================================================================
-
-/// A boxed future for async operations. The error type is [`OpError`],
-/// which wraps the sysop body's [`VmRustFnError`] together with the
-/// originating [`SysOp`] for engine-side attribution. The body itself
-/// works with the bare `VmRustFnError`; the `SysOp` is attached at the
-/// `into_result` glue boundary (see [`SysOpOutput::into_result`]).
 pub type OpFuture = Pin<Box<dyn Future<Output = Result<OpValue, OpError>> + Send>>;
 
-/// What a system operation settles with.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "the external arm is nearly every result; boxing it would allocate for each one"
 )]
 pub enum OpValue {
-    /// A value the engine builds from its external form and checks against
-    /// the operation's declared return type.
     External(BexExternalValue),
-    /// A new instance of a `rust class`: the class, and the state the
-    /// instance is built around. An instance has no external form, so this is
-    /// the one way an operation hands one back, and no host can build one.
     RustInstance {
         class: baml_base::LangItem,
         payload: bex_vm_types::RustPayload,
     },
-    /// A new instance of a class holding one of these: its fields, in
-    /// declaration order. The engine lands each against its field's type.
     Instance {
         class: baml_base::LangItem,
         fields: Vec<OpValue>,
@@ -422,7 +292,6 @@ impl From<BexExternalValue> for OpValue {
 }
 
 impl OpValue {
-    /// What the value is, for a message that refuses it.
     pub fn describe(&self) -> String {
         match self {
             Self::External(value) => value.type_name().to_string(),
@@ -431,90 +300,33 @@ impl OpValue {
     }
 }
 
-/// A runtime type read back from the runtime's own form of a value: what a
-/// sys-op gets from a BAML callback it ran (`VmSpawner`), whose result may
-/// hold the runtime's tagged instances. Generated for every class the
-/// runtime builds (a `rust class`'s state, and a class holding one).
 pub trait FromOpValue: Sized {
-    /// # Errors
-    ///
-    /// `value` is not an instance of this type.
     fn from_op_value(value: OpValue) -> Result<Self, bex_heap::AccessError>;
 }
 
-/// Result of a system operation - either immediate or async.
 #[allow(clippy::large_enum_variant)]
 pub enum SysOpResult {
-    /// Operation completed synchronously with this result.
     Ready(Result<OpValue, OpError>),
-    /// Operation is async and needs to be awaited.
     Async(OpFuture),
 }
 
-// ============================================================================
-// SysOpOutput — Clean return type for trait-based sys_op implementations
-// ============================================================================
-
-/// Clean return type for `sys_op` trait methods, generic over the success value.
-///
-/// Like [`SysOpResult`] but carries [`VmRustFnError`] without the
-/// `SysOp`-attribution wrapper — the implementor never needs to specify
-/// which [`SysOp`] variant they are. The generated glue code wraps this
-/// into a full [`SysOpResult`] via [`into_result`](SysOpOutput::into_result),
-/// which converts `T` into [`BexExternalValue`] using [`AsBexExternalValue`]
-/// and attaches the `SysOp`.
 #[allow(clippy::large_enum_variant)]
 pub enum SysOpOutput<T = BexExternalValue> {
-    /// Operation completed synchronously.
     Ready(Result<T, bex_vm_types::errors::VmRustFnError>),
-    /// Operation is async. The future yields an [`OpErrorBody`] on failure
-    /// so that bodies awaiting an inner [`SysOpResult::Async`] (whose
-    /// error type is [`OpError`]) can propagate every payload — notably
-    /// a host outcome, set by
-    /// `sys_native::host_dispatch::complete_with_outcome` — through `?`
-    /// without going through a lossy intermediate type.
-    ///
-    /// Most sysop bodies just `?` from `VmBamlError`/`VmRustFnError`,
-    /// which auto-convert via [`OpErrorBody`]'s blanket `From` impl into a
-    /// `Vm` payload. The host-callable sysop is the one site that carries a
-    /// host's completion outcome instead.
     Async(Pin<Box<dyn Future<Output = Result<T, OpErrorBody>> + Send>>),
 }
 
 impl<T> SysOpOutput<T> {
-    /// Create a successful synchronous result.
     pub fn ok(value: T) -> Self {
         Self::Ready(Ok(value))
     }
 
-    /// Create a synchronous error. The `Into` bound lets sysop impls pass
-    /// `VmBamlError::X { ... }` / `VmPanic::X { ... }` / a pre-built
-    /// `VmRustFnError` interchangeably.
     pub fn err(err: impl Into<bex_vm_types::errors::VmRustFnError>) -> Self {
         Self::Ready(Err(err.into()))
     }
 }
 
 impl<T: Send + 'static> SysOpOutput<T> {
-    /// Create an async result from a future yielding [`VmRustFnError`].
-    ///
-    /// `VmRustFnError` is the right type because it carries every shape a
-    /// sysop body might produce: a catchable `BamlError(VmBamlError)`, a
-    /// `Panic(VmPanic)` (e.g. `Cancelled`), a fatal `InternalError`, or a
-    /// pre-built `Thrown(Value)`. Restricting to `VmBamlError` would lose
-    /// the panic and internal-error shapes.
-    ///
-    /// The `?` operator inside the closure auto-converts any error type
-    /// with a `From` impl to `VmRustFnError` (e.g. `VmBamlError` /
-    /// `VmPanic` / `VmInternalError`) — so propagation from helper
-    /// functions is transparent. Direct `Err(VmBamlError::X { … })`
-    /// returns still need an explicit `.into()` because `Err` doesn't
-    /// trigger the `?`-coercion path.
-    ///
-    /// We deliberately keep the bound concrete (rather than `impl
-    /// Into<VmRustFnError>`) because closure-body inference can't pick a
-    /// unique error type when `?` is used with a generic outer type, which
-    /// triggers `E0283` ambiguity.
     pub fn async_op(
         fut: impl Future<Output = Result<T, bex_vm_types::errors::VmRustFnError>> + Send + 'static,
     ) -> Self {
@@ -523,10 +335,6 @@ impl<T: Send + 'static> SysOpOutput<T> {
         ))
     }
 
-    /// Async constructor for the one body that carries a host's completion
-    /// outcome to the engine, the host-callable sysop; every other sysop
-    /// calls [`Self::async_op`] and lets the blanket `VmRustFnError →
-    /// OpErrorBody` conversion build a `Vm` payload.
     pub fn async_op_with_throw(
         fut: impl Future<Output = Result<T, OpErrorBody>> + Send + 'static,
     ) -> Self {
@@ -535,10 +343,6 @@ impl<T: Send + 'static> SysOpOutput<T> {
 }
 
 impl<T: AsBexExternalValue + Send + 'static> SysOpOutput<T> {
-    /// Convert to [`SysOpResult`] by attaching the [`SysOp`] variant to errors
-    /// and converting `T` into [`BexExternalValue`] via [`AsBexExternalValue`].
-    ///
-    /// This is called by generated glue code — implementors don't use this directly.
     pub fn into_result(self, op: SysOp) -> SysOpResult {
         match self {
             Self::Ready(Ok(v)) => SysOpResult::Ready(Ok(v.into_bex_external_value().into())),
@@ -553,11 +357,6 @@ impl<T: AsBexExternalValue + Send + 'static> SysOpOutput<T> {
 }
 
 impl<T: Send + 'static> SysOpOutput<T> {
-    /// Convert to [`SysOpResult`] using a custom value mapping function.
-    ///
-    /// Used by generated glue code for return types that don't implement
-    /// [`AsBexExternalValue`] directly (e.g. `Vec<ClassName>`), and for a
-    /// new instance the runtime builds, which no external value can be.
     pub fn into_result_mapped<V: Into<OpValue>>(
         self,
         op: SysOp,
@@ -575,7 +374,6 @@ impl<T: Send + 'static> SysOpOutput<T> {
     }
 }
 
-/// A resource operation's outcome, as the sys-op it is the body of.
 impl<T: Send + 'static> From<bex_vm_types::OpOutput<T>> for SysOpOutput<T> {
     fn from(output: bex_vm_types::OpOutput<T>) -> Self {
         match output {
@@ -589,23 +387,6 @@ impl<T: Send + 'static> From<bex_vm_types::OpOutput<T>> for SysOpOutput<T> {
     }
 }
 
-// ============================================================================
-// System Operations Table
-// ============================================================================
-
-/// Function pointer type for system operations.
-///
-/// Each operation takes a heap reference, arguments, and a context reference,
-/// returning a `SysOpResult` which is either an immediate result or a future to await.
-///
-/// The heap reference plus a [`PermitProof`](bex_heap::PermitProof) (proving GC-exclusion) lets ops
-/// safely access instance fields via the heap accessor APIs.
-/// Arguments are `BexValue` which can be either:
-/// - `BexValue::External(...)` for primitives/strings copied from VM
-/// - `BexValue::Opaque(Handle)` for heap objects (instances, arrays, maps)
-///
-/// The context reference provides engine-level information (e.g., function metadata)
-/// that some `sys_ops` need. Ops that don't need it simply ignore the parameter.
 pub type SysOpFn = Arc<
     dyn for<'a> Fn(
             &Arc<BexHeap>,
@@ -618,34 +399,13 @@ pub type SysOpFn = Arc<
         + Sync,
 >;
 
-// ============================================================================
-// Engine Context for Sys Ops
-// ============================================================================
-
-/// A type that is able to spawn new VMs then return the value.
-/// Generally this is `BexEngine`.
-///
-/// This is used by sys ops that want to run code in a separate VM/thread.
-///
-/// This needs to be a separate trait because `sys_types` cannot import `bex_engine`
-/// due to a circular dependency.
 #[async_trait]
 pub trait VmSpawner<E: Send + Sync + 'static = Box<dyn Send + Sync + 'static>>:
     Send + Sync
 {
-    /// Engine-owned callback frame. Transport layers may downcast it through
-    /// the runtime facade; application SDK packages never participate here.
     fn capture_invocation(&self) -> Option<Arc<dyn BexRustData>> {
         None
     }
-    /// Spawn a new VM that calls the function named `function_name` with
-    /// `args`, and return its result.
-    ///
-    /// The arguments and the result are the runtime's own values: an
-    /// argument is built on the callee's heap as an op's result is, and the
-    /// result comes back in the same form, so either may hold the runtime's
-    /// tagged instances, which no external value can. Read a result of a
-    /// class the runtime builds with [`FromOpValue`].
     async fn spawn_with_function(
         self: Arc<Self>,
         function_name: String,
@@ -653,15 +413,6 @@ pub trait VmSpawner<E: Send + Sync + 'static = Box<dyn Send + Sync + 'static>>:
         cancel: CancellationToken,
     ) -> Result<OpValue, E>;
 
-    /// Spawn a new VM that invokes a callable BAML value — a raw function,
-    /// closure, or bound method — referenced by a [`bex_external_types::Handle`]
-    /// obtained from a sys-op's `function`-typed argument, with `args`, and
-    /// return its result.
-    ///
-    /// Unlike [`Self::spawn_with_function`], the callee need not be a named
-    /// global — this is how a sys-op invokes a BAML callback (e.g. an HTTP
-    /// server `handler`). Its arguments and result are the runtime's own
-    /// values, as [`Self::spawn_with_function`]'s are.
     async fn spawn_with_callable(
         self: Arc<Self>,
         callable: bex_external_types::Handle,
@@ -670,61 +421,24 @@ pub trait VmSpawner<E: Send + Sync + 'static = Box<dyn Send + Sync + 'static>>:
     ) -> Result<OpValue, E>;
 }
 
-/// Context available to `sys_ops` that need engine-level information.
-///
-/// Most `sys_ops` don't need this — only those marked with `#[uses(engine_ctx)]`
-/// in the DSL use it. The engine populates this at construction time.
-///
-/// All `sys_ops` receive `&SysOpContext` for signature uniformity (keeps `SysOpFn`
-/// as a plain `fn` pointer). Ops that don't use it ignore the parameter.
-///
-/// # Per-call fields
-///
-/// [`SysOpContext`] is the per-call version of [`EngineSysOpContext`].
-// Manual Clone impl: the derive would add an unnecessary `E: Clone` bound,
-// but no field actually stores `E` directly (only `Arc<dyn VmSpawner<E>>`).
 pub struct SysOpContext<E: Send + Sync + 'static = Box<dyn Send + Sync + 'static>> {
-    /// Pre-extracted LLM function metadata, keyed by function name.
-    /// Used by LLM ops that need to look up function prompt templates, client names, etc.
     pub llm_functions: Arc<std::collections::HashMap<String, LlmFunctionInfo>>,
 
-    /// Per-call cancellation token.
-    ///
-    /// Defaults to a never-cancelled token for the shared engine context.
-    /// In `execute_sys_op`, a per-call clone is created with the real token.
     pub cancel: CancellationToken,
 
-    /// Pre-extracted class definitions for output format rendering.
-    /// Keyed by declaration identity.
     pub class_definitions: Arc<indexmap::IndexMap<DefKey, ClassDefinition>>,
 
-    /// Pre-extracted enum definitions for output format rendering.
-    /// Keyed by declaration identity.
     pub enum_definitions: Arc<indexmap::IndexMap<DefKey, EnumDefinition>>,
 
-    /// Recursive type alias definitions for output format rendering.
-    /// Only recursive aliases are stored (non-recursive ones are expanded inline).
-    /// Maps alias identity → target type.
     pub type_alias_definitions: Arc<indexmap::IndexMap<DefKey, SapTy>>,
 
-    /// What a model writes in place of each class instantiation or enum that
-    /// implements `baml.FromLlmOutput`: its `Shape`. Keyed by the class type
-    /// (its arguments with each union flat) or the enum type. Filled per call
-    /// for the types the call's type arguments reach, so the output format
-    /// and `baml.json.schema` describe what the parser reads.
     pub llm_shapes: Arc<indexmap::IndexMap<SapTy, SapTy>>,
 
-    /// Can be used to spawn new VMs.
     pub spawner: Arc<dyn VmSpawner<E>>,
 
-    /// Typed async IO interface for calling back into the runtime IO layer.
-    /// Built once by the engine from the `SysOps` table and shared across calls.
     pub runtime_io: Arc<dyn runtime_io::RuntimeIo>,
 
-    /// The span of the request this call makes. `None` unless telemetry is
-    /// on and the op sends an HTTP request.
     pub network: Option<network::NetworkContext>,
-    /// Native client body readers, joined before the engine recorder closes.
     pub http_readers: Arc<http_readers::HttpReaders>,
 }
 
@@ -745,64 +459,30 @@ impl<E: Send + Sync + 'static> Clone for SysOpContext<E> {
     }
 }
 
-/// The shared part of [`SysOpContext`]. Used in `sys_ops` that need engine-level information.
-/// When passing to a sys op, convert to [`SysOpContext`] with `to_op_context`.
 #[derive(Clone)]
 pub struct EngineSysOpContext {
     pub http_readers: Arc<http_readers::HttpReaders>,
-    /// Pre-extracted LLM function metadata, keyed by function name.
-    /// Used by LLM ops that need to look up function prompt templates, client names, etc.
     pub llm_functions: Arc<std::collections::HashMap<String, LlmFunctionInfo>>,
 
-    /// Pre-extracted class definitions for output format rendering.
-    /// Keyed by declaration identity.
     pub class_definitions: Arc<indexmap::IndexMap<DefKey, ClassDefinition>>,
 
-    /// Pre-extracted enum definitions for output format rendering.
-    /// Keyed by declaration identity.
     pub enum_definitions: Arc<indexmap::IndexMap<DefKey, EnumDefinition>>,
 
-    /// Recursive type alias definitions for output format rendering.
-    /// Only recursive aliases are stored (non-recursive ones are expanded inline).
-    /// Maps alias identity → target type.
     pub type_alias_definitions: Arc<indexmap::IndexMap<DefKey, SapTy>>,
 
-    /// Typed async IO interface, built from the `SysOps` table at engine init.
     pub runtime_io: Arc<dyn runtime_io::RuntimeIo>,
 }
 
-/// Pre-extracted metadata for an LLM function.
-///
-/// This is built during engine construction by reading function objects from the heap,
-/// so that LLM `sys_ops` don't need to access raw heap pointers.
 pub struct LlmFunctionInfo {
-    /// The expected return type, used for response parsing.
     pub return_type: SapTy,
 }
 
-/// A type as the sys-op / SAP lane carries it: heads are
-/// [`TaggedTypeName`](baml_type::TaggedTypeName), so a definition table can be
-/// keyed by declaration identity while still rendering the name a user wrote.
-///
-/// Plain owned data with no heap pointers, which is what lets SAP hold one
-/// across the permit release.
 pub type SapTy = baml_type::RuntimeTy<baml_type::TaggedTypeName>;
 
-/// How the lane's definition tables are keyed: by declaration identity, never
-/// by name. Two declarations a user spelled alike are different keys; a runtime
-/// declaration can no longer shadow a compiled one.
-///
-/// The key is the whole head rather than a bare tag because its `Eq`/`Hash` are
-/// already tag-only, so lookups compare identity — while `Display` still yields
-/// the name, which SAP and the output-format renderer put in front of users. A
-/// bare tag would key correctly and render `#4713`.
 pub type DefKey = baml_type::TaggedTypeName;
 
-/// [`SapTy`]'s symbolic twin: a field's template with class-level generic
-/// references (`TypeArgRef`) preserved, headed by the same lane identity.
 pub type SapTyTemplate = baml_type::TyTemplate<baml_type::TaggedTypeName>;
 
-/// Pre-extracted class definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct ClassDefinition {
     pub name: String,
@@ -810,69 +490,43 @@ pub struct ClassDefinition {
     pub docstring: Option<String>,
     pub alias: Option<String>,
     pub body: ClassDefinitionBody,
-    /// `@@stream.done`: no partial parse until the whole object is complete.
     pub stream_done: bool,
-    /// Set when the class implements `baml.media.Media`: its kind, `Generic`
-    /// for a class outside `baml.media`. Such a class is media, not fields.
     pub media: Option<baml_type::MediaKind>,
 }
 
-/// What a [`ClassDefinition`]'s values are made of.
 #[derive(Clone, Debug)]
 pub enum ClassDefinitionBody {
-    /// Its fields, `@skip` ones included, in declaration order.
     Fields(Vec<ClassFieldDefinition>),
-    /// State that is the runtime's own (a `rust class`, a capability
-    /// such as `reflect.Package`): no value has a JSON form.
     RuntimeOwned,
 }
 
-/// A field in a pre-extracted class definition.
-// Each bool is one flag attribute of the declaration.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct ClassFieldDefinition {
     pub name: String,
     pub field_type: SapTy,
-    /// Symbolic field type with class-level generic references preserved.
-    ///
-    /// `field_type` is intentionally erased for some runtime paths, so
-    /// output-format rendering uses this template when a class is visited
-    /// with concrete type arguments. `None` is retained for synthetic/test
-    /// definitions that only provide an already-realized `field_type`.
     pub field_template: Option<SapTyTemplate>,
     pub description: Option<String>,
     pub docstring: Option<String>,
     pub alias: Option<String>,
     pub skip: bool,
-    /// `@json.rename`: the field's JSON key, under every naming.
     pub json_rename: Option<String>,
-    /// `@json.flatten`: the field holds every key no other field took.
     pub json_flatten: bool,
-    /// `@json.fallback`: the field holds the whole object.
     pub json_fallback: bool,
-    /// `@stream.done`: the field holds its default until its value is complete.
     pub stream_done: bool,
-    /// `@stream.must_exist`: the field has no default, so its class has no
-    /// partial parse until the field is present.
     pub must_exist: bool,
 }
 
-/// Pre-extracted enum definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct EnumDefinition {
     pub name: String,
     pub description: Option<String>,
     pub docstring: Option<String>,
     pub alias: Option<String>,
-    /// Every variant in declaration order, `@skip` ones included. Most readers
-    /// want [`Self::variants`], which a model can be shown.
     pub declared_variants: Vec<EnumVariantDefinition>,
 }
 
 impl EnumDefinition {
-    /// The variants a model can be shown and answer with: every variant but
-    /// the `@skip` ones, in declaration order.
     pub fn variants(&self) -> impl Iterator<Item = &EnumVariantDefinition> {
         self.declared_variants
             .iter()
@@ -880,7 +534,6 @@ impl EnumDefinition {
     }
 }
 
-/// A variant in a pre-extracted enum definition.
 #[derive(Clone, Debug)]
 pub struct EnumVariantDefinition {
     pub name: String,
@@ -888,26 +541,17 @@ pub struct EnumVariantDefinition {
     pub docstring: Option<String>,
     pub alias: Option<String>,
     pub skip: bool,
-    /// `@json.rename`: the variant's JSON string, under every naming.
     pub json_rename: Option<String>,
 }
 
 pub use baml_type::json_inhabit::JsonNaming;
 
 impl EnumVariantDefinition {
-    /// The description the output format shows for this variant; see
-    /// [`rendered_enum_variant_description`].
     pub fn rendered_description(&self) -> Option<String> {
         rendered_enum_variant_description(self.description.as_deref(), self.docstring.as_deref())
     }
 }
 
-/// The description the output format shows after an enum variant's name
-/// (`<name>: <description>`): its `@description` followed by its `///`
-/// docstring, each trimmed, joined by a space. `None` when both are blank.
-///
-/// The parser matches a model's answer against this same text, so the prompt
-/// and the parser cannot disagree about what a variant is called.
 pub fn rendered_enum_variant_description(
     description: Option<&str>,
     docstring: Option<&str>,
@@ -923,7 +567,6 @@ pub fn rendered_enum_variant_description(
 }
 
 impl SysOpContext {
-    /// Create an empty context (for testing or when no LLM functions exist).
     pub fn empty() -> Self {
         struct NeverSpawner;
         #[async_trait]
@@ -966,7 +609,6 @@ impl SysOpContext {
 }
 
 impl EngineSysOpContext {
-    /// Convert to [`SysOpContext`] for passing to a sys op.
     pub fn to_op_context(
         &self,
         cancel: CancellationToken,
@@ -987,45 +629,17 @@ impl EngineSysOpContext {
     }
 }
 
-// ============================================================================
-// Async Completion Utilities
-// ============================================================================
-
-/// Handle for completing an async operation from external code.
-///
-/// This is used for FFI async bridging - the host language receives this handle
-/// and calls `complete()` when the operation finishes.
-///
-/// # Example
-///
-/// ```ignore
-/// // In the binding code:
-/// let (result, handle) = SysOpResult::pending();
-/// spawn_python_task(move || {
-///     let data = python_http_get(url);
-///     handle.complete(Ok(BexExternalValue::String(data)));
-/// });
-/// return result;  // Returns the future to the engine
-/// ```
 pub struct CompletionHandle(tokio::sync::oneshot::Sender<Result<BexExternalValue, OpError>>);
 
 impl CompletionHandle {
-    /// Complete the async operation with the given result.
-    ///
-    /// This resolves the future returned by `SysOpResult::pending()`.
     pub fn complete(self, result: Result<BexExternalValue, OpError>) {
-        // Ignore send error - receiver was dropped (operation cancelled)
         let _ = self.0.send(result);
     }
 }
 
-/// What a host completes an operation with through its [`CompletionHandle`]:
-/// a value it built, or the error it completed with.
 pub type HostCompletion = Pin<Box<dyn Future<Output = Result<BexExternalValue, OpError>> + Send>>;
 
 impl CompletionHandle {
-    /// A completion a host settles later: the future, and the handle that
-    /// settles it. Dropping the handle unsettled cancels `operation`.
     pub fn pending(operation: SysOp) -> (HostCompletion, Self) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let future =
@@ -1035,13 +649,6 @@ impl CompletionHandle {
 }
 
 impl SysOpResult {
-    /// Create a pending async result that can be completed externally.
-    ///
-    /// Returns a tuple of:
-    /// - `SysOpResult::Async` containing the future
-    /// - `CompletionHandle` to complete the operation
-    ///
-    /// The future will resolve when `handle.complete()` is called.
     pub fn pending(operation: SysOp) -> (Self, CompletionHandle) {
         let (completion, handle) = CompletionHandle::pending(operation);
         let future = Box::pin(async move { completion.await.map(OpValue::External) });
@@ -1085,7 +692,6 @@ mod tests {
 
     #[test]
     fn resolve_name_suffix_scan_unique() {
-        // Namespaced function — bare lookup falls through to suffix scan.
         let m = map(&[("user.lorem.Summarize", 7), ("baml.json.stringify", 3)]);
         match resolve_name(&m, "Summarize") {
             ResolveOutcome::Found(k, v) => {
@@ -1108,10 +714,6 @@ mod tests {
         assert!(matches!(resolve_name(&m, "Nope"), ResolveOutcome::NotFound));
     }
 
-    /// Exact match must win over a suffix collision elsewhere in the map,
-    /// so a fully qualified call can't be diverted by an unrelated `.{name}`
-    /// key. Regression: this is the property `BexEngine::lookup_function`
-    /// relies on for stdlib calls like `baml.json.stringify`.
     #[test]
     fn resolve_name_exact_beats_suffix() {
         let m = map(&[("baml.json.stringify", 1), ("user.lorem.stringify", 2)]);
@@ -1136,12 +738,10 @@ mod tests {
     async fn test_completion_handle() {
         let (result, handle) = SysOpResult::pending(SysOp::BamlSysShell);
 
-        // Complete in another task
         tokio::spawn(async move {
             handle.complete(Ok(BexExternalValue::String("done".into())));
         });
 
-        // Await the result
         match result {
             SysOpResult::Async(fut) => {
                 let value = fut.await.unwrap();
@@ -1167,10 +767,6 @@ mod tests {
         }
     }
 
-    /// Every `VmBamlError` variant must map to some `SysOpErrorCategory`
-    /// (the generated `#[throws(...)]` contract tables are keyed by it).
-    /// Exercises each variant once; the assertion is just that
-    /// `category()` doesn't panic on any branch.
     #[test]
     fn category_mapping_covers_all_variants() {
         use bex_vm_types::errors::VmBamlError;

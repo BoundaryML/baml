@@ -20,56 +20,26 @@ import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.process.ExecOperations;
 
-/**
- * Runs {@code baml generate} to produce the typed BAML Java SDK.
- *
- * <p>Cacheable and incremental: the declared inputs are {@code baml.toml}, the
- * files in {@link #getBamlSources()}, and the resolved CLI version string; the output
- * is {@code build/generated/sources/baml/java/main}. Gradle skips the task as
- * {@code UP-TO-DATE} when none of those changed.
- *
- * <p>The output directory is cleaned before each generation (BAML's own
- * {@code generate} does not remove stale files — a renamed/deleted BAML class
- * would otherwise leave a stale {@code .java} that still compiles).
- */
 @CacheableTask
 public abstract class GenerateBamlTask extends DefaultTask {
 
-    /** The {@code baml} executable (bare name resolved on PATH, or abs path). */
     @Internal
     public abstract Property<String> getBamlExecutable();
 
-    /** The project directory passed to the CLI as {@code --project-dir}. */
     @Internal
     public abstract DirectoryProperty getSrcDir();
 
-    /** {@code baml.toml} — a declared input so config changes retrigger generation. */
     @InputFile
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract RegularFileProperty getBamlToml();
 
-    /**
-     * Every file under {@code baml_src/}, the BAML manifests and the ignore
-     * files. When the package is in a workspace, those of the whole workspace,
-     * so a change in a package it depends on counts too. The CLI alone
-     * decides which of them belong to the package; a change in any other only
-     * costs an extra run.
-     */
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract ConfigurableFileCollection getBamlSources();
 
-    /**
-     * The resolved CLI version (from {@code baml --version}). An {@code @Input}
-     * so a toolchain bump retriggers generation. Wired by {@link BamlPlugin} to
-     * a provider that returns an empty string when the executable is missing or
-     * fails to run — in which case {@link #generate()} fails with an install
-     * hint (never at configuration time).
-     */
     @Input
     public abstract Property<String> getBamlVersion();
 
-    /** {@code build/generated/sources/baml/java/main} — the generated tree root. */
     @OutputDirectory
     public abstract DirectoryProperty getOutputDir();
 
@@ -83,17 +53,11 @@ public abstract class GenerateBamlTask extends DefaultTask {
     public void generate() {
         String executable = getBamlExecutable().get();
 
-        // Empty version = the CLI could not be run at input-snapshot time. Fail
-        // the TASK (execution phase) with a clear install hint, not the config.
         String version = getBamlVersion().getOrElse("");
         if (version.isBlank()) {
             throw new GradleException(missingExecutableMessage(executable));
         }
 
-        // A bare executable name is resolved against PATH ourselves (Gradle's
-        // exec does not reliably search PATH for the child process), so the
-        // default `bamlExecutable = "baml"` works. Path-qualified names are
-        // handed to Gradle verbatim (it resolves them against the project dir).
         String resolvedExecutable = executable;
         if (!isPathQualified(executable)) {
             File onPath = findOnPath(executable);
@@ -106,15 +70,8 @@ public abstract class GenerateBamlTask extends DefaultTask {
 
         File outputRoot = getOutputDir().get().getAsFile();
 
-        // Clean the output dir before generation (stale-file hazard: generate
-        // does not remove files for renamed/deleted BAML classes).
         getFileSystemOperations().delete(spec -> spec.delete(outputRoot));
 
-        // Generated files declare `package baml_sdk.*`, so the emitter's output
-        // root must be a `baml_sdk/` directory whose parent is the source root.
-        // With `-o`, the CLI writes verbatim (no auto-appended `baml_sdk`), so
-        // point it at <outputRoot>/baml_sdk and register <outputRoot> as the
-        // source root (done by BamlPlugin).
         File sdkDir = new File(outputRoot, "baml_sdk");
         //noinspection ResultOfMethodCallIgnored
         sdkDir.mkdirs();
@@ -135,7 +92,6 @@ public abstract class GenerateBamlTask extends DefaultTask {
         return new File(executable).isAbsolute() || executable.contains(File.separator);
     }
 
-    /** Locates a bare executable name on {@code PATH}, or {@code null} if absent. */
     private static File findOnPath(String executable) {
         String path = System.getenv("PATH");
         if (path == null) {

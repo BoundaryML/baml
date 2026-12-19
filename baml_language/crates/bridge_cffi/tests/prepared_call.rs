@@ -1,7 +1,3 @@
-//! `decode_invocation_request` pins a handle target while the SDK's key is still live, so
-//! the SDK releasing that key between an adapter returning and its executor
-//! running the call cannot invalidate the call.
-
 use std::collections::HashMap;
 
 use bridge_cffi::baml_bridge::cffi::{
@@ -53,8 +49,6 @@ async fn prepared_handle_call_survives_release_of_its_key() {
     )
     .unwrap();
 
-    // A request cancelled after bridge preparation must reach the same
-    // admission gate, without executing the target.
     let request = bridge_cffi::decode_invocation_request(&call_args(
         CallTarget::FunctionName("make_adder".to_string()),
         ("base", 40),
@@ -75,7 +69,6 @@ async fn prepared_handle_call_survives_release_of_its_key() {
     };
     assert_eq!(class.name, "baml.panics.Cancelled");
 
-    // The callable reaches the host as a handle-table key the SDK now owns.
     let request = bridge_cffi::decode_invocation_request(&call_args(
         CallTarget::FunctionName("make_adder".to_string()),
         ("base", 40),
@@ -86,9 +79,6 @@ async fn prepared_handle_call_survives_release_of_its_key() {
         panic!("expected the callable as a handle");
     };
 
-    // Prepare the call through that key, then release it before invoking:
-    // the window between `call_function` returning and its task running.
-    // A closure's parameters are unnamed on the wire, so they go by position.
     let request = bridge_cffi::decode_invocation_request(&call_args(
         CallTarget::FunctionHandle(handle.key),
         ("arg0", 2),

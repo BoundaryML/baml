@@ -1,13 +1,8 @@
-//! A traced HTTP request, sanitized on the VM thread before it is captured.
-//! Requests carry API keys: header values outside the allowlists, URL query
-//! values and URL credentials are recorded as hashes, never as themselves.
 use btel_records::NetworkEventName;
 pub(super) use btel_settings::network::hash;
 use btel_settings::{network as settings, network::Scrub};
 use sys_types::network::NetworkEventKind;
 
-/// A traced request's URL, sanitized: telemetry hashes, so equal values can be
-/// recognized across its records.
 pub(super) fn sanitize_url(url: &str) -> String {
     settings::sanitize_url(url, Scrub::Telemetry)
 }
@@ -18,8 +13,6 @@ pub(super) enum Direction {
     Response,
 }
 
-/// Names lowercased, one entry per name: values a name repeats are joined
-/// with `, `. Each value is kept when its name is allowlisted, else hashed.
 pub(super) fn sanitize_headers(
     headers: &[(String, String)],
     direction: Direction,
@@ -55,10 +48,6 @@ fn allowed(name: &str, direction: Direction) -> bool {
     }
 }
 
-/// What a captured error must not quote of a request's raw `url`: the URL
-/// and its query string, each with its sanitized form. Each is rewritten both
-/// as sent and as scrubbed for logs ([`Scrub::Log`]), which is how the native
-/// transport's errors quote it: telemetry records the hashed form either way.
 pub(super) fn url_rewrites(url: &str) -> Vec<(String, String)> {
     let sanitized = sanitize_url(url);
     let logged = settings::sanitize_url(url, Scrub::Log);
@@ -81,7 +70,6 @@ pub(super) fn url_rewrites(url: &str) -> Vec<(String, String)> {
     rewrites
 }
 
-/// `url`'s query string, without the `?` or a fragment; `None` when empty.
 fn query(url: &str) -> Option<&str> {
     url.split('#')
         .next()
@@ -104,26 +92,19 @@ pub(super) fn event_name(kind: &NetworkEventKind) -> NetworkEventName {
     }
 }
 
-/// A network snapshot's value, built from sanitized Rust values.
 pub(super) enum NetworkPayload<'a> {
-    /// `{request: {method, url, headers, body}}`, without `body` when bodies
-    /// are not recorded.
     Request {
         method: &'a str,
         url: &'a str,
         headers: &'a [(String, String)],
         body: Option<&'a [u8]>,
     },
-    /// `{status, headers}`.
     Connection {
         status: u16,
         headers: &'a [(String, String)],
     },
-    /// Owned native transport error, without VM heap references.
     Error { message: &'a str, timeout: bool },
-    /// A whole body: a string when it is UTF-8, otherwise bytes.
     Body(&'a [u8]),
-    /// `{event, data, id}`, with null for an absent event or id.
     SseEvent {
         event: Option<&'a str>,
         data: &'a str,
@@ -184,11 +165,9 @@ mod tests {
                     "set-cookie",
                     &format!("{}, {}", hash("session=a"), hash("theme=b"))
                 ),
-                // Allowlisted for requests only.
                 ("anthropic-version", &hash("2023-06-01")),
             ])
         );
-        // Response prefixes do not apply to requests.
         assert_eq!(
             sanitize_headers(&raw[..1], Direction::Request),
             headers(&[("x-ratelimit-remaining-requests", &hash("99"))])
@@ -204,7 +183,6 @@ mod tests {
             [
                 (url.to_owned(), sanitize_url(url)),
                 ("key=secret&alt=json".to_owned(), query.clone()),
-                // As the native transport quotes it, scrubbed for logs.
                 (
                     "https://example.com/v1?key=REDACTED&alt=json#REDACTED".to_owned(),
                     sanitize_url(url)

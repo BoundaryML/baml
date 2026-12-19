@@ -1,8 +1,5 @@
-//! Error types for bridge_cffi.
-
 use thiserror::Error;
 
-/// Errors that can occur during bridge operations.
 #[derive(Debug, Error)]
 pub enum BridgeError {
     #[error(transparent)]

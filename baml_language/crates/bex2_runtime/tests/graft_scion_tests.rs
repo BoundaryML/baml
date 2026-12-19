@@ -1,5 +1,3 @@
-//! End-to-end integration tests for [`bex2_runtime::graft::graft_scion`].
-
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{
@@ -117,13 +115,6 @@ struct TestHost {
     _tables: Box<Tables>,
 }
 
-/// Builds a host program with:
-/// - pkg 0: `baml` (`Language(Baml)`)
-/// - pkg 1: `leaf` (left leaf) — declares `sub::Point` (tag 200), enum `sub::Color::{Red}`,
-///   method `sub::Point::score`, free fn `sub::helper`, alias `sub::Alias`, global `sub::G` (slot 1)
-/// - pkg 2: `leaf` (right leaf, SAME `claimed_name` as pkg 1!) — declares `sub::Point` (tag 201), global `sub::G` (slot 2)
-/// - pkg 3: `mid` — edges `("left", 1)` and `("right", 2)`
-/// - pkg 4: `app` (root) — declares `Target` (tag 202) and interface `Describe` (tag 203)
 fn setup_host() -> TestHost {
     let meta = StaticProgramMetadata {
         root_package_idx: 4,
@@ -700,18 +691,18 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
     assert_eq!(read_u64(16), 200);
     assert_eq!(read_u64(24), 201);
 
-    assert_ne!(read_u64(32), 0); // sub::Color::Red
-    assert_ne!(read_u64(40), 0); // sub::Alias
+    assert_ne!(read_u64(32), 0);
+    assert_ne!(read_u64(40), 0);
     assert_eq!(read_u64(48), (dummy_host_fn as *const ()).addr() as u64);
     assert_eq!(read_u64(56), (dummy_method_fn as *const ()).addr() as u64);
-    assert_eq!(read_u32(64), 1); // left leaf sub::G
-    assert_eq!(read_u32(68), 2); // right leaf sub::G
+    assert_eq!(read_u32(64), 1);
+    assert_eq!(read_u32(68), 2);
     assert_eq!(read_u32(72), grafted.global_base);
     assert_eq!(
         unsafe { dyn_pkg_ref.global_slots.as_slice_unchecked() }[0].value,
         grafted.global_base
     );
-    assert_ne!(read_u64(80), 0); // LangPackage::Baml
+    assert_ne!(read_u64(80), 0);
 
     let target_val = unsafe {
         let mut out = Value::NULL;
@@ -842,8 +833,6 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
         Ok((500u32, 900u32, Box::new(()) as Box<dyn Any + Send + Sync>))
     };
 
-    // Prepare and drop without committing: `Runtime::globals` must not have grown,
-    // and the reserved global slot must be reclaimed for the next graft.
     let dropped_prepared = unsafe {
         prepare_scion(
             &mut host.worker,
@@ -865,7 +854,6 @@ fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     );
     drop(dropped_prepared);
 
-    // Second prepare + commit must reuse the reclaimed global slot (`initial_globals_len`).
     let prepared = unsafe {
         prepare_scion(
             &mut host.worker,

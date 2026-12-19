@@ -1,13 +1,7 @@
-//! Canonical schema-level type definitions shared across the compiler pipeline.
-//!
-//! These types represent classes, enums, functions, and type aliases as they
-//! appear in the compiled schema.
-
 use baml_base::Name;
 
 use crate::Ty;
 
-/// Top-level container for all schema definitions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaDefs {
     pub classes: Vec<ClassDef>,
@@ -16,7 +10,6 @@ pub struct SchemaDefs {
     pub type_aliases: Vec<TypeAliasDef>,
 }
 
-/// A class definition with resolved field types and propagated attributes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDef {
     pub name: Name,
@@ -25,7 +18,6 @@ pub struct ClassDef {
     pub alias: Option<String>,
 }
 
-/// A field within a class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldDef {
     pub name: Name,
@@ -35,7 +27,6 @@ pub struct FieldDef {
     pub skip: bool,
 }
 
-/// An enum definition with propagated attributes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDef {
     pub name: Name,
@@ -44,7 +35,6 @@ pub struct EnumDef {
     pub alias: Option<String>,
 }
 
-/// A variant within an enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumVariantDef {
     pub name: Name,
@@ -53,7 +43,6 @@ pub struct EnumVariantDef {
     pub skip: bool,
 }
 
-/// A function definition with resolved parameter/return types.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionDef {
     pub name: Name,
@@ -62,25 +51,19 @@ pub struct FunctionDef {
     pub body_kind: FunctionBodyKind,
 }
 
-/// A function parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamDef {
     pub name: Name,
     pub ty: Ty,
 }
 
-/// The kind of function body — determines how the runtime dispatches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBodyKind {
-    /// Declarative LLM function with a client reference.
     Llm { client: String },
-    /// Imperative expression function — compiled to bytecode.
     Expr,
-    /// Function body is missing (error recovery in HIR).
     Missing,
 }
 
-/// A type alias definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeAliasDef {
     pub name: Name,

@@ -1,12 +1,3 @@
-//! `baml_sdkgen_types::Ty` → Rust expression building its wire `BamlTy`.
-//!
-//! The engine converts nothing: a list, map, class or callable node states
-//! its exact type. A Rust type cannot spell every BAML type (a literal or
-//! enum-variant type translates to its base Rust type), so the statement is
-//! the declared BAML type, built here, rather than the Rust type's own
-//! `baml_ty()`. A type variable has no BAML spelling of its own: the caller
-//! says how each is spelled where the expression is emitted.
-
 use baml_base::{Literal, MediaKind};
 use baml_sdkgen_types::{CodegenFunctionParamMode, Ty};
 use proc_macro2::TokenStream;
@@ -17,13 +8,8 @@ use crate::{
     unions,
 };
 
-/// How a type variable's wire type is spelled where the expression is
-/// emitted, or `None` for a variable not in scope there.
 pub(crate) type TypeVarSpelling<'a> = &'a dyn Fn(&str) -> Option<TokenStream>;
 
-/// Each type variable in `scope` is a Rust generic parameter of the emitted
-/// item, spelled as the BAML type of the Rust type the item is instantiated
-/// with.
 pub(crate) fn own_type_var(scope: &[String]) -> impl Fn(&str) -> Option<TokenStream> + '_ {
     move |name| {
         scope.iter().any(|param| param == name).then(|| {
@@ -33,7 +19,6 @@ pub(crate) fn own_type_var(scope: &[String]) -> impl Fn(&str) -> Option<TokenStr
     }
 }
 
-/// The expression building the wire `BamlTy` of declared type `ty`.
 pub(crate) fn wire_ty(
     ty: &Ty,
     ctx: &TyCtx<'_>,
@@ -64,8 +49,6 @@ pub(crate) fn wire_ty(
                 Literal::Int(value) => quote! { IntValue(#value) },
                 Literal::Bool(value) => quote! { BoolValue(#value) },
                 Literal::String(value) => quote! { StringValue(#value.to_string()) },
-                // The wire spells bigint and float literals as their decimal
-                // text.
                 Literal::Bigint(value) => {
                     let value = value.to_string();
                     quote! { BigintValue(#value.to_string()) }
@@ -126,8 +109,6 @@ pub(crate) fn wire_ty(
             let value = wire_ty(value, ctx, type_var)?;
             quote! { #internal::map_ty(#key, #value) }
         }
-        // Spelled as the engine spells a union: a member and `null` as the
-        // member's optional, any other union by all its members in order.
         Ty::Union(members) => {
             let (non_null, nullable) = unions::strip_null(members);
             match (non_null.as_slice(), nullable) {
@@ -166,9 +147,6 @@ pub(crate) fn wire_ty(
         Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),
         Ty::Unknown => leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) }),
         Ty::Never => leaf(quote! { Never(::baml_bridge::wire::BamlTyNever {}) }),
-        // Only a recursive alias exists as a declaration at run time: the
-        // stdlib's `json` is spelled by name, and a statement spells any other
-        // emitted alias by its body.
         Ty::TypeAlias(name) if crate::translate_ty::is_canonical_json(name) => {
             let fqn = name.to_string();
             quote! { #internal::type_alias_ty(#fqn) }
@@ -190,15 +168,12 @@ pub(crate) fn wire_ty(
     })
 }
 
-/// The expressions building a function type's parts: one
-/// `BamlTyFunctionParam` per parameter, the return type and the throws type.
 pub(crate) struct FunctionParts {
     pub(crate) params: Vec<TokenStream>,
     pub(crate) ret: TokenStream,
     pub(crate) throws: TokenStream,
 }
 
-/// The parts of the function type `(params) -> ret throws throws`.
 pub(crate) fn function_parts(
     params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,

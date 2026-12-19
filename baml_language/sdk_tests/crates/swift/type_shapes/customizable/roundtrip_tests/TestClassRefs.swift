@@ -1,5 +1,3 @@
-// Roundtrip coverage for `Baml.class_refs` — port of python_pydantic2
-// `roundtrip_tests/test_class_refs.py`.
 import XCTest
 import Baml
 

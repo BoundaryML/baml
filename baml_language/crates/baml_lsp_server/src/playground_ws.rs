@@ -1,13 +1,4 @@
-//! WebSocket message types for the playground protocol.
-//!
-//! Single source of truth for all messages exchanged between the Rust
-//! playground server and the webview (TypeScript) over `/api/ws`.
-
 use serde::{Deserialize, Serialize};
-
-// ---------------------------------------------------------------------------
-// Client -> Server (webview sends these)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
@@ -19,8 +10,6 @@ pub enum WsInMessage {
         project: String,
         #[serde(rename = "functionName")]
         function_name: String,
-        /// The arguments as one JSON object keyed by parameter name; the
-        /// engine hydrates each against its declared type.
         args: String,
     },
     #[serde(rename = "startPreviewRun")]
@@ -33,7 +22,6 @@ pub enum WsInMessage {
         helper: String,
         #[serde(rename = "functionName")]
         function_name: String,
-        /// The arguments as one JSON object keyed by parameter name.
         args: String,
     },
     #[serde(rename = "cancelRun")]
@@ -75,8 +63,6 @@ pub enum WsInMessage {
         request_id: u64,
         filter: Option<RunListFilter>,
     },
-    /// Read one captured value's media bytes by content id. Values travel
-    /// with media as a descriptor; this fetches the bytes on demand.
     #[serde(rename = "readTelemetryMedia")]
     ReadTelemetryMedia {
         #[serde(rename = "requestId")]
@@ -84,16 +70,12 @@ pub enum WsInMessage {
         project: String,
         cid: String,
     },
-    /// List executions in the project's `profiles-v1` store. Structure and
-    /// timing live there, not in the run store.
     #[serde(rename = "listExecutions")]
     ListExecutions {
         #[serde(rename = "requestId")]
         request_id: u64,
         project: String,
     },
-    /// Read one execution's threads, calling contexts, retained spans, and
-    /// errors.
     #[serde(rename = "openExecution")]
     OpenExecution {
         #[serde(rename = "requestId")]
@@ -190,10 +172,8 @@ pub enum WsInMessage {
         line: u32,
         column: u32,
     },
-    /// User set/overrode an env var in the UI.
     #[serde(rename = "setEnvVar")]
     SetEnvVar { key: String, value: String },
-    /// User deleted an env var override in the UI.
     #[serde(rename = "deleteEnvVar")]
     DeleteEnvVar { key: String },
 }
@@ -233,10 +213,6 @@ pub enum RunListVisibility {
     IncludeHidden,
     AllForDebug,
 }
-
-// ---------------------------------------------------------------------------
-// Server -> Client (server pushes these)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Clone)]
 #[serde(tag = "type")]
@@ -293,8 +269,6 @@ pub enum WsOutMessage {
         #[serde(rename = "requestId")]
         request_id: u64,
         executions: Vec<serde_json::Value>,
-        /// Set when the project has no profile store yet. The client renders
-        /// an empty state, not an error: nothing has run here.
         #[serde(rename = "storeMissing", skip_serializing_if = "std::ops::Not::not")]
         store_missing: bool,
     },
@@ -348,15 +322,12 @@ pub enum WsOutMessage {
     },
     #[serde(rename = "envVarRequest")]
     EnvVarRequest { id: u64, variable: String },
-    /// Bulk send of all process env vars on session init.
     #[serde(rename = "processEnvVars")]
     ProcessEnvVars {
         vars: std::collections::HashMap<String, String>,
     },
-    /// An env var was resolved from the server's process environment.
     #[serde(rename = "envVarFromShell")]
     EnvVarFromShell { variable: String, value: String },
-    /// Server asks the playground UI to prompt the user for input.
     #[serde(rename = "inputRequest")]
     InputRequest {
         id: u64,
@@ -364,14 +335,12 @@ pub enum WsOutMessage {
         #[serde(rename = "callId")]
         call_id: u64,
     },
-    /// Notifies all clients that an input request was already resolved.
     #[serde(rename = "inputResolved")]
     InputResolved {
         id: u64,
         #[serde(rename = "callId")]
         call_id: u64,
     },
-    /// Env var names referenced in BAML source code (from compilation).
     #[serde(rename = "knownEnvVarNames")]
     KnownEnvVarNames { names: Vec<String> },
     #[serde(rename = "fetchLogNew")]

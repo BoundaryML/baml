@@ -1,4 +1,3 @@
-# Java SDK emitter.
 [package]
 name = "sdkgen_java"
 version = { workspace = true }

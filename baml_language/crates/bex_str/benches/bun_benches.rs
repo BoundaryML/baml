@@ -1,18 +1,3 @@
-//! Ports of Bun's string microbenchmarks to `BexStr`.
-//!
-//! Source (paths relative to the Bun repo root):
-//! `bench/snippets/string-{search,includes,equality-16bit}.mjs` and
-//! `bench/snippets/text-{encoder,decoder}.mjs`.
-//!
-//! Each benchmark is one call of the original benchmark's run function, with
-//! the same inputs. JS string methods map to the BAML `String` method of the
-//! same meaning, implemented in `common/mod.rs` (`mod baml`) exactly as
-//! `bex_vm/src/package_baml/string.rs` implements it, so the timings are what
-//! the BAML runtime would pay for the string work (minus VM dispatch).
-//!
-//! JS indexes by UTF-16 code unit; BAML by `char`. The two agree on every
-//! input here except where noted at the benchmark.
-
 use bex_str::BexStr;
 use divan::{Bencher, black_box};
 
@@ -27,7 +12,6 @@ fn main() {
     divan::main();
 }
 
-/// JS `s += ch` repeated `len` times: an append-built rope, as in the originals.
 fn make_string(len: usize, ch: &str) -> BexStr {
     let ch = s(ch);
     let mut out = BexStr::empty();
@@ -36,11 +20,6 @@ fn make_string(len: usize, ch: &str) -> BexStr {
     }
     out
 }
-
-// ═══ Bun: bench/snippets/string-search.mjs ═══════════════════════════════════
-//
-// Each benchmark runs one operation over 64 generated strings. The two regexp
-// `match` benchmarks are not ported (BexStr has no regex engine).
 
 const SEARCH_N: usize = 64;
 
@@ -164,8 +143,6 @@ fn bun_search_substring_urls(bencher: Bencher) {
     });
 }
 
-// ═══ Bun: bench/snippets/string-includes.mjs ═════════════════════════════════
-
 const INCLUDES_SHORT: &str = "The quick brown fox jumps over the lazy dog";
 
 fn includes_bench(bencher: Bencher, long: bool, needle: &str) {
@@ -208,20 +185,12 @@ fn bun_includes_long_miss(bencher: Bencher) {
     includes_bench(bencher, true, "cat");
 }
 
-/// `includes("fox", 10)`: BAML's `includes` takes no position, so this uses
-/// the positional search behind `index_of` with a start.
 #[divan::bench]
 fn bun_includes_with_position(bencher: Bencher) {
     let hay = s(INCLUDES_SHORT);
     let needle = s("fox");
     bencher.bench(|| baml::index_of_from(black_box(&hay), &needle, 10).is_some());
 }
-
-// ═══ Bun: bench/snippets/string-equality-16bit.mjs ═══════════════════════════
-//
-// The original times 1e6 iterations of { a === b; a === c } on two distinct,
-// append-built strings with equal content and one that differs in the last
-// char. One benchmark call here is one iteration.
 
 fn equality_bench(bencher: Bencher, len: usize) {
     let a = baml::add(&make_string(len, "α"), &s("β"));
@@ -242,11 +211,6 @@ fn bun_equality_65_char_16bit(bencher: Bencher) {
 fn bun_equality_256_char_16bit(bencher: Bencher) {
     equality_bench(bencher, 255);
 }
-
-// ═══ Bun: bench/snippets/text-encoder.mjs and text-decoder.mjs ═══════════════
-//
-// `TextEncoder.encode(s)` → `s.to_utf8()`; `TextDecoder.decode(b)` →
-// `string.from_utf8(b)`. The Node `Buffer#toString` variants are not ported.
 
 const TEXT_SHORT: &str = "Hello World!";
 const TEXT_SHORT_UTF16: &str = "Hello World 💕💕💕";

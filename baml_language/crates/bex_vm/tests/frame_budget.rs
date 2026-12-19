@@ -1,5 +1,3 @@
-//! Rust observes the frame layout, backing capacity, and simultaneous live frames;
-//! BAML test blocks cannot inspect these storage invariants.
 use std::{
     fmt::Write as _,
     sync::{Arc, atomic::AtomicBool},
@@ -53,17 +51,14 @@ const SOURCE: &str = r#"
     }
 "#;
 
-/// A conservative recursion upper bound, even before accounting for values.
 fn maximum_slots() -> usize {
     THREAD_STACK_BUDGET_BYTES / size_of::<Frame>()
 }
 
-/// Create an opcode-yielding VM so storage peaks remain observable.
 fn make_vm(program: Program, entry: &str, depth: i64) -> BexVm {
     let index = program.rendered_callables()[entry].object.raw();
     let flag = Arc::new(AtomicBool::new(true));
     let mut vm = BexVm::from_program(program, Arc::clone(&flag)).unwrap();
-    // Every-op yields observe live storage without consuming another VM frame.
     vm.early_yield = EarlyYieldCheck::with_interval(flag, 1);
     vm.set_entry_point(vm.heap.compile_time_ptr(index), &[Value::int(depth)]);
     vm
@@ -79,7 +74,6 @@ struct Observation {
     bytes: usize,
 }
 
-/// Execute while checking the backing-capacity invariant after every yield.
 fn drive(vm: &mut BexVm) -> Observation {
     let mut peak = 0;
     let mut capacity = 0;
@@ -94,16 +88,12 @@ fn drive(vm: &mut BexVm) -> Observation {
         let allocated =
             vm.frames.capacity() * size_of::<Frame>() + vm.stack.capacity() * size_of::<Value>();
         bytes = bytes.max(allocated);
-        // Also stop a regressed unbounded allocator promptly, rather than
-        // letting this negative control exhaust the test process's memory.
         assert!(vm.frames.len() <= maximum_slots());
         assert!(allocated <= THREAD_STACK_BUDGET_BYTES);
     };
     let result = loop {
         sample(vm);
         let state = vm.exec();
-        // Observe capacity retained by a failing instruction too, after the
-        // unwinder has removed its live frames/values.
         sample(vm);
         match state {
             Ok(VmExecState::EarlyYield) => {}
@@ -129,7 +119,6 @@ fn drive(vm: &mut BexVm) -> Observation {
     }
 }
 
-/// Find a fresh VM's practical depth boundary for this source and layout.
 fn boundary(program: &Program, entry: &str) -> i64 {
     let failure = drive(&mut make_vm(
         program.clone(),
@@ -137,9 +126,6 @@ fn boundary(program: &Program, entry: &str) -> i64 {
         i64::try_from(maximum_slots()).unwrap(),
     ));
     assert_eq!(failure.result, Err("panics.StackOverflow".to_string()));
-    // These programs have one entry frame plus depth(n)..depth(0). The
-    // observed failing run locates the boundary without a layout-specific
-    // count or repeatedly replaying a full binary search in ordinary CI.
     let mut candidate = i64::try_from(failure.peak.saturating_sub(2)).unwrap();
     loop {
         let result = drive(&mut make_vm(program.clone(), entry, candidate)).result;
@@ -161,7 +147,6 @@ fn boundary(program: &Program, entry: &str) -> i64 {
 }
 
 #[test]
-/// Both dispatchers must respect the combined budget, including retained capacity.
 fn exact_and_general_calls_execute_to_the_measured_budget() {
     let program = compile_source(SOURCE);
     for entry in ["user.main", "user.generic_main"] {
@@ -186,13 +171,9 @@ fn exact_and_general_calls_execute_to_the_measured_budget() {
 }
 
 #[test]
-/// Real locals must lower practical recursion depth under the same byte budget.
 fn larger_frames_consume_more_of_the_shared_budget() {
     let mut source = SOURCE.to_string();
     source.push_str("function wide_depth(n: int) -> int { ");
-    // A division can fail, so each one is evaluated where it is written,
-    // in front of the call, and its result is live across it. An addition
-    // cannot, and would be evaluated after the call instead.
     for index in 0..64 {
         write!(source, "let local{index} = n / {}; ", index + 1).unwrap();
     }
@@ -216,7 +197,6 @@ fn larger_frames_consume_more_of_the_shared_budget() {
 }
 
 #[test]
-/// Overflow must preserve named, ordinary wildcard, and panic wildcard behavior.
 fn the_next_frame_is_a_panic_with_the_existing_catching_boundary() {
     let depth = i64::try_from(maximum_slots() - 1).unwrap();
     for (entry, expected) in [
@@ -247,12 +227,8 @@ fn the_next_frame_is_a_panic_with_the_existing_catching_boundary() {
 }
 
 #[test]
-/// Callback continuations and bytecode calls must consume the same backing budget.
 fn indirect_and_native_callback_frames_share_the_budget() {
     for entry in ["user.indirect_main", "user.native_main"] {
-        // These paths use multiple frame records per source-level recursion.
-        // Keep a positive case far beyond 256 frames, then exceed the byte
-        // budget with a depth based on this build's layout, never a foreign one.
         let success = 1000;
         let mut vm = make_vm(compile_source(SOURCE), entry, success);
         let observation = drive(&mut vm);
@@ -269,9 +245,6 @@ fn indirect_and_native_callback_frames_share_the_budget() {
         );
         assert!(observation.bytes <= THREAD_STACK_BUDGET_BYTES);
     }
-    // Exercise three root-depth offsets around native callback dispatch.
-    // Either record or value growth may exhaust the combined budget; the
-    // failing phase depends on layout and the two arrays' growth histories.
     for entry in ["user.native_depth", "user.native_padded"] {
         let mut vm = make_vm(
             compile_source(SOURCE),
@@ -304,7 +277,6 @@ fn indirect_and_native_callback_frames_share_the_budget() {
     clippy::print_stderr,
     reason = "manual measurement probe reports observed layout and capacity"
 )]
-/// Report observed release layout and capacity for the requested recursion input.
 fn measure_frame_capacity() {
     let input = std::env::var("BAML_PROBE_DEPTH").unwrap();
     let locals = std::env::var("BAML_PROBE_LOCALS")

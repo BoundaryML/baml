@@ -1,4 +1,3 @@
-//! Context queries against engine-produced files, including delayed CAS publication.
 mod support;
 
 use baml_query_btel::{Index, IndexOptions, QueryRequest};
@@ -65,7 +64,6 @@ async fn independent_engine_contexts_and_empty_defaults_in_one_process() {
         launch_context: launch_context("second"),
         ..Default::default()
     });
-    // Construct the default after explicit contexts to catch hidden initialization order.
     let empty = std::sync::Arc::new(
         bex_engine::BexEngine::new(
             baml_test_support::compile_source(ENGINE_CONTEXT_SOURCE),
@@ -179,7 +177,6 @@ async fn process_context_empty_legacy_and_missing_cas_in_both_ingesters() {
             for (path, file) in &mut files {
                 file.header.as_mut().unwrap().initial_context_cas_id =
                     (!legacy).then_some(original);
-                // No event references: process context must survive snapshot cleanup alone.
                 file.spans = None;
                 std::fs::write(path, file.encode_to_vec()).unwrap();
             }
@@ -197,7 +194,6 @@ async fn process_context_empty_legacy_and_missing_cas_in_both_ingesters() {
             );
             if !legacy {
                 std::fs::remove_file(&cas_path).unwrap();
-                // Rebuild to forget the previously hydrated snapshot.
                 drop(index);
                 std::fs::remove_file(layout.root.join("query.sqlite")).unwrap();
                 let mut options = IndexOptions::default();

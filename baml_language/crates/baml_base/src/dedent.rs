@@ -1,14 +1,7 @@
-//! Backtick-string dedenting.
-//!
-//! [`dedent_backtick`] is the whole surface: multi-line auto-dedent for BEP-049
-//! backtick string literals.
-
-/// Whitespace that represents source layout rather than authored Unicode text.
 fn is_layout_whitespace(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n')
 }
 
-/// Leading whitespace, ending on a character boundary.
 fn leading_whitespace(line: &str) -> &str {
     let end = line
         .char_indices()
@@ -17,7 +10,6 @@ fn leading_whitespace(line: &str) -> &str {
     &line[..end]
 }
 
-/// Longest common prefix of two strings, ending on a char boundary.
 fn common_prefix<'a>(a: &'a str, b: &str) -> &'a str {
     let end = a
         .char_indices()
@@ -29,17 +21,6 @@ fn common_prefix<'a>(a: &'a str, b: &str) -> &'a str {
     &a[..end]
 }
 
-/// Strip the layout of a backtick string literal (BEP-049 §12).
-///
-/// 1. Normalize `\r\n` and lone `\r` to `\n` (§AA, TypeScript parity).
-/// 2. Return single-line literals unchanged.
-/// 3. For multiline literals, remove every leading line break and all
-///    body-final ASCII layout whitespace.
-/// 4. Strip the longest exact leading-whitespace prefix shared by nonblank
-///    lines, empty ASCII-layout-only lines, and discard leading empty lines.
-///
-/// Dedenting runs on raw literal text before escapes are decoded. An authored
-/// `\n` is therefore two non-whitespace characters here and survives the trim.
 pub fn dedent_backtick(text: &str) -> String {
     let normalized = normalize_newlines(text);
     if !normalized.contains('\n') {
@@ -68,8 +49,6 @@ pub fn dedent_backtick(text: &str) -> String {
         .join("\n")
 }
 
-/// `\r\n` and lone `\r` become `\n` (§AA, mirroring typescript-go's scanner).
-/// Borrows when there is nothing to change.
 fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     if !text.contains('\r') {
         return std::borrow::Cow::Borrowed(text);
@@ -89,7 +68,6 @@ fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Longest exact leading-whitespace prefix across the nonblank lines.
 fn common_indent<'a>(lines: &[&'a str]) -> &'a str {
     let mut common: Option<&'a str> = None;
     for line in lines
@@ -126,8 +104,6 @@ mod tests {
 
     #[test]
     fn min_indent_is_smallest() {
-        // The common prefix is the *shortest* of the two indents, so line one
-        // keeps the two spaces that line two doesn't have.
         assert_eq!(dedent_backtick("    hello\n  world"), "  hello\nworld");
     }
 
@@ -138,25 +114,11 @@ mod tests {
 
     #[test]
     fn tab_and_space_indent_do_not_mix() {
-        // BEP-049 §12 Rule 2: a tab-indented line and a four-space-indented
-        // line share no common leading-whitespace prefix, so the strip column
-        // is zero. (A byte-count min would wrongly strip 1, eating a space from
-        // the second line.) Both lines keep their own indent.
         assert_eq!(dedent_backtick("\t- foo\n    - bar"), "\t- foo\n    - bar");
     }
 
     #[test]
     fn nbsp_indent_is_preserved() {
-        // BEP-049 / ultrareview bug_001: when one line is indented with
-        // NBSP (U+00A0, 2 UTF-8 bytes) and another with ASCII space,
-        // a strip column computed in bytes lands inside the NBSP, and a
-        // naive byte-slice `&line[1..]` panics with "byte index 1 is not
-        // a char boundary". Realistic trigger: rich-text paste / macOS
-        // Option+Space.
-        //
-        // Not panicking is the floor. NBSP and space are different characters,
-        // so by Rule 2 they share no prefix and the strip column is zero:
-        // both indents are the author's and come through byte-for-byte.
         assert_eq!(
             dedent_backtick(" hello\n\u{00A0}world"),
             " hello\n\u{00A0}world"
@@ -165,9 +127,6 @@ mod tests {
 
     #[test]
     fn line_separator_indent_is_preserved() {
-        // U+2028 LINE SEPARATOR is a 3-byte Unicode whitespace char.
-        // Mixing with ASCII space exposes the same byte-vs-char bug, and the
-        // same Rule 2 outcome: nothing common, so nothing stripped.
         assert_eq!(dedent_backtick(" xy\n\u{2028}xy"), " xy\n\u{2028}xy");
     }
 
@@ -211,8 +170,6 @@ mod tests {
 
     #[test]
     fn backtick_keeps_trailing_escaped_newline() {
-        // B-1474. The escape is two raw characters at this point, so nothing
-        // here can read it as layout and trim cannot eat it.
         assert_eq!(dedent_backtick(r"a\n"), r"a\n");
         assert_eq!(dedent_backtick("\n    a\\n\n"), "a\\n");
     }
@@ -229,7 +186,6 @@ mod tests {
 
     #[test]
     fn backtick_keeps_trailing_spaces_inside_content() {
-        // Trailing spaces on an interior line are content, not layout.
         assert_eq!(dedent_backtick("\n    a  \n    b\n"), "a  \nb");
     }
 
@@ -245,8 +201,6 @@ mod tests {
 
     #[test]
     fn backtick_escape_does_not_count_as_indentation() {
-        // `\t` is a backslash and a `t`, not whitespace: it must not join the
-        // common prefix, and must not be stripped off the front of a line.
         assert_eq!(dedent_backtick("\n  a\n  \\tb\n"), "a\n\\tb");
     }
 

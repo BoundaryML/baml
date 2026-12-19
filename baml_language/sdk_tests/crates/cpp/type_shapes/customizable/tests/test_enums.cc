@@ -1,6 +1,3 @@
-// Roundtrip coverage for baml_sdk::enums - enums + EnumVariant-as-type.
-// Port of
-// python_pydantic2/type_shapes/customizable/roundtrip_tests/test_enums.py.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -22,8 +19,6 @@ BAML_TEST(enums_round_trip_sentiment) {
 }
 
 BAML_TEST(enums_round_trip_sentiment_positive) {
-  // EnumVariant-as-type is a singleton Lit: only the tagged variant fits,
-  // and the value converts back to the enum implicitly.
   const Sentiment round_tripped =
       baml_sdk::enums::round_trip_sentiment_positive(
           BAML_LIT(Sentiment::Positive){});

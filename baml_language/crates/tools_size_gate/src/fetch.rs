@@ -1,11 +1,3 @@
-//! Fetch the latest CI-measured size-gate reports for a branch via `gh`.
-//!
-//! The size-gate jobs upload a `size-gate-<platform>.json` report on every
-//! CI run. Rather than rebuild locally — which produces sizes that differ
-//! from CI and only covers the host platform — we adopt those exact reports.
-//! This is what `bake --branch <name>` uses so a developer (or their agent)
-//! can fix a stale baseline with a single command.
-
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -14,19 +6,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-/// The reports from enabled CI platforms. Keep this in sync with the jobs in
-/// `.github/workflows/size-gate.reusable.yaml`; macOS and Windows are paused.
 const REQUIRED_ARTIFACTS: [&str; 2] = [
     "size-gate-linux",
-    // "size-gate-macos",
-    // "size-gate-windows",
     "size-gate-wasm",
 ];
 
-/// The CI workflow whose runs carry the size-gate report artifacts.
 const CI_WORKFLOW: &str = "ci.yaml";
 
-/// How many recent runs to scan for a complete set of reports.
 const SCAN_LIMIT: usize = 20;
 
 pub(crate) struct Fetched {
@@ -43,13 +29,6 @@ struct RunListEntry {
     head_sha: String,
 }
 
-/// Find the newest *completed* CI run on `branch` that has all enabled
-/// size-gate reports, download them into `download_dir`, and return their
-/// paths plus the run's id and head SHA.
-///
-/// The overall run conclusion is intentionally ignored: CI is frequently
-/// red for reasons unrelated to size while the size-gate jobs themselves
-/// pass and upload valid reports, so the conclusion is the wrong signal.
 pub(crate) fn fetch_branch_reports(
     branch: &str,
     repo: Option<&str>,
@@ -70,7 +49,6 @@ pub(crate) fn fetch_branch_reports(
         .to_owned(),
     };
 
-    // Newest-first completed runs on the branch.
     let runs_json = gh(&[
         "run",
         "list",
@@ -93,7 +71,6 @@ pub(crate) fn fetch_branch_reports(
         bail!("no completed `{CI_WORKFLOW}` runs found on branch `{branch}` in repo `{repo}`");
     }
 
-    // Pick the newest run that has every required report artifact.
     let mut chosen: Option<&RunListEntry> = None;
     for run in &runs {
         if run_has_all_reports(&repo, run.database_id)? {
@@ -113,7 +90,6 @@ pub(crate) fn fetch_branch_reports(
     })?;
     let run_id = chosen.database_id.to_string();
 
-    // Download the reports into a clean directory.
     if download_dir.exists() {
         std::fs::remove_dir_all(download_dir)
             .with_context(|| format!("failed to clear {}", download_dir.display()))?;
@@ -126,8 +102,6 @@ pub(crate) fn fetch_branch_reports(
         &run_id,
         "--repo",
         &repo,
-        // `size-gate-*` matches the per-platform reports and NOT the
-        // `cargo-timings-size-gate-*` artifacts (different prefix).
         "--pattern",
         "size-gate-*",
         "--dir",
@@ -151,7 +125,6 @@ pub(crate) fn fetch_branch_reports(
     })
 }
 
-/// True if run `run_id` has every artifact in `REQUIRED_ARTIFACTS`.
 fn run_has_all_reports(repo: &str, run_id: u64) -> Result<bool> {
     let names = gh(&[
         "api",
@@ -164,8 +137,6 @@ fn run_has_all_reports(repo: &str, run_id: u64) -> Result<bool> {
     Ok(REQUIRED_ARTIFACTS.iter().all(|need| present.contains(need)))
 }
 
-/// Recursively collect `size-gate-*.json` files under `dir`. `gh run
-/// download` nests each artifact in its own subdirectory.
 fn find_json_reports(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     collect_json(dir, &mut out)?;
@@ -194,8 +165,6 @@ fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Run `gh` with `args`, returning stdout. Surfaces a clear error if `gh`
-/// is missing or unauthenticated.
 fn gh(args: &[&str]) -> Result<String> {
     let output = Command::new("gh").args(args).output().context(
         "failed to run `gh` — install the GitHub CLI and run `gh auth login` \

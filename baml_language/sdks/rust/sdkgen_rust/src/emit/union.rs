@@ -1,30 +1,3 @@
-//! Synthesized union-enum emission: one variant per (null-stripped) arm,
-//! `From` per concrete payload arm so call sites can pass bare arm values
-//! through the generated `impl Into<_>` parameters, and trial-order decode.
-//!
-//! A union with a `TypeVar` arm (`T | string`) becomes a *generic* enum
-//! (`TOrString<T>`). The `TypeVar` arm gets no `From` impl: a blanket
-//! `impl<T> From<T>` would overlap every concrete arm's `From` (they
-//! coincide when `T` is instantiated to that arm's type), which Rust's
-//! coherence rejects — so those arms are constructed by variant.
-//!
-//! The impl shape is pinned by the hand-written executable spec in
-//! `bridge_rust/tests/conversions.rs`.
-//!
-//! Under the `serde` feature a union is untagged, as in BAML's own JSON: an
-//! arm serializes as its payload (a literal arm as its string), and
-//! deserializing takes the first arm, in declaration order, that the value
-//! fits. A union with a `@json.fallback` arm picks by tag instead, with the
-//! tree in [`baml_type::json_tags`]: reaching an arm is final, and the
-//! fallback takes a tag value no arm has. The impls are
-//! written out rather than derived with
-//! `#[serde(untagged)]`: serde's untagged buffer cannot read a float while
-//! `serde_json`'s `arbitrary_precision` feature is on, and `baml_bridge`
-//! turns it on. Values are buffered as a `serde_json::Value` (the bridge's
-//! re-exported `serde_json`) instead, and each arm reads an owned copy, so
-//! a type parameter needs only the `Deserialize<'de>` bound serde's derive
-//! puts on an enclosing class.
-
 use baml_sdkgen_types::{
     Ty,
     json_tags::{TagTree, tag_tree},
@@ -39,16 +12,9 @@ use crate::{
     wire_ty,
 };
 
-/// Emit the enum + `From` impls + conversions for one synthesized union.
-///
-/// A translation failure here means the registry and the translator
-/// disagree on the supported subset — a generator bug; the caller
-/// escalates rather than skipping.
 pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStream, SkipWarning> {
     let ident = idents::ident(&union_enum.rust_name);
 
-    // `<T: BamlValue, …>` on the enum + impl headers, `<T, …>` on the
-    // referenced type. Empty for a fully concrete union.
     let param_idents: Vec<_> = union_enum
         .generic_params
         .iter()
@@ -72,14 +38,10 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     let mut baml_ty_options = Vec::new();
     let mut serialize_arms = Vec::new();
     let mut deserialize_trials = Vec::new();
-    // Each class an arm can be, with the arm's read: the tree below chooses
-    // among them, and a class behind an alias reads as its arm.
     let mut tagged_arms: Vec<(Vec<(String, baml_base::Literal)>, TokenStream)> = Vec::new();
     let mut fallback_arm = None;
     let name_str = union_enum.rust_name.as_str();
     let arity = union_enum.arms.len();
-    // Each arm is the exact type it declares, a type variable arm spelled as
-    // the Rust type the enum is instantiated with.
     let own_type_var = wire_ty::own_type_var(&union_enum.generic_params);
     for (index, arm) in union_enum.arms.iter().enumerate() {
         let variant = idents::ident(&arm.variant);
@@ -87,8 +49,6 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
             UnionArmKind::Payload(ty) => {
                 let payload = translate_ty::translate(ty, ctx).map_err(|u| SkipWarning {
                     fqn: union_enum.rust_name.clone(),
-                    // A synthesized union has no package of its own, and a
-                    // generator bug is always worth listing.
                     local: true,
                     reason: format!(
                         "generator bug: registered union arm failed to translate: {}",
@@ -105,8 +65,6 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
                 })?;
                 baml_ty_options.push(arm_ty.clone());
                 variant_defs.push(quote! { #variant(#payload) });
-                // A `TypeVar` arm gets no `From` (coherence — see the module
-                // docs); it is constructed by naming the variant.
                 if !matches!(ty, Ty::TypeVar(..)) {
                     from_impls.push(quote! {
                         impl #bounded_generics ::std::convert::From<#payload>
@@ -237,14 +195,10 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
         }
     }
 
-    // Only a payload arm fills a slot from the union's; a string-literal arm
-    // is a string that implies its own type.
     let has_payload = union_enum
         .arms
         .iter()
         .any(|arm| matches!(arm.kind, UnionArmKind::Payload(_)));
-    // A thrown union value is thrown as its arm, filling the arm's slot: an
-    // arm that is a host error the runtime transports is raised.
     let to_baml_in = if has_payload {
         quote! {
             fn to_baml_in(
@@ -410,9 +364,6 @@ pub(crate) fn emit(union_enum: &UnionEnum, ctx: &TyCtx<'_>) -> Result<TokenStrea
     })
 }
 
-/// The code that returns the member `tree` picks for the object `json`, and
-/// falls out of the end for a tag value no member has. The same tree the
-/// compiler checked and the engine walks.
 fn pick_by_tag(
     tree: &TagTree<baml_base::Literal>,
     reads: &[&TokenStream],
@@ -430,7 +381,6 @@ fn pick_by_tag(
         let next = pick_by_tag(next, reads, fallback);
         quote! { ::std::option::Option::Some(__tag) if #holds => { #next } }
     });
-    // Any literal this key could hold says what kind it can be.
     let kinds = arms
         .iter()
         .map(|(literal, _)| literal)
@@ -466,7 +416,6 @@ fn pick_by_tag(
     }
 }
 
-/// Whether `__tag` holds `literal`.
 fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
     match literal {
         baml_base::Literal::String(expected) => {
@@ -481,7 +430,6 @@ fn literal_holds(literal: &baml_base::Literal) -> TokenStream {
         }
         baml_base::Literal::Float(expected) => {
             let expected = expected.parse::<f64>().unwrap_or(f64::NAN);
-            // As the engine compares a float literal.
             quote! {
                 __tag
                     .as_f64()

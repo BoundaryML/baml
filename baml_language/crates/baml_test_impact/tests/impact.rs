@@ -1,9 +1,3 @@
-//! Selection between two revisions of a package, end to end: both revisions
-//! are compiled in one database (the head replacing the base, as the CLI does)
-//! and the selected tests are checked exactly, so the cases pin both
-//! soundness (every affected test is selected) and precision (unaffected
-//! tests are not).
-
 use std::path::{Path, PathBuf};
 
 use baml_base::SourceRoot;
@@ -60,7 +54,6 @@ impl World {
     }
 }
 
-/// The snapshots of two revisions, each checked to compile.
 fn snapshots(base: &[(&str, &str)], head: &[(&str, &str)]) -> (ImpactSnapshot, ImpactSnapshot) {
     let mut world = World::new();
     world.load(base);
@@ -80,7 +73,6 @@ fn snapshots(base: &[(&str, &str)], head: &[(&str, &str)]) -> (ImpactSnapshot, I
     (before, after)
 }
 
-/// The names of the tests a change selects, sorted.
 fn selected_files(base: &[(&str, &str)], head: &[(&str, &str)]) -> Vec<String> {
     let (before, after) = snapshots(base, head);
     names(&select(&before, &after, &Assumptions::default()))
@@ -101,7 +93,6 @@ fn names(selection: &Selection) -> Vec<String> {
     }
 }
 
-/// `main.baml::test:"a b"` → `a b`.
 fn test_name(key: &str) -> String {
     let name = key.split("::test:").nth(1).expect("a test key");
     name.trim_matches('"').to_string()
@@ -119,13 +110,10 @@ fn reasons(base: &str, head: &str) -> Vec<(String, Reason)> {
     }
 }
 
-/// `text` with `from` replaced by `to`, which must occur in it.
 fn edit(text: &str, from: &str, to: &str) -> String {
     assert!(text.contains(from), "`{from}` is not in the program");
     text.replacen(from, to, 1)
 }
-
-// ─── Syntax that cannot change behavior ─────────────────────────────────────
 
 const BASIC: &str = r#"
 function add(a: int, b: int) -> int {
@@ -170,7 +158,6 @@ fn a_body_change_selects_exactly_its_callers() {
 
 #[test]
 fn a_doc_comment_change_selects_its_users() {
-    // Docs are syntax: a class's docs reach LLM prompts.
     let head = edit(BASIC, "function mul(", "/// Multiplies.\nfunction mul(");
     assert_eq!(selected(BASIC, &head), ["multiplies"]);
 }
@@ -230,8 +217,6 @@ fn a_deleted_test_selects_nothing_else() {
     );
     assert_eq!(selected(BASIC, &head), Vec::<String>::new());
 }
-
-// ─── Reachability ────────────────────────────────────────────────────────────
 
 const CHAIN: &str = r#"
 function leaf() -> int {
@@ -340,8 +325,6 @@ test "neither" {
     assert_eq!(selected(base, &head), ["maps"]);
 }
 
-// ─── Types ───────────────────────────────────────────────────────────────────
-
 const TYPES: &str = r#"
 class Point {
     x: int,
@@ -400,7 +383,6 @@ fn a_type_alias_change_selects_its_users() {
 
 #[test]
 fn a_field_type_change_reaches_through_a_value_that_never_names_the_class() {
-    // The test reaches `Inner` only through `outer().inner`'s type.
     let base = r#"
 class Inner {
     n: int,
@@ -425,8 +407,6 @@ test "unrelated" {
     let head = edit(base, "    n: int,\n", "    n: int,\n    m: int?,\n");
     assert_eq!(selected(base, &head), ["reads through"]);
 }
-
-// ─── Interfaces and implementations ──────────────────────────────────────────
 
 const DISPATCH: &str = r#"
 interface Shape {
@@ -490,8 +470,6 @@ fn an_implementation_change_selects_virtual_callers() {
 
 #[test]
 fn an_implementation_change_of_another_class_also_selects_virtual_callers() {
-    // `measure` dispatches on any `Shape`: which implementation runs is a
-    // runtime fact, so every implementation is reachable.
     let head = edit(DISPATCH, "3 * self.r * self.r", "3 * self.r * self.r + 0");
     assert_eq!(selected(DISPATCH, &head), ["describes", "dispatches"]);
 }
@@ -547,7 +525,6 @@ test "plain" {
 
 #[test]
 fn an_implicitly_called_implementation_selects_tests_holding_the_type() {
-    // String interpolation calls `to_string` without naming it.
     let head = edit(TO_STRING, "\"$\" +", "\"USD \" +");
     assert_eq!(selected(TO_STRING, &head), ["renders"]);
 }
@@ -559,8 +536,6 @@ fn adding_an_implementation_selects_tests_holding_the_type() {
     );
     assert_eq!(selected(TO_STRING, &head), ["plain"]);
 }
-
-// ─── Globals ─────────────────────────────────────────────────────────────────
 
 const GLOBALS: &str = r#"
 const LIMIT = 3;
@@ -638,8 +613,6 @@ test "pure" {
 
 #[test]
 fn a_closure_in_a_global_shares_what_it_captured() {
-    // `NEXT` is a function, but the list it captured lives as long as the
-    // global, so every test that calls it shares that list.
     let base = r#"
 function make_counter() -> () -> int throws never {
     let calls: int[] = [];
@@ -707,10 +680,6 @@ test "plain" {
 
 #[test]
 fn tests_that_read_the_environment_run_with_no_change() {
-    // A variable's value can change between runs with no source change. A
-    // test that shares a mutable global with such a test runs too, since
-    // what it reads may differ. A test that only names a variable
-    // (`env.API_KEY.name`, a late-bound reference) reads nothing.
     let reasons = reasons(ENVIRONMENT, ENVIRONMENT);
     let names: Vec<&str> = reasons.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
@@ -749,8 +718,6 @@ fn an_edit_elsewhere_still_runs_the_environment_readers() {
 
 #[test]
 fn a_writer_change_selects_every_test_sharing_the_global() {
-    // Tests run concurrently in one engine: what the writer pushes, the
-    // reader sees.
     let head = edit(
         SHARED,
         "LOG.push(entry);",
@@ -784,8 +751,6 @@ fn a_mutable_global_initializer_change_selects_its_readers() {
 
 #[test]
 fn initialization_order_change_selects_tests_sharing_initialized_state() {
-    // `FIRST` and `SECOND` are independent, so `$init` runs them in source
-    // order; swapping them changes what `LOG` holds.
     let base = r#"
 const LOG: string[] = [];
 
@@ -826,8 +791,6 @@ fn a_new_global_initializer_that_writes_selects_the_readers() {
 
 #[test]
 fn clients_couple_the_tests_that_use_them() {
-    // A client is a mutable object (a round-robin client keeps a counter), so
-    // every test reaching it shares state with every other.
     let base = r#"
 const Model = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
@@ -862,8 +825,6 @@ test "unrelated" {
     );
     assert_eq!(selected(base, &head), ["first", "second"]);
 }
-
-// ─── Reflection ──────────────────────────────────────────────────────────────
 
 const REFLECTION: &str = r#"
 const RETRIES = 3;
@@ -909,8 +870,6 @@ fn a_test_reaching_the_current_package_sees_new_declarations() {
 
 #[test]
 fn a_test_reaching_the_current_package_shares_every_mutable_global() {
-    // Through `get_global` it can read any global, so it couples with every
-    // writer.
     let base = format!(
         "{REFLECTION}\nconst LOG: string[] = [];\n\nfunction log(x: string) -> int {{\n    LOG.push(x);\n    0\n}}\n\ntest \"logs\" {{\n    assert.equal(log(\"a\"), 0)\n}}\n"
     );
@@ -920,7 +879,6 @@ fn a_test_reaching_the_current_package_shares_every_mutable_global() {
 
 #[test]
 fn compiling_literal_source_does_not_depend_on_the_package() {
-    // Without `current()`, a compiled package cannot see this one.
     let base = r#"
 function other() -> int {
     1
@@ -943,8 +901,6 @@ test "plain" {
         "    1\n}\n\nfunction compiled",
         "    2\n}\n\nfunction compiled",
     );
-    // `compiles` runs anyway: compiled code is not analyzed, so it counts as
-    // reading environment variables.
     assert_eq!(selected(base, &head), ["compiles", "plain"]);
     let head = edit(base, "{ 1 }", "{ 2 }");
     assert_eq!(selected(base, &head), ["compiles"]);
@@ -979,8 +935,6 @@ test "plain" {
     );
     assert_eq!(selected(base, &head), ["compiles"]);
 }
-
-// ─── Source positions ────────────────────────────────────────────────────────
 
 const POSITIONS: &str = r#"
 function fails() -> int throws string {
@@ -1027,8 +981,6 @@ fn a_comment_inside_a_reached_function_selects_tests_that_read_source_positions(
     );
     assert_eq!(selected(POSITIONS, &head), ["reads a line"]);
 }
-
-// ─── Test declarations ───────────────────────────────────────────────────────
 
 const TESTSETS: &str = r#"
 function cases() -> string[] {
@@ -1128,8 +1080,6 @@ test "same" {
     assert_eq!(tests.total, 2);
 }
 
-// ─── Failing closed ──────────────────────────────────────────────────────────
-
 #[test]
 fn a_syntax_error_selects_everything() {
     let mut world = World::new();
@@ -1152,8 +1102,6 @@ fn a_different_toolchain_selects_everything() {
         Selection::All { .. }
     ));
 }
-
-// ─── Snapshots ───────────────────────────────────────────────────────────────
 
 #[test]
 fn snapshots_are_deterministic_and_round_trip() {
@@ -1187,8 +1135,6 @@ fn the_closure_of_a_test_names_what_it_reaches() {
     assert!(!closure.iter().any(|k| k == "main.baml::function:other"));
 }
 
-// ─── State outside the engine ────────────────────────────────────────────────
-
 const FILES: &str = r#"
 function save(text: string) -> int throws baml.errors.Io {
     baml.fs.write("/tmp/baml-impact-shared.txt", text)
@@ -1221,13 +1167,10 @@ test "pure" {
 
 #[test]
 fn tests_sharing_files_are_coupled() {
-    // Files are shared by every test of a run, like a mutable global.
     let head = edit(FILES, "save(\"a\")", "save(\"b\")");
     assert_eq!(selected(FILES, &head), ["checks", "loads", "saves"]);
 }
 
-/// `FILES`, plus a test that only lists files through `glob` and one that
-/// only writes files through `archive.extract`.
 fn files_with_glob_and_archive() -> String {
     format!(
         "{FILES}{}",
@@ -1253,9 +1196,6 @@ test "unpacks" {
 
 #[test]
 fn a_change_to_a_file_writer_selects_every_file_reader() {
-    // `list` reads files through `glob`, so a change to what `save` writes
-    // can change what it sees. `unpack` writes files, which also counts as a
-    // read: a write can fail on what is already there.
     let base = files_with_glob_and_archive();
     let head = edit(&base, "save(\"a\")", "save(\"b\")");
     assert_eq!(
@@ -1266,10 +1206,6 @@ fn a_change_to_a_file_writer_selects_every_file_reader() {
 
 #[test]
 fn a_change_to_a_file_reader_selects_every_test_that_touches_files() {
-    // The writers run beside a changed reader, as they would in a full run,
-    // because they can change what it reads. Every other reader runs too: a
-    // test can read the project's own `.baml` files, so any source edit
-    // reruns the tests that read files.
     let base = files_with_glob_and_archive();
     let head = edit(
         &base,
@@ -1284,8 +1220,6 @@ fn a_change_to_a_file_reader_selects_every_test_that_touches_files() {
 
 #[test]
 fn a_reader_that_becomes_a_writer_selects_the_readers() {
-    // The base side says `checks` only reads; the head side says it writes.
-    // The head edge is enough to reach `loads`.
     let head = edit(
         FILES,
         "assert.is_true(exists() || true)",
@@ -1296,7 +1230,6 @@ fn a_reader_that_becomes_a_writer_selects_the_readers() {
 
 #[test]
 fn a_writer_that_stops_writing_still_selects_the_readers() {
-    // Only the base side has the edge from `save` to the files.
     let head = edit(
         FILES,
         "baml.fs.write(\"/tmp/baml-impact-shared.txt\", text)",
@@ -1328,8 +1261,6 @@ test "writes through a value" {
 
 #[test]
 fn a_chain_through_a_global_and_a_file_selects_the_end() {
-    // `stage` changes what `relay` reads from LAST; `relay` writes a file
-    // that `tail` reads. `tail` reaches neither `stage` nor LAST.
     let base = r#"
 const LAST: string[] = [];
 
@@ -1368,8 +1299,6 @@ test "pure" {
 
 #[test]
 fn an_environment_reader_that_writes_files_runs_the_file_readers() {
-    // With no change at all, `configures` runs because it reads a variable,
-    // and what it writes can differ, so the file readers run with it.
     let base = format!(
         "{FILES}{}",
         r#"
@@ -1390,7 +1319,6 @@ test "configures" {
 
 #[test]
 fn compiled_code_counts_as_a_file_writer() {
-    // The write is inside a string, which the analysis does not compile.
     let base = format!(
         "{FILES}{}",
         r#"
@@ -1399,8 +1327,6 @@ test "compiles a writer" {
 }
 "#
     );
-    // It also counts as reading environment variables, so it runs on every
-    // edit, and every file reader runs with it.
     let head = edit(
         &base,
         "assert.not_null(load())",
@@ -1414,8 +1340,6 @@ test "compiles a writer" {
 
 #[test]
 fn compiling_for_diagnostics_only_runs_nothing() {
-    // `_compile` compiles without running the package's initialization, so
-    // the test neither reads the environment nor writes files.
     let base = format!(
         "{FILES}{}",
         r#"
@@ -1438,7 +1362,6 @@ test "reports diagnostics" {
 
 #[test]
 fn a_current_package_test_counts_as_a_file_writer() {
-    // Through reflection it can call `scribble`, which nothing calls by name.
     let base = r#"
 function scribble() -> int throws baml.errors.Io {
     baml.fs.write("/tmp/baml-impact-shared.txt", "x")
@@ -1489,12 +1412,8 @@ test "also shouts" {
     assert_eq!(selected(base, &head), ["also shouts"]);
 }
 
-// ─── Namespaces and names outside code ───────────────────────────────────────
-
 #[test]
 fn a_bare_name_reaches_only_its_own_namespace() {
-    // `helper` in `a` names `a.helper`, never `b.helper`; the root reaches
-    // `b.helper` only as `root.b.helper`.
     let a =
         "function helper() -> int {\n    1\n}\n\ntest \"a\" {\n    assert.equal(helper(), 1)\n}\n";
     let b = "function helper() -> int {\n    2\n}\n";
@@ -1548,12 +1467,6 @@ test "other" { assert.equal(1, 1) }
 "#;
     assert_eq!(selected(source, source), ["traced"]);
 }
-
-// ─── Deep indirection and aliasing ───────────────────────────────────────────
-//
-// Function references and mutable values that pass through many hops,
-// aliases, fields, closures, tasks and globals before they are used. Each
-// test names as little as possible of what it ends up running.
 
 const INDIRECTION: &str = r#"
 // Function values: picked by a branch, then passed down three hops and
@@ -1787,7 +1700,6 @@ function scale(x: int) -> int {
 }
 "#;
 
-/// The tests an edit to the main file of [`INDIRECTION`] selects.
 fn indirection(from: &str, to: &str) -> Vec<String> {
     indirection_files(&edit(INDIRECTION, from, to), INDIRECTION_UTIL)
 }
@@ -1820,7 +1732,6 @@ fn a_leaf_picked_by_a_branch_and_passed_down_is_reached() {
 
 #[test]
 fn a_leaf_reached_three_ways_selects_all_three() {
-    // Passed directly, picked by a branch, and captured inside `compose`.
     assert_eq!(
         indirection("    x + 1\n", "    x + 1 + 0\n"),
         [
@@ -1885,9 +1796,6 @@ fn a_write_through_a_chain_of_aliases_selects_every_reader_of_the_value() {
 
 #[test]
 fn a_write_through_a_runtime_alias_in_another_global_selects_the_original_readers() {
-    // `scribble` never names STORE. It writes the store's list only because
-    // "publishes the store" put that list on SHELF at run time. The readers
-    // of STORE run because "publishes the store" reads SHELF and writes STORE.
     assert_eq!(
         indirection("        xs.push(\"x\");\n", "        xs.push(\"y\");\n"),
         STORE_TESTS
@@ -1902,13 +1810,8 @@ fn an_unrelated_edit_selects_none_of_the_indirection_tests() {
     );
 }
 
-// Regressions: each case below is a change that a red-team pass found the
-// selection skipped, although the test's result changed when run.
-
 #[test]
 fn a_stdlib_wrapper_over_file_io_is_a_file_writer() {
-    // `baml.csv.write` is BAML code over `baml.fs`; the effect comes from the
-    // builtin at the bottom of its body.
     let base = r#"
 class Row {
     v: string,
@@ -1933,8 +1836,6 @@ test "plain" {
 
 #[test]
 fn iterating_calls_the_iterators_next_without_a_call_expression() {
-    // A `for` loop calls `iter` and `next` implicitly; the file write in
-    // `next` must still count for the test that loops.
     let base = r#"
 class Writer {
     pos: int,
@@ -1982,8 +1883,6 @@ test "plain" {
 
 #[test]
 fn tests_that_read_the_clock_randomness_or_the_task_table_always_run() {
-    // Each reads state outside the source that can differ between runs: the
-    // clock, the random source, and the engine's table of live tasks.
     let program = r#"
 test "reads the clock" {
     let t = baml.time.Instant.now();
@@ -2046,8 +1945,6 @@ test "pure" {
 
 #[test]
 fn reordering_testsets_that_write_shared_state_selects_its_readers() {
-    // Testset bodies run in file order, so swapping two that push to `LOG`
-    // changes what `order` reads.
     let first = "testset \"first\" {\n    LOG.push(\"first\");\n    test \"t1\" {\n        assert.is_true(true)\n    }\n}\n\n";
     let head = edit(ORDERED_TESTSETS, first, "");
     let head = edit(
@@ -2063,7 +1960,6 @@ fn reordering_testsets_that_write_shared_state_selects_its_readers() {
 
 #[test]
 fn a_panic_location_reached_through_the_stdlib_is_position_sensitive() {
-    // `all_settled` turns a panic into a value whose text names the line.
     let base = r#"function boom() -> int {
     [][0]
 }
@@ -2083,7 +1979,6 @@ test "plain" {
 
 #[test]
 fn adding_a_class_before_another_selects_tests_hashing_the_other() {
-    // A value's structural hash includes its class's index in the package.
     let base = r#"class P { x int }
 
 test "hash" {
@@ -2102,7 +1997,6 @@ test "plain" {
 
 #[test]
 fn swapping_two_classes_selects_tests_listing_the_package() {
-    // `current().classes()` lists classes in declaration order.
     let base = r#"class Alpha { a int }
 
 class Beta { b int }
@@ -2126,7 +2020,6 @@ test "plain" {
 
 #[test]
 fn a_test_that_reads_files_reruns_on_any_source_edit() {
-    // It can read the project's own `.baml` files.
     let base = r#"function answer() -> int {
     1
 }
@@ -2142,8 +2035,6 @@ test "plain" {
 "#;
     let head = edit(base, "    1\n}", "    2\n}");
     assert_eq!(selected(base, &head), ["reads source"]);
-    // A comment edit changes no code the test reaches, so the reason says
-    // why it runs.
     let head = format!("// a note\n{base}");
     assert_eq!(
         reasons(base, &head),
@@ -2158,7 +2049,6 @@ test "plain" {
 
 #[test]
 fn a_keyword_namespace_segment_is_part_of_the_path() {
-    // `root.class.Al` names `Al` in `class/`, though `class` is a keyword.
     let main = r#"class C {
   v: root.class.Al,
 }
@@ -2197,7 +2087,6 @@ test "plain" {
 
 #[test]
 fn whitespace_after_a_line_opening_minus_changes_the_parse() {
-    // `- 1` on its own line subtracts; `-1` is a new statement.
     let head = edit(MINUS, "    - 1\n", "    -1\n");
     assert_eq!(selected(MINUS, &head), ["minus"]);
     let base = head;

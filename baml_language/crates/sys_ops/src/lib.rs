@@ -1,10 +1,3 @@
-// ============================================================================
-// IO pipeline (generated from .baml files via baml_builtins2_codegen)
-// ============================================================================
-
-// SysOps struct, IO traits (IoClassFsFile, IoNamespaceFs, etc.),
-// view/owned types, from_impl, all_host_unavailable — all generated from
-// `.baml` IO `rust function` definitions by `baml_builtins2_codegen`.
 #[allow(
     dead_code,
     non_snake_case,
@@ -26,8 +19,6 @@ pub mod io {
 
     pub use bex_heap::{AccessError, BexClass, BexValue, BuiltinClass, PermitProof};
     pub use bex_vm_types::{ObjectType, SysOp, types::Type};
-    // Owned structs are generated once in sys_types and re-exported here
-    // so that `io::owned::ai::*` paths continue to work.
     pub use sys_types::generated::owned;
     pub use sys_types::{
         AsBexExternalValue, BexExternalValue, BexHeap, CallId, OpError, SysOpContext, SysOpFn,
@@ -36,28 +27,6 @@ pub mod io {
 
     include!(concat!(env!("OUT_DIR"), "/io_generated.rs"));
 }
-
-// ============================================================================
-// RuntimeIo adapter (generated from .baml files via baml_builtins2_codegen)
-// ============================================================================
-// Every IO `rust function` in the builtin .baml files is used by
-// `baml_builtins2_codegen` to generate the `RuntimeIo` trait (in
-// `sys_types::runtime_io`). RuntimeIo is a flat, typed async interface to the
-// sys-ops -- no VM plumbing (BexHeap, SysOpContext, CallId) in its signatures.
-// A `rust class` instance's operations are methods of its resource trait
-// instead; the trait's docs name every sys-op it leaves out.
-// Crates like `sys_auth` take `&dyn RuntimeIo` to call into the runtime IO
-// layer (HTTP, env, filesystem, shell) without coupling to the VM.
-//
-// The generated `RuntimeIoAdapter` below bridges the trait to the underlying
-// `SysOpFn` pointers by marshaling typed args through `BexExternalValue`.
-//
-// The trait carries `UnwindSafe + RefUnwindSafe` bounds because the AWS SDK's
-// `HttpConnector` trait requires them on provider objects that store
-// `Arc<dyn RuntimeIo>`. The adapter has a manual `impl UnwindSafe` -- this is
-// safe because it holds only `Arc` clones (no interior mutability of its own)
-// and we never catch panics across the SysOpFn boundary.
-// ============================================================================
 
 #[allow(
     dead_code,
@@ -87,30 +56,9 @@ mod io_adapter {
 }
 pub use io_adapter::build_runtime_io;
 
-// ============================================================================
-// Prompt schema rendering + SAP parsing
-// ============================================================================
-// Relocated verbatim from the (now deleted) `sys_llm` crate, whose provider
-// stack was replaced by native BAML client implementations. `sys_ops` was the
-// only remaining caller of these two pieces.
-// ============================================================================
-
 mod json_defs;
 pub mod output_format;
 
-// ============================================================================
-// Blanket IO LLM implementation
-// ============================================================================
-
-/// Look up an LLM function by name via the canonical
-/// [`sys_types::resolve_name`] rule. The suffix-scan step handles
-/// functions declared inside a user namespace (e.g. `lorem/`) — the
-/// synthesized companion passes the bare BAML identifier, not the FQN,
-/// so without it a namespaced LLM function fails to resolve. Returns the
-/// full `ResolveOutcome` (rather than collapsing to `Option`) so callers
-/// can distinguish ambiguity from a true not-found in their error
-/// messages: both still abort the sysop as an `InvalidArgument`, but the
-/// distinction matters for diagnosing synthesis / name-resolution bugs.
 fn lookup_llm_function<'a>(
     function_name: &str,
     llm_functions: &'a std::collections::HashMap<String, LlmFunctionInfo>,
@@ -118,17 +66,12 @@ fn lookup_llm_function<'a>(
     sys_types::resolve_name(llm_functions, function_name)
 }
 
-/// Format a `lookup_llm_function` miss as a sysop error message,
-/// distinguishing ambiguous from not-found.
 fn llm_function_lookup_error(
     function_name: &str,
     outcome: &sys_types::ResolveOutcome<'_, LlmFunctionInfo>,
 ) -> VmRustFnError {
     match outcome {
         sys_types::ResolveOutcome::Found(_, _) => {
-            // Unreachable in practice — caller only invokes this on a miss.
-            // We still produce a coherent error rather than panicking so
-            // a future refactor can't accidentally trip on this.
             VmInternalError::BridgeFailure {
                 message: format!(
                     "llm_function_lookup_error called with a Found \
@@ -152,10 +95,6 @@ fn llm_function_lookup_error(
     }
 }
 
-// ============================================================================
-// `baml.json.schema` — provider-neutral JSON Schema lowering
-// ============================================================================
-
 impl<T> io::IoNamespaceJson for T {
     fn _schema(
         &self,
@@ -172,13 +111,6 @@ impl<T> io::IoNamespaceJson for T {
     }
 }
 
-// ============================================================================
-// `baml.future` — reading a running task's stack
-// ============================================================================
-
-/// Blanket impl: the engine answers `baml.future._task_stack` and
-/// `_task_report` itself, since they need every task paused; a provider never
-/// sees them.
 impl<T> io::IoNamespaceFuture for T {
     fn _task_report(
         &self,
@@ -207,12 +139,6 @@ impl<T> io::IoNamespaceFuture for T {
     }
 }
 
-// ============================================================================
-// `baml.sync` — waiting for a contended `atomic` key or `Semaphore` slot
-// ============================================================================
-
-/// Blanket impl: the wait is the same on every host. Dropping the future
-/// (the task was cancelled) withdraws the task from the lock's queue.
 impl<T> io::IoNamespaceSync for T {
     fn _wait(
         &self,
@@ -254,11 +180,6 @@ mod schema {
 
     use crate::json_defs::{ContextDefs, Reader, llm_shape, llm_shape_hint, map_keys};
 
-    /// The stdlib `baml.json.json` alias as value metadata.
-    ///
-    /// `BexExternalValue` tags its containers with a declared type rather than
-    /// a lane type; `baml.json.json` is compiled, so it has a real qualified
-    /// name and this conversion is total.
     fn json_alias_ty<L: Clone>() -> baml_type::WireTy<L> {
         baml_type::RealizedTy::TypeAlias(baml_type::WireHead::Static(
             baml_type::TypeName::from_dotted_path(baml_base::qualified_name::BAML_JSON_JSON),
@@ -354,12 +275,6 @@ mod schema {
         Ok(root)
     }
 
-    /// Whether a value of `ty` can hold media anywhere a model's JSON answer
-    /// fills: in a union member, a list element, a map value, a class field
-    /// that is not `@skip`, or behind a recursive alias. A `@skip` field is not
-    /// in the JSON, so its value never comes from the model, and neither is a
-    /// member with no JSON form, which `baml.json.schema` drops. Backs
-    /// `ai.internal.reaches_media`.
     pub(super) fn reaches_media(ty: &SapTy, ctx: &SysOpContext) -> Result<bool, String> {
         fn walk(
             ty: &SapTy,
@@ -416,15 +331,8 @@ mod schema {
         Ok(walk(ty, ctx, &analysis, &mut HashSet::new()))
     }
 
-    /// The decimal form a `bigint` takes in JSON: a string, because a JSON
-    /// number past 2^53 loses precision in most parsers. The decoder also
-    /// takes a leading `+`, leading zeros, and a JSON number; the schema asks
-    /// for the canonical form only.
     const BIGINT_PATTERN: &str = "^-?(0|[1-9][0-9]*)$";
 
-    /// A class or recursive alias, which the schema reaches by `$ref`, or a
-    /// type a model writes as its `baml.FromLlmOutput` shape, which a walk
-    /// enters once.
     #[derive(Clone, PartialEq, Eq, Hash, Debug)]
     enum DefId {
         Class(::sys_types::DefKey),
@@ -432,8 +340,6 @@ mod schema {
         Shaped(SapTy),
     }
 
-    /// Whether a field of type `ty` may be absent from a JSON object, as the
-    /// decoder reads it: `null` is a value of the type, and stands in for it.
     fn may_be_absent(ty: &SapTy, ctx: &SysOpContext) -> bool {
         baml_type::accepts_null::accepts_null(ty.as_ty(), &|head| {
             find_type_alias_definition(ctx, head).map(|target| target.as_ty().clone())
@@ -451,8 +357,6 @@ mod schema {
         }
     }
 
-    /// The string `enum` of the variants JSON names, or `None` when it names
-    /// none.
     fn enum_schema(enum_def: &sys_types::EnumDefinition, naming: JsonNaming) -> Option<Value> {
         let variants: Vec<Value> = shown_variants(enum_def, naming)
             .map(|(key, _)| json!(key))
@@ -465,7 +369,6 @@ mod schema {
         Some(schema)
     }
 
-    /// The variants JSON names under `naming`, each with its string.
     fn shown_variants(
         enum_def: &sys_types::EnumDefinition,
         naming: JsonNaming,
@@ -486,9 +389,6 @@ mod schema {
             })
     }
 
-    /// The tagged object a media value takes in JSON, as `baml.json` writes
-    /// and reads it. `source` is never `file`: a file is read when the value is
-    /// built, so JSON carries its content.
     fn media_schema(kind: baml_type::MediaKind) -> Value {
         json!({
             "type": "object",
@@ -507,19 +407,14 @@ mod schema {
         ctx: &'a SysOpContext,
         naming: JsonNaming,
         analysis: &'b JsonInhabitance<::sys_types::DefKey>,
-        /// The `$defs` key of each definition emitted so far.
         keys: IndexMap<DefId, String>,
         definitions: serde_json::Map<String, Value>,
         building: HashSet<DefId>,
         referenced: HashSet<DefId>,
-        /// The shaped types whose shapes are being emitted, to refuse a shape
-        /// that holds its own type with no class in between.
         shaping: HashSet<SapTy>,
     }
 
     impl SchemaBuilder<'_, '_> {
-        /// The schema of `ty`, a `Json` type: the values with a JSON form,
-        /// every member with none dropped.
         fn emit(&mut self, ty: &SapTy) -> Result<Value, String> {
             debug_assert_eq!(self.analysis.status(ty), JsonStatus::Json);
             if let Some(shape) = llm_shape(self.ctx, ty) {
@@ -619,8 +514,6 @@ mod schema {
             }
         }
 
-        /// The schema of `shape`, what a model writes in place of `ty`, with
-        /// the `@@description` of `ty` as its `description`.
         fn shaped(&mut self, ty: &SapTy, shape: &SapTy) -> Result<Value, String> {
             if !self.shaping.insert(ty.clone()) {
                 return Err(format!(
@@ -666,9 +559,6 @@ mod schema {
             let key = self.definition_key(id);
             if !self.definitions.contains_key(&key) && !self.building.contains(id) {
                 self.building.insert(id.clone());
-                // A shape that holds its own type through this definition
-                // ends at the `$ref` back to it, so the shapes being emitted
-                // around it cannot recur through it.
                 let shaping = std::mem::take(&mut self.shaping);
                 let definition = self.definition(id);
                 self.shaping = shaping;
@@ -679,10 +569,6 @@ mod schema {
             Ok(json!({ "$ref": format!("#/$defs/{}", json_pointer_escape(&key)) }))
         }
 
-        /// The `$defs` key of a definition: its name, so the schema reads well
-        /// to a model. Two definitions with one name (runtime-built classes,
-        /// say) get distinct keys, the later one a `_<n>` suffix, so a `$ref`
-        /// never reaches the wrong one.
         fn definition_key(&mut self, id: &DefId) -> String {
             if let Some(key) = self.keys.get(id) {
                 return key.clone();
@@ -728,8 +614,6 @@ mod schema {
                 ));
             };
             let naming = self.naming;
-            // A `@json.fallback` class is any object it does not recognize,
-            // and a `@json.flatten` field is the keys no field names.
             let fallback = class_fields.iter().any(|field| field.json_fallback);
             let flatten = class_fields.iter().any(|field| field.json_flatten);
             let mut properties = serde_json::Map::new();
@@ -743,8 +627,6 @@ mod schema {
                     field.json_rename.as_deref(),
                 );
                 let mut property = self.emit(&field.field_type)?;
-                // A fallback class's literals name its tag: any value of the
-                // tag's kind is one, which is what makes it the fallback.
                 if fallback && let Some(tag) = property.as_object_mut() {
                     let kind = tag.remove("const").map(|value| match value {
                         Value::Bool(_) => "boolean",
@@ -784,10 +666,6 @@ mod schema {
         }
     }
 
-    /// Widens a schema to accept `null`. A plain `type` becomes a type
-    /// list. `enum` and `const` restrict the value whatever `type` says:
-    /// an `enum` also gains a `null` member, and a `const`, which has room
-    /// for one value only, becomes one side of an `anyOf`.
     fn with_null(base: Value) -> Value {
         if let Value::Object(mut object) = base {
             if !object.contains_key("const")
@@ -805,9 +683,6 @@ mod schema {
         json!({ "anyOf": [base, { "type": "null" }] })
     }
 
-    /// A declaration's documentation as the output format shows it: its
-    /// `@description`, then its `///` docstring, each trimmed. `None` when both
-    /// are blank.
     fn documentation(description: Option<&str>, docstring: Option<&str>) -> Option<String> {
         let docs = [description, docstring]
             .into_iter()
@@ -819,10 +694,6 @@ mod schema {
         (!docs.is_empty()).then_some(docs)
     }
 
-    /// What an enum's schema says about it: the enum's own documentation, then
-    /// one `- <variant>: <documentation>` line per documented variant, the form
-    /// the output format lists them in. JSON Schema has no description per
-    /// `enum` value, so the variants' documentation goes here.
     fn enum_documentation(
         enum_def: &sys_types::EnumDefinition,
         naming: JsonNaming,
@@ -849,9 +720,6 @@ mod schema {
         (!text.is_empty()).then_some(text)
     }
 
-    /// Sets `documentation` as the schema's `description`. A schema that
-    /// already has one (an enum that documents its variants) keeps it, after
-    /// `documentation`.
     fn describe(schema: &mut Value, documentation: Option<String>) {
         let (Some(documentation), Value::Object(object)) = (documentation, schema) else {
             return;
@@ -867,13 +735,6 @@ mod schema {
         value.replace('~', "~0").replace('/', "~1")
     }
 
-    /// Look up a class definition by declaration identity.
-    ///
-    /// Exact, with nothing to fall back to: the key's equality is its tag, so
-    /// this finds the declaration the type actually names or nothing at all.
-    /// The old fallback scanned for a unique matching `display_name`, which
-    /// could return a *different* declaration that merely shared a spelling —
-    /// unrepresentable once the table is keyed by identity.
     fn find_class_definition<'a>(
         ctx: &'a SysOpContext,
         head: &::sys_types::DefKey,
@@ -881,12 +742,10 @@ mod schema {
         ctx.class_definitions.get(head)
     }
 
-    /// The media kind of the class `head`, if it implements `baml.media.Media`.
     fn class_media(ctx: &SysOpContext, head: &::sys_types::DefKey) -> Option<baml_type::MediaKind> {
         find_class_definition(ctx, head)?.media
     }
 
-    /// See [`find_class_definition`] — same contract, for enums.
     fn find_enum_definition<'a>(
         ctx: &'a SysOpContext,
         head: &::sys_types::DefKey,
@@ -894,7 +753,6 @@ mod schema {
         ctx.enum_definitions.get(head)
     }
 
-    /// See [`find_class_definition`] — same contract, for recursive aliases.
     fn find_type_alias_definition<'a>(
         ctx: &'a SysOpContext,
         head: &::sys_types::DefKey,
@@ -923,8 +781,6 @@ mod schema {
             RuntimeTy::Class(key(name), Box::new([]))
         }
 
-        /// A distinct static-image tag per test declaration name: the name's
-        /// hash as an image index, so the same name keys the same declaration.
         fn tag_for(name: &TypeName) -> baml_type::typetag::TypeTag {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -934,7 +790,6 @@ mod schema {
             )
         }
 
-        /// A lane key for a compiled test declaration.
         fn key(name: &TypeName) -> DefKey {
             DefKey::new(
                 tag_for(name),
@@ -1178,7 +1033,6 @@ mod schema {
             }
         }
 
-        /// `GymType`, documented at the enum and on two of its three variants.
         fn gym_type_enum() -> EnumDefinition {
             EnumDefinition {
                 name: "GymType".to_string(),
@@ -1413,16 +1267,8 @@ mod schema {
     }
 }
 
-/// The `ai` package root has no free IO functions — its IO surface is the
-/// `ai.Context` class methods (`IoClassAiContext`) — but the generated package
-/// trait still requires the (method-only) namespace trait.
 impl<T> io::IoNamespaceAi for T {}
 
-// The `ai.internal` prompt-rendering sys-ops are pure (no platform IO), so
-// both `DefaultIoOps` and `NativeSysOps` delegate their `IoNamespaceAiInternal`
-// prompt methods to these shared implementations.
-
-/// BEP-049 section 10 (M5b): the `ctx.output_format()` schema string.
 pub fn render_output_format_op(
     return_type: &::sys_types::SapTy,
     ctx: &SysOpContext,
@@ -1430,7 +1276,6 @@ pub fn render_output_format_op(
     SysOpOutput::ok(crate::output_format::render_output_format(return_type, ctx))
 }
 
-/// `ai.internal.reaches_media`: whether a value of `t` can hold media anywhere.
 pub fn reaches_media_op(t: &::sys_types::SapTy, ctx: &SysOpContext) -> SysOpOutput<bool> {
     match schema::reaches_media(t, ctx) {
         Ok(reaches) => SysOpOutput::ok(reaches),
@@ -1438,8 +1283,6 @@ pub fn reaches_media_op(t: &::sys_types::SapTy, ctx: &SysOpContext) -> SysOpOutp
     }
 }
 
-/// BEP-049 section 10 (M5b.2): build the opaque schema handle `Context._output_format`
-/// carries; `output_format(...)` renders it with caller options.
 pub fn build_output_format_op(
     return_type: &::sys_types::SapTy,
     ctx: &SysOpContext,
@@ -1448,7 +1291,6 @@ pub fn build_output_format_op(
     SysOpOutput::ok(std::sync::Arc::new(content))
 }
 
-/// Look up an LLM function's declared return type by name.
 pub fn get_return_type_op(
     function_name: &str,
     ctx: &SysOpContext,
@@ -1460,13 +1302,6 @@ pub fn get_return_type_op(
     SysOpOutput::ok(info.return_type.clone())
 }
 
-// ============================================================================
-// IoSysOpsBuilder — Compose an io::SysOps table by overriding namespaces
-// ============================================================================
-
-/// Default provider for the IO pipeline. Prompt AST, output-format, and SAP
-/// operations use the implementations above; unsupported platform operations
-/// retain the generated defaults.
 struct DefaultIoOps;
 
 impl io::IoClassReflectPackage for DefaultIoOps {
@@ -1478,8 +1313,6 @@ impl io::IoClassReflectPackage for DefaultIoOps {
         _packages: indexmap::IndexMap<String, io::owned::reflect::Package>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
-        // BexEngine intercepts this operation and delegates to its injected
-        // RuntimeCompiler before the provider table is consulted.
         SysOpOutput::err(VmPanic::HostUnavailable {
             resource: "runtime-compiler".to_string(),
             message: "runtime compiler is not installed".to_string(),
@@ -2064,8 +1897,6 @@ impl io::IoNamespaceSys for DefaultIoOps {
         _c: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        // The engine handles this intrinsic before consulting the platform IO
-        // table. Returning success is the safe fallback for other runtimes.
         SysOpOutput::ok(())
     }
 
@@ -2356,57 +2187,26 @@ impl io::IoNamespaceAiInternal for DefaultIoOps {
 
 impl io::IoPackageBaml for DefaultIoOps {}
 
-/// Builder for composing an [`io::SysOps`] table by overriding namespaces.
-///
-/// Starts with every operation panicking with `baml.panics.HostUnavailable`
-/// (except LLM, which uses the blanket implementation), and allows selectively
-/// overriding namespaces:
-///
-/// ```ignore
-/// let ops = IoSysOpsBuilder::new()
-///     .with_http_instance(Arc::new(my_http_impl))
-///     .with_env_instance(Arc::new(my_env_impl))
-///     .build();
-/// ```
 pub struct IoSysOpsBuilder {
     inner: io::SysOps,
 }
 
 impl IoSysOpsBuilder {
-    /// Create a new builder with all operations defaulting to a
-    /// `baml.panics.HostUnavailable` panic, except LLM ops which use the real
-    /// blanket implementation.
-    ///
-    /// Every operation not overridden afterwards panics — including ones a
-    /// host may never think about (`baml.time.Instant.now`, `random`, the
-    /// per-class `fs::File`/`http::Response` readers). A host that wants a
-    /// working platform with a few operations *intercepted* wants
-    /// [`IoSysOpsBuilder::from_ops`] instead.
     pub fn new() -> Self {
         Self {
             inner: io::SysOps::from_impl(DefaultIoOps),
         }
     }
 
-    /// Start from an existing table — typically `SysOps::native()` — and
-    /// override individual namespaces on top of it.
-    ///
-    /// This is the right base for an *interposing* host (the playground
-    /// intercepts HTTP, env and IO to route them through its UI, and wants
-    /// the platform's real behavior for everything else): the set of
-    /// operations it must not break is open-ended and grows with the
-    /// standard library, so it cannot be enumerated at the call site.
     #[must_use]
     pub fn from_ops(ops: io::SysOps) -> Self {
         Self { inner: ops }
     }
 
-    /// Consume the builder and return the composed [`io::SysOps`] table.
     pub fn build(self) -> io::SysOps {
         self.inner
     }
 
-    /// Override the `env` namespace with a pre-built instance.
     #[must_use]
     pub fn with_env_instance(
         mut self,
@@ -2421,7 +2221,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `io` namespace with a pre-built instance.
     #[must_use]
     pub fn with_io_instance(
         mut self,
@@ -2448,8 +2247,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `fs` namespace with a pre-built instance. A `fs.File`'s
-    /// methods are its own: whichever instance opened it serves them.
     #[must_use]
     pub fn with_fs_instance(
         mut self,
@@ -2554,7 +2351,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override only `baml.fs.read`, leaving every other filesystem operation unsupported.
     #[must_use]
     pub fn with_fs_read_instance(
         mut self,
@@ -2569,8 +2365,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `glob` namespace with a pre-built instance. A `glob.Glob`'s
-    /// methods are its own: whichever instance compiled it serves them.
     #[must_use]
     pub fn with_glob_instance(
         mut self,
@@ -2585,8 +2379,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `http` namespace (the request, response-construction and
-    /// server operations) with a pre-built instance.
     #[must_use]
     pub fn with_http_instance(
         mut self,
@@ -2643,11 +2435,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the non-streaming HTTP client operations only.
-    ///
-    /// Installs `_fetch` and `_send` while leaving SSE, server, TLS, and
-    /// response-construction slots unsupported. A response's body is its own:
-    /// whichever instance sent the request serves its reads.
     #[must_use]
     pub fn with_http_fetch_instance(
         mut self,
@@ -2668,7 +2455,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `sys` namespace with a pre-built instance.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
     pub fn with_sys_instance(
@@ -2750,15 +2536,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `host` namespace (host-callable dispatch) with a pre-built instance.
-    ///
-    /// Only the WASM bridge uses this builder method: it composes its `SysOps`
-    /// here and injects its JS dispatch impl explicitly, wiring the
-    /// [`io::IoNamespaceHost::_call_host_value`] sysop to a bridge-specific
-    /// dispatch implementation that fires the host-language callable. The
-    /// native bridges (Python, Node, Go) instead wire dispatch through
-    /// `sys_native::NativeSysOps` (passed to [`SysOps::from_impl`]) and never
-    /// call this method.
     #[must_use]
     pub fn with_host_instance(
         mut self,
@@ -2773,7 +2550,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `time` namespace (`Instant.now`) with a pre-built instance.
     #[must_use]
     pub fn with_time_instance(
         mut self,
@@ -2788,8 +2564,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `random` namespace (`SystemRandom.random` / `random_int`)
-    /// with a pre-built instance.
     #[must_use]
     pub fn with_random_instance(
         mut self,
@@ -2819,18 +2593,12 @@ impl Default for IoSysOpsBuilder {
 
 use ::bex_heap::{BexExternalValue, BexHeap};
 use ::std::sync::Arc;
-// Re-export io::SysOps as the primary SysOps type.
 use ::sys_types::{
     CallId, LlmFunctionInfo, SysOpContext, SysOpOutput, VmBamlError, VmInternalError, VmPanic,
     VmRustFnError,
 };
 pub use io::SysOps;
 
-/// Builder for composing a [`SysOps`] table by overriding namespaces.
-///
-/// Starts with the built-in prompt/SAP implementations and otherwise panics
-/// with `baml.panics.HostUnavailable`, then allows selectively overriding
-/// namespaces.
 pub type SysOpsBuilder = IoSysOpsBuilder;
 
 impl io::IoNamespacePath for DefaultIoOps {
@@ -2987,7 +2755,6 @@ mod tests {
         let ops = SysOps::all_host_unavailable();
         let permit = test_permit().await;
 
-        // Test fs_open panics with HostUnavailable
         let result = (ops.baml_fs_open)(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(
             result,
@@ -2999,7 +2766,6 @@ mod tests {
             }))
         ));
 
-        // Test shell panics with HostUnavailable
         let result = (ops.baml_sys__shell)(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(
             result,
@@ -3021,7 +2787,6 @@ mod tests {
         let ctx = test_ctx();
         let permit = test_permit().await;
 
-        // Test that get() returns the correct function pointer
         let fn_ptr = ops.get(SysOp::BamlFsOpen);
         let result = fn_ptr(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(result, SysOpResult::Ready(Err(_))));

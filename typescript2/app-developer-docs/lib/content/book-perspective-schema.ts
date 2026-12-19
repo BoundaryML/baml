@@ -28,8 +28,6 @@ export const authoredPageSchema = pageSchema
   })
   .strict();
 
-// Shared chapters and default.mdx require the full authored page metadata.
-// Alternate versions can inherit description and breadcrumbs from default.mdx.
 export const bookPageSchema = authoredPageSchema.partial({
   breadcrumbs: true,
   description: true,

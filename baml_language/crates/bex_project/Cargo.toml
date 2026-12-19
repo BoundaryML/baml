@@ -69,9 +69,6 @@ text-size = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ignore = { workspace = true }
-# `rt-multi-thread` backs `wasm_helpers::fallback_runtime`'s
-# `tokio::runtime::Runtime::new()`. It used to arrive by feature unification
-# through `sys_llm`; that crate is gone, so declare it where it is used.
 tokio = { workspace = true, features = [ "sync", "rt", "rt-multi-thread", "time" ] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

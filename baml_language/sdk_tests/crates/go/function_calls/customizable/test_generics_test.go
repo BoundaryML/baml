@@ -102,9 +102,6 @@ func Test_generic_nullable_type_variables_preserve_every_pointer_boundary(t *tes
 		t.Fatalf("maybe absent = %#v, %v", absent, err)
 	}
 
-	// T itself is nullable here, so the BAML T? parameter and return become
-	// **int64 in Go. The shape is Go-legal, but BAML canonicalizes repeated
-	// nullability: outer nil and pointer-to-nil both cross the wire as null.
 	optionalValue := &value
 	doublePointer := &optionalValue
 	nested, err := baml_sdk.GenericTestsMaybeId[*int64](ctx, doublePointer)
@@ -178,17 +175,12 @@ func Test_generic_union_input_and_engine_validation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The engine, not generated Go reflection, remains authoritative for BAML
-	// assignability after T is bound.
 	_, err = baml_sdk.GenericTestsTagOrValue[int64](ctx, true)
 	if err == nil || !strings.Contains(err.Error(), "BAML") {
 		t.Fatalf("invalid generic union argument = %v", err)
 	}
 }
 
-// Go's `any` erases the element types of nested dynamic containers, so each
-// list and map node states `unknown` elements at every depth and the engine
-// accepts the value under an `unknown` slot exactly as given.
 func Test_generic_identity_accepts_nested_dynamic_containers(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
@@ -211,8 +203,6 @@ func Test_generic_identity_accepts_nested_dynamic_containers(t *testing.T) {
 	}
 }
 
-// erasedContainer is value as an `unknown`-typed result decodes in Go: every
-// list a []any and every map a map[string]any.
 func erasedContainer(value any) any {
 	reflected := reflect.ValueOf(value)
 	switch reflected.Kind() {
@@ -234,10 +224,8 @@ func erasedContainer(value any) any {
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go's functional-option setters, generic when the defaulted value mentions a type parameter
 func Test_generic_defaulted_parameters_use_option_setters(t *testing.T) {
 	ctx := context.Background()
-	// A default whose type does not mention T keeps the ordinary setter.
 	integer, err := baml_sdk.GenericTestsIdentityWithDefault(ctx, int64(5))
 	if err != nil || integer != 5 {
 		t.Fatalf("identity with default = %d, %v", integer, err)
@@ -247,7 +235,6 @@ func Test_generic_defaulted_parameters_use_option_setters(t *testing.T) {
 		t.Fatalf("identity with label = %q, %v", text, err)
 	}
 
-	// A default whose type mentions T gets a setter generic over T.
 	absent, err := baml_sdk.GenericTestsOptionalOnly[int64](ctx)
 	if err != nil || absent != nil {
 		t.Fatalf("optional only omitted = %#v, %v", absent, err)
@@ -269,7 +256,6 @@ func Test_generic_defaulted_parameters_use_option_setters(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins Go's generic host-callback adapters
 func Test_generic_host_callbacks_share_the_function_type_parameters(t *testing.T) {
 	ctx := context.Background()
 	doubled, err := baml_sdk.GenericTestsApplyGeneric(ctx, int64(21), func(_ context.Context, value int64) int64 {

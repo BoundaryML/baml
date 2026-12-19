@@ -1,9 +1,3 @@
-// Turns a BCS page into the HTML document the sandboxed frame shows. Server only.
-//
-// An HTML page is shown as written. A Markdown page goes through the same plugins as BEPs (GitHub
-// tables and lists, raw HTML kept), so a proposal can paste its illustrations (inline SVG, a
-// <style> block) between paragraphs and they look exactly as designed: the frame isolates them
-// from the site's styles, and the site from theirs.
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
@@ -16,38 +10,27 @@ import { SHIKI_THEMES } from "./shiki-themes";
 
 export type BcsPageFormat = "markdown" | "html";
 
-/** Mermaid, loaded inside the frame only when a page has a ```mermaid block; diagrams sit on a light card in both themes. */
 const MERMAID_SCRIPT = "https://cdn.jsdelivr.net/npm/mermaid@11.16.0/dist/mermaid.min.js";
 
 type RenderOptions = {
   format: BcsPageFormat;
   content: string;
   title: string;
-  /** Where a link to another page of the proposal goes, by its slug ("" for the main page). */
   pageHref: (slug: string) => string;
 };
 
 export type RenderedPage = {
-  /** The document for the frame's srcdoc or the raw route. */
   document: string;
-  /** The ids of the blocks comments can be attached to, in reading order: none for HTML pages. */
   blocks: string[];
-  /** Each block's Markdown source, by id, where the parser knows it: what a comment's agent edits. */
   sources: Record<string, string>;
-  /** The page's h1 to h3 headings, for a table of contents: none for HTML pages. */
   headings: { id: string; text: string; depth: number }[];
 };
 
-/** Renders a page for the sandboxed frame. */
 export async function renderBcsPage(options: RenderOptions): Promise<RenderedPage> {
   if (options.format === "html") {
-    // A page written without a doctype (an artifact, say) was designed in standards mode; on its
-    // own a browser would render it in quirks mode, with different table and line spacing.
     const page = /^\s*(<!--[\s\S]*?-->\s*)*<!doctype/i.test(options.content)
       ? options.content
       : `<!doctype html>\n${options.content}`;
-    // Keep its #links inside the frame (see FRAGMENT_SCRIPT). Appended rather than placed before
-    // </body>, which could be text inside the page's own script; browsers run it in the body.
     return {
       document: `${page}\n<script>${FRAGMENT_SCRIPT}</script>`,
       blocks: [],
@@ -57,7 +40,6 @@ export async function renderBcsPage(options: RenderOptions): Promise<RenderedPag
   }
   const blocks: string[] = [];
   const sources: Record<string, string> = {};
-  // A page that brings its own stylesheet is laid out by it alone: the defaults would fight it.
   const state = {
     mermaid: false,
     ownStyles: false,
@@ -78,7 +60,6 @@ export async function renderBcsPage(options: RenderOptions): Promise<RenderedPag
             sources[block.id] = options.content.slice(block.start, block.end);
           }
         }
-        // After the ids: coloring keeps each block's text, so its id, the same.
         state.highlighted = await highlight(tree);
       })
       .use(rehypeStringify)
@@ -114,11 +95,6 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/**
- * A link to another page of the proposal, as the `bep` folder lays them out: `pages/<slug>.md`
- * (or `.markdown` or `.html`, possibly nested), `./<slug>.md`, and `index.md` or `README.md` for the main page.
- * Returns the slug and any #fragment, or null for any other link.
- */
 export function pageLink(href: string): { slug: string; hash: string } | null {
   const match = href.match(/^(?:\.\/|\.\.\/)*(?:pages\/)?(?:[a-z0-9-]+\/)*([A-Za-z0-9-]+)\.(?:md|markdown|html?)(#.*)?$/);
   if (!match) return null;
@@ -141,16 +117,11 @@ function headingId(value: string): string {
     .replace(/\s+/g, "-");
 }
 
-/**
- * Marks links between pages for the site to open, gives headings ids for #fragment links, notes a
- * page's own stylesheet, and turns ```mermaid blocks into diagrams.
- */
 function adjust(
   tree: Root,
   pageHref: (slug: string) => string,
   state: { mermaid: boolean; ownStyles: boolean; headings: RenderedPage["headings"] }
 ) {
-  // Every id on the page, given or made, so a made one never repeats another.
   const used = new Set<string>();
   const collect = (node: Root | Element) => {
     for (const child of node.children) {
@@ -163,13 +134,11 @@ function adjust(
   const walk = (node: Root | Element) => {
     node.children.forEach((child, index) => {
       if (child.type !== "element") return;
-      // A real stylesheet, not one shown in a code example (that is text inside <code>).
       if (child.tagName === "style") state.ownStyles = true;
       if (child.tagName === "a" && typeof child.properties.href === "string") {
         const href = child.properties.href;
         const link = pageLink(href);
         if (link) {
-          // The site opens it (see BRIDGE_SCRIPT); a modifier-click opens it in a new tab.
           child.properties.href = pageHref(link.slug) + link.hash;
           child.properties.dataBcsPage = "";
         }
@@ -201,7 +170,6 @@ function adjust(
           tagName: "pre",
           properties: { className: ["mermaid"] },
           children: [{ type: "text", value: text(code) }],
-          // Where the fence is in the Markdown, so a comment on the diagram finds its source.
           position: child.position,
         };
         node.children[index] = diagram;
@@ -213,12 +181,6 @@ function adjust(
   walk(tree);
 }
 
-/**
- * Colors each fenced code block whose language Shiki knows, with the themes BEP pages use, in both
- * light and dark: the colors are CSS variables, and HIGHLIGHT_CSS picks the pair for the system's
- * scheme. Only the code's children change, so its text, id and source position stay. Returns
- * whether any block was colored.
- */
 async function highlight(tree: Root): Promise<boolean> {
   const blocks: { pre: Element; code: Element; lang: string }[] = [];
   const walk = (node: Root | Element) => {
@@ -230,7 +192,6 @@ async function highlight(tree: Root): Promise<boolean> {
         );
         const classes = Array.isArray(code?.properties.className) ? code.properties.className.map(String) : [];
         const lang = classes.find((each) => each.startsWith("language-"))?.slice("language-".length);
-        // Own names only: "in" would also match Object.prototype's, such as "constructor".
         if (code && lang && Object.hasOwn(bundledLanguages, lang)) blocks.push({ pre: child, code, lang });
         continue;
       }
@@ -239,7 +200,6 @@ async function highlight(tree: Root): Promise<boolean> {
   };
   walk(tree);
   for (const block of blocks) {
-    // A block Shiki cannot color stays as written rather than failing the page.
     const colored = await codeToHast(text(block.code).replace(/\n$/, ""), {
       lang: block.lang,
       themes: SHIKI_THEMES,
@@ -249,7 +209,6 @@ async function highlight(tree: Root): Promise<boolean> {
     const pre = colored.children.find((each): each is Element => each.type === "element" && each.tagName === "pre");
     const code = pre?.children.find((each): each is Element => each.type === "element" && each.tagName === "code");
     if (!pre || !code) continue;
-    // Added to the block's own classes and style (a page may give a <pre> its own), not replacing them.
     const classes = Array.isArray(block.pre.properties.className) ? block.pre.properties.className : [];
     block.pre.properties.className = [...classes.map(String), "shiki"];
     const own = typeof block.pre.properties.style === "string" ? block.pre.properties.style.trim() : "";
@@ -260,11 +219,6 @@ async function highlight(tree: Root): Promise<boolean> {
   return blocks.length > 0;
 }
 
-/**
- * Shiki's colors for the system's scheme, on pages with their own stylesheet too (theirs come
- * after). The block takes the page's code background (`--code`) when it has one: GitHub's light
- * theme is white, which would vanish on a white page.
- */
 const HIGHLIGHT_CSS = `
 pre.shiki { color: var(--shiki-light); background-color: var(--code, var(--shiki-light-bg)); border: 1px solid rgba(128, 128, 128, 0.25); padding: 14px 16px; border-radius: 8px; overflow-x: auto; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre.shiki code { background: none; border: 0; border-radius: 0; padding: 0; font: inherit; overflow-wrap: normal; }
@@ -275,13 +229,11 @@ pre.shiki span { color: var(--shiki-light); }
 }
 `;
 
-/** Elements a comment can be attached to; one inside another belongs to the outer one. */
 const BLOCK_TAGS = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "blockquote", "table", "figure", "svg",
   "img", "dl", "details",
 ]);
 
-/** A short, stable hash (FNV-1a, base 36). */
 function hash(value: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < value.length; i++) {
@@ -301,18 +253,12 @@ function withoutPositions(node: unknown): unknown {
   return node;
 }
 
-/**
- * Gives each commentable block a `data-bcs-block` id from its tag and text, so a comment finds its
- * block again in later versions as long as the block's text is unchanged. Returns the ids, with
- * where each block starts and ends in the Markdown when the parser recorded it.
- */
 function markBlocks(tree: Root): { id: string; start?: number; end?: number }[] {
   const found: { node: Element; key: string }[] = [];
   const walk = (node: Root | Element) => {
     for (const child of node.children) {
       if (child.type !== "element" || child.tagName === "style" || child.tagName === "script") continue;
       if (BLOCK_TAGS.has(child.tagName)) {
-        // The whole text, so an edit anywhere in the block makes it a different block.
         const words = text(child).replace(/\s+/g, " ").trim();
         found.push({
           node: child,
@@ -329,8 +275,6 @@ function markBlocks(tree: Root): { id: string; start?: number; end?: number }[] 
   const ids: { id: string; start?: number; end?: number }[] = [];
   const used = new Map<string, number>();
   found.forEach((block, index) => {
-    // A block whose text repeats ("TBD" twice) is told apart by its neighbours, so inserting
-    // another copy elsewhere does not move comments onto the wrong one.
     const context =
       (repeats.get(block.key) ?? 0) > 1
         ? `|${found[index - 1]?.key ?? ""}|${found[index + 1]?.key ?? ""}`
@@ -345,12 +289,6 @@ function markBlocks(tree: Root): { id: string; start?: number; end?: number }[] 
   return ids;
 }
 
-/**
- * Runs in the frame, on every page, HTML ones included. A srcdoc document resolves links against
- * the site's address, so `href="#intro"` would load the site in the frame instead of scrolling:
- * this scrolls to the element instead, and scrolls to the #fragment the site asks for once the
- * page loads. Shown on its own (the raw route), the page has a real address and needs none.
- */
 const FRAGMENT_SCRIPT = `
 (function () {
   if (window.parent === window) return;
@@ -372,17 +310,6 @@ const FRAGMENT_SCRIPT = `
 })();
 `;
 
-/**
- * Runs in the frame, beside the page's own scripts, and is all the frame and the site say to each
- * other. The frame cannot navigate the site, so a click on a link to another of the proposal's
- * pages asks the site to open it (the site checks it is one of this proposal's pages). Hovering a
- * block (or, from the keyboard, picking one) offers a Comment button, which asks the site to start
- * a thread on it; the site sends back how many open threads each block has, shown as badges, and
- * asks the frame to scroll to a block (FRAGMENT_SCRIPT handles #fragments); the frame reports which
- * heading is being read, for the table of contents. Shown on its own (the
- * raw route), the page has no site around it and does none of this. Its own styles cannot restyle
- * these controls: they reset every property inline.
- */
 const BRIDGE_SCRIPT = `
 (function () {
   if (window.parent === window) return;
@@ -574,7 +501,6 @@ const BRIDGE_SCRIPT = `
 })();
 `;
 
-/** How a Markdown page looks when it brings no <style> of its own: close to a BEP. */
 const DEFAULT_CSS = `
 :root { color-scheme: light dark; --fg: #1f2328; --muted: #59636e; --border: #d1d9e0; --bg: #ffffff; --code: #f6f8fa; --link: #0969da; }
 @media (prefers-color-scheme: dark) {

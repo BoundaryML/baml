@@ -1,8 +1,3 @@
-//! C# SDK generation infrastructure.
-//!
-//! Identifier allocation, file routing, and C# validation are completed before
-//! the shared SDK output writer installs the generated tree.
-
 mod hash;
 pub mod names;
 pub mod pipeline;
@@ -19,7 +14,6 @@ use baml_sdkgen_types::{OutputWriterError, SymbolPool, write_generated_output};
 pub use output::{GenerationManifest, OutputValidationError};
 pub use semantic::CSharpGenerationError;
 
-/// Complete input for one C# generation transaction.
 pub struct CSharpGenerateRequest<'a> {
     pub symbols: &'a SymbolPool,
     pub program_bytes: &'a [u8],
@@ -30,7 +24,6 @@ pub struct CSharpGenerateRequest<'a> {
     pub output_directory: PathBuf,
 }
 
-/// Installed output inventory from a completed C# generation transaction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GenerationReport {
     pub output_directory: PathBuf,
@@ -90,7 +83,6 @@ impl From<OutputWriterError> for GenerateIntoError {
     }
 }
 
-/// Generate and validate C# source, then install it through the shared writer.
 pub fn generate_into(
     request: CSharpGenerateRequest<'_>,
 ) -> Result<GenerationReport, GenerateIntoError> {

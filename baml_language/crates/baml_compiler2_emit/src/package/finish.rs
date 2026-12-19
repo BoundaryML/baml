@@ -1,6 +1,3 @@
-//! Everything after a package's code pass: the backfills that needed the
-//! bodies pooled, the rules, the record, and the tail.
-
 use std::collections::HashMap;
 
 use baml_base::{SourceFile, SourceRoot, SourceRootKind};
@@ -35,8 +32,6 @@ use crate::{
     refs::{LocalTables, Own, PackageRefs},
 };
 
-/// Everything after the code pass: the backfills that needed the bodies
-/// pooled, the rules, the record, the tail, and the tables.
 pub(super) fn finish<'db>(
     db: &'db dyn crate::Db,
     resolver: &dyn BcuLookup<'db>,
@@ -93,15 +88,12 @@ pub(super) fn finish<'db>(
     EmittedPackage { unit, record, tail }
 }
 
-/// Where each compiled function sits in the unit's object space.
 struct CodeObjects<'a, 'db> {
     base: u32,
     offsets: &'a HashMap<FunctionLoc<'db>, u32>,
 }
 
 impl<'db> CodeObjects<'_, 'db> {
-    /// The unit-convention object index of `function`'s body, if this unit
-    /// compiled one.
     fn get(&self, function: FunctionLoc<'db>) -> Option<ObjectIndex> {
         self.offsets
             .get(&function)
@@ -109,7 +101,6 @@ impl<'db> CodeObjects<'_, 'db> {
     }
 }
 
-/// Export every compiled function under its path.
 fn export_functions<'db>(
     exports: &mut ExportTable,
     slotted: &[(FunctionLoc<'db>, DeclPath)],
@@ -124,8 +115,6 @@ fn export_functions<'db>(
     }
 }
 
-/// The interface objects were pooled before their default bodies were; fill
-/// each default's operand now.
 fn fill_interface_defaults<'db>(
     db: &'db dyn crate::Db,
     files: &[SourceFile],
@@ -187,8 +176,6 @@ fn fill_interface_defaults<'db>(
     }
 }
 
-/// Each class's inherent method table, over the bodies this unit compiled,
-/// and its optional `baml.Cleanup.cleanup` finalizer (BEP-042 / BEP-093).
 fn fill_class_methods<'db>(
     db: &'db dyn crate::Db,
     files: &[SourceFile],
@@ -226,8 +213,6 @@ fn fill_class_methods<'db>(
     }
 }
 
-/// The `implements` rules, each against its interface's object — local or
-/// imported — and its provided bodies' code offsets.
 fn bake_rules<'db>(
     lookup: &dyn BcuLookup<'db>,
     module: &BcuModule,
@@ -275,7 +260,6 @@ fn bake_rules<'db>(
     rules
 }
 
-/// Give a tail its tables: the resolver's dependency and import tables.
 fn seal_tail(db: &dyn crate::Db, (mut tail, tail_refs): (InitTail, RefTables)) -> InitTail {
     tail.dependencies = dependencies_of(db, &tail_refs.deps);
     tail.object_imports = tail_refs.imports.objects.into_entries();
@@ -283,16 +267,12 @@ fn seal_tail(db: &dyn crate::Db, (mut tail, tail_refs): (InitTail, RefTables)) -
     tail.in_deterministic_form()
 }
 
-/// The whole-package product beside the unit: the interface a dependent
-/// compiles against, and what the compile records about the package.
 fn package_record(
     db: &dyn crate::Db,
     root: SourceRoot,
     unit: &CompilationUnit,
     tail: Option<&InitTail>,
 ) -> PackageRecord {
-    // Runtime compilers already own the exact stdlib sources, so only
-    // mountable packages need to carry a serialized compiler surface.
     let interface_blob = if root.kind(db) == SourceRootKind::Stdlib {
         Vec::new()
     } else {
@@ -308,9 +288,6 @@ fn package_record(
     }
 }
 
-/// `root`'s metadata for this compile (BEP-085): the hash of the interface
-/// its dependents bind, the hash of the output emitted here, the interfaces
-/// it reaches, and its claim.
 fn package_metadata(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -318,7 +295,6 @@ fn package_metadata(
     tail: Option<&InitTail>,
 ) -> PackageMetadata {
     let package_interface = PackageInterfaceHash(interface_digest(db, root));
-    // Hashed in a normalized form, which costs a copy of the output.
     let mut content = (unit.clone(), tail.cloned());
     for objects in [
         &mut content.0.classes,
@@ -352,15 +328,11 @@ fn package_metadata(
     }
 }
 
-/// A tail before its tables are sealed.
 struct TailParts {
     tail: InitTail,
     refs: RefTables,
 }
 
-/// The package's `$init` tail, compiled against a resolver of
-/// its own in which the package's declarations are imports at `SELF`.
-/// `None` when the package has no `let`s.
 fn emit_tail<'db>(
     db: &'db dyn crate::Db,
     lookup: &dyn BcuLookup<'db>,
@@ -380,10 +352,6 @@ fn emit_tail<'db>(
         (index, slot)
     };
 
-    // The init part: one helper per `let` in dependency order (see
-    // `baml_compiler2_hir_ty::globals`), then `$init`, which calls them. A
-    // cycle is a reported compile error; its members are still placed, so
-    // emit never fails on one.
     for &(init_func_id, global_id) in &module.global_init_order {
         let Some(DeclRef::Source(binding)) = lookup.resolve_global(global_id) else {
             unreachable!(

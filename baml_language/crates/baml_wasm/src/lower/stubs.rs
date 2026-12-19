@@ -1,15 +1,3 @@
-//! Frameless stubs: trampolines, class hook adapters, cleanup adapters, and
-//! the program init function with its trampoline.
-//!
-//! A trampoline has the `TrampolineFn` type `(worker, args, argc, out,
-//! type_args, ntypeargs)`. It takes the callee's `fp` from `worker.top_fp`,
-//! unpacks the arguments as the native trampolines do, calls the internal
-//! function, and checks the status word. When the status word is nonzero it
-//! returns without storing a result: on suspension the runtime owns the
-//! continuation, and on an exception the runtime reads the worker.
-//! Otherwise it reboxes the result, stores it to `out` when `out` is not
-//! null, and restores `worker.top_fp`.
-
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_native_plan::{
     reach::{CallValAbi, CompiledFuncId, HookKind, RustCallAbi, ScalarAbi, TypeKey},
@@ -60,12 +48,10 @@ pub(crate) struct Bep092Stub {
     pub(crate) import: FuncId,
 }
 
-/// Declared stubs.
 pub(crate) struct Stubs {
     pub(crate) trampolines: FxHashMap<CompiledFuncId, FuncId>,
     pub(crate) class_hooks: Vec<HookStub>,
     pub(crate) bep092: Vec<Bep092Stub>,
-    /// The program init function (BAML ABI) and its trampoline.
     pub(crate) init: Option<FuncId>,
     pub(crate) init_trampoline: Option<FuncId>,
 }
@@ -78,7 +64,6 @@ fn bep092_type(k: ScalarAbi) -> ValType {
     }
 }
 
-/// The wasm signature of a BEP-092 Rust function import.
 pub(crate) fn bep092_signature(abi: &RustCallAbi) -> (Vec<ValType>, Vec<ValType>) {
     match abi {
         RustCallAbi::BareScalar {
@@ -99,8 +84,6 @@ pub(crate) fn bep092_signature(abi: &RustCallAbi) -> (Vec<ValType>, Vec<ValType>
     }
 }
 
-/// Declares trampolines, class hook adapters, BEP-092 imports, and the init
-/// function.
 pub(crate) fn declare_stubs(cx: &mut ModCx<'_>) -> Stubs {
     declare_stubs_inner(cx, false)
 }
@@ -201,7 +184,6 @@ fn declare_stubs_inner(cx: &mut ModCx<'_>, scion: bool) -> Stubs {
     }
 }
 
-/// A minimal emitter for stub bodies.
 struct E {
     f: Function,
     cur: BlockId,
@@ -226,7 +208,6 @@ impl E {
     fn goto(&mut self, b: BlockId) {
         self.f.terminate(self.cur, Terminator::Goto(b));
     }
-    /// Branches on the `i32` on the stack.
     fn br(&mut self, t: BlockId, e: BlockId) {
         let c = self.scalar(ValType::I32);
         self.set(c);
@@ -239,7 +220,6 @@ impl E {
             },
         );
     }
-    /// `if cond { then } else { else }` writing locals; `cond` is on the stack.
     fn if_else(&mut self, then_f: impl FnOnce(&mut E), else_f: impl FnOnce(&mut E)) {
         let t = self.block();
         let e = self.block();
@@ -255,14 +235,9 @@ impl E {
     }
 }
 
-/// How a stub obtains the callee's type arguments.
 #[derive(Clone, Copy)]
 enum TypeArgSource {
-    /// From `type_args`/`ntypeargs`, falling back to the closure's captured
-    /// type arguments, then `Unknown`.
     Trampoline,
-    /// From `type_args`/`ntypeargs` (if given), then the receiver's own
-    /// type arguments, then `Unknown`.
     Hook(HookSelfKind),
 }
 
@@ -296,8 +271,6 @@ fn unknown_type_payload(cx: &ModCx<'_>, e: &mut E) {
     e.i(I::I64Load32U(mem(0, 2)));
 }
 
-/// Pushes the arguments of one unpacked value parameter read from slot
-/// `slot` of `args` (or the omitted value when `slot >= argc`).
 fn push_value_arg(
     e: &mut E,
     abi: CallValAbi,
@@ -331,7 +304,6 @@ fn push_value_arg(
     push_adapted(e, abi, h, p, ops);
 }
 
-/// Adapts a boxed `(h, p)` to the callee's parameter ABI.
 fn push_adapted(e: &mut E, abi: CallValAbi, h: LocalId, p: LocalId, ops: &mut Vec<Operand>) {
     match abi {
         CallValAbi::Boxed => {
@@ -356,7 +328,6 @@ fn push_adapted(e: &mut E, abi: CallValAbi, h: LocalId, p: LocalId, ops: &mut Ve
     }
 }
 
-/// Pushes the callee's type arguments.
 #[allow(clippy::too_many_arguments)]
 fn push_type_args(
     cx: &ModCx<'_>,
@@ -372,13 +343,11 @@ fn push_type_args(
     for t in 0..type_arity {
         let h = e.scalar(ValType::I64);
         let p = e.scalar(ValType::I64);
-        // Default: Unknown.
         e.i(I::I64Const(ty_hdr));
         e.set(h);
         unknown_type_payload(cx, e);
         e.set(p);
         let t32 = i32::try_from(t).expect("type arg index fits i32");
-        // Fallback sources first, so the explicit argument wins last.
         match src {
             TypeArgSource::Trampoline => {
                 if let Some(clo) = closure {
@@ -465,8 +434,6 @@ fn push_type_args(
     }
 }
 
-/// Calls the internal function inline, checks the status word, reboxes the
-/// result, stores it to `out`, restores `worker.top_fp`, and returns.
 fn call_and_finish(
     e: &mut E,
     callee: &Callee2<'_>,
@@ -500,7 +467,6 @@ fn call_and_finish(
     for &r in rl.iter().rev() {
         e.set(r);
     }
-    // Suspending: return at once.
     e.f.push(e.cur, Inst::WorkerAddr);
     e.i(I::I32Load16U(mem(u32_of(OS_WORKER_STATUS_OFFSET), 1)));
     let ret = e.block();
@@ -699,8 +665,6 @@ fn build_cleanup_adapter(cx: &ModCx<'_>, h: &HookStub, callee: &Callee2<'_>) -> 
     e.f
 }
 
-/// The program init function: calls each reachable package `$init` in
-/// order with `Unknown` type arguments and stops at the first exception.
 fn build_init(cx: &mut ModCx<'_>, func: FuncId) -> Function {
     let mut f = cx.mb.new_function(func);
     let mut cur = f.entry();
@@ -772,7 +736,6 @@ fn build_init(cx: &mut ModCx<'_>, func: FuncId) -> Function {
     f
 }
 
-/// Defines all declared stubs.
 pub(crate) fn define_stubs(cx: &mut ModCx<'_>, stubs: &Stubs) -> Result<(), CompileError> {
     let reach = cx.reach;
     let mut tramps: Vec<_> = stubs.trampolines.iter().map(|(&c, &f)| (c, f)).collect();

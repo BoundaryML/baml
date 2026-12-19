@@ -10,12 +10,9 @@ class ProjectConfiguration {
 
     function validate(self) -> null {
         let doc = parse_document(self.path, self.text);
-        // A field of the wrong type is reported with the file it is in.
         baml.json.to<ProjectShape>(doc.to_json(), naming = baml.json.Naming.Aliased) catch (error) {
             baml.json.DecodeError => fail(`${self.path}: ${error.message}`),
         };
-        // JSON renders TOML datetimes as strings. Check string-valued fields in
-        // the original tree too, so a date cannot masquerade as a valid setting.
         if let boundary: baml.toml.Table = table_at(doc, "boundary", self.path) {
             validate_strings(boundary, ["project", "api_url"], self.path);
         }

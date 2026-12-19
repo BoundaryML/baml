@@ -8,19 +8,11 @@ use crate::{
     thread::TaskCancel,
 };
 
-/// The inheritable execution environment, not an active invocation or span.
-///
-/// Context and ancestry are fixed at capture. Cancellation sources remain
-/// live and carry the original absolute deadline. Descendants need no lookup
-/// of a parent's call ID, and retention owns no waiter, VM, recording producer
-/// or execution-completion guard. Local mode/capture requests and reservations
-/// deliberately remain on the particular invocation that received them.
 #[derive(Clone)]
 pub struct InheritedInvocationState {
     pub(crate) engine_id: bex_events::ids::EngineId,
     pub(crate) cancellation: TaskCancel,
     pub(crate) context: btel_types::context::Context,
-    /// Parent IDs, call path and clock epoch only; never a recording producer.
     pub(crate) ancestry: Option<bex_vm::telemetry::ThreadSpawnContext>,
     pub(crate) host_environment: u64,
     pub(crate) hook_suppression: bool,
@@ -28,15 +20,10 @@ pub struct InheritedInvocationState {
 }
 
 impl InheritedInvocationState {
-    /// Fixed context visible to a dispatched host callback, without creating
-    /// another invocation merely to inspect it.
     pub fn trace_context(&self) -> &btel_types::context::Context {
         &self.context
     }
 
-    /// The state of a `baml.spawn.CancelToken` observing this retained
-    /// environment, including its deadline. Its own authority cancels the
-    /// environment's task, never the sources it inherits.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn cancel_token_state(&self) -> bex_vm_types::cancellation::CancelTokenState {
         bex_vm_types::cancellation::CancelTokenState::new(
@@ -47,7 +34,6 @@ impl InheritedInvocationState {
         )
     }
 
-    /// Observe effective cancellation without granting cancellation authority.
     pub fn is_cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
     }
@@ -57,9 +43,6 @@ impl InheritedInvocationState {
     }
 }
 
-/// Transient callback dispatch capture and its concrete cancellation projection.
-/// Only dispatch retains the optional physical execution owner. Exporting the
-/// inherited state into a language carrier never retains that owner.
 #[derive(Clone)]
 pub struct InvocationCapture {
     pub runtime: std::sync::Arc<crate::BexEngine>,
@@ -71,7 +54,6 @@ pub struct InvocationCapture {
 
 impl bex_vm_types::BexRustData for InvocationCapture {
     fn measure(&self, _: &mut bex_vm_types::Meter) {
-        // Everything here is the engine's own.
     }
 }
 
@@ -108,41 +90,24 @@ pub struct BoundaryStorageContext {
     _private: (),
 }
 
-/// Per-call context passed to [`crate::BexEngine::call_function`].
-///
-/// Constructed via [`FunctionCallContextBuilder`].
 pub struct FunctionCallContext {
     pub host_call_id: CallId,
     pub boundary: BoundaryContext,
     pub logger: TraceLogger,
     pub cancel: CancellationToken,
-    /// Actual generated `baml.spawn.CancelToken` handles, including composites.
     pub cancel_tokens: Vec<bex_external_types::BexExternalValue>,
     pub inherited_state: Option<InheritedInvocationState>,
     pub trace_options: Option<bex_vm_types::trace::TraceOptionsData>,
     pub trace_reservation: Option<std::sync::Arc<bex_vm_types::trace::ReservedSpanData>>,
     pub host_environment: u64,
-    /// Non-zero when invoked by `BexEngine::drain_finalizers`: the ID of the
-    /// last finalizer in the batch this one belongs to.
     pub(crate) finalizer_id: u64,
-    // A relative timeout is consumed at the first runtime binding boundary.
-    // All subsequent preparation/execution paths carry only `deadline`.
     pub(crate) timeout: Option<std::time::Duration>,
     pub(crate) deadline_ns: Option<u64>,
     pub(crate) deadline: Option<InvocationDeadline>,
     pub(crate) bound_runtime: Option<bex_events::ids::EngineId>,
-    /// Named `TypeVar` bindings for a generic call. Each entry is
-    /// `TypeVar name -> concrete type`; insertion order is the callee's De
-    /// Bruijn order. Sourced from a host SDK call (`CallFunctionArgs.type_args`)
-    /// or from internal Rust callers invoking generic stdlib functions like
-    /// `baml.json.decode<T>` (which binds `T` by name here). The engine
-    /// lowers these to the positional `type_args` slot by matching names against
-    /// the callee's generic params in `set_entry_point_with_type_args`.
-    /// Empty for non-generic / internal calls.
     pub type_args: IndexMap<String, bex_external_types::WireTy>,
 }
 
-/// Builder for `FunctionCallContext`.
 pub struct FunctionCallContextBuilder {
     host_call_id: CallId,
     boundary: BoundaryContext,
@@ -210,9 +175,6 @@ impl FunctionCallContextBuilder {
         self
     }
 
-    /// Seed named `TypeVar` bindings for a generic call. Insertion order should
-    /// be the callee's De Bruijn order. The engine resolves them to positional
-    /// slots against the callee's generic params.
     #[must_use]
     pub fn with_type_args(
         mut self,
@@ -255,7 +217,6 @@ impl FunctionCallContextBuilder {
         self
     }
 
-    /// Absolute deadline in the owning runtime's invocation clock domain.
     #[must_use]
     pub fn with_deadline_ns(mut self, deadline_ns: u64) -> Self {
         self.deadline_ns = Some(deadline_ns);

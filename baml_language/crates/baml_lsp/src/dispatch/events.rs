@@ -1,6 +1,3 @@
-//! Owner reactions to [`OwnerEvent`]s: request completions, diagnostics
-//! tails, discovery and reload results.
-
 use std::{
     collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
@@ -20,8 +17,6 @@ use crate::{
 };
 
 impl GlobalState {
-    /// React to one event from [`GlobalState::events`]. Exhaustive over
-    /// [`OwnerEvent`].
     pub fn handle_event(&mut self, event: OwnerEvent) {
         match event {
             OwnerEvent::RequestDone {
@@ -57,12 +52,8 @@ impl GlobalState {
         }
     }
 
-    /// Start a diagnostics pass for `root` unless one is already running
-    /// (its completion re-arms if the root is still dirty). The pass runs on
-    /// a session-free snapshot: encodings only matter at publication.
     fn on_diagnostics_due(&mut self, root: SourceRoot) {
         let Some(root_state) = self.root_state_mut(root) else {
-            // Removed since the tail was armed.
             return;
         };
         if root_state.diagnostics_in_flight {
@@ -94,23 +85,9 @@ impl GlobalState {
                 tracing::error!(?root, %error, "diagnostics pass failed; retry on the next edit");
                 return;
             }
-            // A mutation landed: it re-armed the tail itself.
-            //
-            // `PropagatedPanic` belongs here too. It does NOT mean a panic:
-            // salsa raises it when the thread computing a query this pass
-            // blocked on released its claim by unwinding for anything other
-            // than that thread's own `$/cancelRequest`, and a mutation
-            // cancelling the producer is exactly that. Treating it as a
-            // defect stalled diagnostics until the next edit every time a
-            // request and the pass raced one mutation. A genuine panic is
-            // still caught by the `Panicked` arm below, on the thread that
-            // panics.
             Err(TaskFailure::Cancelled(
                 salsa::Cancelled::PendingWrite | salsa::Cancelled::PropagatedPanic,
             )) => {}
-            // `Local` (nothing cancels a diagnostics token today) and any
-            // future variant: nothing re-armed the tail, so a blind repost
-            // could spin — fail safe and wait for the next edit.
             Err(TaskFailure::Cancelled(other)) => {
                 tracing::warn!(
                     ?root,
@@ -124,9 +101,6 @@ impl GlobalState {
                 return;
             }
         }
-        // A tail that fired while this pass ran was skipped, and a stale
-        // candidate was discarded: either way the root still owes a
-        // publication and no timer is pending for it.
         if let Some(root_state) = self.root_state(root)
             && root_state.fence.is_dirty()
             && root_state.diagnostics_due.is_none()
@@ -136,11 +110,6 @@ impl GlobalState {
         }
     }
 
-    /// Install what `folder` leads to, in place of what it led to before.
-    /// Provisional roots inside (or at) a discovered root are superseded by
-    /// it, and roots that nothing retains any more are removed. Files skipped
-    /// because they were open are re-fed from the overlay (or the database,
-    /// if closed meanwhile).
     fn on_roots_loaded(
         &mut self,
         folder: PathBuf,
@@ -182,7 +151,6 @@ impl GlobalState {
             } = root;
             for path in unread {
                 if self.open_document(&path).is_some() {
-                    // The overlay is merged by `UpsertRoot` itself.
                     continue;
                 }
                 match self.file_text(&path) {
@@ -247,8 +215,6 @@ impl GlobalState {
             })
             .collect();
         let applied = self.apply(batch);
-        // A reload can legitimately outlive its root (closed document in a
-        // removed provisional root, a file created outside every project).
         for (mutation, error) in &applied.rejected {
             tracing::debug!(%mutation, %error, "reload not applied");
         }

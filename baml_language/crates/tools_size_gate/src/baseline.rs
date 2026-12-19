@@ -8,7 +8,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{human_size, measure::ArtifactMeasurement};
 
-/// A platform baseline file containing measurements for all artifacts on that platform.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct PlatformBaseline {
     pub version: u32,
@@ -124,7 +123,6 @@ where
 }
 
 impl PlatformBaseline {
-    /// Read a platform baseline from disk. Returns None if the file doesn't exist.
     pub(crate) fn load(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
@@ -136,7 +134,6 @@ impl PlatformBaseline {
         Ok(Some(baseline))
     }
 
-    /// Write the baseline to disk, creating parent directories as needed.
     pub(crate) fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -149,7 +146,6 @@ impl PlatformBaseline {
         Ok(())
     }
 
-    /// Whether `measurements` would serialize to the sizes already stored in this baseline.
     pub(crate) fn measurements_match(
         &self,
         measurements: &BTreeMap<String, ArtifactMeasurement>,
@@ -164,14 +160,12 @@ impl PlatformBaseline {
     }
 }
 
-/// Resolve the baseline file path for a given platform.
 pub(crate) fn baseline_path(workspace_root: &Path, baseline_dir: &Path, platform: &str) -> PathBuf {
     workspace_root
         .join(baseline_dir)
         .join(format!("{platform}.toml"))
 }
 
-/// Get the current git SHA (short), or None if not in a git repo.
 pub(crate) fn current_git_sha(workspace_root: &Path) -> Option<String> {
     let output = std::process::Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
@@ -185,9 +179,7 @@ pub(crate) fn current_git_sha(workspace_root: &Path) -> Option<String> {
     }
 }
 
-/// Get the current timestamp in ISO 8601 format.
 pub(crate) fn now_iso8601() -> String {
-    // Simple approach without pulling in chrono: use `date` command
     let output = std::process::Command::new("date")
         .arg("-u")
         .arg("+%Y-%m-%dT%H:%M:%SZ")

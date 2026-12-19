@@ -1,33 +1,13 @@
-//! Shared codegen-emitted `baml_sdk/_typemap.ts`.
-//!
-//! Walks the grouped `LeafBody` map and renders three literal records of
-//! `FQN → () => <class/enum/alias>` **resolver thunks**, plus the
-//! `BamlTypeMap.fromLazyEntries(...)` call that installs the populated map.
-//! The root `index.ts` imports `_TYPE_MAP` and calls `setTypeMap(_TYPE_MAP)`.
-//!
-//! Each thunk closes over a statically imported namespace from the generated
-//! SDK: `() => __leaf_0.Resume`. A thunk (rather than the Python-style
-//! `[module_path, attr]` pair) is required because resolution must happen in the
-//! generated SDK's module scope — the runtime `BamlTypeMap` lives in the
-//! configured runtime package and cannot resolve a `baml_sdk/...` path.
-
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use crate::{emit::EmittedSymbol, leaf::LeafBody, routing::LeafPath, ts_string};
 
-/// Render `_typemap.ts` for the given grouped bodies. `sdk_root` is unused
-/// for the module path; it is kept for signature parity with the Python
-/// emitter. `descriptor` is the embedded (single-line ASCII) program
-/// descriptor: the program's declared surface, which the bridge decodes
-/// natively and encodes arguments against. Returns the file body (no banner;
-/// the caller prepends the standard banner uniformly).
 pub(crate) fn render_typemap_module(
     bodies: &BTreeMap<LeafPath, LeafBody>,
     _sdk_root: &str,
     runtime_package: &str,
     descriptor: &str,
 ) -> String {
-    // (source FQN, module namespace alias, attr name)
     let mut classes: Vec<(String, String, String)> = Vec::new();
     let mut enums: Vec<(String, String, String)> = Vec::new();
     let mut aliases: Vec<(String, String, String)> = Vec::new();
@@ -107,9 +87,6 @@ fn alias_for_leaf(module_aliases: &mut BTreeMap<LeafPath, String>, leaf: &LeafPa
     alias
 }
 
-/// Import path (relative to `baml_sdk/_typemap.ts`) for a leaf:
-/// `./index.js` for the root, `./lorem/index.js` / `./vendor/aws/s3/index.js`
-/// for nested leaves.
 fn module_path_for_leaf(leaf: &LeafPath) -> String {
     if leaf.segments.is_empty() {
         "./index.js".to_string()
@@ -125,7 +102,6 @@ fn write_entries(out: &mut String, name: &str, entries: &[(String, String, Strin
     }
     writeln!(out, "const {name}: Record<string, () => unknown> = {{").unwrap();
     for (fqn, module_alias, ts_name) in entries {
-        // A deferred resolver: `() => (__leaf_0 as Record<string, unknown>)["Resume"]`.
         writeln!(
             out,
             "  {}: () => ({} as Record<string, unknown>)[{}],",

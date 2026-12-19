@@ -1,13 +1,6 @@
-// The BAML on /baml. Each sample is a program that compiles on its own, because each is loaded
-// into a live editor with its own project. Every one of them was compiled by the page's own
-// compiler, and the runnable ones were run, before this was committed: do the same after changing
-// one (open the page, press Run on each, and read the output).
-
 export interface Sample {
   code: string;
-  /** The file name shown above the editor. */
   file: string;
-  /** False for a sample that calls a model: it needs an API key, which the page doesn't have. */
   runnable: boolean;
 }
 

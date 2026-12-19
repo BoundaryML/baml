@@ -1,5 +1,3 @@
-//! WebAssembly adapter for the test-impact design page.
-
 fn main() {}
 
 #[cfg(target_arch = "wasm32")]

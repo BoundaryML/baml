@@ -2,7 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Standard ANSI colors */
 .ansi-black-fg {
   @apply text-gray-900;
 }
@@ -28,7 +27,6 @@
   @apply text-gray-100;
 }
 
-/* Background colors */
 .ansi-black-bg {
   @apply bg-gray-900;
 }
@@ -54,7 +52,6 @@
   @apply bg-gray-100;
 }
 
-/* Bright ANSI colors */
 .ansi-bright-black-fg {
   @apply text-gray-700;
 }
@@ -80,7 +77,6 @@
   @apply text-white;
 }
 
-/* Bright backgrounds */
 .ansi-bright-black-bg {
   @apply bg-gray-700;
 }
@@ -106,7 +102,6 @@
   @apply bg-white;
 }
 
-/* Dimmed ANSI colors */
 .ansi-dim-black {
   @apply text-gray-900 opacity-60;
 }
@@ -136,7 +131,6 @@
   @apply opacity-60;
 }
 
-/* Dimmed backgrounds */
 .ansi-dim-black-bg {
   @apply bg-gray-900 opacity-30;
 }

@@ -2,8 +2,6 @@ package main
 
 import "sync"
 
-// shared is an int array that tasks may use concurrently: every operation
-// takes the lock, as BAML's runtime does for its arrays.
 type shared struct {
 	mu sync.RWMutex
 	xs []int

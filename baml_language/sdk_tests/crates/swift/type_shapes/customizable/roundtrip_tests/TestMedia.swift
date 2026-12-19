@@ -1,7 +1,3 @@
-// Roundtrip coverage for `Baml.media` — port of python_pydantic2
-// `roundtrip_tests/test_media.py`. Media values are engine-minted
-// (`X.from_url` inside the fixture); Python asserts non-None, Swift's
-// analog is a successful typed call.
 import XCTest
 import Baml
 import BamlBridge
@@ -55,9 +51,6 @@ final class TestMedia: XCTestCase {
         _ = try Baml.media.round_trip_media_sync(m: m)
     }
 
-    // Media is the type `image`, never the stdlib class wrapping it: every
-    // container holding media states `image[]`, `map<string, image>`, ...
-
     func test_media_round_trip_image_list() throws {
         let x = try Baml.media.return_image_sync(url: url, mime: nil)
         let result = try Baml.media.round_trip_image_list_sync(x: [x, x])
@@ -102,8 +95,6 @@ final class TestMedia: XCTestCase {
     }
 
     func test_media_round_trip_all_media() throws {
-        // Each media kind sent through the four-way media union comes back as
-        // its own arm, carrying its URL.
         let image = try Baml.media.round_trip_all_media_sync(
             x: .t0(try Baml.media.return_image_sync(url: url, mime: nil)))
         guard case .t0(let imageArm) = image else {
@@ -134,8 +125,6 @@ final class TestMedia: XCTestCase {
     }
 
     func test_media_round_trip_media_or_image_class() throws {
-        // `image | Image`: the media type and the user class whose name
-        // collides with it stay distinct arms.
         let media = try Baml.media.round_trip_media_or_image_class_sync(
             x: .t0(try Baml.media.return_image_sync(url: url, mime: nil)))
         guard case .t0(let mediaArm) = media else {

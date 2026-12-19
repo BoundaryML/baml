@@ -1,41 +1,3 @@
-//! `usages_at` — find all references to the symbol at a cursor position.
-//!
-//! [`crate::resolve::symbol_at`] identifies the target; one search strategy
-//! per target family finds its references:
-//!
-//! - **Top-level items**: scan every workspace file's CST for name tokens
-//!   matching the target, confirming each candidate via `resolve_name_at`.
-//! - **Locals**: walk the enclosing function's body arena (and nested lambda
-//!   arenas under their own metadata scopes) for paths resolving to the same
-//!   binding.
-//! - **Members** (fields, variants, methods, interface slots): walk every
-//!   workspace file's function scopes and match the *inference* member
-//!   resolutions against the target — spans come from the source maps
-//!   (`member_name_span`, `path_segment_span`, `object_field_name_span`),
-//!   never from re-scanning source text. Which spellings are covered is
-//!   decided by whether lowering RECORDED a member-name span, not by an
-//!   `Expr` variant list, so `p.name`, `p?.name` and `(B as I).name` are
-//!   all one case and a new spelling joins them for free.
-//!
-//! The search scope is the workspace (every `Workspace`-kind source root):
-//! stdlib and dependency roots are read-only context — their internal
-//! references are not user-actionable, and a rename could never touch them.
-//!
-//! Candidate files are pre-filtered by a plain-text `contains` check on the
-//! target's name. The filter is conservative (comments and strings can only
-//! produce false *candidates*, which the resolution confirm then rejects);
-//! it can never drop a real reference because a reference must spell the
-//! name somewhere in the file.
-//!
-//! The definition site itself is NOT included in the results. Callers that
-//! want "references + definition" call `definition_at` separately.
-//!
-//! Known gap: references inside `match` *type patterns* (`Status.Active =>`)
-//! are not found — inference exposes pattern types (`type_of_pat`) but no
-//! per-name pattern resolutions. Closing it needs a compiler-side
-//! pattern-resolution record in `baml_compiler2_hir_ty`, not more searching
-//! here.
-
 use baml_base::{Name, SourceFile};
 use baml_compiler2_ast::{Expr, ExprBody};
 use baml_compiler2_hir::{
@@ -53,10 +15,6 @@ use text_size::{TextRange, TextSize};
 
 use crate::resolve::{Location, SymbolTarget, member_resolution_target, symbol_at};
 
-/// Find all references to the symbol at `offset` in `file`.
-///
-/// Regular function (not cached); the per-file work is Salsa-cached. Returns
-/// an empty `Vec` if the cursor is not on a resolvable symbol.
 pub fn usages_at(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -68,12 +26,6 @@ pub fn usages_at(
     usages_of(db, file, target)
 }
 
-/// Every reference to `target`, searched from `anchor`'s workspace.
-///
-/// [`usages_at`] is this after resolving the cursor. A caller that already
-/// holds a target uses this directly — a rename spans several declarations
-/// (an interface method and every `implements` block's override), and only
-/// one of them is under the cursor.
 pub(crate) fn usages_of<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     anchor: SourceFile,
@@ -94,11 +46,6 @@ pub(crate) fn usages_of<'db>(
     }
 }
 
-// ── search scope ─────────────────────────────────────────────────────────────
-
-/// Every file of every `Workspace` root, plus `current_file` (which may be
-/// detached from any workspace package, e.g. a provisional single-file
-/// root).
 fn workspace_search_files(
     db: &dyn baml_compiler2_hir::Db,
     current_file: SourceFile,
@@ -113,9 +60,6 @@ fn workspace_search_files(
     files
 }
 
-// ── top-level items ──────────────────────────────────────────────────────────
-
-/// Scan workspace files for name tokens resolving to the same definition.
 fn find_item_usages(
     db: &dyn baml_compiler2_hir::Db,
     current_file: SourceFile,
@@ -147,13 +91,6 @@ fn find_item_usages(
             }
             let range = tokens.range(idx);
 
-            // Confirm this token resolves to the same definition — through
-            // the same road goto-definition takes from it, which also names a
-            // served package's exported row. A bare-name lookup at the token
-            // is not enough: it cannot see a qualified spelling
-            // (`root.settings.TIMEOUT`), and at the name of a local `let`
-            // that shadows the item it still sees the item, because the local
-            // only comes into scope after its own statement.
             let same = symbol_at(db, sf, range.start()) == Some(SymbolTarget::Item(def));
             if same {
                 results.push(Location { file: sf, range });
@@ -163,8 +100,6 @@ fn find_item_usages(
     results
 }
 
-/// The declared name of a top-level definition, from its file's symbol
-/// contributions (covers every `Definition` variant uniformly).
 fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Option<Name> {
     let contributions = baml_compiler2_hir::file_symbol_contributions(db, def.file(db));
     contributions
@@ -175,10 +110,6 @@ fn definition_name(db: &dyn baml_compiler2_hir::Db, def: Definition<'_>) -> Opti
         .map(|(name, _)| name.clone())
 }
 
-// ── locals ───────────────────────────────────────────────────────────────────
-
-/// References to a local binding within its owning function (including
-/// nested lambda bodies and parameter-default arenas).
 fn find_local_usages(
     db: &dyn baml_compiler2_hir::Db,
     owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
@@ -216,9 +147,6 @@ fn find_local_usages(
         &source_map,
     );
 
-    // A defaults arena is a *forest* — one root per defaulted parameter, and
-    // `root_expr` is always `None` for it. Walk each parameter's default
-    // separately. A global initializer has no parameters.
     let baml_compiler2_hir::body::BodyOwnerId::Function(func) = owner else {
         return collector.results;
     };
@@ -236,7 +164,6 @@ fn find_local_usages(
     collector.results
 }
 
-/// The name a binding was declared under.
 fn binding_name(
     index: &FileSemanticIndex<'_>,
     binding: BindingId,
@@ -256,8 +183,6 @@ fn binding_name(
             .find(|(_, param_idx)| *param_idx == idx)
             .map(|(name, _)| name.clone())
             .or_else(|| {
-                // Lambda parameter scopes record params positionally; fall
-                // back to the function signature for the outer function.
                 let baml_compiler2_hir::body::BodyOwnerId::Function(func) = owner else {
                     return None;
                 };
@@ -278,13 +203,6 @@ struct LocalUsageCollector<'index, 'db> {
 }
 
 impl LocalUsageCollector<'_, '_> {
-    /// Walk the expressions belonging to `owner_scope`, recursing into
-    /// lambda bodies under *their* scope.
-    ///
-    /// Structural rather than a flat arena scan: lambda bodies share this
-    /// arena but are recorded under their own metadata namespace, so
-    /// visiting them here would look them up under the wrong key and
-    /// silently find nothing.
     fn collect(
         &mut self,
         owner_scope: FileScopeId,
@@ -327,7 +245,6 @@ impl LocalUsageCollector<'_, '_> {
                         continue;
                     };
 
-                    // One root per defaulted parameter — see above.
                     for param in &func_def.params {
                         let Some(default) = param.default else {
                             continue;
@@ -355,10 +272,6 @@ impl LocalUsageCollector<'_, '_> {
     }
 }
 
-// ── members ──────────────────────────────────────────────────────────────────
-
-/// References to a member target (field, variant, method, interface slot):
-/// one walk over workspace function scopes, matching inference resolutions.
 fn find_member_usages(
     db: &dyn baml_compiler2_hir::Db,
     current_file: SourceFile,
@@ -380,12 +293,9 @@ fn find_member_usages(
 
         let sf_index = baml_compiler2_hir::file_semantic_index(db, sf);
         for (scope_idx, scope) in sf_index.scopes.iter().enumerate() {
-            // Every body: a function's, and a global variable's initializer.
             if !matches!(scope.kind, ScopeKind::Function | ScopeKind::Let) {
                 continue;
             }
-            // The recorded item↔scope link (template-string scopes have a
-            // non-Function owner → skipped).
             let owner_scope = sf_index.scope_ids[scope_idx];
             let Some(owner) = crate::resolve::scope_body_owner(
                 db,
@@ -408,13 +318,6 @@ fn find_member_usages(
                 continue;
             };
 
-            // Expression-level member sites. A dotted *name* (`p.name`)
-            // lowers as a `Path` expression and can carry BOTH an
-            // expression-level member resolution and a per-segment ladder;
-            // when the ladder resolved any segment it owns the site (below),
-            // otherwise the expression-level entry is the only record (e.g.
-            // an enum-variant path `Status.Active`) and is reported here
-            // with the last segment's span.
             for (expr_id, resolution) in &inference.member_resolutions {
                 if member_resolution_target(db, resolution) != Some(target) {
                     continue;
@@ -429,12 +332,6 @@ fn find_member_usages(
                     }
                     source_map.path_segment_span(*expr_id, segments.len() - 1)
                 } else {
-                    // Every other spelling that reads a member — `p.name`,
-                    // `p?.name`, `(B as I).name` — records a member-NAME
-                    // span, so asking the source map is what keeps this
-                    // total: a new spelling is covered the moment it records
-                    // one, and a site that records none yields nothing
-                    // rather than a span that is not a name.
                     let Some(range) = source_map.member_name_span(*expr_id) else {
                         continue;
                     };
@@ -445,10 +342,7 @@ fn find_member_usages(
                 }
             }
 
-            // Non-root segments of multi-segment `Path`s.
             for (expr_id, resolved_path) in &inference.path_resolutions {
-                // Ladder entry `i` is written segment `i + qualifiers`: a
-                // qualified global's qualifiers have no entry of their own.
                 let written_offset = inference.path_root_qualifiers(*expr_id);
                 for (seg_idx, step) in resolved_path.segments.iter().enumerate().skip(1) {
                     let Some(resolution) = step.resolution.as_ref() else {
@@ -464,9 +358,6 @@ fn find_member_usages(
                 }
             }
 
-            // Constructor-literal keys (fields only), in either lane: a
-            // served class's literals are keyed on its exported row, exactly
-            // as its member accesses are.
             if let SymbolTarget::Field { class, .. } = target {
                 collect_constructor_key_usages(
                     db,
@@ -484,8 +375,6 @@ fn find_member_usages(
     results
 }
 
-/// The declared name of a member target (for the text pre-filter and key
-/// matching).
 fn member_target_name(db: &dyn baml_compiler2_hir::Db, target: SymbolTarget<'_>) -> Option<Name> {
     use baml_compiler2_hir_ty::extern_loc::{
         extern_class_row, extern_enum_row, extern_function_row, extern_interface_row,
@@ -529,23 +418,14 @@ fn member_target_name(db: &dyn baml_compiler2_hir::Db, target: SymbolTarget<'_>)
                 .get(field_index)
                 .map(|(name, ..)| name.clone()),
         },
-        // Associated types appear only in TYPE positions, which carry no
-        // inference records — the walker finds no body usages (honest
-        // absence until type-reference resolution is recorded).
         SymbolTarget::AssociatedType { iface, assoc_index } => item_data::interface_data(db, iface)
             .associated_types
             .get(assoc_index)
             .map(|assoc| assoc.name.clone()),
-        // Items and locals are searched by their own strategies.
         SymbolTarget::Item(_) | SymbolTarget::Local { .. } => None,
     }
 }
 
-/// Constructor-literal keys referencing a field of `class`
-/// (`Success { data: … }`). The literal's class identity is confirmed
-/// through its inferred type, so a same-named key in a literal of another
-/// class never matches; spans come from the recorded
-/// `object_field_name_span`.
 #[expect(
     clippy::too_many_arguments,
     reason = "per-scope walk context threaded through one call site"
@@ -593,7 +473,6 @@ mod tests {
     use super::usages_at;
     use crate::{resolve::Location, test_support::CursorTest};
 
-    /// Feature-side conveniences over the shared cursor harness.
     trait UsagesExt {
         fn find_all_usages(&self) -> Vec<Location>;
         fn format_location_with_name(&self, loc: &Location) -> String;
@@ -776,12 +655,6 @@ implements Animal for Dog {
         );
     }
 
-    /// An interface method has ONE identity — the function item the
-    /// interface declares — whether the cursor is on that declaration or on
-    /// a call that dispatches through the slot. Before both spellings
-    /// collapsed onto `SymbolTarget::Method`, a virtual call resolved to a
-    /// positional index into the TIR-era `required_methods` view, which no
-    /// declaration ever produced, so the declaration found zero references.
     #[test]
     fn an_interface_method_declaration_finds_its_virtual_call_sites() {
         const SRC: &str = r#"interface Shows {
@@ -801,7 +674,6 @@ function existential(s: Shows) -> string throws never { s.show() }
 
 function ufcs(b: Box) -> string throws never { Shows.show(b) }
 "#;
-        // The declaration in the interface body...
         let at_decl =
             CursorTest::new(&SRC.replacen("    function show", "    function <[CURSOR]show", 1));
         let from_decl: Vec<String> = at_decl
@@ -816,27 +688,18 @@ function ufcs(b: Box) -> string throws never { Shows.show(b) }
              UFCS call all dispatch through this slot: {from_decl:?}"
         );
 
-        // ...and a call through the slot agree on the reference set.
         let at_call = CursorTest::new(&SRC.replace("s.show()", "s.<[CURSOR]show()"));
         let from_call: Vec<String> = at_call
             .find_all_usages()
             .iter()
             .map(|l| at_call.format_location_with_name(l))
             .collect();
-        // The SETS, not their sizes: equal counts over different spans
-        // would be exactly the split identity this unification removed.
         assert_eq!(
             from_decl, from_call,
             "declaration and call are the same symbol"
         );
     }
 
-    /// Three spellings read one member of one receiver, and all three are
-    /// references the search must return. The interface projection
-    /// (`(B as Shows).show`) and the null-short-circuiting access
-    /// (`b?.show()`) were both invisible before their member-name spans were
-    /// recorded and asked for — a rename that missed them would have left
-    /// the call naming a method that no longer exists.
     #[test]
     fn every_spelling_of_a_member_read_is_a_reference() {
         let test = CursorTest::new(
@@ -947,7 +810,6 @@ function example() -> string {
         );
 
         let usages = test.find_all_usages();
-        // An unused variable should have zero usages (definition site is excluded).
         assert!(
             usages.is_empty(),
             "Unused variable should have no usages, found: {:?}",
@@ -1048,8 +910,6 @@ function process_person(p: Person) -> string {
 
     #[test]
     fn find_refs_field_from_access_position() {
-        // The cursor sits on a field *access*, not the declaration: the
-        // addressing layer resolves both spellings to the same target.
         let test = CursorTest::new(
             r#"
 class Person {
@@ -1088,8 +948,6 @@ function shout(p: Person) -> string {
 
     #[test]
     fn find_refs_field_span_is_exact_in_chained_access() {
-        // `w.inner.inner` — the recorded member spans must distinguish the
-        // two links of the chain instead of text-searching the expression.
         let test = CursorTest::new(
             r#"
 class Wrap {
@@ -1119,9 +977,6 @@ function f(h: Holder, k: Holder) -> string {
 
     #[test]
     fn find_refs_constructor_key_ignores_same_named_key_of_other_class() {
-        // `Outer { data: Inner { data: 1 } }`: only the key belonging to the
-        // *target* class may match — the old text-scan-inside-span approach
-        // hit the first matching WORD regardless of which literal owned it.
         let test = CursorTest::new(
             r#"
 class Inner {
@@ -1148,8 +1003,6 @@ function build() -> Outer {
                 .map(|l| test.format_location_with_name(l))
                 .collect::<Vec<_>>()
         );
-        // The single hit is the OUTER literal's key: it precedes the inner
-        // literal in source.
         let text = test.cursor.file.text(&test.db);
         let outer_key = text.rfind("Outer { data").unwrap_or_else(|| unreachable!()) + 8;
         assert_eq!(usize::from(usages[0].range.start()), outer_key);
@@ -1177,9 +1030,6 @@ function make() -> Status {
 "#,
         );
 
-        // Only the expression position is found: the `Status.Active` match
-        // arm is a type *pattern*, and inference records no per-name pattern
-        // resolutions yet (a compiler-side gap — see the module doc).
         let usages = test.find_all_usages();
         assert_eq!(
             usages.len(),

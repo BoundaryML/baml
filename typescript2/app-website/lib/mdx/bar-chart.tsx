@@ -4,7 +4,6 @@ type Bar = {
   label: string;
   sublabel?: string;
   value: number;
-  /** Draws the bar hatched in light purple. */
   highlight?: boolean;
 };
 
@@ -13,14 +12,11 @@ type Arrow = { from: number; to: number; label?: string };
 const W = 760;
 const BAR_W = 120;
 const PLOT_H = 200;
-const TOP = 70; // room for the title and the tallest bar's value
+const TOP = 70;
 const BASE = TOP + PLOT_H;
 const H = BASE + 70;
 const PURPLE = 'var(--color-clover-300, #caaaf2)';
 
-/** Bar chart for blog posts. `unit` is appended to each value (e.g. " s");
- *  Each of `arrows` connects two bars, given by index, with an optional label.
- *  `caption` is shown under the chart. */
 export function BarChart({
   arrows = [],
   bars,
@@ -42,15 +38,12 @@ export function BarChart({
   const h = (v: number) => (v / max) * PLOT_H;
   const fmt = (v: number) => `${v.toLocaleString('en')}${unit}`;
   const top = (i: number) => BASE - h(bars[i]?.value ?? 0);
-  // ponytail: a straight line from beside one bar's top to above the other's;
-  // fine for a few arrows, overlapping arrows would need routing.
   const line = ({ from, to }: Arrow) => {
     const dir = Math.sign(to - from);
     const x1 = cx(from) + dir * (BAR_W / 2 + 16);
     const y1 = top(from) + 10;
     const x2 = cx(to) - dir * (BAR_W / 2 + 20);
     const y2 = top(to) - 30;
-    // Keep the label upright when the arrow points left.
     let angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
     if (Math.abs(angle) > 90) angle += 180;
     return { angle, x1, x2, y1, y2 };
@@ -176,7 +169,6 @@ export function BarChart({
         />
       </svg>
       {caption && (
-        // text-ink-2, not text-muted: post bodies redefine --muted as a background color.
         <figcaption className="mt-2 text-center text-sm text-ink-2">
           {caption}
         </figcaption>

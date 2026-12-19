@@ -1,8 +1,5 @@
 "use client";
 
-// The BCS proposals board, as the BEP one: a kanban by status (the default) or a list filtered by
-// status and sorted by update, both searchable by number, title, author or shepherd. The view and
-// the filters are kept in the address, so a link shows the same board.
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -28,7 +25,6 @@ export type BoardProposal = {
   pageCount: number;
 };
 
-/** The same columns, names and colors as the BEP board. */
 const COLUMNS: { status: BcsStatus; label: string; color: string }[] = [
   { status: "draft", label: "Draft", color: "bg-slate-500" },
   { status: "proposed", label: "Proposed", color: "bg-blue-500" },
@@ -131,10 +127,6 @@ export function BcsBoard({ proposals }: { proposals: BoardProposal[] }) {
   const oldestFirst = params.get("sort") === "oldest";
   const [query, setQuery] = useState(params.get("q") ?? "");
 
-  /**
-   * Changes the board's address: one parameter, and the search box as typed. It starts from the
-   * address as it is now, so the delayed search update never brings back an older view or filter.
-   */
   const setParam = (key: string, value: string | null, search = query) => {
     const next = new URLSearchParams(window.location.search);
     if (value === null) next.delete(key);
@@ -145,13 +137,11 @@ export function BcsBoard({ proposals }: { proposals: BoardProposal[] }) {
     router.replace(`/bcs${address ? `?${address}` : ""}`, { scroll: false });
   };
 
-  // The search goes into the address too, a moment after typing stops, so a link or a reload keeps it.
   const typed = useRef(false);
   useEffect(() => {
     if (!typed.current) return;
     const timer = setTimeout(() => setParam("q", query.trim() || null, query.trim()), 300);
     return () => clearTimeout(timer);
-    // setParam reads the address when it runs; only the typed search should schedule it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query]);
 

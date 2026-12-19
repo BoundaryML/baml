@@ -1,5 +1,3 @@
-//! Items, declarations, parameters, generics and attributes.
-
 use super::{
     AnyExpr, AnyType, BacktickString, Block, LetStmt, Name, PathSegment, StringLit, TypeBindingStmt,
 };
@@ -22,34 +20,19 @@ pub enum AnyItem {
     Interface(Id<InterfaceDef>),
     ImplementsFor(Id<ImplementsFor>),
     TypeAlias(Id<TypeAliasDef>),
-    /// A top-level `let`/`const` global, with its docs.
     Let(Id<LetItem>),
-    /// A top-level `let type` parses here and is rejected by lowering.
     TypeBinding(Id<TypeBindingStmt>),
     Test(Id<TestDef>),
     Removed(Id<RemovedItem>),
     Bogus(Id<Bogus>),
 }
 
-/// A file-scope `let`/`const` binding: the statement, documented. (In a body
-/// the statement stands alone; a `///` line there is an error.)
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LetItem {
     pub docs: List<AnyDoc>,
     pub stmt: Id<LetStmt>,
 }
 
-// ---------------------------------------------------------------------------
-// Functions
-// ---------------------------------------------------------------------------
-
-/// `function name<G>(params) -> R throws E { body }`. Also a class method,
-/// an interface default method, and an implements-block method.
-///
-/// `rust function name(params) -> R throws E`,
-/// `rust "<crate>" function name(params) -> R throws E`, and
-/// `builtin function …` have no body (`body` is `None`). Every other function
-/// has one, so its `body` is `Some`, missing or not.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionDef {
     pub docs: List<AnyDoc>,
@@ -64,7 +47,6 @@ pub struct FunctionDef {
     pub body: Option<Result<AnyFunctionBody, Missing>>,
 }
 
-/// `-> T` (or `=> T`, accepted in its place).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReturnType {
     pub arrow: Token![AnyArrow],
@@ -84,8 +66,6 @@ pub enum AnyFunctionBody {
     Bogus(Id<Bogus>),
 }
 
-/// `{ client: …  prompt: …  tools: … }`, in any order (duplicates are a
-/// lowering diagnostic).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LlmBody {
     pub l: Token!["{"],
@@ -129,13 +109,6 @@ pub enum AnyStringLike {
     Bogus(Id<Bogus>),
 }
 
-// ---------------------------------------------------------------------------
-// Classes, enums, interfaces, implementations
-// ---------------------------------------------------------------------------
-
-/// `class Name<G> { members }`, `rust class Name<G> { members }`, or
-/// `rust "<crate>" class Name<G> { members }`: a rust class, whose state is a
-/// Rust value.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClassDef {
     pub docs: List<AnyDoc>,
@@ -158,8 +131,6 @@ pub enum AnyClassMember {
     Bogus(Id<Bogus>),
 }
 
-/// `name: T @attr…,` — the colon may be omitted (`name T`), and the member
-/// owns its separator.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub docs: List<AnyDoc>,
@@ -223,7 +194,6 @@ pub enum AnyInterfaceMember {
     Bogus(Id<Bogus>),
 }
 
-/// A required method: a signature without a body.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MethodSig {
     pub docs: List<AnyDoc>,
@@ -236,8 +206,6 @@ pub struct MethodSig {
     pub semi: Option<Token![";"]>,
 }
 
-/// `type Item extends Bound = Default,` declared in an interface: bound and
-/// default both optional.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeDecl {
     pub docs: List<AnyDoc>,
@@ -260,7 +228,6 @@ pub struct AssocDefault {
     pub ty: Result<AnyType, Missing>,
 }
 
-/// `type Item = T,` defined in an implementation: the binding is required.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeDef {
     pub docs: List<AnyDoc>,
@@ -271,7 +238,6 @@ pub struct AssocTypeDef {
     pub sep: Option<Token![MemberSep]>,
 }
 
-/// `implements I { … }` inside a class.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsBlock {
     pub docs: List<AnyDoc>,
@@ -282,7 +248,6 @@ pub struct ImplementsBlock {
     pub r: Result<Token!["}"], Missing>,
 }
 
-/// `implements<G> I for T { … }` at the top level.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplementsFor {
     pub docs: List<AnyDoc>,
@@ -305,7 +270,6 @@ pub enum AnyImplMember {
     Bogus(Id<Bogus>),
 }
 
-/// `interface_field as class_field,`
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InterfaceFieldLink {
     pub docs: List<AnyDoc>,
@@ -326,8 +290,6 @@ pub struct TypeAliasDef {
     pub semi: Option<Token![";"]>,
 }
 
-/// `test "name" with … { … }` / `testset …` — also a statement inside a
-/// testset's block.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TestDef {
     pub docs: List<AnyDoc>,
@@ -337,19 +299,12 @@ pub struct TestDef {
     pub body: Result<Id<Block>, Missing>,
 }
 
-/// `with a, b` — on tests, testsets and `spawn`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WithClause {
     pub kw: Token!["with"],
     pub items: Sep<AnyExpr, punct::Comma>,
 }
 
-/// A removed item form (`retry_policy`,
-/// `template_string`, `generator`, `type_builder`, `dynamic class`, a legacy
-/// `test X { functions … }`). Kept as token ranges so its diagnostic can point
-/// at it and name it; it lowers to nothing. `head` is what sits between the
-/// keyword and the name (the `class` of `dynamic class`), usually
-/// empty; `body` is everything after the name.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RemovedItem {
     pub kw: Token![RemovedKw],
@@ -358,11 +313,6 @@ pub struct RemovedItem {
     pub body: TokenRange,
 }
 
-// ---------------------------------------------------------------------------
-// Generics, parameters
-// ---------------------------------------------------------------------------
-
-/// Declaration-site `<T, U extends I>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericParamList {
     pub l: Token!["<"],
@@ -376,13 +326,10 @@ pub struct GenericParam {
     pub bounds: Option<Id<GenericParamBounds>>,
 }
 
-/// `extends A & B` — on a generic parameter or a `let type` binding.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericParamBounds {
     pub kw: Token!["extends"],
     pub first: Result<AnyType, Missing>,
-    /// `& T` any number of times; a trailing `&` is an arm whose type is
-    /// missing.
     pub rest: List<BoundArm>,
 }
 
@@ -392,7 +339,6 @@ pub struct BoundArm {
     pub ty: Result<AnyType, Missing>,
 }
 
-/// Expression-side `foo<T, U>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericArgs {
     pub l: Token!["<"],
@@ -400,7 +346,6 @@ pub struct GenericArgs {
     pub r: Result<Token![">"], Missing>,
 }
 
-/// Type-side `Foo<T, Item = U>`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeArgs {
     pub l: Token!["<"],
@@ -415,7 +360,6 @@ pub enum AnyTypeArg {
     Bogus(Id<Bogus>),
 }
 
-/// `Item = int` inside type arguments.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssocTypeBinding {
     pub name: Id<Name>,
@@ -430,8 +374,6 @@ pub struct ParamList {
     pub r: Result<Token![")"], Missing>,
 }
 
-/// `name: T = default`. `self` has no type. A parameter written as a bare
-/// type keeps the type and misses the name.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Param {
     pub name: Result<Id<Name>, Missing>,
@@ -439,7 +381,6 @@ pub struct Param {
     pub default: Option<Id<DefaultValue>>,
 }
 
-/// `: T` — the colon may be omitted where the grammar allows `name T`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TypeAscription {
     pub colon: Option<Token![":"]>,
@@ -452,11 +393,6 @@ pub struct DefaultValue {
     pub value: Result<AnyExpr, Missing>,
 }
 
-// ---------------------------------------------------------------------------
-// Attributes
-// ---------------------------------------------------------------------------
-
-/// `@name(args)` on a field or variant.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Attribute {
     pub at: Token!["@"],
@@ -464,10 +400,6 @@ pub struct Attribute {
     pub args: Option<Id<AttrArgs>>,
 }
 
-/// `@@name(args)` on a declaration — before it, or inside its body as a
-/// member (the two spellings are the same attribute).
-/// `@@name(args)`: an attribute of the declaration whose body it is written
-/// in — a class, enum or interface. There is no other position for one.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockAttr {
     pub at: Token!["@@"],
@@ -475,10 +407,6 @@ pub struct BlockAttr {
     pub args: Option<Id<AttrArgs>>,
 }
 
-/// What precedes a declaration that takes `@@attrs`, in source order: its
-/// attributes, its `///` doc lines and its `//baml:` directives. A `///` or
-/// `//baml:` line is syntax the declaration owns, as in Rust, where `///` is
-/// an attribute; one that precedes no declaration is an error.
 #[derive(AnyNode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AnyDoc {
     Doc(Id<DocLine>),
@@ -487,67 +415,37 @@ pub enum AnyDoc {
     Bogus(Id<Bogus>),
 }
 
-/// A `//#` header line directly above a function: the function's title,
-/// which the control-flow visualizer labels its node with. A function takes
-/// one; above any other declaration, or twice, it is an error (in a block it
-/// is a statement instead, see `HeaderStmt`).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HeaderLine {
     pub token: Token![HeaderComment],
 }
 
-/// One `///` line of a declaration's documentation. Its text is the token's
-/// text after the `///`, with one optional leading space; the lines of a
-/// declaration join with `\n`.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocLine {
     pub token: Token![DocComment],
 }
 
-/// A `//baml:<name>` directive on a declaration, or a `/// baml:$trace=path`
-/// trace hook: an internal attribute spelled as a comment. The parser
-/// classifies it; a line it cannot classify is a `Bogus` with an error.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Directive {
     pub token: Token![DocToken],
     pub kind: DirectiveKind,
 }
 
-/// Which directive a [`Directive`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DirectiveKind {
-    /// `//baml:tagged_string`
     TaggedString,
-    /// `//baml:trace_passthrough`
     TracePassthrough,
-    /// `//baml:in_class_only`
     InClassOnly,
-    /// `//baml:effects Tag Tag…` or `//baml:effects none`: what an IO
-    /// `rust function` does outside the engine (BEP-91).
     Effects(EffectTags),
-    /// `//baml:dispatches method…` or `//baml:dispatches none`: the interface
-    /// methods an async GC `rust function` calls on the values it is handed
-    /// (BEP-91).
     Dispatches(DispatchMethods),
-    /// `//baml:trust_me_bro`: inline MIR body function (non-suspending).
     TrustMeBro,
-    /// `//baml:trust_me_bro(suspend)`: inline MIR body function invoking a suspending op.
     TrustMeBroSuspend,
-    /// `//rust:async`: the Rust method of a rust function is async and may
-    /// suspend the task.
     RustAsync,
-    /// `//rust:allow_object_writes`: the Rust method of a rust function can
-    /// create and change BAML objects.
     RustObjectWrites,
-    /// `/// baml:$trace=path.to.hook`; the path is
-    /// [`DirectiveKind::trace_hook_path`] of the token's text, valid by
-    /// construction.
     Trace,
 }
 
 impl DirectiveKind {
-    /// The directive a `//baml:<name>` or `//rust:<name>` comment names, if
-    /// any.
     pub fn of_comment(comment: &str) -> Option<Self> {
         if let Some(name) = comment.strip_prefix("//rust:") {
             return Some(match name.trim_end() {
@@ -572,15 +470,10 @@ impl DirectiveKind {
         })
     }
 
-    /// Whether this is a `//rust:` directive, which applies only to a rust
-    /// function.
     pub const fn is_rust(self) -> bool {
         matches!(self, Self::RustAsync | Self::RustObjectWrites)
     }
 
-    /// What follows `baml:$trace` in a comment of either spelling
-    /// (`/// baml:$trace=…`, `//baml:$trace=…`), if the comment is a trace
-    /// hook.
     pub fn trace_hook_value(comment: &str) -> Option<&str> {
         comment
             .trim_start_matches('/')
@@ -588,7 +481,6 @@ impl DirectiveKind {
             .strip_prefix("baml:$trace")
     }
 
-    /// The hook a trace value names: `=a.b.c`, each segment an identifier.
     pub fn trace_hook_path(value: &str) -> Option<&str> {
         let path = value.trim_start().strip_prefix('=')?.trim();
         let is_identifier = |segment: &str| {
@@ -602,36 +494,18 @@ impl DirectiveKind {
     }
 }
 
-/// What a builtin does outside the engine (BEP-91). A tag records what a
-/// call does, not why a consumer cares; each consumer maps tags to its own
-/// question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EffectTag {
-    /// Reads files or directory listings.
     FsRead,
-    /// Creates, changes, or removes files.
     FsWrite,
-    /// Takes a named lock other tasks or processes can see.
     Lock,
-    /// Sends or receives over the network, including LLM calls.
     Net,
-    /// Starts, signals, or exits a process, or calls into the host.
     Process,
-    /// Reads input that can change with no source change: environment
-    /// variables, argv, standard input.
     Env,
-    /// Reads the current time or time zone.
     Clock,
-    /// Reads randomness.
     Random,
-    /// Writes to standard output or standard error.
     Console,
-    /// Yields to the scheduler.
     Suspend,
-    /// Calls a `$rust_io_function`, which yields a sysop to the host. A fact
-    /// of how a builtin is implemented, not of what it does: the compiler adds
-    /// it to every IO builtin, and it cannot be written. It is what makes a
-    /// call fatal in `$init` (E0163), where there is no host turn to yield to.
     RustIo,
 }
 
@@ -671,14 +545,11 @@ impl EffectTag {
     }
 }
 
-/// A set of [`EffectTag`]s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct EffectTags(u16);
 
 impl EffectTags {
     pub const NONE: Self = Self(0);
-    /// Everything that reaches outside the engine: every tag but `Suspend`
-    /// and `RustIo`, which say how a call runs, not what it touches.
     pub const IO: Self = Self(
         ((1 << EffectTag::ALL.len()) - 1) & !EffectTag::Suspend.bit() & !EffectTag::RustIo.bit(),
     );
@@ -704,8 +575,6 @@ impl EffectTags {
         EffectTag::ALL.into_iter().filter(move |t| self.has(*t))
     }
 
-    /// `none`, or tag names separated by spaces, each once. `RustIo` is the
-    /// compiler's to add, so it is not a name here.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text == "none" {
@@ -725,9 +594,6 @@ impl EffectTags {
     }
 }
 
-/// The interface methods a native function can call back into BAML for, on
-/// the values it is handed: structural dispatch (hashing a map key, sorting,
-/// serializing) and the operator drivers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct DispatchMethods(u32);
 
@@ -756,7 +622,6 @@ impl DispatchMethods {
 
     pub const NONE: Self = Self(0);
 
-    /// The methods, by name.
     pub fn iter(self) -> impl Iterator<Item = &'static str> {
         Self::NAMES
             .into_iter()
@@ -765,7 +630,6 @@ impl DispatchMethods {
             .map(|(_, name)| name)
     }
 
-    /// `none`, or method names separated by spaces, each once.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text == "none" {
@@ -783,12 +647,10 @@ impl DispatchMethods {
     }
 }
 
-/// The kind is the parser's reading of the token, not a part of the tree.
 impl<A> crate::tree::Walk<A> for DirectiveKind {
     fn walk(&self, _arena: &A, _field: &'static str, _visitor: &mut dyn crate::tree::Visitor) {}
 }
 
-/// `a.b.c` where only names are allowed (attribute paths, object keys).
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DottedName {
     pub head: Id<Name>,
@@ -807,12 +669,10 @@ pub enum AnyAttrArg {
     String(Id<StringLit>),
     Backtick(Id<BacktickString>),
     Jinja(Id<JinjaArg>),
-    /// A bare word: `@alias(foo)`.
     Unquoted(Id<Name>),
     Bogus(Id<Bogus>),
 }
 
-/// `{{ … }}` — a Jinja expression argument, kept as unparsed tokens.
 #[derive(Node, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct JinjaArg {
     pub l1: Token!["{"],

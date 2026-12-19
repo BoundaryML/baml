@@ -24,13 +24,6 @@ struct PromptContentSink {
 
 impl PromptContentSink {
     fn into_content(mut self) -> Arc<PromptAstSimple> {
-        // Legacy renderer parity: when media splits a message into parts,
-        // every text chunk was trimmed and whitespace-only chunks between
-        // media dropped. Text-only content is left untouched.
-        //
-        // A cache delimiter is zero-width here: the text on either side of it
-        // is one chunk for trimming, so only the edges facing media (or the
-        // ends of the message) are trimmed.
         if self
             .parts
             .iter()
@@ -102,17 +95,9 @@ impl StructuralRenderSink for PromptContentSink {
 struct PromptRole {
     name: String,
     metadata: serde_json::Value,
-    // The assembler prepends a synthetic "system" role when a prompt has no
-    // leading marker (see ai internal helpers). Legacy parity: only messages
-    // opened by an AUTHORED marker are edge-trimmed; a role-less prompt keeps
-    // its rendered bytes.
     synthetic: bool,
 }
 
-/// A `json` value a prompt carries, as the `serde_json` its AST holds. One
-/// that JSON cannot hold (a float that is not finite, a list that contains
-/// itself) panics the prompt that interpolates it: the part is sent to a
-/// model as JSON text, and the prompt's functions declare no error.
 fn prompt_json(vm: &BexVm, value: Value, what: &str) -> Result<serde_json::Value, VmRustFnError> {
     super::json::json_value_to_serde(vm, value).map_err(|unrepresentable| {
         VmRustFnError::Panic(VmPanic::UserPanic {
@@ -121,8 +106,6 @@ fn prompt_json(vm: &BexVm, value: Value, what: &str) -> Result<serde_json::Value
     })
 }
 
-/// The `args` of an `ai.CacheDelimiter` instance, which is what `${cache(args)}`
-/// interpolates. `None` for any other value.
 fn cache_delimiter_args(vm: &BexVm, value: Value) -> Option<Value> {
     let instance = vm.get_instance(value.as_object_ptr()?)?;
     if !vm.stdlib_heads().is_class(
@@ -134,9 +117,6 @@ fn cache_delimiter_args(vm: &BexVm, value: Value) -> Option<Value> {
     Some(instance.load_value(0))
 }
 
-/// Trim leading whitespace off a run of content parts: whitespace-only text
-/// parts are removed and the first part with text is start-trimmed. A cache
-/// delimiter holds no text, so the trim looks past it; media stops it.
 fn trim_leading_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
     let mut index = 0;
     while let Some(part) = parts.get(index) {
@@ -158,7 +138,6 @@ fn trim_leading_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
     }
 }
 
-/// The trailing counterpart of [`trim_leading_text`].
 fn trim_trailing_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
     let mut end = parts.len();
     while end > 0 {
@@ -182,11 +161,6 @@ fn trim_trailing_text(parts: &mut Vec<Arc<PromptAstSimple>>) {
     }
 }
 
-// Legacy renderer parity: each chat message's content is trimmed of leading
-// and trailing whitespace (whitespace-only edge text parts removed, edge text
-// parts trimmed). Media parts at the edges are untouched. Without this, the
-// newline after a `${role(...)}` marker line and the blank line before the
-// next marker leak into every explicit-role message.
 fn trim_message_edges(sink: &mut PromptContentSink) {
     trim_leading_text(&mut sink.parts);
     trim_trailing_text(&mut sink.parts);
@@ -203,8 +177,6 @@ fn message(role: PromptRole, mut content: PromptContentSink, trim: bool) -> Arc<
     })
 }
 
-/// The `name` and `metadata` of an `ai.Role` instance, which opens a message.
-/// `None` for any other value.
 fn role_fields(vm: &BexVm, value: Value) -> Option<(String, Value)> {
     let instance = vm.get_instance(value.as_object_ptr()?)?;
     let class = instance.class_object();
@@ -227,7 +199,6 @@ fn role_fields(vm: &BexVm, value: Value) -> Option<(String, Value)> {
     ))
 }
 
-/// The role `value` opens a message with, if it is an `ai.Role`.
 fn prompt_role(vm: &BexVm, value: Value) -> Result<Option<PromptRole>, VmRustFnError> {
     let Some((name, metadata)) = role_fields(vm, value) else {
         return Ok(None);
@@ -289,11 +260,6 @@ impl PromptAssembly {
         let ast = match current_role {
             Some(role) => {
                 pending_messages.push((role, content));
-                // Legacy renderer parity: when the prompt carries ANY authored
-                // role marker, every message's content is edge-trimmed —
-                // including the leading implicit system chunk. A prompt with
-                // no authored markers (only the assembler's synthetic system
-                // role) keeps its rendered bytes untouched.
                 let trim = pending_messages.iter().any(|(role, _)| !role.synthetic);
                 let mut messages: Vec<Arc<PromptAst>> = pending_messages
                     .into_iter()
@@ -319,8 +285,6 @@ impl PromptAssembly {
         let callee = match make_to_string_callee(vm, Value::object(next_ptr)) {
             Err(e) => return NativeCallResult::Error(e.into()),
             Ok(Some(callee)) => callee,
-            // `pending` was collected by the override pre-order pass; a
-            // dispatch-pass miss is a skew between the two, not a fallback.
             Ok(None) => {
                 return NativeCallResult::Error(
                     crate::errors::VmInternalError::OverrideWalkSkew {
@@ -396,10 +360,6 @@ impl BamlClassPrompt for PackageAiImpl {
     }
 }
 
-/// A message's per-message metadata as the `map<string, json>` the stdlib
-/// declares. A node that carried none holds `Value::Null` in the AST, so
-/// anything that is not a JSON object materializes as an empty map rather than
-/// breaking the declared field type.
 fn prompt_metadata_value(vm: &mut BexVm, metadata: serde_json::Value) -> Value {
     let metadata = match metadata {
         serde_json::Value::Object(_) => metadata,
@@ -424,8 +384,6 @@ fn prompt_content_values(vm: &mut BexVm, content: &PromptAstSimple) -> Vec<Value
     }
 }
 
-/// `ai.internal._describe_unreadable_credential_file`, by the classification
-/// `GOOGLE_APPLICATION_CREDENTIALS` errors use.
 #[cfg(not(target_arch = "wasm32"))]
 fn describe_unreadable_credential_file(
     setting: &str,
@@ -448,9 +406,6 @@ fn describe_unreadable_credential_file(
     }
 }
 
-/// `ai.internal._describe_unreadable_credential_file` where the classifier is
-/// not built: Google auth is native-only, so a credential file can name
-/// nothing usable here, and the value is described by its length alone.
 #[cfg(target_arch = "wasm32")]
 fn describe_unreadable_credential_file(
     setting: &str,

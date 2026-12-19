@@ -1,16 +1,3 @@
-//! Per-file rendering of the lowered AST, for diffing two commits' lowerings.
-//!
-//! There is deliberately no checked-in golden: a file hashing every lowered
-//! item would be rewritten by every AST or span change and conflict on every
-//! grammar PR. The rendering is `Debug`, spans included, grouped by item kind.
-//! `AstSourceMap` keeps its collections ordered (`BTreeMap`/`BTreeSet`) so
-//! this rendering is the same in every process. Diagnostics are excluded:
-//! the `05_diagnostics` snapshots compare those.
-//!
-//! Run the ignored test with `BAML_AST_DUMP_DIR=<dir>` on each commit and
-//! diff the two directories. (The rowan-versus-typed lowering oracles that
-//! lived here retired with the rowan lowering.)
-
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
@@ -18,8 +5,6 @@ use std::{
 
 use baml_compiler2_ast::{EnvVarRef, ast::Item};
 
-/// Every tree of `.baml` sources this repo owns, as `(label, dir)`; the label
-/// prefixes each file so a rendering reads the same on every machine.
 const ROOTS: [(&str, &str); 4] = [
     ("corpus", "baml_src"),
     ("projects", "projects"),
@@ -27,9 +12,6 @@ const ROOTS: [(&str, &str); 4] = [
     ("type_quiz", "../../tools/type_quiz"),
 ];
 
-/// Item kinds in rendering order. [`kind`] is an exhaustive match over
-/// [`Item`], so a new variant fails to compile there; its name must then be
-/// added here too, or the first item of that kind panics in `Rendered::new`.
 pub const KINDS: [&str; 7] = [
     "function",
     "class",
@@ -52,12 +34,8 @@ fn kind(item: &Item) -> &'static str {
     }
 }
 
-/// One file's lowering, rendered per item kind (source order within a kind)
-/// plus its environment-variable references.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
-    /// `(kind, rendering)` in [`KINDS`] order; a kind with no items renders
-    /// as the empty string.
     pub by_kind: Vec<(&'static str, String)>,
     pub env: String,
 }
@@ -79,7 +57,6 @@ impl Rendered {
         }
     }
 
-    /// The whole rendering as one text, kinds separated by headers.
     pub fn to_text(&self) -> String {
         let mut text = String::new();
         for (k, rendered) in &self.by_kind {
@@ -94,9 +71,6 @@ impl Rendered {
     }
 }
 
-/// Every `.baml` file under [`ROOTS`] as `(label/relative path, absolute
-/// path)`, sorted by label. Hidden directories are skipped: a stray
-/// `.baml/cache` left by a CLI run is not source.
 pub fn source_files() -> Vec<(String, PathBuf)> {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
@@ -124,9 +98,6 @@ pub fn source_files() -> Vec<(String, PathBuf)> {
     files
 }
 
-/// Lower `text` from the typed tree. The relative `label`, not the absolute
-/// path, feeds the per-file `$init_test_<path>` synthesis so the rendering is
-/// machine-independent.
 pub fn lower(text: &str, label: &str) -> Rendered {
     let parsed = baml_parser::parse(text);
     let (items, _diagnostics, env_var_refs) =
@@ -134,9 +105,6 @@ pub fn lower(text: &str, label: &str) -> Rendered {
     Rendered::new(&items, &env_var_refs)
 }
 
-/// Write every file's rendering to `$BAML_AST_DUMP_DIR/<label>.ast.txt`.
-/// Run on two commits and diff the directories to see exactly which item a
-/// lowering change moved.
 #[test]
 #[ignore = "manual tool: set BAML_AST_DUMP_DIR=<dir> and run with `--ignored` (nextest: `--run-ignored all`)"]
 fn ast_dump() {

@@ -1,17 +1,3 @@
-//! Validation for missing or stale BAML agent skills.
-//!
-//! The active toolchain compares the installed skill's frontmatter version
-//! with its own version. This keeps skill freshness local and gives each
-//! toolchain version its matching instructions without separate version state.
-//!
-//! Policy:
-//! - In CI (`CI` truthy): completely silent, never errors, never writes state.
-//! - In a detected coding agent: fails immediately when the matching skill is
-//!   missing or mismatched.
-//! - Otherwise: warns on the first 3 checked commands in a directory within a
-//!   10-minute sliding window, and fails starting on the 4th command. Installing
-//!   the matching skill (or waiting 10 minutes) resets the directory's count.
-
 use std::{
     fs,
     io::{BufRead, BufReader},
@@ -33,8 +19,6 @@ const SKILL_REL_PATH: &str = ".agents/skills/baml-core/SKILL.md";
 enum SkillStatus {
     Missing,
     Current,
-    /// `installed` is `None` when the skill's frontmatter has no readable
-    /// toolchain version.
     Mismatched {
         installed: Option<String>,
     },
@@ -59,9 +43,7 @@ struct CounterState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum HitOutcome {
-    /// Command `attempt` of `WARN_LIMIT` (1..=3): warn and allow.
     Warn { attempt: usize },
-    /// Exceeded `WARN_LIMIT` within the 10-minute window: error and block.
     Error,
 }
 
@@ -86,10 +68,6 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // For a mismatched skill, point `baml skill add --project-dir` at the exact
-    // folder where that stale skill lives so it is replaced in place rather than
-    // shadowed by a second copy. For a missing skill, target the resolved
-    // project root when `--project-dir` was supplied.
     let guidance_project = match &status {
         SkillStatus::Mismatched { .. } if !found_dir.as_os_str().is_empty() => {
             Some(found_dir.as_path())
@@ -123,7 +101,6 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
     }
 }
 
-/// Remove any accumulated missing-skill warning count for `dir`.
 pub(crate) fn clear_counter_for_dir(dir: &Path) {
     clear_counter_in(&state_dir(), dir);
 }
@@ -210,12 +187,6 @@ fn write_timestamps(path: &Path, timestamps: Vec<u64>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Record one invocation with a missing/mismatched skill in `dir` at `now_secs`.
-///
-/// Commands 1..=3 within the 10-minute sliding window emit warnings; command 4+
-/// errors and refreshes the window so active retry loops stay blocked until the
-/// skill is added or 10 minutes of inactivity elapse. If counter persistence
-/// fails, fail closed so invocations cannot loop at warning 1/3 indefinitely.
 fn record_missing_hit_in(state_dir: &Path, dir: &Path, now_secs: u64) -> HitOutcome {
     let path = state_file_path(state_dir, dir);
     let Ok(_lock) = lock_counter_file(&path) else {
@@ -255,13 +226,10 @@ fn counter_dir_for(project: Option<&Path>) -> Option<PathBuf> {
     Some(dunce::canonicalize(&raw).unwrap_or(raw))
 }
 
-/// The command that installs or replaces the skill in `project` (or cwd).
 fn skill_add_command(project: Option<&Path>) -> String {
     match project {
         Some(path) => {
             let dir = dunce::simplified(path).display().to_string();
-            // Backslashes are excluded so Windows paths (e.g. `C:\project`) are
-            // quoted and survive Git Bash as well as PowerShell/cmd.exe.
             let is_plain = |c: char| c.is_alphanumeric() || "/:._-+@~".contains(c);
             let dir = if dir.chars().all(is_plain) {
                 dir
@@ -346,7 +314,6 @@ fn version_mismatch(installed: Option<&str>) -> String {
     }
 }
 
-/// The status of the closest installed skill, and the folder it is in.
 fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, PathBuf)> {
     let mut dir = match project {
         Some(project) => crate::project_load::resolve_search_start(Some(project))?,
@@ -379,8 +346,6 @@ fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, 
 
 fn installed_skill_status(skills_dir: &Path) -> SkillStatus {
     let path = skills_dir.join(SKILL_NAME).join("SKILL.md");
-    // TODO: This opens SKILL.md on every checked CLI invocation. Add caching
-    // if it becomes measurable.
     match installed_toolchain_version(&path) {
         Ok(Some(version)) if version == baml_version::CANONICAL_VERSION => SkillStatus::Current,
         Ok(installed) => SkillStatus::Mismatched { installed },
@@ -514,17 +479,14 @@ mod tests {
             record_missing_hit_in(state.path(), dir.path(), 1_020),
             HitOutcome::Warn { attempt: 3 }
         );
-        // 4th command within 10 minutes errors.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_030),
             HitOutcome::Error
         );
-        // Retrying inside the window stays blocked.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_300),
             HitOutcome::Error
         );
-        // After 10 minutes of inactivity from the last attempt, the counter resets.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 1_300 + WINDOW_SECS),
             HitOutcome::Warn { attempt: 1 }
@@ -550,13 +512,11 @@ mod tests {
             HitOutcome::Error
         );
 
-        // Separate directory starts at 1/3.
         assert_eq!(
             record_missing_hit_in(state.path(), dir_b.path(), 2_010),
             HitOutcome::Warn { attempt: 1 }
         );
 
-        // Clearing dir_a resets it back to 1/3.
         clear_counter_in(state.path(), dir_a.path());
         assert_eq!(
             record_missing_hit_in(state.path(), dir_a.path(), 2_015),
@@ -575,7 +535,6 @@ mod tests {
             record_missing_hit_in(state.path(), dir.path(), 5_000),
             HitOutcome::Warn { attempt: 1 }
         );
-        // Simulated backward clock jump: future timestamps are discarded cleanly.
         assert_eq!(
             record_missing_hit_in(state.path(), dir.path(), 4_000),
             HitOutcome::Warn { attempt: 1 }

@@ -1,17 +1,3 @@
-//! Compile-time GC-root verifier for planned WebAssembly functions.
-//!
-//! Independently checks every soundness invariant required by the moving GC
-//! (`bex2_heap::frames`):
-//! 1. No `LocalClass::Derived` local is live across any collecting or suspending
-//!    safepoint.
-//! 2. Every `ValueHeader`/`ValuePayload` pair live across a collecting safepoint
-//!    is spilled as a 16-byte `RefKind::Value` slot (16-byte aligned, >= 16)
-//!    present in that site's `SiteEntry.refs`.
-//! 3. Every `RawRef` live across a collecting safepoint is spilled as an 8-byte
-//!    `RefKind::RawPtr` slot (8-byte aligned, >= 8) present in `SiteEntry.refs`.
-//! 4. No two reference slots in a site's `SiteEntry.refs` overlap, and every
-//!    slot ends within `frame_size`.
-
 use bex2_heap_types::site_table::{FRAME_ALIGN, MAX_FRAME_SIZE};
 
 use crate::{
@@ -21,7 +7,6 @@ use crate::{
     util::BitSet,
 };
 
-/// Verified slot assignment for a local at a safepoint.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VerifiedSite<'a> {
     pub(crate) block: usize,
@@ -30,7 +15,6 @@ pub(crate) struct VerifiedSite<'a> {
     pub(crate) frame_size: u32,
 }
 
-/// Runs compile-time GC-root verification on all safepoints of `f`.
 pub(crate) fn verify_function(
     f: &Function,
     sites: &[VerifiedSite<'_>],
@@ -53,7 +37,6 @@ pub(crate) fn verify_function(
             continue;
         }
 
-        // 1. Check frame size & reference map geometry if a site entry was emitted.
         if let Some(entry) = s.entry {
             let align = u32::try_from(FRAME_ALIGN).expect("FRAME_ALIGN fits in u32");
             if entry.frame_size < align
@@ -75,7 +58,6 @@ pub(crate) fn verify_function(
                 ));
             }
 
-            // Check alignment, bounds, and pairwise non-overlap of ref slots.
             let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(entry.refs.len());
             for r in &entry.refs {
                 let (align, size, min_off) = match r.kind {
@@ -116,7 +98,6 @@ pub(crate) fn verify_function(
             }
         }
 
-        // 2. Check every local live across the safepoint.
         for local_idx in s.live_after.iter() {
             let decl = &f.locals[local_idx];
             match decl.class {

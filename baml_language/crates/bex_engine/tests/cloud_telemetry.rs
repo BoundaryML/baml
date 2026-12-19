@@ -31,8 +31,6 @@ mod trace_context;
 const SOURCE: &str = include_str!("../../baml_tests/baml_src/cloud_telemetry/cloud_telemetry.baml");
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-/// Follow actual BCS upload references under snapshot pressure to verify
-/// automatic process metadata and unchanged per-invocation context delivery.
 async fn baml_context_uses_existing_cloud_recording_and_cas_uploads_under_pressure() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -137,9 +135,6 @@ async fn baml_context_uses_existing_cloud_recording_and_cas_uploads_under_pressu
             snapshots.insert(*snapshot.id.as_bytes(), snapshot);
         }
     }
-    // Decode the actual BCS PUT payload and follow its process-context CAS
-    // reference. The caller supplied identity and ordinary metadata, but no
-    // system-populated fields.
     assert!(!files.is_empty());
     for file in &files {
         let header = file.header.as_ref().unwrap();
@@ -459,8 +454,6 @@ async fn cloud_shutdown_drains_recordings_and_respects_cas_plan() {
         let header = file.header.unwrap();
         assert_eq!(header.recording_id, recording_id.as_bytes());
         assert!(header.source_cas_id.is_none(), "cloud sources stay local");
-        // Cloud files name the program and the process's platform, and no
-        // build when the host describes none.
         assert!(header.program_id.is_some() && header.build.is_none());
         assert_eq!(header.os.as_deref(), Some(std::env::consts::OS));
         assert_eq!(header.arch.as_deref(), Some(std::env::consts::ARCH));
@@ -468,7 +461,6 @@ async fn cloud_shutdown_drains_recordings_and_respects_cas_plan() {
             header.format_minor,
             btel_core::recording::minor::PROCESS_PLATFORM
         );
-        // Normal shutdown settles every run: the last uploaded file ends it.
         assert_eq!(file.end.is_some(), index + 1 == prepares.len());
         for definition in file.definitions.unwrap_or_default().functions {
             if let Some(proto::function_definition::Resolution::Metadata(metadata)) =

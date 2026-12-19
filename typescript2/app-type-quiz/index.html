@@ -6,14 +6,6 @@
     <title>BAML type-system quiz</title>
   </head>
   <body>
-    <!--
-      What a learner sees until React mounts over it. The page hangs off two
-      WebAssembly modules, and the larger one is instantiated by a top-level
-      await: if that fetch fails the module graph never resolves, nothing in
-      `src/` runs, and an empty body is the whole of what a truncated download
-      would otherwise say. So the message lives here, where it needs no
-      module, and the handler below is inline for the same reason.
-    -->
     <div id="root">
       <main class="shell">
         <h1>BAML type-system quiz</h1>

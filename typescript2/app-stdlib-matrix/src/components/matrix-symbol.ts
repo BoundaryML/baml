@@ -25,40 +25,17 @@ import {
   type TsSymbol,
 } from '../types';
 
-// One symbol row, seen from whichever side the reader is viewing.
-//
-// The swatch answers "what does the other language do about this" — see
-// `swatchFor`.
-//
-// A row is only handed a `target` when it is on the path to one — its parent
-// passes it down to the one child that leads there — so holding it at all means
-// "open, and if the path ends here, this is the destination".
-
-/** A heading over one part of an opened row. */
 const SECTION = (label: string) => html`<h4
   class="mt-3 mb-1 text-[0.68rem] font-semibold tracking-wider text-zinc-500 uppercase"
 >
   ${label}
 </h4>`;
 
-/** What a judgement rests on, said in words rather than in the report's slug. */
 const BASIS: Record<string, string> = {
   model: 'judged by a model',
   'no-candidates': 'nothing comparable exists to consider',
 };
 
-/**
- * The square, chosen by what was concluded and by where the reader stands.
- *
- * A solid square is one language, and it is always the *other* one when the
- * symbol exists in both: from the TypeScript view, purple says "this is in BAML
- * too" and yellow says "this is TypeScript's alone". The viewing side's own
- * colour therefore always means "only here", which is the reading a scan wants.
- *
- * Stripes are both languages interleaved: the same operation, reached
- * differently. Red belongs to neither surface — it says BAML answers the
- * question in the language, so the API does not arise.
- */
 function swatchFor(state: SymbolState, side: Side): readonly [string, string] {
   const own = side === 'ts' ? 'swatch-ts' : 'swatch-baml';
   const other = side === 'ts' ? 'swatch-baml' : 'swatch-ts';
@@ -72,12 +49,6 @@ function swatchFor(state: SymbolState, side: Side): readonly [string, string] {
     case 'none':
       return [own, 'no BAML counterpart'];
     default:
-      // An absence names no BAML symbol, so it never indexes from that end: a
-      // BAML symbol is either named by a judgement or not, and "not" is silence
-      // rather than a finding. Only the TypeScript side can tell "examined,
-      // nothing does this" from "nothing has looked yet", so only it gets the
-      // hollow square; on the BAML side the same state is solid, and means no
-      // judgement happens to name this symbol.
       return side === 'ts'
         ? ['swatch-unjudged-ts', 'not yet judged']
         : [own, 'no judgement names it'];
@@ -103,11 +74,7 @@ export class MatrixSymbolElement extends LitElement {
   declare target: GotoTarget | null;
   declare depth: number;
   declare open: boolean;
-  /** The largest member-holding row's size, which this row's bar is drawn as a
-   *  fraction of. Rows are scaled against rows, never against the groups. */
   declare scale: number;
-  /** The last request this row scrolled for, so a repeat request scrolls again
-   *  but a re-render for any other reason does not. */
   #focused = -1;
 
   constructor() {
@@ -132,7 +99,6 @@ export class MatrixSymbolElement extends LitElement {
     flash(this);
   }
 
-  /** The target, but only for the child that leads to it. */
   private targetFor(child: TreeNode): GotoTarget | null {
     return this.target?.path[this.depth + 1] === child.index
       ? this.target
@@ -140,9 +106,6 @@ export class MatrixSymbolElement extends LitElement {
   }
 
   private toggle() {
-    // A row with nothing behind it is static: no arrow, no hover, nothing to
-    // open. The arrow's glyph is still rendered, hidden, so that rows with and
-    // without one line up.
     if (!this.expandable) return;
     this.open = !this.open;
   }
@@ -157,13 +120,10 @@ export class MatrixSymbolElement extends LitElement {
     return this.node.symbol;
   }
 
-  /** Judgements about this symbol, not about its children. */
   private get own(): Judgement[] {
     return this.links.for(this.side, this.node.index);
   }
 
-  /** The judgements that pair it with something, as opposed to recording an
-   *  absence. */
   private get counterparts(): Judgement[] {
     return this.own.filter(
       (judgement) =>
@@ -171,8 +131,6 @@ export class MatrixSymbolElement extends LitElement {
     );
   }
 
-  // Light DOM: Tailwind's stylesheet cannot cross a shadow boundary, and this
-  // page has no host to be isolated from.
   protected createRenderRoot() {
     return this;
   }
@@ -190,14 +148,10 @@ export class MatrixSymbolElement extends LitElement {
       : ((symbol as BamlSymbol).signature?.display ?? '');
   }
 
-  /** What the row can say that its own title does not already. The kind and the
-   *  error contract are both in the signature, so only TypeScript's lib version
-   *  is left. */
   private get facts(): string {
     return this.side === 'ts' ? `since ${(this.symbol as TsSymbol).since}` : '';
   }
 
-  /** Whether opening the row would show anything at all. */
   private get expandable(): boolean {
     return (
       (this.symbol.doc?.length ?? 0) > 0 ||
@@ -246,8 +200,6 @@ export class MatrixSymbolElement extends LitElement {
             }
           </span>
           ${
-            // A row that holds members gets the same bar its group does, so a
-            // class and the module around it are read the same way.
             this.node.children.length > 0
               ? compositionBar(
                   this.node.children,
@@ -284,20 +236,14 @@ export class MatrixSymbolElement extends LitElement {
     `;
   }
 
-  /** The judgements recording that nothing on the other side does this
-   *  symbol's job. Each carries the reasoning that makes it worth reading. */
   private get absences(): Judgement[] {
     return this.own.filter((judgement) => judgement.verdict === 'none');
   }
 
-  /** The judgements recording that BAML makes the question not arise. */
   private get unnecessary(): Judgement[] {
     return this.own.filter((judgement) => judgement.verdict === 'unnecessary');
   }
 
-  // What the run concluded, and why. A pairing without its reasoning is a bare
-  // assertion, and an absence without one is indistinguishable from silence —
-  // the reasoning is the thing this report is for.
   private body(): TemplateResult | typeof nothing {
     const doc = this.symbol.doc;
     const facts = this.facts;
@@ -332,13 +278,6 @@ export class MatrixSymbolElement extends LitElement {
     `;
   }
 
-  /**
-   * The same job written in each language, side by side.
-   *
-   * Shown wherever a judgement carries one, not only for the unnecessary ones:
-   * a divergence is exactly the case where prose is weakest and two lines of
-   * code are clearest.
-   */
   private example(judgement: Judgement): TemplateResult | typeof nothing {
     const example = judgement.example;
     if (!example) return nothing;
@@ -361,15 +300,6 @@ export class MatrixSymbolElement extends LitElement {
     `;
   }
 
-  /**
-   * A recorded absence: the conclusion that nothing on the other side does this
-   * symbol's job, with the reasoning that reached it.
-   *
-   * Worth a block of its own rather than a line, because most of them came from
-   * a judge refuting a proposal — and what it refused is as useful as the
-   * conclusion. `baml.Float.parse` has no counterpart *because* `parseFloat`
-   * returns NaN where BAML throws, and the reader wants to see the near miss.
-   */
   private absence(judgement: Judgement, other: string): TemplateResult {
     return html`
       ${SECTION(`no ${other} counterpart`)}
@@ -391,14 +321,6 @@ export class MatrixSymbolElement extends LitElement {
     `;
   }
 
-  /**
-   * How much weight a judgement carries: what established it, how sure it was,
-   * and whether anything checked it.
-   *
-   * Shown for every judgement, because a proposal no judge has examined and a
-   * pairing an adversarial judge upheld are different claims, and they used to
-   * render identically.
-   */
   private provenance(judgement: Judgement): TemplateResult {
     const parts: string[] = [BASIS[judgement.basis] ?? judgement.basis];
     if (judgement.confidence) parts.push(`${judgement.confidence} confidence`);
@@ -406,27 +328,10 @@ export class MatrixSymbolElement extends LitElement {
     return html`<p class="my-1 text-[0.68rem] text-zinc-500">${parts.join(' · ')}</p>`;
   }
 
-  /**
-   * The ids on the far side of a judgement, from wherever the reader is.
-   *
-   * Plural in one direction and singular in the other, because the relation is:
-   * a judgement answers for one TypeScript symbol and may name several BAML
-   * ones — `child_process.spawn` is `baml.sys.exec` together with the
-   * `ShellOutput` it returns.
-   */
   private facing(link: Judgement): string[] {
     return this.side === 'baml' ? [link.ts] : link.baml;
   }
 
-  /**
-   * One judgement: everything it points at, then why — each said once.
-   *
-   * Structured around the judgement rather than around its endpoints, because
-   * the reasoning belongs to the judgement. Rendering per endpoint repeated the
-   * reason, the example and the provenance once per symbol named, which for the
-   * 173 judgements naming more than one read as several separate findings that
-   * happened to agree.
-   */
   private judgement(link: Judgement): TemplateResult {
     const otherSide: Side = this.side === 'baml' ? 'ts' : 'baml';
     const symbols: Array<BamlSymbol | TsSymbol> =
@@ -470,14 +375,6 @@ export class MatrixSymbolElement extends LitElement {
     `;
   }
 
-  /**
-   * A counterpart, as a way into the other view.
-   *
-   * The destination is known by index here, so it needs no name to be found —
-   * only to be written into the URL, which some symbols (an impl method, whose
-   * path names its receiver rather than a namespace) cannot supply. Those still
-   * navigate; they just do not leave an address behind.
-   */
   private crossLink(
     side: Side,
     index: number,

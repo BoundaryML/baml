@@ -1,7 +1,5 @@
-/** Shared host contracts mirror test_host_instrumentation.py by test name. */
 import { describe, expect, it } from 'vitest';
 import { trace } from './baml_sdk/index.js';
-// Private carrier access is for execution-context conformance only.
 import { _currentExecutionContext as currentExecutionContext } from "@boundaryml/baml-bridge";
 import * as baml from './baml_sdk/host_callable_tests/index.js';
 import * as contextBaml from './baml_sdk/execution_context_tests/index.js';
@@ -10,8 +8,6 @@ import { CancelToken } from './baml_sdk/baml/spawn/index.js';
 import { BamlAbortError, initializeRuntimeFromBlob } from '@boundaryml/baml-bridge';
 import { BYTECODE } from './baml_sdk/_inlinedbaml.js';
 
-// The same overlay is compiled for Web, where host instrumentation is not
-// exported yet. The runtime gate below restricts execution to Node.
 type Body = (this: any, ...args: any[]) => any;
 const instrument = (trace as unknown as {
   instrument<F extends Body>(body: F): F;
@@ -185,7 +181,6 @@ describe.runIf(isTestRuntime('node'))('host_instrumentation', () => {
     expect(trace.current_cancel_token()).toBe(null);
   });
 
-  // SDK_PARITY_LINT(skip): covers JS receivers, variadic arguments, and native Promise results
   it('host_preserves_call_shape_typescript_only', async () => {
     const result = {};
     const receiver = {
@@ -207,7 +202,6 @@ describe.runIf(isTestRuntime('node'))('host_instrumentation', () => {
     expect(trace.current_cancel_token()).toBe(null);
   });
 
-  // SDK_PARITY_LINT(skip): covers JS getters, Proxy traps, and custom thenables
   it('host_capture_avoids_getters_and_proxies_typescript_only', () => {
     const value = Object.defineProperty({}, 'field', {
       enumerable: true, get() { throw new Error('getter must not run'); },
@@ -230,7 +224,6 @@ describe.runIf(isTestRuntime('node'))('host_instrumentation', () => {
     expect(trace.current_cancel_token()).toBe(null);
   });
 
-  // SDK_PARITY_LINT(skip): covers JS generator and marker configuration rejection
   it('host_rejects_unsupported_configuration_typescript_only', () => {
     expect(() => instrument(function* () { yield 1; })).toThrow(TypeError);
     expect(() => instrument(trace.span_sync().reserve_sync() as unknown as trace.Options, () => 1)).toThrow(TypeError);
@@ -345,8 +338,6 @@ describe.runIf(isTestRuntime('node'))('host_instrumentation', () => {
   });
 
   it('host_instrumented_function_survives_runtime_replacement', () => {
-    // The options are read once, when the function is instrumented: a call
-    // reads nothing of the runtime that built them.
     const double = instrument(trace.span_sync({ output: true }), (value: number) => value * 2);
     expect(double(2)).toBe(4);
     initializeRuntimeFromBlob(BYTECODE);

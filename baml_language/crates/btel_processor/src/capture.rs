@@ -1,18 +1,11 @@
-//! Whole-capture combining on the processor worker, keyed by root blob. Blob
-//! IDs are already frozen by VM capture; this stage never traverses payloads
-//! or claims persistence.
 use btel_snapshot::{CasId, Snapshot};
 use rustc_hash::FxHashSet;
 
-/// Bounded recent-ID cache. Clearing at capacity permits duplicate publication,
-/// not lost data; downstream CAS may deduplicate those repeats again.
 #[derive(Default)]
 pub struct CaptureProcessor {
     seen: FxHashSet<CasId>,
 }
 impl CaptureProcessor {
-    /// Move a first-seen owner downstream; recycle a recent duplicate immediately.
-    /// An ID here means offered to the receiver, never durably delivered.
     pub fn retain(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
         let id = snapshot.root_id();
         if self.seen.contains(&id) {

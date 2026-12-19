@@ -9,10 +9,6 @@ fn nz(n: usize) -> NonZeroUsize {
     NonZeroUsize::new(n).unwrap()
 }
 
-/// An engine whose telemetry recording files go through `write`. The fake
-/// covers recording files only: telemetry's blob store still writes real files
-/// under `directory`, so it must be a folder outside the source tree that
-/// outlives the engine's shutdown, such as a temp dir declared before it.
 fn engine_with_writer(
     directory: &Path,
     source: &str,
@@ -104,17 +100,10 @@ async fn disk_error_with_full_file_queue_lets_the_program_finish_without_failing
                 .call_function("main", vec![], context(), true)
                 .await
         });
-        // The disk worker is held independently of Tokio execution workers.
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         let transport = &engine.telemetry.as_ref().unwrap().runtime;
-        // The writer stays held: the file queue fills, the processor blocks
-        // on it, and the lanes run out. The program finishes anyway, on
-        // chunks allocated beyond the lanes.
         let value = tokio::time::timeout(Duration::from_secs(30), task).await;
-        // Read before the release: once the writer drains, the lanes shrink
-        // back to their size.
         let stats = transport.stats();
-        // Always release the writer before assertions, including on regression.
         release.send(()).unwrap();
         let value = value
             .expect("a held writer must not stall the program")
@@ -123,8 +112,6 @@ async fn disk_error_with_full_file_queue_lets_the_program_finish_without_failing
         assert_eq!(value, BexExternalValue::Int(1001));
         assert!(stats.sealed_chunks >= btel_settings::local_files::QUEUE_FILES.get() + 4);
         assert!(stats.allocated_timing_chunks + stats.allocated_span_chunks > 4);
-        // The released writer fails on its own thread; the failure disables
-        // recording without any help from the program.
         tokio::time::timeout(Duration::from_secs(10), async {
             while !transport.is_disabled() {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -140,7 +127,6 @@ async fn disk_error_with_full_file_queue_lets_the_program_finish_without_failing
             expected
         );
         assert_eq!(transport.stats().active_producers, 0);
-        // New invocations still work and do not restart recording.
         assert_eq!(
             engine
                 .call_function("main", vec![], context(), true)
@@ -173,8 +159,6 @@ async fn cancelling_shutdown_does_not_reopen_a_closed_transport() {
     let (entered, started) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let mut first = true;
-    // A live manual owner also exercises terminal deferred publication without
-    // reserving another producer from this deliberately tiny worker pool.
     let engine = engine_with_writer(
         directory.path(),
         r#"function main() -> int { let span = trace.start_span("pending"); 1 }"#,
@@ -195,8 +179,6 @@ async fn cancelling_shutdown_does_not_reopen_a_closed_transport() {
     let shutdown = tokio::spawn(async move {
         closing.shutdown().await;
     });
-    // Processor completion proves admission closed and shutdown reached its
-    // disk join; the writer remains blocked until explicitly released below.
     tokio::time::timeout(Duration::from_secs(5), async {
         while engine
             .telemetry

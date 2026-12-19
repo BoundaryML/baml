@@ -1,24 +1,10 @@
-//! The recursive `baml.json.json` alias at the host boundary: which name is
-//! the alias, and which values are in its algebra.
-
 use baml_type::TypeName;
 
 use crate::BexExternalValue;
 
-/// Canonical dotted path of the builtin JSON alias — test fixtures build the
-/// builtin `TypeName` from it; runtime identity checks go through
-/// [`is_canonical_json_alias`], never a rendered string.
 #[cfg(test)]
 const BAML_JSON_JSON: &str = "baml.json.json";
 
-/// Whether a type name is the canonical builtin `baml.json.json` alias.
-///
-/// Compares the fully qualified identity — package `baml`, namespace
-/// `json`, name `json` — never a rendered display string:
-/// `TypeName::display_name()` elides the implicit `user` package for local
-/// types, so a user alias declared at namespace path `baml.json` with name
-/// `json` would render identically and must NOT receive builtin JSON
-/// behavior.
 pub fn is_canonical_json_alias(name: &TypeName) -> bool {
     name.package().as_str() == "baml"
         && name.namespace().len() == 1
@@ -26,9 +12,6 @@ pub fn is_canonical_json_alias(name: &TypeName) -> bool {
         && name.name().as_str() == "json"
 }
 
-/// Whether an external value is exactly in the recursive `baml.json.json`
-/// algebra. BAML extensions such as bytes, classes, enums, media, handles,
-/// union envelopes and non-finite floats are intentionally rejected.
 pub fn value_satisfies_json(value: &BexExternalValue) -> bool {
     fn recurse(value: &BexExternalValue, depth: usize) -> bool {
         if depth > 256 {
@@ -106,9 +89,6 @@ mod tests {
 
     #[test]
     fn user_alias_shadowing_json_display_name_is_not_canonical() {
-        // `display_name()` elides the implicit `user` package, so a user alias
-        // declared at namespace path `baml.json` with name `json` renders
-        // identically to the builtin. Identity must be package-qualified.
         let builtin = TypeName::from_dotted_path(BAML_JSON_JSON);
         let shadow = TypeName::from_dotted_path("user.baml.json.json");
         assert_eq!(

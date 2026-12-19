@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for `baml.time` (`Instant`, `ZonedDateTime`,
-//! system timezone, and IANA timezone resolution).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -8,7 +5,6 @@
     clippy::used_underscore_items
 )]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -47,8 +43,6 @@ fn io_err(
     .into()
 }
 
-/// Converts nanoseconds since the Unix epoch into a `jiff::Timestamp`,
-/// saturating at `jiff::Timestamp::MIN..=jiff::Timestamp::MAX`.
 fn saturating_timestamp(ns: &NumBigInt) -> jiff::Timestamp {
     match i128::try_from(ns) {
         Ok(n) => jiff::Timestamp::from_nanosecond(n).unwrap_or(if n < 0 {
@@ -74,12 +68,9 @@ fn parse_instant_nanos(s: &str) -> Result<i128, String> {
 }
 
 fn parse_zoned_datetime_parts(full: &str) -> Result<(i128, Option<i64>, Option<String>), String> {
-    // Split an optional RFC 9557 bracketed timezone annotation:
-    // `2026-03-18T13:04:27-07:00[America/Los_Angeles]`.
     let (timestamp, iana) = match (full.strip_suffix(']'), full.find('[')) {
         (Some(stripped), Some(open)) if open < stripped.len() => {
             let annotation = &stripped[open + 1..];
-            // RFC 9557 marks essential annotations with a leading `!`.
             let annotation = annotation.strip_prefix('!').unwrap_or(annotation);
             if annotation.is_empty() {
                 return Err(format!(
@@ -146,10 +137,6 @@ mod os {
     }
 }
 
-/// On wasm, the wall clock comes from `Date.now()` (`wall_time_ns`) and the
-/// system timezone comes from the host's `TZ` variable (set by the loader from
-/// `Intl.DateTimeFormat().resolvedOptions().timeZone`), validated against
-/// `jiff`'s IANA database with a `"UTC"` fallback when unset or unrecognized.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web {

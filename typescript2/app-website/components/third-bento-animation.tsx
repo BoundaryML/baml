@@ -4,14 +4,6 @@ import {
   TypingAnimation,
 } from '@/components/magicui/terminal';
 
-// import {
-//   Table,
-//   TableBody,
-//   TableCell,
-//   TableHead,
-//   TableHeader,
-//   TableRow,
-// } from '@/components/ui/table';
 export function ThirdBentoAnimation() {
   return (
     <div className="w-full max-w-full h-full font-mono p-4">

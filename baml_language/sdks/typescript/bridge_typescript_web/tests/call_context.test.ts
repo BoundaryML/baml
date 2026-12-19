@@ -10,8 +10,6 @@ describe("Web call IDs", () => {
     const cancelled: bigint[] = [];
     _setCallCancellationObserverForTest((callId) => cancelled.push(callId));
     for (const callId of ["0", "+1", "01", "9007199254740992", "18446744073709551615"]) {
-      // No call carries these IDs, so nothing is cancelled; the ID still
-      // reaches the runtime as the exact integer it spells.
       expect(cancelFunctionCall(callId)).toBe(false);
     }
     expect(cancelled).toEqual([0n, 1n, 1n, 9007199254740992n, 18446744073709551615n]);

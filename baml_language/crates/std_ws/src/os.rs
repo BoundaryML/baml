@@ -1,5 +1,3 @@
-//! `baml.ws` on the operating system: tungstenite over `bex2_async_io` TCP and rustls.
-
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -46,10 +44,6 @@ const MAX_INCOMING_QUEUE: usize = 64;
 
 pub struct Natives;
 
-// ============================================================================
-// TLS Client Config (aws_lc_rs + Native OS Roots + WebPKI Fallback)
-// ============================================================================
-
 static WS_TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
 fn tls_client_config() -> Arc<ClientConfig> {
@@ -70,33 +64,20 @@ fn tls_client_config() -> Arc<ClientConfig> {
     }))
 }
 
-// ============================================================================
-// Sans-IO Bridge: `hyper::rt::{Read, Write}` <-> `std::io::{Read, Write}`
-// ============================================================================
-
-/// A connection a WebSocket runs over: one `baml.ws.connect` opened, or one
-/// `baml.http.Server` upgraded.
 trait WsIo: HyperRead + HyperWrite + Send + Unpin {}
 
 impl<S: HyperRead + HyperWrite + Send + Unpin> WsIo for S {}
 
 type WsTransport = Box<dyn WsIo>;
 
-/// What `baml.http.Server` makes a `baml.http._Upgraded` of: the connection
-/// it upgraded, until `_accept_upgraded` takes it. `std_http` spells the same
-/// type; see [`Shared`] for why it is not a type of its own.
 type UpgradedConn = Shared<Mutex<Option<Upgraded>>, _Upgraded::Instance>;
 
-/// Bridges a non-blocking `hyper::rt::{Read, Write}` transport to `tungstenite`'s
-/// `std::io::{Read, Write}` interface, mapping `Poll::Pending` to `WouldBlock`.
 #[allow(unsafe_code)]
 struct AsyncIoBridge<S> {
     stream: S,
     cx: *mut Context<'static>,
 }
 
-// SAFETY: `cx` is ALWAYS null whenever `AsyncIoBridge` is not actively being polled on the
-// current thread; `S` is `Send`.
 #[allow(unsafe_code)]
 unsafe impl<S: Send> Send for AsyncIoBridge<S> {}
 
@@ -110,8 +91,6 @@ impl<S> AsyncIoBridge<S> {
     }
 
     fn set_cx(&mut self, cx: &mut Context<'_>) {
-        // SAFETY: Erased lifetime is strictly scoped to the current poll call and cleared
-        // via `clear_cx()` before returning.
         self.cx = ptr::from_mut(cx).cast::<Context<'static>>();
     }
 
@@ -126,7 +105,6 @@ impl<S: HyperRead + Unpin> io::Read for AsyncIoBridge<S> {
         if self.cx.is_null() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        // SAFETY: Valid active poll `Context` installed by the driver around this call.
         let cx = unsafe { &mut *self.cx };
         let mut rbuf = ReadBuf::new(buf);
         match Pin::new(&mut self.stream).poll_read(cx, rbuf.unfilled()) {
@@ -143,7 +121,6 @@ impl<S: HyperWrite + Unpin> io::Write for AsyncIoBridge<S> {
         if self.cx.is_null() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        // SAFETY: Valid active poll `Context` installed by the driver around this call.
         let cx = unsafe { &mut *self.cx };
         match Pin::new(&mut self.stream).poll_write(cx, buf) {
             Poll::Ready(res) => res,
@@ -155,7 +132,6 @@ impl<S: HyperWrite + Unpin> io::Write for AsyncIoBridge<S> {
         if self.cx.is_null() {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        // SAFETY: Valid active poll `Context` installed by the driver around this call.
         let cx = unsafe { &mut *self.cx };
         match Pin::new(&mut self.stream).poll_flush(cx) {
             Poll::Ready(res) => res,
@@ -163,10 +139,6 @@ impl<S: HyperWrite + Unpin> io::Write for AsyncIoBridge<S> {
         }
     }
 }
-
-// ============================================================================
-// Full-Duplex NativeFutureTask WebSocket Driver (Zero Tokio, Zero Deadlock!)
-// ============================================================================
 
 type SendResultState = (Option<Result<(), String>>, Option<Waker>);
 
@@ -227,16 +199,11 @@ struct WsChannelInner {
     handle_dropped: bool,
 }
 
-/// Shared channel state referenced by BOTH [`WebSocketHandle`] and the background
-/// `run_ws_driver` task. Does NOT hold `NativeTaskHandle` (`NB-64`: zero `Arc` cycle!).
 pub(crate) struct WebSocketShared {
     chan: Mutex<WsChannelInner>,
     close: OnceLock<CloseEvent::Owned>,
 }
 
-/// Exclusive user-facing handle owning the driver's [`NativeTaskHandle`] (`NB-64`).
-/// Dropping `WebSocketHandle` marks the connection closed, wakes the driver & all
-/// waiting readers, and cancels the driver task so the socket and state are reclaimed!
 pub(crate) struct WebSocketHandle {
     pub(crate) shared: Arc<WebSocketShared>,
     driver: Mutex<Option<NativeTaskHandle>>,
@@ -341,10 +308,6 @@ fn is_would_block(err: &WsError) -> bool {
     matches!(err, WsError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
 }
 
-/// Writes everything queued up to the reply to the peer's close. As a server,
-/// tungstenite reports `ConnectionClosed` once it has handed the reply to the
-/// transport, without flushing that, and TLS may still hold it. Called again
-/// after that, it reports `AlreadyClosed`.
 fn flush_close<S: HyperRead + HyperWrite + Unpin>(
     ws: &mut TungsteniteWs<AsyncIoBridge<S>>,
 ) -> Result<(), WsError> {
@@ -356,12 +319,8 @@ fn flush_close<S: HyperRead + HyperWrite + Unpin>(
     }
 }
 
-/// How long the reply to the peer's close may take to write. A peer that closes
-/// and then stops reading would otherwise keep the caller from the close event.
 const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 
-/// Ends the driver after the peer's `close`. `flushed`: everything sent before
-/// it was written.
 fn finish_close(
     state: &WebSocketShared,
     close: CloseEvent::Owned,
@@ -384,8 +343,6 @@ async fn run_ws_driver(
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
-    // The peer's close and the time left to reply, while the reply to it is
-    // still being written.
     let mut closing: Option<(CloseEvent::Owned, Pin<Box<bex2_async_io::BexSleep>>)> = None;
 
     poll_fn(|cx| {
@@ -413,7 +370,6 @@ async fn run_ws_driver(
                 && expired.as_mut().poll(cx).is_pending()
             {
                 closing = Some((close, expired));
-                // `WebSocketHandle::drop` sets this before it takes the waker.
                 let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                 if g.handle_dropped {
                     cx.waker().wake_by_ref();
@@ -432,7 +388,6 @@ async fn run_ws_driver(
             made_progress = false;
             read_skipped = false;
 
-            // 1. Flush any previously buffered outgoing frame.
             if pending_flush {
                 match ws.flush() {
                     Ok(()) => {
@@ -454,7 +409,6 @@ async fn run_ws_driver(
                 }
             }
 
-            // 2. Drain queued outgoing messages when write buffer is clear.
             if !pending_flush {
                 let next_out = {
                     let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
@@ -513,15 +467,12 @@ async fn run_ws_driver(
                 }
             }
 
-            // 3. Pump incoming frames while bounded queue has room (independent of send!).
             let can_read = {
                 let g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                 g.incoming.len() < MAX_INCOMING_QUEUE
             };
             if !can_read {
                 read_skipped = true;
-                // Still touch the connection: it is how a closed one is
-                // noticed, and what registers this task to be woken by it.
                 if !pending_flush {
                     match ws.flush() {
                         Ok(()) => {}
@@ -563,8 +514,6 @@ async fn run_ws_driver(
                             || close_event(1005, String::new()),
                             |f| close_event(u16::from(f.code), f.reason.as_str().to_string()),
                         );
-                        // tungstenite queued the reply; the connection is
-                        // done once it is written.
                         let flush_res = flush_close(&mut ws);
                         ws.get_mut().clear_cx();
                         if flush_res.as_ref().is_err_and(is_would_block) {
@@ -577,7 +526,6 @@ async fn run_ws_driver(
                         return Poll::Ready(());
                     }
                     Ok(WsMessage::Ping(_)) => {
-                        // Tungstenite automatically queues a Pong; flush best-effort.
                         if let Err(e) = ws.flush()
                             && is_would_block(&e)
                         {
@@ -615,8 +563,6 @@ async fn run_ws_driver(
         }
 
         ws.get_mut().clear_cx();
-        // Register driver waker and re-check outgoing queue / handle_dropped so a racing
-        // `send()` or `WebSocketHandle::drop` never misses us!
         let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
         if g.handle_dropped {
             drop(g);
@@ -863,7 +809,6 @@ impl std::future::Future for NextWsFrameFuture {
                 .unwrap_or_else(|| close_event(1006, String::new()));
             return Poll::Ready(Ok(WsNextItem::Close(close)));
         }
-        // Register or update this reader's waker in `reader_wakers` (`NB-51`: multi-reader safe).
         if let Some(id) = this.reader_id {
             if let Some((_, existing)) = g.reader_wakers.iter_mut().find(|(wid, _)| *wid == id) {
                 existing.clone_from(cx.waker());
@@ -898,8 +843,6 @@ impl Drop for NextWsFrameFuture {
                     g.reader_wakers.remove(pos);
                     None
                 } else if !g.incoming.is_empty() || g.recv_closed {
-                    // Our waiter was already popped to consume a frame/close; relay wakeup to
-                    // the next waiting reader so it does not stall.
                     g.reader_wakers.pop_front().map(|(_, w)| w)
                 } else {
                     None
@@ -960,7 +903,6 @@ impl crate::bindings::ws::Rust for Natives {
                 })
             })));
         };
-        // The server already answered the handshake, so the socket starts open.
         let ws = TungsteniteWs::from_raw_socket(
             AsyncIoBridge::new(Box::new(io) as WsTransport),
             Role::Server,
@@ -1186,8 +1128,6 @@ mod tests {
         .await
     }
 
-    /// A server-side transport: reads give out `input`, then wait; `gate`
-    /// decides what writes and flushes do.
     struct ScriptedIo {
         gate: Arc<Mutex<Gate>>,
     }
@@ -1195,10 +1135,8 @@ mod tests {
     #[allow(clippy::struct_excessive_bools)]
     #[derive(Default)]
     struct Gate {
-        /// What is left to read.
         input: Vec<u8>,
         blocked: bool,
-        /// Holds back flushes only, as TLS does with ciphertext it has buffered.
         flush_blocked: bool,
         closed: bool,
         written: Vec<u8>,
@@ -1269,7 +1207,6 @@ mod tests {
         }
     }
 
-    /// A client frame with an all-zero mask, so its payload is as written.
     fn client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
         let len = u8::try_from(payload.len()).unwrap();
         assert!(len < 126);
@@ -1295,7 +1232,6 @@ mod tests {
         (WebSocketHandle::new_with_ws(ws), gate)
     }
 
-    /// Changes the gate, and wakes whoever waits on it.
     fn set_gate(gate: &Mutex<Gate>, change: impl FnOnce(&mut Gate)) {
         let waker = {
             let mut gate = gate.lock().unwrap();
@@ -1307,7 +1243,6 @@ mod tests {
         }
     }
 
-    /// Waits up to 5 seconds for the driver to let go of its connection.
     async fn connection_dropped(gate: &Mutex<Gate>) -> bool {
         for _ in 0..500 {
             if gate.lock().unwrap().dropped {
@@ -1318,8 +1253,6 @@ mod tests {
         false
     }
 
-    /// `baml.http.Server` closes a socket by closing its connection. The
-    /// driver must notice even while a full receive queue stops its reads.
     #[test]
     fn ws_closed_connection_ends_a_driver_with_a_full_queue() {
         run_on_bex_scheduler(2, async {
@@ -1351,7 +1284,6 @@ mod tests {
         });
     }
 
-    /// A peer that closes but never reads the reply does not hold up the close.
     #[test]
     fn ws_close_is_reported_when_the_reply_cannot_be_sent() {
         run_on_bex_scheduler(2, async {
@@ -1365,8 +1297,6 @@ mod tests {
         });
     }
 
-    /// A send the peer's close overtakes succeeds if it was written, and the
-    /// connection stays until the transport has let go of every byte.
     #[test]
     fn ws_close_waits_for_the_transport_and_acknowledges_the_send() {
         run_on_bex_scheduler(2, async {
@@ -1455,7 +1385,6 @@ mod tests {
             .await
             .unwrap_or_else(|_| panic!("WS connect failed"));
 
-            // Invalid close code and overlong reason fail validation.
             assert!(client.close(1006, String::new()).await.is_err());
             assert!(client.close(1000, "x".repeat(124)).await.is_err());
 
@@ -1498,7 +1427,6 @@ mod tests {
                 }
                 _ => panic!("expected close event"),
             }
-            // Repeated next after close returns the same CloseEvent.
             match next_ws_frame(Arc::clone(&client.inner.shared))
                 .await
                 .unwrap()
@@ -1542,7 +1470,6 @@ mod tests {
                     s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                         .await
                         .unwrap();
-                    // Read raw WS HTTP upgrade headers, then close (we only inspect headers).
                     let upgrade = read_http_headers(&s).await;
                     let mut g = captured_bg.lock().unwrap();
                     g.0.push(conn);
@@ -1551,8 +1478,6 @@ mod tests {
             });
 
             let proxy_url = format!("http://puser:ppass@{proxy_addr}");
-            // 1. Caller Proxy-Authorization wins on CONNECT and is stripped from upgrade;
-            //    URL userinfo synthesizes Authorization on upgrade.
             let _ = connect_ws_async_with_options(
                 "ws://wsuser:wspass@origin.ws:8080/chat".to_string(),
                 vec![(
@@ -1567,7 +1492,6 @@ mod tests {
             )
             .await;
 
-            // 2. Proxy URL Basic auth used on CONNECT; explicit Authorization overrides URL userinfo.
             let _ = connect_ws_async_with_options(
                 "ws://wsuser:wspass@origin.ws:8080/override".to_string(),
                 vec![("Authorization".to_string(), "Bearer override".to_string())],

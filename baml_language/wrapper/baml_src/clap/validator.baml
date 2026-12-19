@@ -1,6 +1,3 @@
-// Checks that run once a command's arguments are all read, in clap's
-// order: a required subcommand, then conflicts, then requirements.
-
 class Validator {
     cmd: Command,
 
@@ -16,7 +13,6 @@ class Validator {
         self.validate_required(matcher)
     }
 
-    // The args that cannot be used with `arg`, whichever side declared it.
     function conflicts_of(self, arg: Arg) -> Arg[] {
         self.cmd.arg_list.filter((other: Arg) -> bool {
             other.id != arg.id
@@ -28,8 +24,6 @@ class Validator {
         matcher.explicit_ids().filter_map(self.cmd.find_arg)
     }
 
-    // What must be present: the args the command requires, and those
-    // required by an arg that was given.
     function required_ids(self, matcher: ArgMatcher) -> string[] {
         Usage.required_ids(self.cmd).concat(
             self._present(matcher).flat_map((arg: Arg) -> string[] {
@@ -38,7 +32,6 @@ class Validator {
         )
     }
 
-    // The args given that an error's usage should show.
     function _shown(self, matcher: ArgMatcher) -> Arg[] {
         self._present(matcher).filter((arg: Arg) -> bool {
             !arg.is_hidden
@@ -57,8 +50,6 @@ class Validator {
         null
     }
 
-    // The usage without the args that clash: what was given besides
-    // them, led by anything those args require.
     function _conflict_usage(self, matcher: ArgMatcher, clashing: Arg[]) -> string {
         let excluded = clashing.map((arg: Arg) -> string {
             arg.id
@@ -79,8 +70,6 @@ class Validator {
         Usage.with(self.cmd, needed.concat(kept_ids), self.required_ids(matcher))
     }
 
-    // An arg is missing when it is required, or required by an arg that
-    // is present, and nothing present excludes it.
     function validate_required(self, matcher: ArgMatcher) -> null throws Error {
         let needed = self.required_ids(matcher);
         let missing = self.cmd.arg_list.filter((arg: Arg) -> bool {

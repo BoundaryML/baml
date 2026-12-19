@@ -1,9 +1,3 @@
-// Serialize a provider request body: the class graph a chat client builds
-// before each model call (the shape of OpenAI's Responses API), with message
-// items mixing text and image parts, function-call replays, tools whose
-// `parameters` are JSON Schema `json` values, and optional fields left null.
-// The request is built once in setup(); a job writes it with
-// `baml.json.stringify`, once as is and once with `omit_nulls`.
 class InputText {
   type: string
   text: string

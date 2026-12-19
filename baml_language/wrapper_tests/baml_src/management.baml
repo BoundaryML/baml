@@ -1,5 +1,3 @@
-// Project/global selection, updates, removal, and management preflight.
-
 testset "toolchain management" {
     let candidate = root.harness.Candidate.from_environment();
 
@@ -946,7 +944,6 @@ testset "toolchain management" {
         let project = fixture.read(PROJECT_MANIFEST_FILE);
         let tree = fixture.tree("baml");
         let output = fixture.manage(candidate, ["toolchain", "list"]);
-        // Listing selectors and directories requires no active executable.
         root.harness.require(
             output.stdout.to_string().includes(BASE_VERSION),
             "list omitted active selector",
@@ -1104,8 +1101,6 @@ testset "toolchain management" {
             "plain status did not attempt acquisition exactly once",
         );
         fixture.manage(candidate, ["toolchain", "status", "--install", "--output-format", "json"], success = false);
-        // The optional attempt populated the exact-version cache. The strict
-        // invocation must make one artifact request, without a best-effort retry.
         let extension = if (fixture.windows) {
             ".zip"
         } else {
@@ -1286,7 +1281,6 @@ testset "toolchain management" {
                     fixture.cwd = `${fixture.root}/outside`;
                 }
                 fixture.env["BAML_TOOLCHAIN"] = "";
-                // Ordinary delegation still prepares its own selected executable.
                 fixture.check(
                     candidate,
                     if (args[0] == "use") {
@@ -1338,8 +1332,6 @@ testset "toolchain management" {
                 } else {
                     ".tar.gz"
                 };
-                // A non-retryable HTTP failure isolates command-level acquisition
-                // from the Rust release downloader's existing transient retries.
                 fixture.write(`server/${BASE_VERSION}${extension}.status`, "404");
                 fixture.manage(
                     candidate,
@@ -1383,7 +1375,6 @@ testset "toolchain management" {
             }),
             "list omitted an installed fixture toolchain",
         );
-        // Directory inventory does not promise executable validation; status does.
         root.harness.require(
             !output.stderr.to_string().includes("could not ensure"),
             "list verified the active executable",

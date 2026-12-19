@@ -1,12 +1,3 @@
-//! A generic function value whose type arguments are inferred from the
-//! expected function type (`function get() -> (int) -> int { identity }`) is
-//! the same specialized value the written `identity<int>` is. These tests pin
-//! the host boundary, which BAML source cannot observe: the value crosses out
-//! as a handle stating its specialized type, and the host can call it or pass
-//! it back in. In-language behavior (calling the value, `is`, equality) is
-//! covered by the corpus in
-//! `baml_tests/baml_src/instantiation_expr/inferred_instantiation.baml`.
-
 mod common;
 
 use std::sync::Arc;
@@ -64,10 +55,6 @@ fn context() -> bex_engine::FunctionCallContext {
     FunctionCallContextBuilder::new(sys_types::CallId::next()).build()
 }
 
-/// Call the zero-argument `getter` and return the function value it builds,
-/// converted the way an SDK receives it: a callable handle stating its type.
-/// Converting it is a crossing the engine checks (in debug builds) for a
-/// complete generic frame.
 async fn get_function_value(engine: &Arc<BexEngine>, getter: &str) -> BexExternalValue {
     let value = engine
         .call_function(getter, Vec::new(), context(), true)
@@ -86,7 +73,6 @@ async fn get_function_value(engine: &Arc<BexEngine>, getter: &str) -> BexExterna
     value
 }
 
-/// The heap handle a callable value crossed as.
 fn callable_handle(value: BexExternalValue) -> bex_external_types::Handle {
     let BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { heap_handle, .. }) = value else {
         unreachable!("checked by get_function_value");
@@ -94,10 +80,6 @@ fn callable_handle(value: BexExternalValue) -> bex_external_types::Handle {
     heap_handle
 }
 
-/// A host hands the value back to BAML where `(int) -> int` is declared: the
-/// value states that type, so it is admitted and runs. This is the positive
-/// control for `a_host_call_checks_arguments_against_the_inferred_instantiation`
-/// below, which is where the specialization has teeth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_inferred_instantiation_round_trips_through_the_host() {
     let engine = engine();
@@ -111,9 +93,6 @@ async fn an_inferred_instantiation_round_trips_through_the_host() {
     }
 }
 
-/// A host calls the value through its handle: an `int` runs, and a `string`
-/// is refused at the boundary because the value's parameter is `int`, not
-/// the generic's open `T`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_call_checks_arguments_against_the_inferred_instantiation() {
     let engine = engine();
@@ -149,8 +128,6 @@ async fn a_host_call_checks_arguments_against_the_inferred_instantiation() {
     }
 }
 
-/// A body that reifies its type parameter (`[]` at `T[]`) runs when the host
-/// calls an inferred instantiation: the value seeds the callee's frame.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_host_call_seeds_the_frame_of_an_inferred_instantiation() {
     let engine = engine();
@@ -167,14 +144,9 @@ async fn a_host_call_seeds_the_frame_of_an_inferred_instantiation() {
         panic!("expected a list, got {result:?}");
     };
     assert!(items.is_empty());
-    // The element type is the frame's `T`, which only a seeded frame has.
     assert_eq!(element_type, bex_engine::WireTy::string());
 }
 
-/// A builtin's method value is realized from its receiver: a list's element
-/// type, a map's key and value types and a future's value and error types
-/// fill its carrier class's frame, so the value crosses to the host complete
-/// and runs when the host calls it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn builtin_method_values_carry_the_receivers_type_arguments() {
     let engine = engine();

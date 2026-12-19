@@ -1,5 +1,3 @@
-//! `baml.fs` on the operating system (`std::fs` + `bex2_blocking`).
-
 use std::{
     io::{Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
@@ -29,7 +27,6 @@ pub struct Natives;
 pub mod fs {
     use std::sync::{Arc, Mutex};
 
-    /// Zero-Tokio file handle backed by `std::fs::File` and `bex2_blocking`.
     pub struct File {
         pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
     }
@@ -42,7 +39,6 @@ pub mod fs {
         }
     }
 
-    /// Zero-Tokio advisory filesystem lock backed by `std::fs::File`.
     pub struct Lock {
         pub(crate) file: Arc<Mutex<Option<std::fs::File>>>,
     }
@@ -676,7 +672,6 @@ mod tests {
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
-            // Idempotent remove_dir_all on missing path succeeds.
             Natives::remove_dir_all(dir.to_string_lossy().into_owned())
                 .await
                 .unwrap();
@@ -707,7 +702,6 @@ mod tests {
             assert!(handle.seek_from(Whence::Start, -1).await.is_err());
 
             handle.close().await.unwrap();
-            // Idempotent close succeeds; reads after close fail with Io.
             handle.close().await.unwrap();
             assert!(handle._read(4).await.is_err());
         });

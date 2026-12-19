@@ -1,22 +1,3 @@
-//! The one exhaustive walk over MIR and the declarations that carry it.
-//!
-//! [`MirVisitor`] (shared, with early exit through [`ControlFlow`]) and
-//! [`MirVisitorMut`] (in place) are generated from one macro body, so every
-//! MIR enum is matched exhaustively exactly once here. A client overrides the
-//! `visit_*` hooks it cares about and calls the matching `super_*` method to
-//! keep descending; every `visit_*` hook defaults to its `super_*` walk, and
-//! the leaf hooks (ids, locals, block references) default to doing nothing.
-//!
-//! # Walk order
-//!
-//! Children are visited in field-declaration order, with one exception:
-//! a [`MirFunctionBody`] visits its locals, then its captures, then its
-//! blocks. A place is visited from its outermost projection inward, so an
-//! index local comes before the local the place is rooted in. Type heads are
-//! visited in the order `visit_heads` reaches them. This is the order the
-//! `.bcu` remapper interns ids in; clients whose output depends on visit order
-//! may rely on it.
-
 use std::{convert::Infallible, ops::ControlFlow};
 
 use super::{
@@ -32,91 +13,54 @@ use crate::{
     module::{FuncKey, LocalFunc, LocalGlobal, LocalTypeDecl, LocalTypeDef},
 };
 
-/// How a whole [`Place`] is used where it appears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaceUse {
-    /// Read by an [`Operand::Copy`].
     Copy,
-    /// Read by an [`Operand::Move`].
     Move,
-    /// Read in place: `IsOmitted`, `Take`, `Discriminant`, `TypeTag`, `Len`,
-    /// or the future an `Await` waits on.
     Read,
-    /// Written: an assignment or call destination, or a spawned future.
     Write,
-    /// Dropped by [`StatementKind::Drop`].
     Drop,
 }
 
-/// Where a [`Local`] is mentioned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocalUse {
-    /// The whole place is this local, used as given.
     Whole(PlaceUse),
-    /// The local a projected or dereferenced place is rooted in; the place is
-    /// used as given.
     Base(PlaceUse),
-    /// The index local of a [`Place::Index`].
     Index,
-    /// The local [`StatementKind::FreshCell`] gives a new cell.
     FreshCell,
-    /// The local [`Terminator::NarrowBind`] binds on success.
     Bind,
-    /// A handler block's landing slot.
     Landing,
 }
 
-/// Where a [`FuncId`] is mentioned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FuncUse {
-    /// [`Constant::Function`].
     Constant,
-    /// [`Constant::GlobalInitializer`].
     GlobalInitializer,
-    /// [`Constant::GenericFunction`].
     GenericConstant,
-    /// [`Rvalue::MakeBoundMethod`].
     BoundMethod,
-    /// [`Rvalue::MakeGenericFunction`].
     GenericFunction,
-    /// [`InlineCallee::Func`].
     InlineCallee,
-    /// A class's inherent method.
     ClassMethod,
-    /// A class's `cleanup` finalizer.
     Cleanup,
-    /// An interface method's default body.
     InterfaceDefault,
-    /// A structural interface's shared default implementation.
     StructuralDefault,
-    /// A method an `implements` block provides.
     ImplMethod,
 }
 
-/// Where a [`GlobalId`] is mentioned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GlobalUse {
-    /// [`Constant::GlobalItem`].
     Read,
-    /// [`StatementKind::StoreGlobal`].
     Write,
-    /// The global a [`FuncKey::GlobalInit`] initializes.
     Init,
 }
 
-/// Where a [`BlockId`] is mentioned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BlockUse {
-    /// A terminator's normal successor.
     Successor,
-    /// A handler a terminator or a block unwinds to.
     Unwind,
-    /// The handler whose body a block is lexically part of.
     Handling,
 }
 
-/// Propagate a hook's result: `?` on the shared walk, a plain call on the
-/// mutable one.
 macro_rules! flow {
     (shared, $e:expr) => {
         $e?
@@ -126,7 +70,6 @@ macro_rules! flow {
     };
 }
 
-/// Visit every type head of `$ty` with `visit_type_def`.
 macro_rules! heads {
     (shared, $this:ident, $ty:expr) => {{
         let mut flow = ControlFlow::Continue(());
@@ -154,7 +97,6 @@ macro_rules! make_mir_visitor {
     ) => {
         $(#[$doc])*
         pub trait $Visitor<$($generics)*> {
-            // ---- Leaves -------------------------------------------------
 
             fn visit_type_def(&mut self, _id: &$($mut)? TypeDefId) -> $Out {
                 $done
@@ -176,7 +118,6 @@ macro_rules! make_mir_visitor {
                 $done
             }
 
-            /// A capture slot index, from [`Place::Capture`] or [`CellId::Capture`].
             fn visit_capture(&mut self, _index: &$($mut)? usize) -> $Out {
                 $done
             }
@@ -185,7 +126,6 @@ macro_rules! make_mir_visitor {
                 $done
             }
 
-            /// An index into the enclosing function's `lambdas`.
             fn visit_lambda_ref(&mut self, _index: &$($mut)? usize) -> $Out {
                 $done
             }
@@ -204,8 +144,6 @@ macro_rules! make_mir_visitor {
                 }
                 $done
             }
-
-            // ---- Types --------------------------------------------------
 
             fn visit_runtime_ty(&mut self, ty: &$($lt)? $($mut)? RuntimeTy) -> $Out {
                 heads!($mode, self, ty)
@@ -293,8 +231,6 @@ macro_rules! make_mir_visitor {
                 }
                 $done
             }
-
-            // ---- Places, operands, rvalues --------------------------------
 
             fn visit_place(&mut self, place: &$($lt)? $($mut)? Place, use_: PlaceUse) -> $Out {
                 self.super_place(place, use_)
@@ -507,8 +443,6 @@ macro_rules! make_mir_visitor {
                 $done
             }
 
-            // ---- Statements, terminators, blocks --------------------------
-
             fn visit_statement(&mut self, statement: &$($lt)? $($mut)? Statement) -> $Out {
                 self.super_statement(statement)
             }
@@ -635,7 +569,6 @@ macro_rules! make_mir_visitor {
                 $done
             }
 
-            /// The normal and the unwind edge of a call-like terminator.
             fn super_call_edges(
                 &mut self,
                 target: &$($mut)? BlockId,
@@ -676,8 +609,6 @@ macro_rules! make_mir_visitor {
                 }
                 $done
             }
-
-            // ---- Functions --------------------------------------------------
 
             fn visit_local_decl(&mut self, decl: &$($lt)? $($mut)? LocalDecl) -> $Out {
                 self.super_local_decl(decl)
@@ -769,8 +700,6 @@ macro_rules! make_mir_visitor {
                     InlineCallee::Synthetic { parent, .. } => self.visit_inline_callee(parent),
                 }
             }
-
-            // ---- Declarations -------------------------------------------------
 
             fn visit_local_func(&mut self, func: &$($lt)? $($mut)? LocalFunc) -> $Out {
                 self.super_local_func(func)
@@ -916,8 +845,6 @@ macro_rules! make_mir_visitor {
 }
 
 make_mir_visitor!(
-    /// Shared walk over MIR and its declarations. A hook returns
-    /// [`ControlFlow::Break`] to stop the walk; `B` is what it stops with.
     MirVisitor['m, B = Infallible],
     shared,
     ControlFlow<B>,
@@ -927,7 +854,6 @@ make_mir_visitor!(
 );
 
 make_mir_visitor!(
-    /// In-place walk over MIR and its declarations.
     MirVisitorMut[],
     unique,
     (),

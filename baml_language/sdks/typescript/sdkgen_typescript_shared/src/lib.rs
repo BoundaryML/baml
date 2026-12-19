@@ -1,21 +1,3 @@
-//! Shared TypeScript SDK emitter. Produces a structurally correct
-//! `baml_sdk/` tree from a `SymbolPool`: one `index.ts` per namespace
-//! directory, plus `_inlinedbaml.ts` and `_typemap.ts` at the SDK root.
-//!
-//! Every BAML top renders to real TS: `export class` with a typed
-//! constructor, `export enum`, `export type` aliases, and
-//! `defineFunction(...)` / `defineInstanceFunction(...)` bindings (sync +
-//! async + companions). Types come from `translate_ty`; cross-leaf
-//! references resolve through namespace imports. The five runtime-owned
-//! stdlib types (media + `Stream`) re-export from the configured runtime
-//! package rather than getting a generated body.
-//!
-//! This is a close port of `sdkgen_python_pydantic2`, with two structural
-//! differences: the in-directory filename (`__init__.py` → `index.ts`), and
-//! that TypeScript emits no declaration file — the Python `__init__.pyi` stub has
-//! no `.d.ts` counterpart, because the generated `.ts` is already fully
-//! typed. Re-exports use TS syntax (`export * as child from "./child/index.js"`).
-
 pub mod sdkgen_typescript;
 pub mod sdkgen_typescript_web;
 
@@ -53,7 +35,6 @@ fn render_interface_tokens(tokens: impl Iterator<Item = Name>) -> String {
     out
 }
 
-/// Target-specific settings supplied by the SDK generator modules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratorConfig {
     runtime_package: &'static str,
@@ -65,11 +46,6 @@ impl GeneratorConfig {
     }
 }
 
-/// Banner prepended to every generated `.ts` file. Mirrors the Python
-/// `PYTHON_BANNER` (and the legacy TS emitter's `CONTENT_PREFIX`).
-/// `@ts-nocheck` is intentionally NOT included — the generated `.ts`
-/// is meant to typecheck cleanly under `tsc --noEmit`, and a blanket
-/// `@ts-nocheck` would gut that type-checking.
 fn banner(runtime_package: &str) -> String {
     format!(
         "\
@@ -91,8 +67,6 @@ fn banner(runtime_package: &str) -> String {
     )
 }
 
-/// Build a TypeScript SDK output tree for `pool`. Returned
-/// paths are relative to the `baml_sdk/` output root.
 pub fn to_source_code(
     pool: &SymbolPool,
     baml_bytecode: &[u8],
@@ -109,7 +83,6 @@ pub fn to_source_code_with_metadata(
     naming_convention: NamingConvention,
     config: GeneratorConfig,
 ) -> HashMap<PathBuf, String> {
-    // Only `PreserveCase` is wired up so far.
     assert!(
         matches!(naming_convention, NamingConvention::PreserveCase),
         "sdkgen_typescript only supports naming_convention = PreserveCase \
@@ -118,7 +91,6 @@ pub fn to_source_code_with_metadata(
     let mut out: HashMap<PathBuf, String> = HashMap::new();
     let interface_tokens = public_interface_tokens(pool);
 
-    // Every symbol routes to exactly one leaf. Dedup via `BTreeSet`.
     let mut leaves: BTreeSet<LeafPath> = BTreeSet::new();
     for key in pool.keys() {
         leaves.insert(route(key));
@@ -127,7 +99,6 @@ pub fn to_source_code_with_metadata(
         leaves.insert(route(name));
     }
 
-    // `baml/` and the root leaf are always emitted.
     leaves.insert(LeafPath {
         segments: vec!["baml".to_string()],
     });
@@ -138,8 +109,6 @@ pub fn to_source_code_with_metadata(
         segments: Vec::new(),
     });
 
-    // Walk every leaf's ancestor chain to discover all directories that
-    // need an `index.ts` and the set of immediate subdirectory children.
     let mut all_dirs: BTreeSet<Vec<String>> = BTreeSet::new();
     let mut children: BTreeMap<Vec<String>, BTreeSet<String>> = BTreeMap::new();
 
@@ -158,12 +127,9 @@ pub fn to_source_code_with_metadata(
         }
     }
 
-    // Build the populated-leaf bodies.
     let triples = build_emitted(pool);
     let bodies: BTreeMap<LeafPath, LeafBody> = group_and_sort(triples);
 
-    // Emit every directory's `index.ts`. No sibling `index.d.ts`: the
-    // generated `.ts` is fully typed, so a declaration file is redundant.
     for dir in &all_dirs {
         let kids = children.get(dir).cloned().unwrap_or_default();
         let leaf_path = LeafPath {
@@ -209,7 +175,6 @@ pub fn to_source_code_with_metadata(
         .expect("root module");
     root.push_str("\nexport * as experimental from \"./experimental.js\";\nexport type { BamlOptions } from \"./_invocation.js\";\nexport * as trace from \"./vendor/trace/index.js\";\n");
 
-    // Root-only data modules.
     out.insert(
         PathBuf::from("_inlinedbaml.ts"),
         render_inlinedbaml(baml_bytecode, embedded_baml_toml),
@@ -224,7 +189,6 @@ pub fn to_source_code_with_metadata(
         ),
     );
 
-    // Prepend the do-not-edit banner to every `.ts` file.
     let banner = banner(config.runtime_package);
     for (path, content) in &mut out {
         let is_ts = path
@@ -249,17 +213,6 @@ fn init_ts_path(dir: &[String]) -> PathBuf {
 }
 
 fn render_inlinedbaml(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> String {
-    // The bytecode ships as one line of encoded bytecode (see
-    // `baml_sdkgen_types::embedded_bytecode_base64`) rather than a decimal
-    // `new Uint8Array([...])` literal, which cost up to 5 source characters
-    // per byte (~3.8 on average, measured). BYTECODE is passed to
-    // `initializeRuntimeFromBlob` as a string, and the bridge decodes it
-    // natively.
-    //
-    // Size matters here beyond disk: bundlers and the Cloudflare Workers test
-    // pool move this module around as a unit, and workerd caps a single
-    // WebSocket message at 1 MiB — a large enough program made the pool drop
-    // the connection with a 1009 "Message is too large".
     let encoded = baml_sdkgen_types::embedded_bytecode_base64(bytecode);
     let mut out = String::with_capacity(encoded.len() + 512);
     let _ = writeln!(out, "export const BYTECODE = \"{encoded}\";");
@@ -270,8 +223,6 @@ fn render_inlinedbaml(bytecode: &[u8], embedded_baml_toml: Option<&str>) -> Stri
     out
 }
 
-/// Render `s` as a TypeScript double-quoted string literal. JS escaping
-/// rules are byte-compatible with Python's for the ASCII range.
 pub(crate) use baml_sdkgen_types::quoted_string as ts_string;
 
 #[cfg(test)]
@@ -369,9 +320,6 @@ mod tests {
 
     #[test]
     fn sibling_sync_twins_never_displace_authored_names() {
-        // Authored `foo` and `foo_sync`: both keep their names, and `foo`'s
-        // blocking twin takes the next free spelling instead of a second
-        // `export const foo_sync`.
         let mut pool = SymbolPool::new();
         pool.insert(
             name("user", &["lorem"], "foo"),
@@ -396,9 +344,6 @@ mod tests {
 
     #[test]
     fn method_sync_twins_avoid_sibling_methods_and_properties() {
-        // Instance methods `foo`/`foo_sync`, and method `bar` next to a
-        // `bar_sync` property: instance methods are class fields, so every
-        // member name must be unique.
         let thing = name("user", &["lorem"], "Thing");
         let Symbol::Class(mut class) = class_sym(&thing, 0) else {
             unreachable!("class_sym builds a class");
@@ -436,8 +381,6 @@ mod tests {
 
     #[test]
     fn namespace_alias_never_shadows_an_authored_function() {
-        // `id` composes its `id` child namespace through a local alias; an
-        // authored `__ns_id` function keeps its name and the alias moves.
         let mut pool = SymbolPool::new();
         pool.insert(
             name("factory", &[], "id"),
@@ -473,7 +416,6 @@ mod tests {
         ] {
             assert!(out.contains_key(&PathBuf::from(f)), "missing {f}");
         }
-        // No declaration files are emitted.
         assert!(!out.keys().any(|p| p.to_string_lossy().ends_with(".d.ts")));
         let root = &out[&PathBuf::from("index.ts")];
         assert!(root.contains(HEADER_LEN_MARKER));
@@ -483,8 +425,6 @@ mod tests {
             )
         );
         assert!(root.contains("setTypeMap(_TYPE_MAP);"));
-        // The typemap carries the program descriptor the bridge encodes
-        // arguments against, embedded the same way as the bytecode.
         let typemap = &out[&PathBuf::from("_typemap.ts")];
         let embedded = typemap
             .lines()
@@ -512,8 +452,6 @@ mod tests {
         assert!(!out.contains_key(&PathBuf::from("lorem/index.d.ts")));
     }
 
-    /// A host's own value renders as the host's handle, `_BamlHandle`, and has
-    /// no definition of its own.
     #[test]
     fn host_value_class_renders_as_the_host_handle() {
         let host_value = name("baml", &["host"], "Value");
@@ -695,8 +633,6 @@ mod tests {
             GeneratorConfig::new("@boundaryml/baml-bridge"),
         );
         let inlined = &out[&PathBuf::from("_inlinedbaml.ts")];
-        // The exact payload for those six bytes, so a change to the encoding
-        // fails here rather than at runtime in a generated SDK.
         assert!(
             inlined.contains(&format!(
                 "export const BYTECODE = \"{}\";\n",
@@ -704,13 +640,11 @@ mod tests {
             )),
             "{inlined}"
         );
-        // Decoding is the bridge's job, never the generated module's.
         assert!(!inlined.contains("atob"));
     }
 
     #[test]
     fn inlinedbaml_payload_is_one_line_that_round_trips() {
-        // Every byte value represented so a mangled alphabet shows up.
         let bytecode: Vec<u8> = (0..(3 * 4096))
             .map(|i| u8::try_from(i % 256).expect("i % 256 fits in u8"))
             .collect();

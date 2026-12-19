@@ -1,14 +1,3 @@
-//! On-demand name resolution.
-//!
-//! `resolve_name_at_in_scope` walks the scope chain upward from a given
-//! offset, checking `ScopeBindings` at each level, then reads `package_items`
-//! for top-level names in the file's OWN namespace. Anything else is written
-//! qualified and resolves through `resolve_path_at`.
-//!
-//! No pre-built resolution map: each call re-derives the answer from the
-//! scope tree (Salsa-cached via `file_semantic_index`) - the resolver
-//! lives with the scopes it walks, rust-analyzer's `Resolver` discipline.
-
 use baml_base::{Name, SourceFile, SourceRoot};
 use text_size::TextSize;
 
@@ -17,33 +6,17 @@ use crate::{
     semantic_index::DefinitionSite,
 };
 
-/// What a name resolves to - produced on demand, NOT stored in a map.
-///
-/// Resolution order (innermost scope first):
-/// 1. Let-bindings in the current scope (`ScopeBindings::bindings`)
-/// 2. Parameters of the enclosing Function/Lambda scope (`ScopeBindings::params`)
-/// 3. Walk ancestor scopes repeating 1-2
-/// 4. Package-level names in the file's own namespace via `package_items`
-///
-/// There is no step 5: a name outside the file's own namespace is written
-/// qualified ([`resolve_path_at`]), in any package including this one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedName<'db> {
-    /// Local variable (let binding or parameter).
     Local {
         name: Name,
         definition_site: Option<DefinitionSite>,
     },
-    /// A top-level item from the file's own `package_items`.
     Item(Definition<'db>),
-    /// An item from a dependency package (e.g. `baml`).
     Builtin(Definition<'db>),
-    /// Could not resolve.
     Unknown,
 }
 
-/// Resolve a bare `name` at `at_offset` in `file`, honoring local
-/// shadowing (a local wins over any item of the same name).
 pub fn resolve_name_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -53,8 +26,6 @@ pub fn resolve_name_at<'db>(
     resolve_name_at_in_scope(db, file, at_offset, name, None)
 }
 
-/// Like [`resolve_name_at`], but disambiguates companion functions that
-/// share a span by requiring the scope name to match `scope_name`.
 pub fn resolve_name_at_in_scope<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -65,20 +36,15 @@ pub fn resolve_name_at_in_scope<'db>(
     let index = crate::file_semantic_index(db, file);
     let scope_id = index.scope_at_offset(at_offset, scope_name);
 
-    // Walk ancestor scopes from innermost to outermost.
     for ancestor_id in index.ancestor_scopes(scope_id) {
         let scope = &index.scopes[ancestor_id.index() as usize];
 
-        // Skip class scopes when we're in a nested scope - class body names
-        // are not visible to methods/lambdas via bare name lookup.
-        // (Field access goes through member resolution, not name resolution.)
         if matches!(scope.kind, ScopeKind::Class) && ancestor_id != scope_id {
             continue;
         }
 
         let bindings = &index.scope_bindings[ancestor_id.index() as usize];
 
-        // Let-bindings in this scope (reverse order for shadowing).
         for binding in bindings.bindings.iter().rev() {
             if &binding.name == name && index.binding_visible_at(binding, at_offset) {
                 return ResolvedName::Local {
@@ -88,7 +54,6 @@ pub fn resolve_name_at_in_scope<'db>(
             }
         }
 
-        // Parameters (for Function/Lambda scopes).
         for (param_name, param_idx) in &bindings.params {
             if param_name == name {
                 return ResolvedName::Local {
@@ -98,16 +63,6 @@ pub fn resolve_name_at_in_scope<'db>(
             }
         }
 
-        // At File/Package scope, resolve through the package items — the
-        // file's OWN namespace only.
-        //
-        // A bare name reaches what the file's namespace declares, and
-        // nothing else: everything outside it is written qualified. That is
-        // the language's rule, and the one the type resolver applies
-        // (`lower::resolve_type`).
-        // There is no outward walk to a parent namespace and no fall
-        // through into a dependency; `resolve_path_at` is where a qualified
-        // name is resolved.
         if matches!(scope.kind, ScopeKind::File | ScopeKind::Package) {
             let pkg_info = crate::file_package::file_package(db, file);
             let own_items: &PackageItems<'db> = crate::package::package_items(db, pkg_info.root);
@@ -124,18 +79,12 @@ pub fn resolve_name_at_in_scope<'db>(
     ResolvedName::Unknown
 }
 
-/// One name that resolves at a position, with what it resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeName<'db> {
     pub name: Name,
     pub kind: ScopeNameKind<'db>,
 }
 
-/// What an enumerated name is. The first two mirror [`ResolvedName`]
-/// exactly — an enumerated name resolves to what [`resolve_name_at`] would
-/// return for it. `Package` has no `ResolvedName` counterpart because a bare
-/// package name is not a value: it can only ROOT a qualified path, which
-/// [`resolve_path_at`] handles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeNameKind<'db> {
     Local {
@@ -145,14 +94,6 @@ pub enum ScopeNameKind<'db> {
     Package,
 }
 
-/// Every bare name that resolves at `at_offset`, innermost first.
-///
-/// The enumeration counterpart of [`resolve_name_at`], walking the scope
-/// chain in the same order with the same rules — local shadowing, the
-/// class-scope skip, `visible_from`, then package items — so a name that
-/// appears here resolves, and to the kind reported here. The first spelling
-/// of a name wins, which is what shadowing means: an inner `let x` hides the
-/// parameter `x`, and only one `x` is offered.
 pub fn names_in_scope_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -207,9 +148,6 @@ pub fn names_in_scope_at<'db>(
                     push(name.clone(), ScopeNameKind::Item(*def), &mut out);
                 }
             }
-            // A dependency contributes its edge NAME and nothing else: its
-            // items are written qualified, so `baml` is what a bare position
-            // can offer and `baml.…` is where the rest lives.
             for dependency in pkg_info.root.dependencies(db) {
                 push(dependency.name.clone(), ScopeNameKind::Package, &mut out);
             }
@@ -218,7 +156,6 @@ pub fn names_in_scope_at<'db>(
     out
 }
 
-/// One TYPE name that resolves at a position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeScopeName<'db> {
     pub name: Name,
@@ -227,21 +164,11 @@ pub struct TypeScopeName<'db> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeScopeNameKind<'db> {
-    /// A type declaration in the file's own namespace.
     Item(Definition<'db>),
-    /// A generic parameter declared by an enclosing item (`T`).
     GenericParam,
-    /// A dependency package name, rooting a qualified type path.
     Package,
 }
 
-/// Every bare name that resolves AS A TYPE at `at_offset`.
-///
-/// The enumeration counterpart of the type resolver (`lower::resolve_type`):
-/// generic parameters of the enclosing items, the file's own namespace's
-/// types, and dependency package names. Builtin aliases (`int`, `string`,
-/// `json`) are the language's own table, not database state, so the
-/// completion layer enumerates them from `baml_type` directly.
 pub fn type_names_in_scope_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -259,8 +186,6 @@ pub fn type_names_in_scope_at<'db>(
 
     for ancestor_id in index.ancestor_scopes(scope_id) {
         let scope = &index.scopes[ancestor_id.index() as usize];
-        // Generic parameters come from the DECLARING items, exactly the
-        // frames the resolver's lexical overlay reads.
         if matches!(
             scope.kind,
             ScopeKind::Function | ScopeKind::Class | ScopeKind::TypeAlias
@@ -320,14 +245,6 @@ pub fn type_names_in_scope_at<'db>(
     out
 }
 
-/// The package a QUALIFIER names, with its items and the index of the
-/// first namespace segment. `segments` is what stands before a `.` — a
-/// whole path's prefix, or the `baml` of a `baml.` the cursor sits after —
-/// so its first segment is read as a package head however many segments
-/// follow here: the dot is the follower. The reading is the checker's
-/// ([`path_head`](crate::package::path_head)): an item of the file's own
-/// namespace spelled like a package claims the head, `root` is this package,
-/// anything else is an edge of it. `None` when no package is named.
 fn accessible_path_package<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -345,12 +262,6 @@ fn accessible_path_package<'db>(
     Some((package, crate::package::package_items(db, package), 1))
 }
 
-/// Resolve a path expression at a given position.
-///
-/// Single-segment paths are resolved via `resolve_name_at`. Multi-segment
-/// paths treat the first segment as either `root` (the current file's
-/// package) or a package the file's package can spell; the remaining
-/// segments look up inside that package.
 pub fn resolve_path_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -382,11 +293,6 @@ pub fn resolve_path_at<'db>(
     ResolvedName::Unknown
 }
 
-/// Resolve a path *prefix* that names a namespace - a package (`baml`,
-/// `root`) and/or a namespace within it. `Some(is_builtin)` reports whether
-/// the namespace lives outside the file's own package; `None` means the
-/// prefix names nothing (stays neutral rather than painting a bogus
-/// namespace).
 pub fn resolve_namespace_prefix(
     db: &dyn crate::Db,
     file: SourceFile,
@@ -406,11 +312,6 @@ pub fn resolve_namespace_prefix(
     Some(package != own)
 }
 
-/// The type a qualified path names: `baml.iter.Range`, `root.Point`.
-///
-/// Shares `accessible_path_package` with [`resolve_path_at`] and
-/// [`namespace_members_at`], so a qualifier reaches the same packages a
-/// written path does — and only a package a file actually depends on.
 pub fn qualified_type_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -418,8 +319,6 @@ pub fn qualified_type_at<'db>(
 ) -> Option<Definition<'db>> {
     let (item, prefix) = segments.split_last()?;
     if prefix.is_empty() {
-        // A bare name: the file's own namespace, the same rule
-        // `resolve_name_at` applies.
         let pkg_info = crate::file_package::file_package(db, file);
         return crate::package::package_items(db, pkg_info.root)
             .lookup_type(&pkg_info.namespace_path, item);
@@ -429,7 +328,6 @@ pub fn qualified_type_at<'db>(
     pkg_items.lookup_type(namespace, item)
 }
 
-/// One thing that can follow a package/namespace qualifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceMember<'db> {
     pub name: Name,
@@ -439,21 +337,9 @@ pub struct NamespaceMember<'db> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceMemberKind<'db> {
     Item(Definition<'db>),
-    /// A child namespace: `baml.` offers `http`, which qualifies further.
     Namespace,
 }
 
-/// Everything that can follow `<segments>.` when `segments` names a package
-/// or a namespace inside one.
-///
-/// The enumeration counterpart of [`resolve_path_at`]'s qualifier half,
-/// sharing `accessible_path_package` with it — so the packages a qualifier
-/// can name are the same ones a written path can reach, including the `root`
-/// spelling for the file's own package and the `json` namespace shorthand
-/// (`reflect` and `type` are real root packages, not shorthands).
-///
-/// `None` when the prefix names no reachable package or namespace, which is
-/// what distinguishes `baml.` (a qualifier) from `some_local.` (a value).
 pub fn namespace_members_at<'db>(
     db: &'db dyn crate::Db,
     file: SourceFile,
@@ -463,7 +349,6 @@ pub fn namespace_members_at<'db>(
     let prefix = &segments[namespace_start..];
     let mut out: Vec<NamespaceMember<'db>> = Vec::new();
 
-    // Items declared in exactly this namespace.
     if let Some(namespace) = pkg_items.namespaces.get(prefix) {
         for (name, def) in namespace.values.iter().chain(namespace.types.iter()) {
             out.push(NamespaceMember {
@@ -473,7 +358,6 @@ pub fn namespace_members_at<'db>(
         }
     }
 
-    // The next segment of every namespace that extends this prefix.
     for path in pkg_items.namespaces.keys() {
         if path.len() > prefix.len()
             && path.starts_with(prefix)
@@ -490,8 +374,6 @@ pub fn namespace_members_at<'db>(
     (!out.is_empty()).then_some(out)
 }
 
-/// Resolve `Enum.Variant` - the leaf of an enum-rooted type path. `true`
-/// only for a real variant, so a typo'd `Enum.Nope` stays a plain type.
 pub fn resolve_enum_variant(
     db: &dyn crate::Db,
     file: SourceFile,
@@ -518,8 +400,6 @@ pub fn resolve_enum_variant(
         .any(|v| v.name == *variant)
 }
 
-/// Resolve a field of the type named by `type_segments` (class or
-/// interface). `true` only when the field exists on that type.
 pub fn resolve_field(
     db: &dyn crate::Db,
     file: SourceFile,

@@ -1,8 +1,3 @@
-//! Native implementations of `baml_std/reflect/kinds.baml` plus explicit panic
-//! stubs for dynamic nominal synthesis (`Class._new`, `Class._extends`,
-//! `Class.builder`, `Enum.new`, `Interface.implementation`, `reflect.class.*`,
-//! `reflect.interface.Implementation._field`).
-
 use std::ptr::NonNull;
 
 use baml_type::{
@@ -153,10 +148,6 @@ macro_rules! export_dynamic_panic_stub {
     };
 }
 
-// ============================================================================
-// `_as_type` for all 10 kind views
-// ============================================================================
-
 export_as_type!(
     reflect_class_as_type,
     "__baml_rust_M_7_reflect_0_5_Class_10__uas_utype",
@@ -208,10 +199,6 @@ export_as_type!(
     Tuple
 );
 
-// ============================================================================
-// `reflect.Class`
-// ============================================================================
-
 export_dynamic_panic_stub!(
     reflect_class_new,
     "__baml_rust_M_7_reflect_0_5_Class_5__unew",
@@ -247,7 +234,6 @@ struct VariantSpec {
     skip: bool,
 }
 
-/// `reflect.Class.fields(self) -> reflect.class.Field[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_6_fields")]
 pub unsafe extern "C" fn reflect_class_fields(
     worker: *mut OSWorker,
@@ -317,7 +303,7 @@ pub unsafe extern "C" fn reflect_class_fields(
             w.get_root(r_name),
             w.get_root(r_ty),
             w.get_root(r_meta),
-            Value::NULL, // `_owner`: ownerless type-side descriptor
+            Value::NULL,
         ];
         let field_inst = alloc_instance_with_fields(w, field_cls, &[], &fields);
         let r_inst = w.push_root(field_inst);
@@ -332,7 +318,6 @@ pub unsafe extern "C" fn reflect_class_fields(
     }
 }
 
-/// `reflect.Class.metadata(self) -> reflect.Meta throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_8_metadata")]
 pub unsafe extern "C" fn reflect_class_metadata(
     worker: *mut OSWorker,
@@ -365,7 +350,6 @@ pub unsafe extern "C" fn reflect_class_metadata(
     }
 }
 
-/// `reflect.Class.get_field<T>(value: unknown, name: string) -> T throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_10_get_ufield")]
 pub unsafe extern "C" fn reflect_class_get_field(
     worker: *mut OSWorker,
@@ -444,7 +428,6 @@ pub unsafe extern "C" fn reflect_class_get_field(
     }
 }
 
-/// `reflect.Class.instantiate<T>(fields: map<string, unknown>) -> T throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Class_11_instantiate")]
 pub unsafe extern "C" fn reflect_class_instantiate(
     worker: *mut OSWorker,
@@ -477,7 +460,6 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         return;
     };
 
-    // Refuse reflection kind view classes (`reflect.Class`, `reflect.Enum`, etc.).
     if let Some(prog) = program_of(w)
         && TypeKind::ALL
             .iter()
@@ -535,7 +517,6 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         })
         .collect();
 
-    // Check unknown keys first or after field matching (matching VM order).
     let mut field_vals = Vec::with_capacity(declared.len());
     for (fname, fty, nullable) in &declared {
         match provided.iter().find(|(k, _)| k == fname) {
@@ -584,7 +565,6 @@ pub unsafe extern "C" fn reflect_class_instantiate(
         return;
     }
 
-    // Root all field values BEFORE allocating any TypeObjects for generic type args.
     let mark = w.root_mark();
     let field_roots: Vec<usize> = field_vals.iter().map(|&v| w.push_root(v)).collect();
     let mut ta_roots = Vec::with_capacity(type_args.len());
@@ -602,17 +582,12 @@ pub unsafe extern "C" fn reflect_class_instantiate(
     }
 }
 
-// ============================================================================
-// `reflect.Enum`
-// ============================================================================
-
 export_dynamic_panic_stub!(
     reflect_enum_new,
     "__baml_rust_M_7_reflect_0_4_Enum_3_new",
     "reflect.Enum.new"
 );
 
-/// `reflect.Enum.get_value(value: unknown) -> string throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_10_get_uvalue")]
 pub unsafe extern "C" fn reflect_enum_get_value(
     worker: *mut OSWorker,
@@ -640,7 +615,6 @@ pub unsafe extern "C" fn reflect_enum_get_value(
     }
 }
 
-/// `reflect.Enum.value_of<T>(name: string) -> T throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_9_value_uof")]
 pub unsafe extern "C" fn reflect_enum_value_of(
     worker: *mut OSWorker,
@@ -701,7 +675,6 @@ pub unsafe extern "C" fn reflect_enum_value_of(
     throw_invalid_argument(w, &msg);
 }
 
-/// `reflect.Enum.values(self) -> reflect.enum.Value[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_6_values")]
 pub unsafe extern "C" fn reflect_enum_values(
     worker: *mut OSWorker,
@@ -775,7 +748,6 @@ pub unsafe extern "C" fn reflect_enum_values(
     }
 }
 
-/// `reflect.Enum.metadata(self) -> reflect.Meta throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_4_Enum_8_metadata")]
 pub unsafe extern "C" fn reflect_enum_metadata(
     worker: *mut OSWorker,
@@ -808,11 +780,6 @@ pub unsafe extern "C" fn reflect_enum_metadata(
     }
 }
 
-// ============================================================================
-// `reflect.Union`
-// ============================================================================
-
-/// `reflect.Union._new(types: reflect.Type[]) -> reflect.Union throws reflect.errors.CompilationError`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Union_5__unew")]
 pub unsafe extern "C" fn reflect_union_new(
     worker: *mut OSWorker,
@@ -846,7 +813,6 @@ pub unsafe extern "C" fn reflect_union_new(
     }
 }
 
-/// `reflect.Union.member_types(self) -> reflect.Type[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Union_13_member_utypes")]
 pub unsafe extern "C" fn reflect_union_member_types(
     worker: *mut OSWorker,
@@ -882,11 +848,6 @@ pub unsafe extern "C" fn reflect_union_member_types(
     }
 }
 
-// ============================================================================
-// `reflect.Literal`
-// ============================================================================
-
-/// `reflect.Literal.new(value: string | int | bigint | bool) -> reflect.Literal throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Literal_3_new")]
 pub unsafe extern "C" fn reflect_literal_new(
     worker: *mut OSWorker,
@@ -919,7 +880,6 @@ pub unsafe extern "C" fn reflect_literal_new(
     }
 }
 
-/// `reflect.Literal.value(self) -> unknown throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_7_Literal_5_value")]
 pub unsafe extern "C" fn reflect_literal_value(
     worker: *mut OSWorker,
@@ -966,11 +926,6 @@ pub unsafe extern "C" fn reflect_literal_value(
     }
 }
 
-// ============================================================================
-// `reflect.Array`
-// ============================================================================
-
-/// `reflect.Array.element_type(self) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Array_13_element_utype")]
 pub unsafe extern "C" fn reflect_array_element_type(
     worker: *mut OSWorker,
@@ -994,11 +949,6 @@ pub unsafe extern "C" fn reflect_array_element_type(
     }
 }
 
-// ============================================================================
-// `reflect.Map`
-// ============================================================================
-
-/// `reflect.Map._new(key: reflect.Type, value: reflect.Type) -> reflect.Map throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_5__unew")]
 pub unsafe extern "C" fn reflect_map_new(
     worker: *mut OSWorker,
@@ -1029,7 +979,6 @@ pub unsafe extern "C" fn reflect_map_new(
     }
 }
 
-/// `reflect.Map.key_type(self) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_9_key_utype")]
 pub unsafe extern "C" fn reflect_map_key_type(
     worker: *mut OSWorker,
@@ -1053,7 +1002,6 @@ pub unsafe extern "C" fn reflect_map_key_type(
     }
 }
 
-/// `reflect.Map.value_type(self) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_3_Map_11_value_utype")]
 pub unsafe extern "C" fn reflect_map_value_type(
     worker: *mut OSWorker,
@@ -1077,21 +1025,12 @@ pub unsafe extern "C" fn reflect_map_value_type(
     }
 }
 
-// ============================================================================
-// `reflect.Interface`
-// ============================================================================
-
 export_dynamic_panic_stub!(
     reflect_interface_implementation,
     "__baml_rust_M_7_reflect_0_9_Interface_14_implementation",
     "reflect.Interface.implementation"
 );
 
-// ============================================================================
-// `reflect.Function`
-// ============================================================================
-
-/// `reflect.Function.params(self) -> reflect.function.Parameter[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_6_params")]
 pub unsafe extern "C" fn reflect_function_params(
     worker: *mut OSWorker,
@@ -1150,7 +1089,6 @@ pub unsafe extern "C" fn reflect_function_params(
     }
 }
 
-/// `reflect.Function.return_type(self) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_12_return_utype")]
 pub unsafe extern "C" fn reflect_function_return_type(
     worker: *mut OSWorker,
@@ -1174,7 +1112,6 @@ pub unsafe extern "C" fn reflect_function_return_type(
     }
 }
 
-/// `reflect.Function.throws_type(self) -> reflect.Type throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_8_Function_12_throws_utype")]
 pub unsafe extern "C" fn reflect_function_throws_type(
     worker: *mut OSWorker,
@@ -1198,11 +1135,6 @@ pub unsafe extern "C" fn reflect_function_throws_type(
     }
 }
 
-// ============================================================================
-// `reflect.Tuple`
-// ============================================================================
-
-/// `reflect.Tuple._new(element_types: reflect.Type[]) -> reflect.Tuple throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_5__unew")]
 pub unsafe extern "C" fn reflect_tuple_new(
     worker: *mut OSWorker,
@@ -1229,7 +1161,6 @@ pub unsafe extern "C" fn reflect_tuple_new(
     }
 }
 
-/// `reflect.Tuple.instantiate<T>(values: unknown[]) -> T throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_11_instantiate")]
 pub unsafe extern "C" fn reflect_tuple_instantiate(
     worker: *mut OSWorker,
@@ -1314,7 +1245,6 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
     }
 }
 
-/// `reflect.Tuple.get_element(value: unknown, index: int) -> unknown throws reflect.errors.InvalidArgument`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_12_get_uelement")]
 pub unsafe extern "C" fn reflect_tuple_get_element(
     worker: *mut OSWorker,
@@ -1363,7 +1293,6 @@ pub unsafe extern "C" fn reflect_tuple_get_element(
     }
 }
 
-/// `reflect.Tuple.element_types(self) -> reflect.Type[] throws never`
 #[unsafe(export_name = "__baml_rust_M_7_reflect_0_5_Tuple_14_element_utypes")]
 pub unsafe extern "C" fn reflect_tuple_element_types(
     worker: *mut OSWorker,
@@ -1398,10 +1327,6 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
         unsafe { *out = res };
     }
 }
-
-// ============================================================================
-// Dynamic builder & interface-witness panic stubs
-// ============================================================================
 
 export_dynamic_panic_stub!(
     reflect_class_builder_field,

@@ -1,7 +1,3 @@
-//! `baml run --hot` through the real CLI (BEP-087, stage 1): the build cache
-//! and swapping each save. The swap semantics are tested
-//! against the engine API in `bex_project/tests/hotswap.rs`.
-
 use std::{
     path::Path,
     process::{Command, Output},
@@ -9,7 +5,6 @@ use std::{
 
 const WATCH_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/hotswap_watch");
 
-/// `$BAML_HOME` with update checks off, so runs are isolated.
 fn home() -> tempfile::TempDir {
     let home = tempfile::tempdir().expect("tempdir for BAML_HOME");
     std::fs::write(
@@ -37,8 +32,6 @@ fn run(home: &Path, args: &[&str]) -> Output {
     baml(home, args).output().expect("baml-cli runs")
 }
 
-/// Expression mode runs no watcher, so it refuses `--hot` instead of
-/// ignoring it.
 #[test]
 fn hot_is_refused_with_an_expression() {
     let home = home();
@@ -51,7 +44,6 @@ fn hot_is_refused_with_an_expression() {
     );
 }
 
-/// Kills and reaps the child if the test fails before it exits.
 struct KillOnDrop(std::process::Child);
 
 impl Drop for KillOnDrop {
@@ -61,15 +53,12 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// The child's combined output. Stdout and stderr arrive through separate
-/// threads, so lines a check passes over are kept for a later one.
 struct ChildOutput {
     lines: std::sync::mpsc::Receiver<String>,
     unmatched: Vec<String>,
 }
 
 impl ChildOutput {
-    /// Wait for a line containing `needle`, whether it already arrived or not.
     fn expect_line(&mut self, needle: &str) {
         if let Some(at) = self.unmatched.iter().position(|line| line.contains(needle)) {
             self.unmatched.remove(at);
@@ -87,8 +76,6 @@ impl ChildOutput {
     }
 }
 
-/// Run `baml run` with `args` in `dir` while editing `source`: a swap, a
-/// rejected save that leaves the program running, and a second swap.
 fn hot_edits_take_effect(dir: &Path, args: &[&str], source: &Path, original: &str) {
     use std::{
         io::{BufRead as _, BufReader},
@@ -126,7 +113,6 @@ fn hot_edits_take_effect(dir: &Path, args: &[&str], source: &Path, original: &st
     std::fs::write(source, original.replace("\"v1\"", "\"v2\"")).unwrap();
     output.expect_line("Swapped Step (");
     output.expect_line("v2");
-    // A signature change is rejected and the program keeps running v2.
     std::fs::write(
         source,
         original.replace(
@@ -159,8 +145,6 @@ fn hot_swaps_each_save_and_survives_a_rejected_one() {
     .unwrap();
     let original = watch_source();
     std::fs::write(&source, &original).unwrap();
-    // A file project discovery ignores never ran, so `--hot` must not compile
-    // it either: its duplicate `Step` would make every patch fail.
     std::fs::write(
         project.path().join("baml_src/ignored.baml"),
         "function Step() -> string { \"ignored\" }\n",
@@ -175,7 +159,6 @@ fn hot_swaps_each_save_and_survives_a_rejected_one() {
     );
 }
 
-/// A standalone file has no project, so its own text is the baseline.
 #[test]
 fn hot_swaps_a_standalone_file() {
     let dir = tempfile::tempdir().expect("tempdir for file");

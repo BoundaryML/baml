@@ -1,10 +1,3 @@
-/**
- * Renders a baml.sys.ShellOutput.
- *
- * Inline (event log):  compact one-line summary, click to expand with stdout/stderr tabs.
- * Expanded (result panel): class name header, exit_code, stdout/stderr tabs.
- */
-
 import { useState, type FC } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { CopyButton } from '../components/CopyButton';
@@ -23,12 +16,8 @@ function isShellOutput(value: unknown): value is ShellOutputShape {
   return 'exit_code' in o;
 }
 
-/** Decode a bytes-like value to a UTF-8 string for display.
- *  Handles tagged base64 `{ $baml: { type: "$bytes" }, base64: "..." }`,
- *  native Uint8Array, and string fallback. */
 function decodeBytes(bytes: unknown): string {
   if (bytes == null) return '';
-  // Tagged base64 from JSON round-trip through worker
   if (typeof bytes === 'object' && !Array.isArray(bytes)) {
     const obj = bytes as Record<string, unknown>;
     const baml = obj.$baml as Record<string, unknown> | undefined;
@@ -39,16 +28,13 @@ function decodeBytes(bytes: unknown): string {
       return new TextDecoder('utf-8', { fatal: false }).decode(arr);
     }
   }
-  // Native Uint8Array (direct protobuf path)
   if (bytes instanceof Uint8Array) {
     return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   }
-  // Fallback: if it's somehow a string already
   if (typeof bytes === 'string') return bytes;
   return '';
 }
 
-/** Compact description for inline mode: "shell exit 0. stdout: 5 lines." */
 function inlineSummary(code: number, stdout: string, stderr: string): string {
   const parts = [`shell exit ${code}.`];
   const stdoutLines = stdout ? stdout.split('\n').filter(Boolean).length : 0;
@@ -127,7 +113,6 @@ export const ShellOutputRenderer: FC<ResultRendererProps> = ({
   const stderr = decodeBytes(shell.stderr).replace(/\n$/, '');
   const summary = inlineSummary(code, stdout, stderr);
 
-  // ── Inline mode (event log rows) ──────────────────────────────────
   if (displayMode === 'inline' || displayMode === 'inline-hint') {
     return (
       <span className="font-vsc-mono text-xs inline-flex items-center gap-1.5">
@@ -141,10 +126,8 @@ export const ShellOutputRenderer: FC<ResultRendererProps> = ({
     );
   }
 
-  // ── Expanded mode (result panel) ──────────────────────────────────
   return (
     <div className="space-y-2 text-xs font-vsc-mono">
-      {/* Header: class name + exit code */}
       <div className="flex items-center gap-2">
         <span className="text-vsc-text-muted">baml.sys.ShellOutput</span>
         <span
@@ -153,7 +136,6 @@ export const ShellOutputRenderer: FC<ResultRendererProps> = ({
           exit_code: {code}
         </span>
       </div>
-      {/* Tabbed stdout/stderr */}
       <OutputTabs stdout={stdout} stderr={stderr} />
     </div>
   );

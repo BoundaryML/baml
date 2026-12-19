@@ -1,16 +1,3 @@
-//! Redundancy elimination: evaluations and jumps whose outcome the body
-//! already has.
-//!
-//! - [`reuse_available_values`] replaces a computation with a copy of the
-//!   local that already holds its value (common-subexpression elimination).
-//! - [`fold_negated_branches`] branches on a condition instead of on its
-//!   negation.
-//! - [`thread_returns`] returns where a block would jump to a bare `return`.
-//!
-//! None of them moves an evaluation. Each removes one whose result is known
-//! at that point, so the order of the traps and effects that remain is the
-//! order the program had.
-
 use std::collections::HashMap;
 
 use baml_bcu::mir::cfg;
@@ -21,16 +8,6 @@ use crate::{
     memory::{self, Resources},
 };
 
-/// The redundancy passes, then the loop passes over what they left.
-///
-/// Runs once, on a body the cleanup passes have finished with. Rotation has
-/// to come last: the trap proofs dead-code elimination relies on bound a
-/// loop's counter from the test at the top of the loop, and are weaker once
-/// the test sits at the bottom. Hoisting comes just before it, while the
-/// test is still the one block every trip runs.
-///
-/// `lookup` is how the body's objects are known to be out of other tasks'
-/// reach; without one, no heap read is hoisted.
 pub(super) fn optimize<'db>(
     body: &mut MirFunctionBody,
     arity: usize,
@@ -39,14 +16,9 @@ pub(super) fn optimize<'db>(
     reuse_available_values(body);
     fold_negated_branches(body);
     thread_returns(body);
-    // Sweep the temporaries reuse orphaned and the return blocks nothing
-    // jumps to any more, so a loop test is copied clean.
     super::eliminate_dead_blocks(body);
     super::eliminate_dead_locals(body, arity);
 
-    // Callee summaries are off limits here: they read lowered MIR, and this
-    // body is still being lowered. A call is opaque, so whatever it is handed
-    // counts as shared. The facts are per local, and hoisting adds none.
     let mut facts: Option<crate::escape::EscapeFacts> = None;
     super::loops::hoist_invariants(body, arity, &mut |body, place| {
         let Some(lookup) = lookup else {
@@ -61,40 +33,26 @@ pub(super) fn optimize<'db>(
     super::loops::rotate_loops(body, arity);
 }
 
-// ============================================================================
-// Available values
-// ============================================================================
-
-/// An operand of a reusable computation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Value {
     Place(Place),
     Int(i64),
-    /// By bit pattern: `0.0` and `-0.0` are different operands.
     Float(u64),
     Bool(bool),
     Null,
     String(String),
 }
 
-/// A computation whose result depends only on what it reads: evaluated twice
-/// with nothing it reads written in between, it yields the same value and, if
-/// the first evaluation did not trap, neither does the second.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Expression {
-    /// A typed instruction, which names its operation.
     Binary(BinOp, OperandKind, Value, Value),
     Unary(UnaryOp, Value),
     Convert(OperandKind, OperandKind, Value),
-    /// `is_type(_, null)`.
     IsNull(Value),
-    /// A read through a field or index projection.
     Read(Place),
     Len(Place),
 }
 
-/// Instructions the VM runs to evaluate a place: one load per local, one more
-/// per projection.
 fn place_cost(place: &Place) -> usize {
     match place {
         Place::Local(_) | Place::Capture(_) | Place::Deref(_) => 1,
@@ -119,7 +77,6 @@ impl Value {
 }
 
 impl Expression {
-    /// Instructions the VM runs to evaluate this where it is used.
     fn cost(&self) -> usize {
         match self {
             Self::Binary(_, _, left, right) => left.cost() + right.cost() + 1,
@@ -131,8 +88,6 @@ impl Expression {
         }
     }
 
-    /// The storage the value depends on. Whether the evaluation can trap is
-    /// left out: that does not decide whether its value is still current.
     fn reads(&self) -> Resources {
         let mut out = Resources::default();
         match self {
@@ -146,7 +101,6 @@ impl Expression {
             Self::Read(place) => memory::place_reads(place, &mut out),
             Self::Len(place) => {
                 memory::place_reads(place, &mut out);
-                // A length lives with the elements: a push changes it.
                 out.elements = true;
             }
         }
@@ -154,7 +108,6 @@ impl Expression {
     }
 }
 
-/// The expressions of a body, numbered, with what each reads.
 #[derive(Default)]
 struct Expressions {
     ids: HashMap<Expression, usize>,
@@ -175,17 +128,9 @@ impl Expressions {
     }
 }
 
-/// What a program point knows about the values in locals.
 #[derive(Clone, Default, PartialEq)]
 struct Available {
-    /// Expressions whose value a local holds: the local was assigned the
-    /// expression on every path here, and nothing the expression reads, nor
-    /// the local, has been written since.
     values: HashMap<usize, Local>,
-    /// Locals holding the same value as an earlier one: a copy of it, or a
-    /// recomputation of what it holds. Lowering reads a named local through a
-    /// fresh temporary at every use, so two evaluations of one source
-    /// expression only look alike once those are seen through.
     same_as: HashMap<Local, Local>,
 }
 
@@ -194,9 +139,6 @@ impl Available {
         self.same_as.get(&local).copied().unwrap_or(local)
     }
 
-    /// `place` with every local replaced by the earliest one holding the same
-    /// value. `None` for a place through a cell: a closure sharing the cell
-    /// is not visible to this body.
     fn place(&self, place: &Place) -> Option<Place> {
         Some(match place {
             Place::Local(local) => Place::Local(self.root(*local)),
@@ -221,8 +163,6 @@ impl Available {
             Operand::Constant(Constant::Bool(b)) => Value::Bool(*b),
             Operand::Constant(Constant::Null) => Value::Null,
             Operand::Constant(Constant::String(s)) => Value::String(s.clone()),
-            // A move consumes its source, and the other constants are
-            // references this pass has no reason to compare.
             Operand::Move(_) | Operand::Constant(_) => return None,
         })
     }
@@ -253,7 +193,6 @@ impl Available {
         }
     }
 
-    /// Forget everything a write invalidates.
     fn kill(&mut self, expressions: &Expressions, mut written: Resources) {
         written.order = false;
         if written.is_empty() {
@@ -267,7 +206,6 @@ impl Available {
         });
     }
 
-    /// Keep only what `other` agrees on; whether anything was dropped.
     fn meet(&mut self, other: &Self) -> bool {
         let before = (self.values.len(), self.same_as.len());
         self.values
@@ -278,17 +216,13 @@ impl Available {
     }
 }
 
-/// What [`walk_block`] reports about an assignment.
 enum Event {
-    /// The value is one `holder` already has.
     Reuse {
         statement: usize,
         expression: usize,
         holder: Local,
-        /// Whether `holder` took the value earlier in this same block.
         same_block: bool,
     },
-    /// The destination becomes the holder of the value.
     Hold {
         statement: usize,
         expression: usize,
@@ -296,7 +230,6 @@ enum Event {
     },
 }
 
-/// Walk one block from its entry state to its exit state.
 fn walk_block(
     body: &MirFunctionBody,
     model: memory::ClobberModel,
@@ -308,7 +241,6 @@ fn walk_block(
     let block = &body.blocks[block.0];
     let mut held_here: Vec<usize> = Vec::new();
     for (statement, assignment) in block.statements.iter().enumerate() {
-        // What the assignment computes, judged before its own write lands.
         let (expression, copied) = match &assignment.kind {
             StatementKind::Assign { value, .. } => (
                 available
@@ -332,8 +264,6 @@ fn walk_block(
             continue;
         };
         if let Some((expression, holder)) = held
-            // An assignment back into the holder has nothing to copy from
-            // but itself.
             && *destination != Place::Local(holder)
         {
             report(Event::Reuse {
@@ -350,8 +280,6 @@ fn walk_block(
             !body.locals[local.0].is_captured,
             "bare store to captured {local}"
         );
-        // The destination now holds what the holder or the copied local
-        // holds, unless this assignment is the one that overwrote it.
         let same = held.map(|(_, holder)| holder).or(copied);
         if let Some(source) = same
             && source != *local
@@ -375,28 +303,14 @@ fn walk_block(
     available
 }
 
-/// Passes over the body before the analysis gives up. Each pass carries
-/// facts one loop nesting level further, so real bodies settle in a few.
 const MAX_PASSES: usize = 16;
 
-/// What is available on entry to each block, or `None` for a block nothing
-/// reaches. `None` overall when the analysis did not settle.
-///
-/// A block's entry is the meet of its predecessors' exits, recomputed from
-/// scratch whenever one of them changes rather than narrowed in place: which
-/// expression an assignment computes depends on the copies known at that
-/// point, so a fact can reappear under another name as the copies settle.
-/// Any state this stops at is a fixed point of the equations, and a fixed
-/// point is sound by induction along each execution: the entry starts with
-/// nothing, and every step preserves what its block's entry state claims.
 fn available_on_entry(
     body: &MirFunctionBody,
     model: memory::ClobberModel,
     expressions: &mut Expressions,
 ) -> Option<Vec<Option<Available>>> {
     let blocks = body.blocks.len();
-    // A handler is entered from anywhere in the blocks it protects, and the
-    // entry block from outside the body: both start with nothing.
     let is_root = |block: usize| block == body.entry.0 || body.blocks[block].landing.is_some();
     let mut predecessors = vec![Vec::new(); blocks];
     for block in &body.blocks {
@@ -415,7 +329,6 @@ fn available_on_entry(
             let entry = if is_root(block) {
                 Some(Available::default())
             } else {
-                // A predecessor not reached yet constrains nothing so far.
                 let mut reached = predecessors[block]
                     .iter()
                     .filter_map(|&pred| exits[pred].as_ref());
@@ -423,10 +336,6 @@ fn available_on_entry(
                     for exit in reached {
                         entry.meet(exit);
                     }
-                    // A heap read is reused only within one trip. Carried
-                    // around the back edge it would stand for the reads of
-                    // every later trip, and a loop waiting on another task's
-                    // write would never see it land.
                     if loop_headers[block] {
                         entry.values.retain(|&id, _| {
                             let reads = &expressions.reads[id];
@@ -460,9 +369,6 @@ fn available_on_entry(
     None
 }
 
-/// Whether the value `holder` takes at `statement` is consumed straight off
-/// the stack: it is the first operand of the next evaluation the block emits.
-/// The emitter then keeps it in a slot with one store-and-keep instruction.
 fn feeds_next_evaluation(block: &crate::BasicBlock, statement: usize, holder: Local) -> bool {
     let reads_holder = |operand: &Operand| {
         matches!(
@@ -473,8 +379,6 @@ fn feeds_next_evaluation(block: &crate::BasicBlock, statement: usize, holder: Lo
     };
     for next in &block.statements[statement + 1..] {
         return match &next.kind {
-            // A copy of another local emits nothing where it stands: its one
-            // reader loads the source.
             StatementKind::Assign {
                 destination: Place::Local(_),
                 value: Rvalue::Use(Operand::Copy(Place::Local(source))),
@@ -508,35 +412,14 @@ fn feeds_next_evaluation(block: &crate::BasicBlock, statement: usize, holder: Lo
     }
 }
 
-/// Weights are in half instructions, so a reuse the holder's block does not
-/// guarantee can count for half of one that it does.
 const SAME_BLOCK_WEIGHT: usize = 2;
 const OTHER_BLOCK_WEIGHT: usize = 1;
-/// What keeping the holder in a slot costs, in the same unit, when its value
-/// is consumed straight off the stack: one store-and-keep.
 const HOLDER_ON_STACK_COST: usize = 2;
-/// And otherwise: a store, a load at its own use, and the load pairing that
-/// load breaks up.
 const HOLDER_IN_SLOT_COST: usize = 6;
 
-/// Replace a computation with a copy of the local that already holds its
-/// value, where that saves instructions.
-///
-/// A forward available-expressions analysis, met by intersection: an
-/// expression survives a join only when every predecessor has it in the same
-/// local. Writes are judged by [`memory`], so a store to a field forgets every
-/// read of that field on any object, and a call, await, or spawn forgets every
-/// heap read: another task may have run. Between two reads with nothing of
-/// that kind in between, no step of this task lets another task's write
-/// become visible, so seeing the first value again is an outcome the program
-/// already allowed.
 fn reuse_available_values(body: &mut MirFunctionBody) {
-    /// The reuse sites of one (expression, holder) pair.
     struct Group {
-        /// `(block, statement, weight)` of each reuse.
         sites: Vec<(usize, usize, usize)>,
-        /// Whether every assignment that makes the local the holder is
-        /// consumed straight off the stack.
         holder_on_stack: bool,
     }
 
@@ -593,8 +476,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
         }
     }
 
-    // A copy keeps its type: an evaluation into a local of another type
-    // than the holder's is left as it is.
     let reuse = |body: &mut MirFunctionBody, block: usize, statement: usize, holder: Local| {
         let holder_ty = body.locals[holder.0].ty.clone();
         if let StatementKind::Assign {
@@ -608,9 +489,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
     };
     let mut declined = Vec::new();
     for ((expression, holder), group) in groups {
-        // Each reuse turns an evaluation into one load. Against that, the
-        // holder now has to live in a slot. A reuse in a later block may sit
-        // on a path the program rarely takes, so it counts for half.
         let saved: usize = group
             .sites
             .iter()
@@ -630,9 +508,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
         }
     }
 
-    // A declined reuse whose own result fed only reuses that were taken now
-    // computes a value nothing reads. Left as it is, an evaluation that can
-    // trap would have to be kept and popped; as a copy it is simply dead.
     loop {
         let uses = super::count_local_uses(body);
         let before = declined.len();
@@ -655,12 +530,6 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
     }
 }
 
-// ============================================================================
-// Branches
-// ============================================================================
-
-/// `_t = !c; branch _t -> [a, b]` becomes `branch c -> [b, a]` when the
-/// negation is the block's last statement and feeds nothing else.
 fn fold_negated_branches(body: &mut MirFunctionBody) {
     let defs = super::count_local_defs(body);
     let uses = super::count_local_uses(body);
@@ -684,8 +553,6 @@ fn fold_negated_branches(body: &mut MirFunctionBody) {
         else {
             continue;
         };
-        // `!` of a bool is the only negation a branch on the operand itself
-        // decides the same way.
         if destination != negated
             || defs[negated.0] != 1
             || uses[negated.0] != 1
@@ -704,12 +571,6 @@ fn fold_negated_branches(body: &mut MirFunctionBody) {
     }
 }
 
-// ============================================================================
-// Returns
-// ============================================================================
-
-/// A `goto` to a block that only returns becomes the `return` itself, saving
-/// the jump. The return block stays for the predecessors that fall into it.
 fn thread_returns(body: &mut MirFunctionBody) {
     for index in 0..body.blocks.len() {
         let Some(Terminator::Goto { target }) = body.blocks[index].terminator else {
@@ -717,9 +578,6 @@ fn thread_returns(body: &mut MirFunctionBody) {
         };
         let block = &body.blocks[index];
         let returning = &body.blocks[target.0];
-        // A handler is entered by the VM, never by falling out of a `goto`;
-        // the handler and shield tables are per block, so both blocks must
-        // already agree on them.
         if !returning.statements.is_empty()
             || !matches!(returning.terminator, Some(Terminator::Return))
             || returning.landing.is_some()
@@ -788,7 +646,6 @@ mod tests {
         Rvalue::Use(Operand::Constant(Constant::Int(value)))
     }
 
-    /// `_left / _right`: a computation that can trap.
     fn divide(left: usize, right: usize) -> Rvalue {
         Rvalue::BinaryOp {
             op: BinOp::Div,
@@ -798,7 +655,6 @@ mod tests {
         }
     }
 
-    /// `_base.0.1`: a heap read two projections deep.
     fn nested_field(base: usize) -> Place {
         Place::Field {
             base: Box::new(Place::Field {
@@ -895,9 +751,7 @@ mod tests {
                     set(3, divide(1, 2)),
                     set(9, int(0)),
                     set(4, divide(3, 2)),
-                    // Not worth a slot for `_3` on its own.
                     set(5, divide(1, 2)),
-                    // Both read `_4` instead, which leaves `_5` unread.
                     set(6, divide(5, 2)),
                     set(7, divide(5, 2)),
                 ],
@@ -908,7 +762,6 @@ mod tests {
         reuse_available_values(&mut body);
         assert!(copies(&body, 0, 4, 4));
         assert!(copies(&body, 0, 5, 4));
-        // A division kept only to be discarded would still have to run.
         assert!(copies(&body, 0, 3, 3));
     }
 
@@ -929,8 +782,6 @@ mod tests {
             7,
         );
         reuse_available_values(&mut body);
-        // `_2` changed, so the division after the write is a new value, and
-        // may trap where the first did not.
         assert!(computes(&body, 0, 2));
         assert!(copies(&body, 0, 3, 4));
         assert!(copies(&body, 0, 4, 4));
@@ -980,12 +831,9 @@ mod tests {
             12,
         );
         reuse_available_values(&mut body);
-        // The callee, or a task that ran while it did, may have stored to the
-        // field: the first read after the call is a real read.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 5));
         assert!(copies(&body, 1, 2, 5));
-        // Locals are this frame's own; the call cannot have changed them.
         assert!(copies(&body, 1, 3, 4));
         assert!(copies(&body, 1, 4, 4));
         assert!(copies(&body, 1, 5, 4));
@@ -1030,8 +878,6 @@ mod tests {
             7,
         );
         reuse_available_values(&mut body);
-        // The second trip divides by the new `_2`: the header's first
-        // division is not the one bb0 ran.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 4));
         assert!(copies(&body, 1, 2, 4));
@@ -1039,7 +885,6 @@ mod tests {
 
     #[test]
     fn a_heap_read_is_not_carried_around_a_loop() {
-        // bb0 reads the field, the header bb1 reads it again on every trip.
         let reads = || (3..9).map(|local| set(local, read(1))).collect::<Vec<_>>();
         let mut body = body(
             vec![
@@ -1059,8 +904,6 @@ mod tests {
             10,
         );
         reuse_available_values(&mut body);
-        // A later trip has to see a write another task made meanwhile, so the
-        // header reads once per trip and reuses that.
         assert!(computes(&body, 1, 0));
         assert!(copies(&body, 1, 1, 3));
     }
@@ -1090,7 +933,6 @@ mod tests {
                 7,
             );
             reuse_available_values(&mut body);
-            // `_2` may be the object `_1.0` names.
             assert_eq!(computes(&body, 0, 2), blocked, "store to .{stored_field}");
             let holder = if blocked { 4 } else { 3 };
             assert!(copies(&body, 0, 3, holder));
@@ -1126,7 +968,6 @@ mod tests {
             7,
         );
         reuse_available_values(&mut body);
-        // Through bb2 the division has not run yet: its trap belongs here.
         assert!(computes(&body, 3, 0));
         assert!(copies(&body, 3, 1, 4));
         assert!(copies(&body, 3, 2, 4));
@@ -1154,8 +995,6 @@ mod tests {
             9,
         );
         reuse_available_values(&mut body);
-        // The handler is entered when the protected division traps, before
-        // `_3` is written.
         assert!(computes(&body, 1, 0));
     }
 

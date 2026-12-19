@@ -1,10 +1,3 @@
-// Mirrors python_pydantic2/customizable/type_shapes/test_main.py.
-//
-// The bulk of type-shape verification happens via `tsc --noEmit` (the
-// analog of pyright on the python side). These jest cases just
-// confirm each generated namespace imports cleanly and that the
-// representative symbols listed in 18a are reachable at runtime.
-
 import { describe, it, expect } from "vitest";
 
 import * as bamlSdk from "./baml_sdk/index.js";

@@ -9,33 +9,18 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// Class constructs a non-generic BAML class value. name and every field key
-// are exact BAML wire names, not their generated Go projections.
 func Class(name string, fields map[string]Input) Input {
 	return ClassWithTypeArgs(name, nil, fields)
 }
 
-// maxClassNesting bounds how deeply generated classes nest in one encoded
-// value. A generated Go type reaches itself only through a pointer, slice or
-// map, so a deeper value is a cycle; the engine refuses far shallower values.
 const maxClassNesting = 256
 
-// classNestingError reports a value nested past maxClassNesting. The path to
-// it is as long as the limit, so it is reported once rather than wrapped by
-// every enclosing class, list and map.
 type classNestingError struct{ name string }
 
 func (err *classNestingError) Error() string {
 	return fmt.Sprintf("class %q nests more than %d generated classes deep (possible cycle)", err.name, maxClassNesting)
 }
 
-// GeneratedClass is the input of one generated class value: the class's wire
-// name, its type arguments in declaration order, and its fields, each encoded
-// under its declared type. Generated BAMLInput methods call it.
-//
-// fields runs when the call is encoded rather than here, so the call's input
-// transaction can count the classes enclosing each value: a cyclic Go value
-// is refused instead of recursing until the goroutine's stack is exhausted.
 func GeneratedClass(name string, typeArgs []BAMLType, fields func() map[string]Input) Input {
 	return Input{deferred: &inputEncoder{encode: func(transaction *inputTransaction) (*cffi.InboundValue, error) {
 		if transaction == nil {
@@ -55,8 +40,6 @@ func GeneratedClass(name string, typeArgs []BAMLType, fields func() map[string]I
 	}}}
 }
 
-// ClassWithTypeArgs constructs a parameterized BAML class value. Type
-// arguments are positional in the class declaration's canonical order.
 func ClassWithTypeArgs(name string, typeArgs []BAMLType, fields map[string]Input) Input {
 	typeArgs = append([]BAMLType(nil), typeArgs...)
 	keys := make([]string, 0, len(fields))
@@ -113,22 +96,16 @@ func ClassWithTypeArgs(name string, typeArgs []BAMLType, fields map[string]Input
 	return Input{deferred: &inputEncoder{encode: prepare}}
 }
 
-// ClassValue is a validated class returned by BAML, including its concrete
-// generic arguments when parameterized.
 type ClassValue struct {
 	name     string
 	typeArgs []BAMLType
 	fields   map[string]Value
 }
 
-// Class validates that value is the named non-generic BAML class and indexes
-// its fields for generated decoders.
 func (value Value) Class(name string) (ClassValue, error) {
 	return value.ClassWithTypeArgs(name, nil)
 }
 
-// ClassWithTypeArgs validates both the nominal class and its complete
-// parameterization before exposing fields to generated decoders.
 func (value Value) ClassWithTypeArgs(name string, typeArgs []BAMLType) (ClassValue, error) {
 	unwrapped, err := value.unwrapUnionVariants()
 	if err != nil {
@@ -176,12 +153,10 @@ func (value Value) ClassWithTypeArgs(name string, typeArgs []BAMLType) (ClassVal
 	return ClassValue{name: name, typeArgs: decodedTypeArgs, fields: fields}, nil
 }
 
-// TypeArgs returns a copy of the validated concrete class arguments.
 func (value ClassValue) TypeArgs() []BAMLType {
 	return append([]BAMLType(nil), value.typeArgs...)
 }
 
-// Field returns one field by its exact BAML wire name.
 func (value ClassValue) Field(name string) (Value, error) {
 	field, ok := value.fields[name]
 	if !ok {
@@ -190,7 +165,6 @@ func (value ClassValue) Field(name string) (Value, error) {
 	return field, nil
 }
 
-// Class decodes a nested class field and validates its exact BAML class name.
 func (value ClassValue) Class(fieldName string, className string) (ClassValue, error) {
 	field, err := value.Field(fieldName)
 	if err != nil {

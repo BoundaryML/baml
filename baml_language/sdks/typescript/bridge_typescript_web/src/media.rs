@@ -1,5 +1,3 @@
-//! Raw media handle bindings.
-
 use bex_project::ConcreteMediaKind;
 use bridge_cffi::handle_cffi::{self, HandleError, HandleParts};
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
@@ -50,8 +48,6 @@ pub fn media_from_url(
     media_key("mediaFromUrl", kind, parts)
 }
 
-/// Media from the bytes of `file`, which the JavaScript host read: this
-/// module has no file system of its own.
 #[wasm_bindgen(js_name = mediaFromFileBytes)]
 #[expect(clippy::needless_pass_by_value)]
 pub fn media_from_file_bytes(
@@ -69,7 +65,6 @@ pub fn media_from_file_bytes(
     media_key("mediaFromFileBytes", kind, parts)
 }
 
-/// Media from base64 content that was read from `file`. Reads nothing.
 #[wasm_bindgen(js_name = mediaFromFileContent)]
 #[expect(clippy::needless_pass_by_value)]
 pub fn media_from_file_content(
@@ -102,7 +97,6 @@ pub fn media_url(key: u64, handle_type: i32) -> Result<Option<String>, JsError> 
     handle_cffi::media_url(key, handle_type).map_err(|error| handle_error("mediaUrl", &error))
 }
 
-/// The base name of the file the content was read from, if any.
 #[wasm_bindgen(js_name = mediaName)]
 pub fn media_name(key: u64, handle_type: i32) -> Result<Option<String>, JsError> {
     handle_cffi::media_name(key, handle_type).map_err(|error| handle_error("mediaName", &error))

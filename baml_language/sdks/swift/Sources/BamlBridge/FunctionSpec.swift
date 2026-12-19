@@ -1,12 +1,5 @@
 import Foundation
 
-/// Opaque, engine-owned `ai.FunctionSpec<Final>` capability.
-///
-/// Generated `Fn_spec(...)` entry points obtain this value by invoking the
-/// Spec operation on the authored function. Every other operation is an
-/// ordinary method on this proxy; no synthetic `$parse`, `$render_prompt`,
-/// or `$build_request` function is involved. Streaming remains a separate
-/// `Fn_stream(...)` projection because it carries the partial type.
 public final class BamlFunctionSpec<Final>: @unchecked Sendable {
     private let handle: BamlHandle
     private let decodeFinal: (BamlOutboundValue) throws -> Final
@@ -16,7 +9,6 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
         self.decodeFinal = decodeFinal
     }
 
-    /// Execute the bound recipe and decode its final output.
     public func callSync(
         client: (any BamlTyped)? = nil,
         onEvent: BamlHostCallable? = nil
@@ -27,7 +19,6 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
         ))
     }
 
-    /// Execute the bound recipe asynchronously and decode its final output.
     public func call(
         client: (any BamlTyped)? = nil,
         onEvent: BamlHostCallable? = nil
@@ -38,7 +29,6 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
         ))
     }
 
-    /// Parse an existing model response with this spec's realized output type.
     public func parseSync(json: String) throws -> Final {
         try decodeFinal(BamlRuntime.shared.callRawSync(
             "ai.FunctionSpec.parse",
@@ -53,7 +43,6 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
         ))
     }
 
-    /// Render the portable, provider-neutral prompt for this recipe.
     public func promptSync() throws -> BamlPrompt {
         try BamlRuntime.shared.callSync("ai.FunctionSpec.prompt", args: [BamlArgument("self", handle: handle)])
     }
@@ -62,10 +51,6 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
         try await BamlRuntime.shared.call("ai.FunctionSpec.prompt", args: [BamlArgument("self", handle: handle)])
     }
 
-    /// Build the provider HTTP request without invoking the model.
-    ///
-    /// `Request` is inferred from the assignment/return context. Generated
-    /// SDKs normally use their `baml.http.Request` model here.
     public func buildRequestSync<Request: BamlDecodable>(
         as _: Request.Type = Request.self,
         client: (any BamlTyped)? = nil
@@ -96,14 +81,12 @@ public final class BamlFunctionSpec<Final>: @unchecked Sendable {
 }
 
 extension BamlFunctionSpec: Equatable {
-    /// Specs are live capabilities; equality is engine-resource identity.
     public static func == (lhs: BamlFunctionSpec, rhs: BamlFunctionSpec) -> Bool {
         lhs.handle == rhs.handle
     }
 }
 
 extension BamlFunctionSpec: BamlLeafEncodable {
-    /// A spec rides as its bare handle, whose type the engine knows.
     public func _bamlEncode(as _: BamlSlot<BamlFunctionSpec<Final>>) throws -> BamlInboundValue {
         try handle._bamlEncode(as: ._leaf(.unknown))
     }

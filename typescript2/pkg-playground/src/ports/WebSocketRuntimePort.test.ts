@@ -97,10 +97,8 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
     const port = new WebSocketRuntimePort('ws://playground.test/api/ws');
     const socket = FakeWebSocket.instances[0]!;
 
-    // Issued before the socket even opened.
     port.postMessage(startRunMessage(30));
     socket.open();
-    // Issued while open but before the hello.
     port.postMessage(startRunMessage(31));
     expect(socket.parsedSent()).toEqual([{ type: 'requestState' }]);
 
@@ -111,7 +109,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
       SENT_START_RUN(31),
     ]);
 
-    // After the handshake, commands flow directly.
     port.postMessage(startRunMessage(32));
     expect(socket.parsedSent()).toHaveLength(4);
     port.dispose();
@@ -141,7 +138,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
     expect(received).toEqual([]);
     expect(socket.parsedSent()).toEqual([{ type: 'requestState' }]);
 
-    // Outgoing commands are refused locally instead of hanging forever.
     port.postMessage(startRunMessage(40));
     expect(socket.parsedSent()).toEqual([{ type: 'requestState' }]);
     expect(received.filter((msg) => msg.type === 'commandError')).toEqual([
@@ -183,7 +179,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
     compatibleHello(first);
 
     first.serverClose();
-    // Session-scoped commands issued while disconnected fail fast…
     port.postMessage(startRunMessage(50));
     expect(received.filter((msg) => msg.type === 'commandError')).toEqual([
       expect.objectContaining({
@@ -198,8 +193,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
     second.open();
     compatibleHello(second);
 
-    // …and are not replayed into the replacement session. The reconnect only
-    // performs the full state resync.
     expect(second.parsedSent()).toEqual([{ type: 'requestState' }]);
     port.dispose();
   });
@@ -215,7 +208,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
       port.postMessage(startRunMessage(requestId));
     }
 
-    // The oldest command fell off the bounded queue with a local failure.
     expect(received).toContainEqual(
       expect.objectContaining({
         code: 'disconnected',
@@ -227,7 +219,6 @@ describe('WebSocketRuntimePort handshake and command gating', () => {
     socket.open();
     compatibleHello(socket);
     const sent = socket.parsedSent();
-    // requestState + the 64 retained commands.
     expect(sent).toHaveLength(65);
     expect(sent[1]).toEqual(SENT_START_RUN(1));
     expect(sent[64]).toEqual(SENT_START_RUN(64));
@@ -392,7 +383,6 @@ describe('WebSocketRuntimePort project-runtime lease', () => {
     second.open();
     compatibleHello(second);
 
-    // Only the LATEST lease is re-asserted; released/stale leases are not.
     expect(second.parsedSent()).toEqual([
       { type: 'requestState' },
       {
@@ -403,7 +393,6 @@ describe('WebSocketRuntimePort project-runtime lease', () => {
       },
     ]);
 
-    // …and again on the next reconnect: the lease is standing intent.
     second.serverClose();
     vi.advanceTimersByTime(1000);
     const third = FakeWebSocket.instances[2]!;
@@ -437,7 +426,6 @@ describe('WebSocketRuntimePort project-runtime lease', () => {
     });
 
     first.serverClose();
-    // The release arrives while disconnected: it must still retire the lease.
     port.postMessage({
       incarnation: 5,
       project: '/selected',

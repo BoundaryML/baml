@@ -1,5 +1,3 @@
-//! Structural validation of a global-ID-addressed [`LinkedMirProgram`].
-
 use std::ops::ControlFlow;
 
 use baml_bcu::{
@@ -15,8 +13,6 @@ use rustc_hash::FxHashSet;
 
 use crate::types::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind};
 
-/// Verify every global table range, package invariant, span, CFG edge, local
-/// bound, inline scope acyclicity, and global ID reference in `program`.
 pub(crate) fn validate_program(program: &LinkedMirProgram) -> Result<(), MirLinkError> {
     let validator = Validator { program };
     validator.validate()
@@ -41,7 +37,6 @@ impl Validator<'_> {
             )));
         }
 
-        // 1. Validate package table, ranges, edges, and init hooks.
         let mut seen_languages = FxHashSet::default();
         let mut file_cursor = 0u32;
         let mut type_cursor = 0u32;
@@ -180,7 +175,6 @@ impl Validator<'_> {
             )));
         }
 
-        // Verify ownership tags on global tables match ranges.
         for (i, file) in p.files.iter().enumerate() {
             let owner = file.package;
             let raw = u32::try_from(i).expect("fits u32");
@@ -224,7 +218,6 @@ impl Validator<'_> {
             }
         }
 
-        // Verify `init_order`.
         let mut seen_inits = FxHashSet::default();
         for &pkg in &p.init_order {
             if pkg.as_usize() >= p.packages.len() {
@@ -274,12 +267,6 @@ impl Validator<'_> {
         self.validate_field_projections()
     }
 
-    /// Verify every `Place::Field` projection across all linked MIR bodies
-    /// (including nested lambdas, even under builtin parents) is in-bounds on
-    /// its base `Tuple`/`Class` and that plain `Use` assignments involving a
-    /// `Place::Field` never cross provably-disjoint concrete types (catching
-    /// alias-expansion / field-index bugs like `PORT-22` at link time instead
-    /// of letting them compile into runtime memory corruption).
     fn validate_field_projections(&self) -> Result<(), MirLinkError> {
         for (func_idx, (_, func)) in self.program.funcs.iter().enumerate() {
             self.validate_function_field_projections(func_idx, &func.key, &func.body)?;
@@ -361,8 +348,6 @@ struct FieldProjectionValidator<'a> {
 }
 
 impl FieldProjectionValidator<'_> {
-    /// Recursively validates every `Place::Field` inside `place` and returns
-    /// its static `RuntimeTy` when determinable without generic substitution.
     fn validate_place_fields(&self, place: &Place) -> Result<Option<RuntimeTy>, MirLinkError> {
         match place {
             Place::Local(local) | Place::Deref(CellId::Local(local)) => {
@@ -427,15 +412,12 @@ impl FieldProjectionValidator<'_> {
                                 class_decl.fields.len()
                             )));
                         };
-                        // Return the declared field type when non-generic; for
-                        // generic classes, avoid false positives on uninstantiated TypeVars.
                         if args.is_empty() && class_decl.generic_param_count == 0 {
                             Ok(Some(field_decl.ty.clone()))
                         } else {
                             Ok(None)
                         }
                     }
-                    // Dynamic/polymorphic/abstract bases cannot be statically rejected here.
                     RuntimeTy::Unknown
                     | RuntimeTy::Never
                     | RuntimeTy::Union(_)
@@ -499,9 +481,6 @@ fn place_has_field(place: &Place) -> bool {
     }
 }
 
-/// Conservative ground-type disjointness check for `Place::Field` `Use`
-/// assignments. Returns `true` ONLY when both types are concrete, non-polymorphic
-/// runtime types whose runtime representations can never inhabit the same value.
 fn definitely_disjoint_ground_types(a: &RuntimeTy, b: &RuntimeTy) -> bool {
     use RuntimeTy as T;
 
@@ -526,8 +505,6 @@ fn definitely_disjoint_ground_types(a: &RuntimeTy, b: &RuntimeTy) -> bool {
         EnumVariant(baml_bcu::TypeDefId, &'a baml_base::Name),
     }
 
-    // Exhaustive over all `RuntimeTy` variants so newly added types never
-    // silently fall into a catch-all and report false-positive disjointness.
     fn ground_head(ty: &RuntimeTy) -> Option<GroundHead<'_>> {
         match ty {
             T::Int => Some(GroundHead::Int),

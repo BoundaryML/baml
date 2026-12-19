@@ -1,5 +1,3 @@
-//! WASM handle lifecycle — auto-released via `FinalizationRegistry`.
-
 use bridge_ctypes::{HANDLE_TABLE, TableKey, WireHandle, baml_bridge::cffi::BamlHandleType};
 use js_sys::{Object, Reflect};
 use wasm_bindgen::prelude::*;
@@ -17,10 +15,7 @@ fn type_name(ht: BamlHandleType) -> &'static str {
         BamlHandleType::AdtTaggedHeapHandle => "tagged_heap_handle",
         BamlHandleType::AdtFunctionSpec => "function_spec",
         BamlHandleType::AdtRuntimeValue => "runtime_value",
-        // Host-owned callables are tracked per-bridge, not in HANDLE_TABLE.
-        // The key here is the bridge-side identity passed in from the host.
         BamlHandleType::HostValueCallable => "host_value_callable",
-        // Host-owned opaque values: same per-bridge tracking as callables.
         BamlHandleType::HostValueOpaque => "host_value_opaque",
         BamlHandleType::InvocationState => "invocation_state",
         BamlHandleType::TraceReservation => "trace_reservation",
@@ -28,13 +23,6 @@ fn type_name(ht: BamlHandleType) -> &'static str {
     }
 }
 
-/// A reference to an opaque BAML value held in the engine's handle table.
-///
-/// When this object is garbage-collected by JS (via `FinalizationRegistry`),
-/// `Drop` is called which releases the entry from the handle table.
-///
-/// Implements `toJSON()` so `JSON.stringify` produces
-/// `{ "$handle": { "key": "42", "handle_type": "image" } }`.
 #[wasm_bindgen]
 pub struct BamlHandle {
     key: u64,
@@ -43,10 +31,6 @@ pub struct BamlHandle {
 
 #[wasm_bindgen]
 impl BamlHandle {
-    /// Construct from proto-decoded key + type tag.
-    /// Key is passed as string (e.g. from `BigInt.toString()`) to avoid f64 precision loss.
-    /// Invalid or non-numeric string becomes 0 (invalid sentinel).
-    /// `handle_type` is the i32 proto enum value.
     #[wasm_bindgen(constructor)]
     pub fn new(key: &str, handle_type: i32) -> BamlHandle {
         let key = key.parse().unwrap_or(0);
@@ -57,9 +41,6 @@ impl BamlHandle {
         }
     }
 
-    /// Take one more ownership of this handle's row: a new key for
-    /// identity-free values, the same (refcounted) key for an engine-heap
-    /// handle.
     #[wasm_bindgen(js_name = "cloneHandle")]
     pub fn clone_handle(&self) -> Result<BamlHandle, JsError> {
         let new_key = TableKey::new(self.key)
@@ -71,28 +52,22 @@ impl BamlHandle {
         })
     }
 
-    /// The handle type tag as i32 (maps to `BamlHandleType` proto enum).
     #[wasm_bindgen(getter, js_name = "handleType")]
     pub fn handle_type_i32(&self) -> i32 {
         self.handle_type as i32
     }
 
-    /// The handle key as decimal string (safe for u64; use BigInt(key) in JS if needed).
     #[wasm_bindgen(getter)]
     pub fn key(&self) -> String {
         self.key.to_string()
     }
 
     #[allow(clippy::doc_markdown)]
-    /// The human-readable handle type name (e.g. "image", "prompt_ast").
     #[wasm_bindgen(getter, js_name = "typeName")]
     pub fn type_name_str(&self) -> String {
         type_name(self.handle_type).to_owned()
     }
 
-    /// Called by `JSON.stringify` on the `handle` field of a `BamlJsHandle<T>`.
-    /// Returns `{ key: "42", handle_type: "image" }` — the `$baml` wrapper is added by
-    /// the decoder, so this only needs to serialize the handle-specific metadata.
     #[wasm_bindgen(js_name = "toJSON")]
     pub fn to_json(&self) -> JsValue {
         let obj = Object::new();
@@ -112,9 +87,6 @@ impl BamlHandle {
 
 impl Drop for BamlHandle {
     fn drop(&mut self) {
-        // A host value is the engine's reference to a host object, released
-        // through the `HostReleaseFn` dispatch; only an engine reference is
-        // this wrapper's to release. Key 0 names nothing.
         if let Ok(WireHandle::Engine(key)) =
             WireHandle::from_parts(self.key, self.handle_type as i32)
         {

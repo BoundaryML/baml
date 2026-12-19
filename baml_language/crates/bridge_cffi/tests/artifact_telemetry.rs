@@ -10,12 +10,10 @@ use wiremock::{
     matchers::{method, path},
 };
 
-/// Legacy unbound policies permit an off-only veto; renamed controls remain authoritative.
 #[tokio::test]
 async fn generated_bridge_honors_only_the_publishers_recording_variable() {
     const SCENARIO: &str = "BAML_TEST_ARTIFACT_SCENARIO";
     let Some(scenario) = baml_env::raw_var(SCENARIO) else {
-        // Separate processes isolate both environment variables and the bridge singleton.
         for scenario in ["legacy", "custom_off", "custom_on"] {
             let home = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -57,9 +55,6 @@ async fn generated_bridge_honors_only_the_publishers_recording_variable() {
     }
 }
 
-/// Telemetry settings never stop a generated SDK from loading, and it prints nothing
-/// about them. An unrecognized level records nothing; an unusable endpoint or an
-/// empty key leaves recording local, as it is without cloud credentials.
 #[tokio::test]
 async fn generated_bridge_loads_silently_with_unusable_telemetry_settings() {
     const SCENARIO: &str = "BAML_TEST_UNUSABLE_TELEMETRY";
@@ -129,12 +124,10 @@ async fn generated_bridge_loads_silently_with_unusable_telemetry_settings() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Load `function main() -> int { 7 }` as a generated SDK does and run it.
 async fn run_generated_main(original_manifest: &str) {
     run_generated_policy(original_manifest, |_| {}).await;
 }
 
-/// Exercise serialized generated metadata rather than injecting engine options.
 async fn run_generated_policy(
     original_manifest: &str,
     configure: impl FnOnce(&mut btel_settings::artifact::ArtifactTelemetry),
@@ -203,8 +196,6 @@ async fn run_generated_policy(
     runtime.shutdown(None).await;
 }
 
-/// Ordinary SDKs honor the host switch for local and cloud destinations. When
-/// enabled, recording still selects cloud credentials or the local file store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_bridge_honors_telemetry_off() {
     const SCENARIO: &str = "BAML_TEST_BRIDGE_RECORDING_SWITCH";
@@ -285,8 +276,6 @@ async fn ordinary_bridge_honors_telemetry_off() {
     }
 }
 
-/// A publisher's explicit destination binding owns its variable, including when
-/// that variable would otherwise be the ordinary recording switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn destination_bindings_can_reuse_the_default_recording_variable() {
     const SCENARIO: &str = "BAML_TEST_BRIDGE_DESTINATION_COLLISION";
@@ -345,8 +334,6 @@ async fn destination_bindings_can_reuse_the_default_recording_variable() {
     }
 }
 
-/// Embedded cloud credentials remain selected unless a publisher-permitted control
-/// disables recording or selects caller-owned ingestion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bridge_embedded_ingestion_respects_bindings() {
     use btel_settings::artifact::{
@@ -475,8 +462,6 @@ async fn bridge_embedded_ingestion_respects_bindings() {
     runtime.shutdown(None).await;
 }
 
-/// Every effective off control is tested without a blanket built-in off setting.
-/// Explicit spans, application HTTP, repeated calls and shutdown remain usable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generated_policy_opt_out_matrix() {
     use btel_settings::artifact::{EmbeddedCredential, EmbeddedIngestion, InitialFailureAction};
@@ -502,7 +487,6 @@ async fn generated_policy_opt_out_matrix() {
             ""
         };
         run_generated_policy(binding, |policy| {
-            // Abort would stop execution if recording authorization were attempted.
             policy.initial_failure.action = InitialFailureAction::Abort;
             if policy_name.ends_with("legacy") {
                 policy.recording_level_envvar = None;

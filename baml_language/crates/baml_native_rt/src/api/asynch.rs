@@ -1,5 +1,3 @@
-//! Async Rust functions.
-
 use std::{
     cell::Cell,
     future::Future,
@@ -20,26 +18,15 @@ use crate::{
     current_poll_ctx, ffi,
 };
 
-/// Access to BAML from an async Rust function.
-///
-/// The collector can run whenever the function is not inside
-/// [`access`](Self::access), so objects are kept as [`Handle`]s.
 pub struct AsyncBaml<'s> {
-    /// The operation, as a number because a raw pointer is not `Send`.
     op: usize,
     _scope: PhantomData<fn(&'s ()) -> &'s ()>,
 }
 
 thread_local! {
-    /// Whether a closure of [`AsyncBaml::access`] runs on this thread.
     static IN_ACCESS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The worker that polls the current async function.
-///
-/// Refuses to be used in an `access` closure, which can only happen if the
-/// closure runs another function's future. The closure may hold a `Ref`, and
-/// the collector would be allowed to run when that future is done.
 pub(crate) fn polling_worker() -> *mut BamlCtx {
     let ctx = current_poll_ctx();
     assert!(
@@ -69,8 +56,6 @@ impl Drop for InAccess {
 }
 
 impl<'s> AsyncBaml<'s> {
-    /// # Safety
-    /// `op` must be an operation that outlives `'s`.
     pub(super) const unsafe fn new(op: usize) -> Self {
         Self {
             op,
@@ -85,8 +70,6 @@ impl<'s> AsyncBaml<'s> {
         }
     }
 
-    /// Lets other BAML code run if it is waiting, then gives `f` access to
-    /// BAML's objects. Nothing else runs on the thread until `f` ends.
     pub const fn access<F, R>(&mut self, f: F) -> Access<'_, 's, F>
     where
         F: FnOnce(&mut Baml<'s>) -> R,
@@ -98,7 +81,6 @@ impl<'s> AsyncBaml<'s> {
         }
     }
 
-    /// Calls a BAML function. Dropping the future cancels the call.
     pub async fn call<A, B, E>(
         &mut self,
         function: &Handle<'_, Func<A, B, E>>,
@@ -109,8 +91,6 @@ impl<'s> AsyncBaml<'s> {
         B: BamlType,
         E: Thrown,
     {
-        // SAFETY: `function` is an entry of this operation's table that holds
-        // a function with parameters `A`.
         let mut call = unsafe {
             CallTask::start(self.op, function.slot, |ctx| {
                 A::encode_each(args, self.roots(ctx), function.slot)
@@ -120,8 +100,6 @@ impl<'s> AsyncBaml<'s> {
         let ctx = polling_worker();
         let roots = self.roots(ctx);
         let _running = ExitNativeGuard::enter(ctx);
-        // SAFETY: `slot` is an entry of this operation's table. It holds what
-        // `outcome` says, and nothing runs before the value is read.
         unsafe {
             match outcome {
                 CallOutcome::Returned(slot) => {
@@ -139,9 +117,6 @@ impl<'s> AsyncBaml<'s> {
         }
     }
 
-    /// Reads entry `slot` and releases it, so a loop of calls needs no more
-    /// entries than one call. A [`Panic`] keeps its entry until the operation
-    /// ends, because it can be dropped on any thread.
     unsafe fn take(roots: Roots, slot: u32) -> RawVal {
         unsafe {
             let raw = roots.get(slot);
@@ -150,7 +125,6 @@ impl<'s> AsyncBaml<'s> {
         }
     }
 
-    /// Runs slow or blocking code on another thread.
     #[must_use = "this does nothing useful without `.await`"]
     pub fn spawn_blocking<T: Send + 'static>(
         &self,
@@ -159,8 +133,6 @@ impl<'s> AsyncBaml<'s> {
         crate::spawn_blocking(f)
     }
 
-    /// Like [`spawn_blocking`](Self::spawn_blocking), and gives `f` a flag that
-    /// is set when the BAML task is cancelled.
     #[must_use = "this does nothing useful without `.await`"]
     pub fn spawn_blocking_cancellable<T: Send + 'static>(
         &self,
@@ -169,7 +141,6 @@ impl<'s> AsyncBaml<'s> {
         crate::spawn_blocking_cancellable(f)
     }
 
-    /// Runs code that needs Tokio, on a runtime that the program shares.
     #[cfg(feature = "tokio")]
     #[must_use = "this does nothing useful without `.await`"]
     pub fn tokio_spawn<F>(&self, future: F) -> TokioTask<F::Output>
@@ -181,7 +152,6 @@ impl<'s> AsyncBaml<'s> {
     }
 }
 
-/// The future of [`AsyncBaml::access`].
 #[must_use = "`baml.access` does nothing without `.await`"]
 pub struct Access<'b, 's, F> {
     baml: &'b mut AsyncBaml<'s>,
@@ -199,7 +169,6 @@ where
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
         let ctx = polling_worker();
-        // SAFETY: `ctx` is the running worker.
         if !self.paused && unsafe { ffi::baml_native_rt_should_yield(ctx) } != 0 {
             self.paused = true;
             cx.waker().wake_by_ref();
@@ -210,8 +179,6 @@ where
             .take()
             .expect("a finished `baml.access` was polled again");
         let _running = ExitNativeGuard::enter(ctx);
-        // SAFETY: The worker is running, and the operation outlives `'s`. `R`
-        // cannot contain a `Ref`, because `f` accepts any lifetime of `baml`.
         unsafe {
             let _guard = __glue::RootMarkGuard::enter(ctx);
             let _in_access = InAccess::enter();

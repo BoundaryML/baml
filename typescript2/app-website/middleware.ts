@@ -1,7 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
 
-// `/` is the Boundary homepage, which has no Markdown version; /index.md is
-// BAML's introduction in Markdown, for agents.
 const ROUTES = new Map<string, { alternate: string; slug: string }>([
   ['/index.md', { alternate: '/index.md', slug: 'index' }],
   ['/quickstart', { alternate: '/quickstart.md', slug: 'quickstart' }],
@@ -12,7 +10,6 @@ const ROUTES = new Map<string, { alternate: string; slug: string }>([
   ['/pricing.md', { alternate: '/pricing.md', slug: 'pricing' }],
 ]);
 
-/** Whether the request should get the Markdown version of a page rather than the HTML. */
 function acceptsMarkdown(request: NextRequest) {
   if (request.nextUrl.pathname.endsWith('.md')) return true;
 
@@ -20,15 +17,9 @@ function acceptsMarkdown(request: NextRequest) {
   if (accept.includes('text/markdown')) return true;
   if (accept.includes('text/html')) return false;
 
-  // Plain curl and most generic HTTP clients send */*. For these curated
-  // landing routes, Markdown is the most useful representation.
   return accept === '' || accept === '*/*';
 }
 
-/**
- * Serves the Markdown version of a curated route to clients that ask for it,
- * and marks the HTML version as varying on Accept with a Markdown alternate.
- */
 export function middleware(request: NextRequest) {
   const route = ROUTES.get(request.nextUrl.pathname);
   if (!route) return NextResponse.next();
@@ -45,8 +36,6 @@ export function middleware(request: NextRequest) {
 
   const response = NextResponse.next();
   response.headers.set('Vary', 'Accept');
-  // Next reserves and rewrites Vary for its React Server Component router.
-  // Prevent shared caches from mixing this HTML representation with Markdown.
   response.headers.set('Cache-Control', 'private, no-store');
   response.headers.set('CDN-Cache-Control', 'no-store');
   response.headers.set('Vercel-CDN-Cache-Control', 'no-store');

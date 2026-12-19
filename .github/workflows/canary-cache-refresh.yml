@@ -1,16 +1,8 @@
 name: Canary cache refresh
 
-# To understand why this workflow exists, see the cache strategy
-# explanation at the top of cargo-tests.reusable.yaml.
-
 on:
   schedule:
-    # 13:00 UTC = 5am PST / 6am PDT. GHA cron is UTC-only and does
-    # not honor DST, so the local hour shifts by one across the
-    # spring/fall transitions.
     - cron: '0 13 * * *'
-  # Hand-trigger for testing the purge + repopulate flow without
-  # waiting for the daily cron.
   workflow_dispatch: {}
 
 permissions:
@@ -47,13 +39,8 @@ jobs:
   cargo-tests:
     needs: purge
     uses: ./.github/workflows/cargo-tests.reusable.yaml
-    # Map repository Actions secrets into the reusable-workflow contract.
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
-    # Drop `actions: write` for the called workflow — its jobs run
-    # cargo build / test code that we don't want touching the cache
-    # API. cargo-tests.reusable.yaml also declares `contents: read`
-    # at its workflow level as defense in depth.
     permissions:
       contents: read

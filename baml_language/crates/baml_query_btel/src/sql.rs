@@ -1,19 +1,3 @@
-//! User SQL → SQLite SQL.
-//!
-//! `sqlparser` supplies syntax; this module binds names against the catalog
-//! and the query's own scopes, and rewrites BAML-value operations:
-//!
-//! - `c.args['customer']['age']` becomes a lazy handle with a constant path;
-//! - comparisons with a handle use BAML semantics (`__btel_cmp`), never
-//!   SQLite's implicit coercions;
-//! - handles pass unchanged through CTE and FROM-subquery projections, so an
-//!   outer query can keep navigating; they are rendered only where a plain
-//!   SQL value is needed, and in the final projection (with a hidden kind
-//!   column so typed output formats can restore BAML kinds).
-//!
-//! Only one read-only SELECT (optionally with CTEs) is accepted. Paths must
-//! be constants: computed keys, slices and dot access into values are
-//! rejected with an explanation.
 use sqlparser::{
     ast::{
         AccessExpr, BinaryOperator, CastKind, DuplicateTreatment, Expr, Function, FunctionArg,
@@ -28,7 +12,6 @@ use sqlparser::{
 
 use crate::catalog;
 
-/// A translation problem: the user's SQL, not the system, is at fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlError(pub String);
 
@@ -42,13 +25,11 @@ fn err<T>(message: impl Into<String>) -> Result<T, SqlError> {
     Err(SqlError(message.into()))
 }
 
-/// Suffix of the hidden column carrying a value column's BAML kind.
 pub const KIND_SUFFIX: &str = "\u{1f}kind";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputColumn {
     pub name: String,
-    /// A BAML value column; the next result column holds its kind.
     pub value: bool,
 }
 
@@ -62,12 +43,9 @@ pub struct Translation {
 struct Col {
     name: String,
     value: bool,
-    /// Set on a catalog relation's indexable id column.
     key: Option<Key>,
 }
 
-/// An id column whose view also selects its stored parts as the hidden
-/// columns `<hidden>_rec` and `<hidden>_key` (see `catalog::KEYS`).
 #[derive(Clone, Debug)]
 struct Key {
     hidden: String,
@@ -103,11 +81,8 @@ impl Shape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// The statement's result: values rendered, with kind columns.
     Final,
-    /// A CTE or FROM subquery: values stay handles.
     Keep,
-    /// An expression subquery (IN, EXISTS, scalar): values rendered.
     Scalar,
 }
 
@@ -128,7 +103,6 @@ struct Translator {
     output: Vec<OutputColumn>,
 }
 
-/// Parse, check the statement policy, bind and rewrite.
 pub fn translate(sql: &str) -> Result<Translation, SqlError> {
     let mut statements = parse(sql)?;
     if statements.len() != 1 {
@@ -160,9 +134,6 @@ fn parse(sql: &str) -> Result<Vec<Statement>, SqlError> {
     match Parser::parse_sql(&GenericDialect {}, sql) {
         Ok(statements) => Ok(statements),
         Err(error) => {
-            // sqlparser 0.62 gates AS MATERIALIZED on its PostgreSQL parser,
-            // although SQLite supports it too. Keep the existing parser for
-            // ordinary SQL; use the alternate only for explicit CTE hints.
             if let Ok(statements) = Parser::parse_sql(&PostgreSqlDialect {}, sql)
                 && statements.iter().any(|statement| {
                     matches!(statement, Statement::Query(query) if query.with.as_ref().is_some_and(|with| {
@@ -238,11 +209,6 @@ fn slot_dots(sql: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-/// Wrap a translated set operation, whose branches kept value handles, so
-/// the final projection renders values with their kind columns:
-/// `WITH <ctes>, __set(__c0, ..) AS (<set>) SELECT <rendered> FROM __set
-/// <order by> <limit>`. ORDER BY names output columns (checked earlier);
-/// positions are remapped past the kind columns.
 fn render_set_operation(
     query: &Query,
     shape: &Shape,
@@ -299,8 +265,6 @@ fn render_set_operation(
     Ok((sql, output))
 }
 
-/// A positional `ORDER BY`/`GROUP BY` term names a logical output column;
-/// each value column occupies two physical columns (value, kind).
 fn remap_position(expr: &mut Expr, output: &[OutputColumn]) -> Result<(), SqlError> {
     let Expr::Value(value) = expr else {
         return Ok(());
@@ -339,8 +303,6 @@ fn reserved(name: &str) -> Result<(), SqlError> {
     Ok(())
 }
 
-/// JSON is a plain JSON value (an object is a map, not a class envelope).
-/// Validate even on an empty recording; never defer malformed SQL to rows.
 fn json_literal(expr: &Expr) -> Result<Option<String>, SqlError> {
     if let Expr::Nested(inner) = expr {
         return json_literal(inner);
@@ -422,8 +384,6 @@ fn quoted(name: &str) -> Ident {
     Ident::with_quote('"', name)
 }
 
-/// Default output name for an unaliased projection: SQLite's rule for
-/// columns, otherwise the user's own expression text.
 fn projection_name(expr: &Expr) -> String {
     match expr {
         Expr::Identifier(ident) => ident.value.clone(),
@@ -462,8 +422,6 @@ impl Translator {
         })
     }
 
-    /// Resolve a column reference, innermost scope first. Unknown names
-    /// (output aliases, correlated names SQLite will reject) are plain SQL.
     fn column(&self, qualifier: Option<&str>, name: &str) -> Result<Kind, SqlError> {
         for frame in self.frames.iter().rev() {
             let mut found = None;
@@ -526,8 +484,6 @@ impl Translator {
             let shape = match query.body.as_mut() {
                 SetExpr::Select(select) => self.select(select, mode, query.order_by.as_mut())?,
                 other if mode == Mode::Final => {
-                    // Branches keep handles; values render once, at the
-                    // output boundary, with their kind columns.
                     let shape = self.set_expr(other, Mode::Keep)?;
                     if let Some(order_by) = &mut query.order_by {
                         Self::order_by_outputs(order_by, &shape)?;
@@ -572,10 +528,6 @@ impl Translator {
         result
     }
 
-    /// A CTE of a `WITH RECURSIVE` clause. `anchor UNION [ALL] step`: the
-    /// anchor fixes the columns and which are BAML values, then the step
-    /// reads the CTE itself with that shape. A CTE without a set operation
-    /// cannot refer to itself and translates as usual.
     fn recursive_cte(
         &mut self,
         name: &str,
@@ -622,8 +574,6 @@ impl Translator {
             SetExpr::Select(select) => self.select(select, mode, None),
             SetExpr::Query(query) => self.query(query, mode),
             SetExpr::SetOperation { left, right, .. } => {
-                // Final set operations render values in each branch; no
-                // kind columns, so typed formats show them as SQL values.
                 let branch = if mode == Mode::Keep {
                     Mode::Keep
                 } else {
@@ -634,8 +584,6 @@ impl Translator {
                 if right.cols.len() != shape.cols.len() {
                     return err("set operation branches return different column counts");
                 }
-                // Branches that keep handles must agree on which columns are
-                // BAML values: the kind follows the left branch.
                 if let Some((col, _)) = shape
                     .cols
                     .iter()
@@ -737,7 +685,6 @@ impl Translator {
                     if mode == Mode::Final {
                         remap_position(&mut item.expr, &self.output)?;
                     }
-                    // An output alias sorts by the (rendered) output value.
                     if let Expr::Identifier(ident) = &item.expr
                         && shape.find(&ident.value).is_some()
                         && self.column(None, &ident.value)? == Kind::Sql
@@ -926,8 +873,6 @@ impl Translator {
                         alias: quoted(&name),
                     }),
                     (Kind::Sql, _) => {
-                        // Keep the user's spelling as the column name when
-                        // translation changed an unaliased expression.
                         let renamed =
                             !matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
                                 && expr.to_string() != original;
@@ -962,7 +907,6 @@ impl Translator {
         Ok(shape)
     }
 
-    /// Explicit columns for `*` or `t.*`, so value columns can be rendered.
     fn expand_wildcard(
         &self,
         relation: Option<&str>,
@@ -993,7 +937,6 @@ impl Translator {
         Ok(items)
     }
 
-    /// Translate an expression, leaving BAML values as handles.
     fn raw(&mut self, expr: &mut Expr) -> Result<Kind, SqlError> {
         match expr {
             Expr::Identifier(ident) => {
@@ -1211,7 +1154,6 @@ impl Translator {
                 if format.is_some() {
                     return err("CAST ... FORMAT is not supported");
                 }
-                // `x::T` and TRY_CAST are not SQLite syntax.
                 *kind = CastKind::Cast;
                 self.scalar(inner)?;
                 Ok(Kind::Sql)
@@ -1230,14 +1172,11 @@ impl Translator {
         }
     }
 
-    /// Validate a value path: `[alias.]column` then constant subscripts.
     fn navigation(
         &mut self,
         root: &mut Box<Expr>,
         chain: &mut Vec<AccessExpr>,
     ) -> Result<(), SqlError> {
-        // `c.args[...]` parses as `c` followed by `.args`: fold leading dot
-        // steps into the column reference.
         let dots = chain
             .iter()
             .take_while(|access| matches!(access, AccessExpr::Dot(Expr::Identifier(_))))
@@ -1314,8 +1253,6 @@ impl Translator {
         Ok(())
     }
 
-    /// `left op right` where either side may be a value. Returns a
-    /// replacement expression when the comparison must use BAML semantics.
     fn binary(
         &mut self,
         left: &mut Box<Expr>,
@@ -1388,8 +1325,6 @@ impl Translator {
         })
     }
 
-    /// The relation and key of an id column reference, found as
-    /// `Self::column` resolves the name: innermost scope first.
     fn key_of(&self, expr: &Expr) -> Option<(Option<String>, Key)> {
         let (qualifier, name) = match expr {
             Expr::Identifier(ident) => (None, ident.value.as_str()),
@@ -1424,9 +1359,6 @@ impl Translator {
         None
     }
 
-    /// `id = constant` or `id = id`, kept, plus the same test on the ids'
-    /// stored parts, which the indexes can answer. A constant that is not an
-    /// id of that kind decodes to NULL, and the kept test decides the row.
     fn key_equality(&self, left: &Expr, right: &Expr) -> Result<Option<Expr>, SqlError> {
         let stored = match (self.key_of(left), self.key_of(right)) {
             (Some(l), Some(r)) if l.1.prefix == r.1.prefix => format!(
@@ -1443,7 +1375,6 @@ impl Translator {
         parse_expr(&format!("({left} = {right} AND {stored})")).map(Some)
     }
 
-    /// `id IN (constants...)`, kept, plus membership of the stored parts.
     fn key_membership(&self, id: &Expr, list: &[Expr]) -> Result<Option<Expr>, SqlError> {
         let Some(key) = self.key_of(id) else {
             return Ok(None);
@@ -1472,7 +1403,6 @@ impl Translator {
         .map(Some)
     }
 
-    /// `handle op item` for an already-translated handle.
     fn compare_value(&mut self, handle: Expr, op: &str, item: &mut Expr) -> Result<Expr, SqlError> {
         if self.raw(item)? == Kind::Value {
             let other = item.clone();
@@ -1481,9 +1411,6 @@ impl Translator {
         Ok(compare_call(handle, op, item.clone()))
     }
 
-    /// `baml_value_state(v)`, `baml_kind(v)` and `baml_code(v)`: inspection
-    /// functions over a BAML value. Returns their translation, or `None` for
-    /// other functions.
     fn value_function(&mut self, function: &mut Function) -> Result<Option<Expr>, SqlError> {
         let parts = object_name(&function.name)?;
         let [name] = parts.as_slice() else {
@@ -1535,7 +1462,6 @@ impl Translator {
                 if !list.clauses.is_empty() {
                     return err("function argument clauses are not supported");
                 }
-                // COUNT(DISTINCT ...) compares values, so it reads them.
                 let distinct =
                     matches!(list.duplicate_treatment, Some(DuplicateTreatment::Distinct));
                 for arg in &mut list.args {
@@ -1543,10 +1469,6 @@ impl Translator {
                         FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))
                             if counts_handles && !distinct =>
                         {
-                            // COUNT(output) counts captured values without
-                            // reading them. A value inside one counts where
-                            // it IS NOT NULL: not a missing key, not a null,
-                            // not one that could not be read.
                             if self.raw(expr)? == Kind::Value && is_call(expr, "__btel_nav") {
                                 let handle = take(expr);
                                 *expr = call(
@@ -1589,7 +1511,6 @@ impl Translator {
         Ok(())
     }
 
-    /// A position that needs a plain SQL value: render handles.
     fn scalar(&mut self, expr: &mut Expr) -> Result<(), SqlError> {
         if self.raw(expr)? == Kind::Value {
             let handle = take(expr);
@@ -1598,7 +1519,6 @@ impl Translator {
         Ok(())
     }
 
-    /// A predicate position: a bare value is true only when it is `true`.
     fn boolean(&mut self, expr: &mut Expr) -> Result<(), SqlError> {
         if self.raw(expr)? == Kind::Value {
             let handle = take(expr);
@@ -1608,9 +1528,6 @@ impl Translator {
     }
 }
 
-/// Move an expression out, leaving a NULL literal behind.
-/// A literal or a numbered parameter. A bare `?` is not: repeating it in a
-/// rewrite would renumber every later parameter.
 fn id_constant(expr: &Expr) -> bool {
     match expr {
         Expr::Value(value) => match &value.value {
@@ -1623,7 +1540,6 @@ fn id_constant(expr: &Expr) -> bool {
     }
 }
 
-/// `alias.__column_part`, or unqualified when the reference was.
 fn hidden((qualifier, key): &(Option<String>, Key), part: &str) -> String {
     let column = format!("\"{}_{part}\"", key.hidden);
     match qualifier {
@@ -1653,8 +1569,6 @@ fn parse_expr(text: &str) -> Result<Expr, SqlError> {
         .map_err(|error| SqlError(format!("id filter rewrite: {error}")))
 }
 
-/// Whether `expr` calls the function `name`, as `call` builds it, inside
-/// any parentheses.
 fn is_call(expr: &Expr, name: &str) -> bool {
     match expr {
         Expr::Nested(inner) => is_call(inner, name),
@@ -1679,8 +1593,6 @@ fn flip(op: &str) -> &'static str {
     }
 }
 
-/// `__btel_cmp(handle, op, rhs, kind)`: boolean literals keep their kind;
-/// every other operand compares by its SQL storage class.
 fn compare_call(handle: Expr, op: &str, rhs: Expr) -> Expr {
     let kind = match &rhs {
         Expr::Value(v) if matches!(v.value, Value::Boolean(_)) => "bool",

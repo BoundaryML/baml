@@ -1,40 +1,3 @@
-//! Emission of *interned* family members (`child: interned(Handle)`).
-//!
-//! An interned member is the hash-cons pool's **kind**: the one-level-deep
-//! structural layer a pool handle dereferences to. Where a plain member's
-//! nested positions hold child *trees* (`Box<Ty<N>>`, `Box<[Ty<N>]>`), an
-//! interned member's hold the handle type named in the DSL — pool lookups
-//! hash and compare shallowly, and substructure is shared automatically.
-//!
-//! The handle replaces the child type and, with it, some of the boxes:
-//!
-//! - `Box<Ty<N>>` and bare `Ty<N>` both become the handle — the handle *is*
-//!   the indirection, so the `Box` collapses.
-//! - `Box<[Ty<N>]>` becomes `Box<[Handle]>` (the sequence shape is shared;
-//!   only the element type changes), and tuples map elementwise, so
-//!   `Box<[(Name, Ty<N>)]>` becomes `Box<[(Name, Handle)]>`.
-//! - `Box<Sat<N>>` and bare `Sat<N>` become the member's *twin* satellite,
-//!   inline: with handle children the twin is small, so the plain side's
-//!   size-bounding `Box` has nothing left to bound.
-//! - The head parameter is fixed at its declared default — the pool is
-//!   monomorphic, so the generated types take no generics.
-//!
-//! Emitted: the kind enum, its twin satellites (named by the shared prefix
-//! rule: `InferTy` + `FunctionParamTy` → `InferFunctionParamTy`), and the
-//! `attr`/`with_attr` accessors. Deliberately **not** emitted, staying
-//! hand-written where the pool lives: the handle/pool/flags themselves, child
-//! walkers, the boundary conversions (interning and finalization are semantic,
-//! not structural), and satellite `methods` blocks (their bodies assume plain
-//! shapes). The member is likewise excluded from the conversion matrix and the
-//! head visitors/mappers — its layout is alien to the `#[repr(C, u8)]`
-//! transmute family, and a generic walker cannot descend through a handle.
-//!
-//! Derives are the master's minus borsh: a handle is a pool pointer, never
-//! serialized. No `#[repr(C, u8)]` and no discriminants either (the enum is
-//! never transmuted or persisted); declaration order alone preserves `Ord`
-//! parity with the plain members, whose explicit discriminants are monotone in
-//! declaration order.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::{Attribute, Fields, GenericParam, Token, punctuated::Punctuated};
@@ -48,15 +11,10 @@ use crate::{
     parse::{Family, Member, Satellite},
 };
 
-/// Everything the type transform needs at each position.
 struct Cx<'a> {
     family: &'a Family,
     member: &'a Member,
-    /// The handle type named by `child: interned(..)`.
     handle: &'a syn::Type,
-    /// The family's head parameter and this member's default for it, when the
-    /// family is generic. The generated types are monomorphic: every
-    /// occurrence of the parameter is replaced by the default.
     head: Option<(Ident, syn::Type)>,
 }
 
@@ -76,9 +34,6 @@ pub(crate) fn gen_interned_member(
         head,
     };
     let mut out = gen_enum(&cx);
-    // Twin satellites, pruned to those reachable through the member's own
-    // variants (mirroring the conversion validators' pruning): a satellite
-    // reached only through an excluded variant would be a dead type.
     let reachable = reachable_satellites(family, member);
     for sat in &family.satellites {
         if reachable.contains(&sat.name.to_string()) {
@@ -88,11 +43,6 @@ pub(crate) fn gen_interned_member(
     out
 }
 
-/// The family's single head parameter and the default `member` fixes it at
-/// (its own `head:` if declared, else the family's). A parameterless family
-/// has no head to fix (`Ok(None)`); more than one parameter or a missing
-/// default is a spanned expansion error, since the transform could neither
-/// pick "the" head nor a type to fix it at.
 fn head_and_default(
     family: &Family,
     member: &Member,
@@ -151,8 +101,6 @@ fn gen_enum(cx: &Cx) -> TokenStream {
     }
 }
 
-/// A variant's fields with every type run through the interned transform.
-/// Field-level attributes (docs) ride along unchanged.
 fn interned_fields(cx: &Cx, fields: &Fields) -> TokenStream {
     match fields {
         Fields::Unit => quote!(),
@@ -176,13 +124,10 @@ fn interned_fields(cx: &Cx, fields: &Fields) -> TokenStream {
     }
 }
 
-/// The interned image of a master field type. See the module docs for the
-/// shape rules; anything head-free and family-free passes through unchanged.
 fn interned_ty(cx: &Cx, ty: &syn::Type) -> TokenStream {
     if !mentions_family_or_head(cx, ty) {
         return quote!(#ty);
     }
-    // The head parameter, fixed at its declared default.
     if let Some((param, default)) = &cx.head
         && path_head(ty).is_some_and(|id| id == param)
     {
@@ -203,9 +148,6 @@ fn interned_ty(cx: &Cx, ty: &syn::Type) -> TokenStream {
         return quote!(::std::boxed::Box<[#elem]>);
     }
     if let Some(inner) = wrapper_arg(ty, "Box") {
-        // `Box<Ty<N>>` → handle, `Box<Sat<N>>` → inline twin: the box exists
-        // on the plain side to bound the variant's size, a job the one-word
-        // handle (or the twin, whose children are handles) already does.
         if path_head(inner).is_some_and(|id| *id == cx.family.master_ident) {
             let handle = cx.handle;
             return quote!(#handle);
@@ -228,15 +170,12 @@ fn interned_ty(cx: &Cx, ty: &syn::Type) -> TokenStream {
         return quote!(::core::option::Option<#elem>);
     }
     if let syn::Type::Tuple(t) = ty {
-        // Trailing comma so a one-element tuple stays a tuple type.
         let elems = t.elems.iter().map(|et| interned_ty(cx, et));
         return quote!(( #(#elems,)* ));
     }
     unsupported(ty)
 }
 
-/// Whether `ty` mentions the master ident, a satellite name, or the head
-/// parameter — the positions the transform must rewrite.
 fn mentions_family_or_head(cx: &Cx, ty: &syn::Type) -> bool {
     if contains_recursion(cx.family, ty) {
         return true;
@@ -254,10 +193,6 @@ fn mentions_family_or_head(cx: &Cx, ty: &syn::Type) -> bool {
     walk(quote!(#ty), param)
 }
 
-/// The interned twin of a satellite: same fields through the same transform,
-/// monomorphic, no `#[repr(C)]` (never transmuted), and no `methods` block —
-/// hand-written impls (constructors preserving invariants like sorted
-/// bindings) attach where the pool lives.
 fn gen_twin_satellite(cx: &Cx, sat: &Satellite) -> TokenStream {
     let twin = satellite_name_for(&cx.member.name, &sat.name);
     let fields = sat.fields.iter().map(|f| {
@@ -282,18 +217,11 @@ fn gen_twin_satellite(cx: &Cx, sat: &Satellite) -> TokenStream {
     }
 }
 
-/// The master's attributes minus docs and minus everything borsh: the
-/// `#[borsh(..)]` helper and any `Borsh*` derive. A handle is a pool pointer —
-/// interned types are never serialized, and the derives would not compile
-/// against it.
 fn interned_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
     attrs
         .iter()
         .filter(|a| !is_doc(a) && !a.path().is_ident("borsh"))
         .filter_map(|a| {
-            // Rebuild the derive list without the borsh derives. A derive list
-            // that fails to parse as paths is left in place for rustc to
-            // report at its own site.
             let Ok(paths) = a.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
             else {
                 return Some((*a).clone());

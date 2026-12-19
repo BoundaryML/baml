@@ -1,18 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.media`.
-
-Media values can't be hand-built as plain dicts, so each value is sourced
-from the matching `return_*` function (which builds it engine-side via
-`image.from_url(...)` etc.). The *decode* path yields a
-`BamlImage`/`BamlAudio`/… PyO3 object; the *encode* path passes that value
-back into a `round_trip_*` function.
-
-Both directions work since 35c: the media PyO3 types are declared
-`#[pyclass(module = "baml_bridge.baml_py")]`, so `type(value).__module__`
-matches the typemap reverse-map seed `("baml_bridge.baml_py", "BamlImage")`
-and `py_type_to_baml_type` resolves the engine FQN on encode. (Before
-that fix PyO3 reported `__module__ == "builtins"`, the seed missed, and
-re-encode failed with `Unknown class ``— 35b "Bug B".)
-"""
 
 import pytest
 
@@ -42,9 +27,6 @@ URL = "https://example.com/asset"
 PNG_B64 = "iVBORw0KGgo="
 
 
-# --- decode path (return_*) works -----------------------------------------
-
-
 def test_media_return_image():
     assert return_image_sync(url=URL, mime=None) is not None
 
@@ -59,9 +41,6 @@ def test_media_return_video():
 
 def test_media_return_pdf():
     assert return_pdf_sync(url=URL, mime=None) is not None
-
-
-# --- encode path (round_trip_*) ------------------------------------------
 
 
 def test_media_round_trip_image():
@@ -94,12 +73,6 @@ def test_media_round_trip_media():
     assert round_trip_media_sync(m=m) is not None
 
 
-# --- media under a union ---------------------------------------------------
-#
-# A union member that is media crosses as a media value, not a class or
-# scalar: it must come back as its own arm.
-
-
 def test_media_round_trip_all_media():
     sent = [
         (Image, return_image_sync(url=URL, mime=None)),
@@ -114,8 +87,6 @@ def test_media_round_trip_all_media():
 
 
 def test_media_round_trip_media_or_image_class():
-    # `image | Image`: the media type and the user class whose name collides
-    # with it stay distinct arms.
     media = round_trip_media_or_image_class_sync(x=return_image_sync(url=URL, mime=None))
     assert type(media) is Image
     assert media.url() == URL
@@ -126,12 +97,9 @@ def test_media_round_trip_media_or_image_class():
     assert returned == labelled
 
 
-# SDK_PARITY_LINT(skip): validates Python host-created media wrapper encoding
 def test_host_created_media_round_trips_through_optional_list():
     image = Image.from_base64(PNG_B64, "image/png")
 
-    # The engine must build a `baml.media.Image` instance from the host's
-    # media value before BAML dispatches this method.
     assert image_mime_type_sync(x=image) == "image/png"
 
     nonempty = round_trip_optional_image_list_sync(x=[image])
@@ -143,22 +111,17 @@ def test_host_created_media_round_trips_through_optional_list():
     assert round_trip_optional_image_list_sync(x=None) is None
 
 
-# SDK_PARITY_LINT(skip): validates the Python media wrapper's from_file, which is BAML's from_file
 def test_host_from_file_reads_now_and_keeps_the_base_name(tmp_path):
     path = tmp_path / "scan.pdf"
     path.write_bytes(b"%PDF-1.7")
     pdf = Pdf.from_file(str(path))
-    # The file can go: the value holds its content.
     path.unlink()
     assert pdf.name() == "scan.pdf"
     assert pdf.mime_type() == "application/pdf"
     assert pdf.url() is None
 
-    # The name crosses the call boundary both ways.
     assert round_trip_pdf_sync(x=pdf).name() == "scan.pdf"
 
-    # A file that cannot be read fails when the value is built, with the
-    # error BAML code would get.
     with pytest.raises(BamlError) as exc_info:
         Pdf.from_file(str(path))
     assert isinstance(exc_info.value.value, Io)

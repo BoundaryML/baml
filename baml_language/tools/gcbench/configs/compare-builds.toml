@@ -1,15 +1,3 @@
-# Compare two builds of baml-cli and baml-pack-host on the default workloads.
-#
-#   base  the build to compare against: GCBENCH_BASE points at another checkout's
-#         baml_language/ directory (or set baml_cli to a path)
-#   new   this checkout's release build
-#
-# Build both with `cargo build --release -p baml_cli -p baml_pack_host`. The
-# `base-again` row runs the base build a second time: its ratios show the noise.
-#
-#   GCBENCH_BASE=../other-checkout/baml_language \
-#     python3 tools/gcbench/gcbench.py run --config tools/gcbench/configs/compare-builds.toml
-
 baseline = "base"
 iters = 20
 workloads = [
@@ -29,7 +17,7 @@ workloads = [
   "programs/agent-loop-300",
 ]
 
-[iters_override]  # as in variants.toml
+[iters_override]
 "memory/binary-trees-14" = 5
 "memory/live-heap" = 40
 "memory/allocation-low-retention" = 22

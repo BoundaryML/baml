@@ -1,11 +1,3 @@
-// Roundtrip coverage for `Baml.unions` — port of python_pydantic2
-// `roundtrip_tests/test_unions.py`, on the BamlUnionN generic family
-// (design: sdks/swift/docs/unions-design.md).
-//
-// `int | string` is `BamlUnion2<Int, String>` everywhere — no
-// generated union names. Construction is positional (`.t0(1)`) or
-// type-directed (`.init("s")`); consumption is exhaustive `switch` /
-// `match`, or type-directed `value(as:)`.
 import XCTest
 import Baml
 import BamlBridge
@@ -18,13 +10,11 @@ final class TestUnions: XCTestCase {
     }
 
     func test_unions_round_trip_dedup() throws {
-        // `int | int | string` dedups upstream: same BamlUnion2.
         XCTAssertEqual(try Baml.unions.round_trip_dedup_sync(u: .t0(2)), .t0(2))
         XCTAssertEqual(try Baml.unions.round_trip_dedup_sync(u: .t1("x")), .t1("x"))
     }
 
     func test_unions_round_trip_singleton_unwrap() throws {
-        // `int | int` collapses to plain `Int` — no union type at all.
         XCTAssertEqual(try Baml.unions.round_trip_singleton_unwrap_sync(u: 7), 7)
     }
 
@@ -57,24 +47,20 @@ final class TestUnions: XCTestCase {
         XCTAssertEqual(try Baml.unions.round_trip_str_or_int_list_sync(x: ints), ints)
     }
 
-    // Swift-specific: the three consumption tiers over one result.
     func test_unions_consumption_surfaces() throws {
-        let result = try Baml.unions.round_trip_dedup_sync(u: .init("hi"))  // type-directed init
+        let result = try Baml.unions.round_trip_dedup_sync(u: .init("hi"))
 
-        // 1. Exhaustive native switch (compiler-checked coverage).
         switch result {
         case .t0(let n): XCTFail("unexpected int arm: \(n)")
         case .t1(let s): XCTAssertEqual(s, "hi")
         }
 
-        // 2. match — the canonical cross-bridge API.
         let display = result.match(
             t0: { n in "int: \(n)" },
             t1: { s in "string: \(s)" }
         )
         XCTAssertEqual(display, "string: hi")
 
-        // 3. Type-directed access (insertion-stable).
         XCTAssertEqual(result.value(as: String.self), "hi")
         XCTAssertNil(result.value(as: Int.self))
         XCTAssertTrue(result.holds(String.self))

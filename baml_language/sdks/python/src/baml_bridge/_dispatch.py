@@ -1,9 +1,3 @@
-"""Run a host callback on the originating application's asyncio loop.
-
-Rust schedules _start_dispatch with a fresh copy of the entry's Context. The
-task owns its callable and arguments until actual execution completes, even
-when the BAML caller stops waiting. Registration stores no loop or Context.
-"""
 
 import asyncio
 
@@ -52,7 +46,7 @@ def _start_dispatch(callback, call_id, args, execution):
     loop = asyncio.get_running_loop()
     if not _register_host_call_execution(call_id, loop):
         execution.finish()
-        return  # Cancelled before the scheduled callback could start.
+        return
     coroutine = _dispatch(callback, call_id, args, execution)
     try:
         task = loop.create_task(coroutine)
@@ -63,8 +57,6 @@ def _start_dispatch(callback, call_id, args, execution):
         finally:
             execution.finish()
         return
-    # asyncio keeps only weak references to tasks. Hold pending callbacks until
-    # they finish, including callbacks whose BAML caller has stopped waiting.
     _active_dispatches[call_id] = task
     task.add_done_callback(lambda done: _dispatch_finished(call_id, done, execution))
 
@@ -74,11 +66,8 @@ def _dispatch_finished(call_id, task, execution):
         del _active_dispatches[call_id]
     try:
         if task.cancelled():
-            # Cancellation before first execution never enters _dispatch's try.
             _complete_host_call_error(call_id, asyncio.CancelledError())
     finally:
-        # A cancellation request is not exit. This callback runs only after the
-        # task has actually finished unwinding, including its finally blocks.
         execution.finish()
 
 
@@ -102,8 +91,6 @@ async def _dispatch(callback, call_id, args, execution):
 
 
 def _run_sync_coroutine(call_id, coroutine):
-    # Called on a bridge-owned worker with a copy of the synchronous caller's
-    # Context. Never poll or replace a blocked application's event loop.
     async def run():
         loop = asyncio.get_running_loop()
         if not _register_host_call_execution(call_id, loop):

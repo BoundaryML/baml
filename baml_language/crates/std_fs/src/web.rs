@@ -1,9 +1,3 @@
-//! `baml.fs` on wasm: thin async adapter over `baml_host.fs_op` / `fs_close_handle`.
-//!
-//! No in-wasm VFS lives here. In Node the host delegates directly to `node:fs`;
-//! in browsers without an injected `fs` provider, every call returns
-//! `HostUnavailable("filesystem")`.
-
 use std::{
     future::poll_fn,
     task::{Context, Poll, Waker},
@@ -36,7 +30,6 @@ pub mod fs {
 
     use baml_native_rt::host::{self, FsHandle};
 
-    /// Read/write permissions granted when a file was opened.
     #[derive(Clone, Copy)]
     pub(crate) struct FileAccess {
         pub(crate) can_read: bool,
@@ -67,7 +60,6 @@ pub mod fs {
         AlreadyClosed(CloseResult),
     }
 
-    /// Open file handle owned by the host filesystem provider.
     pub struct File {
         pub(crate) state: Mutex<FileState>,
         pub(crate) access: FileAccess,
@@ -132,7 +124,6 @@ pub mod fs {
         }
     }
 
-    /// Advisory filesystem lock handle owned by the host provider (`0` = closed).
     pub struct Lock {
         pub(crate) handle: AtomicU32,
     }
@@ -184,13 +175,6 @@ impl From<FsErr> for OwnedThrow<Io::Owned> {
     }
 }
 
-/// RAII guard for host ops that allocate a host-owned `FsHandle` (`OPEN`, `LOCK`).
-///
-/// If the Rust future is dropped after the host has already queued `Status::End`
-/// (with the allocated handle) into `HostOp` — before the future polls and
-/// transfers ownership into `File` or `Lock` — `Drop` drains the queued message
-/// and immediately releases the handle so neither open files nor advisory locks
-/// can leak across cancelled tasks.
 struct PendingFsHandle {
     op: Option<HostOp>,
 }
@@ -223,8 +207,6 @@ async fn call_fs_handle(op_name: &str, kind: u32, req: &[u8]) -> Result<FsHandle
         op.poll_message(cx)
     })
     .await;
-    // Ownership of any handle in `msg` is now transferred to this stack frame;
-    // disarm `pending` before inspecting `msg`.
     pending.op = None;
     let Some(msg) = msg else {
         return Err(FsErr::Io(format!("{op_name}: host closed operation")));
@@ -375,7 +357,7 @@ impl crate::bindings::fs::Rust for Natives {
 
     async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
-        req.push(1); // follow symlinks
+        req.push(1);
         let data = call_fs("baml.fs.size", fs_proto::STAT, &req).await?;
         let (_, size, _, _) = decode_stat(&data)?;
         Ok(i64::try_from(size).unwrap_or(i64::MAX))
@@ -481,7 +463,7 @@ impl crate::bindings::fs::Rust for Natives {
 
     async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
         let mut req = encode_path(&path);
-        req.push(1); // follow symlinks
+        req.push(1);
         let data = call_fs("baml.fs.metadata", fs_proto::STAT, &req).await?;
         let (kind, _, is_executable, modified_ms) = decode_stat(&data)?;
         Ok(Metadata::Owned {
@@ -580,7 +562,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         }
         let mut req = Vec::with_capacity(8);
         req.extend_from_slice(&handle.to_le_bytes());
-        req.extend_from_slice(&0u32.to_le_bytes()); // 0 = read to EOF
+        req.extend_from_slice(&0u32.to_le_bytes());
         let data = call_fs("baml.fs.File.bytes", fs_proto::FILE_READ, &req).await?;
         Ok(data)
     }
@@ -640,8 +622,6 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                     progress: Arc::clone(&progress),
                     finished: false,
                 };
-                // Skip `FILE_FLUSH` on read-only handles: Windows `FlushFileBuffers`
-                // (used by Node's `fh.sync()`) fails on handles opened without write access.
                 let flush_res = if self.access.can_write {
                     call_fs(
                         "baml.fs.File.close",
@@ -668,8 +648,6 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                         }
                     }
                     Err(FsErr::Unavailable(_)) => {
-                        // Older/custom host without `FILE_CLOSE`: fall back to void close
-                        // handle import and preserve `flush_res`.
                         if let Some(h) = guard.handle.take() {
                             host::fs_close_handle(h);
                         }

@@ -1,4 +1,3 @@
-//! Runtime GC pauses survive the real recording/index/query pipeline.
 mod support;
 
 use std::{sync::Arc, time::Duration};
@@ -16,8 +15,6 @@ use sys_native::SysOpsExt;
 async fn all_collections_share_one_root_profiler_node() {
     let project = tempfile::tempdir().unwrap();
     let mut expected_explicit = vec![];
-    // Collections repeated across independently created engines/recordings
-    // must still fold into the same node in this process's profiler.
     for _ in 0..2 {
         let engine = engine(project.path(), RecordingConfig::default());
         for _ in 0..2 {

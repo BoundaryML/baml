@@ -1,4 +1,3 @@
-//! Opt-in release measurement against ordinary direct and indirect calls.
 #![expect(clippy::print_stdout, reason = "explicit benchmark results")]
 mod common;
 use std::{sync::Arc, time::Instant};

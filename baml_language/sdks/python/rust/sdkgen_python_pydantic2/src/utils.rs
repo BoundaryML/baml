@@ -1,15 +1,3 @@
-//! Helpers shared between the `sdkgen_python_pydantic2` emit modules.
-
-/// Format a string as a Python docstring with proper indentation.
-/// The first line starts with `"""`, subsequent lines are indented with
-/// `indent`, and the closing `"""` sits on the same line as the last
-/// content. Backslashes and `"""` sequences in `s` are escaped so the
-/// emitted string is always syntactically valid Python.
-///
-/// Used for method/function bodies — class and enum docstrings go
-/// through `format_class_docstring` instead so that field/variant
-/// `///` lines fold into the body as an `Attributes:` / `Members:`
-/// section.
 pub(crate) fn format_docstring(s: &str, indent: &str) -> String {
     if s.is_empty() {
         return "\"\"\"\"\"\"".to_string();
@@ -34,42 +22,6 @@ pub(crate) fn format_docstring(s: &str, indent: &str) -> String {
     result
 }
 
-/// Render a class- or enum-level docstring that folds per-field /
-/// per-variant `///` lines into a single `Attributes:` / `Members:`
-/// section, e.g.:
-///
-/// ```text
-/// """
-/// Application configuration.
-///
-/// Attributes:
-///     timeout: Timeout in seconds.
-///     retries: Number of retry attempts.
-///     debug
-/// """
-/// ```
-///
-/// `summary` is the class/enum's own `///` text, if any.
-/// `members` is `(name, Option<doc>)` pairs for **every** field /
-/// variant in declaration order — `Some(doc)` for those that carry a
-/// `///`, `None` for those that don't.
-/// `section_label` is `"Attributes"` for classes and `"Members"`
-/// for enums.
-/// `body_indent` is the indentation prepended to every line *after*
-/// the opening `"""` — the caller's template emits the leading
-/// indent for the first line itself.
-///
-/// Section visibility rule: the `Attributes:` / `Members:` section
-/// appears iff **at least one** member carries a `///`. When it
-/// appears, **all** members are listed — undocumented entries render
-/// as a bare `name` (no trailing colon), and documented entries as
-/// `name: <doc>`. This way the section, when present, faithfully
-/// reflects every public child of the type.
-///
-/// Returns `None` when there's nothing to render (no summary and no
-/// member carries a `///`). Returns a single-line `"""…"""` when
-/// only a single-line summary is present and no member carries a
-/// `///`. Otherwise returns the block form shown above.
 pub(crate) fn format_class_docstring(
     summary: Option<&str>,
     members: &[(String, Option<String>)],
@@ -122,7 +74,6 @@ pub(crate) fn format_class_docstring(
                             out.push('\n');
                         }
                     } else {
-                        // Empty docstring — fall through to bare-name form.
                         out.push_str(body_indent);
                         out.push_str("    ");
                         out.push_str(name);
@@ -143,19 +94,6 @@ pub(crate) fn format_class_docstring(
     Some(out)
 }
 
-/// Compose a function/method docstring body from an optional `///` summary
-/// and the unqualified names of its thrown types (32d). Returns the raw
-/// docstring *text* (no `"""` fences — the caller wraps it via
-/// [`format_docstring`]).
-///
-/// - no summary, no raises → `None` (omit the docstring entirely)
-/// - summary, no raises     → just the summary (unchanged behavior)
-/// - no summary, raises      → `"Raises:\n    E1, E2"`
-/// - summary + raises        → `"<summary>\n\nRaises:\n    E1, E2"`
-///
-/// Names are joined `", "` on one indented line; the `Raises:` label follows
-/// Google-style docstring convention so `inspect.getdoc` renders cleanly (the
-/// summary line keeps the names' leading indent intact under `cleandoc`).
 pub(crate) fn build_function_docstring(summary: Option<&str>, raises: &[String]) -> Option<String> {
     let summary = summary.filter(|s| !s.is_empty());
     if raises.is_empty() {
@@ -168,9 +106,6 @@ pub(crate) fn build_function_docstring(summary: Option<&str>, raises: &[String])
     })
 }
 
-/// Escape `\` and `"""` so they don't break the surrounding
-/// `"""…"""` fence. `\` first so a later `\"""` substitution isn't
-/// itself doubled.
 fn escape_for_docstring(s: &str) -> String {
     s.replace('\\', "\\\\").replace("\"\"\"", "\\\"\"\"")
 }
@@ -300,10 +235,6 @@ mod tests {
         assert_eq!(out.as_deref(), Some(expected));
     }
 
-    // ── Section visibility: "any-doc" rule ──────────────────────────────────
-
-    /// No summary and zero documented members -> no docstring at all,
-    /// even when undocumented members exist.
     #[test]
     fn format_class_docstring_no_section_when_no_member_documented() {
         let members = vec![("a".to_string(), None), ("b".to_string(), None)];
@@ -313,8 +244,6 @@ mod tests {
         );
     }
 
-    /// Summary present but no member documented -> emit the summary
-    /// alone, no `Attributes:` / `Members:` block.
     #[test]
     fn format_class_docstring_summary_only_skips_section_when_all_members_undocumented() {
         let members = vec![("a".to_string(), None), ("b".to_string(), None)];
@@ -324,9 +253,6 @@ mod tests {
         );
     }
 
-    /// At least one documented member -> the section appears and lists
-    /// **every** member: documented as `name: doc`, undocumented as bare
-    /// `name`. Order matches the input.
     #[test]
     fn format_class_docstring_section_lists_all_members_when_any_documented() {
         let members = vec![
@@ -344,8 +270,6 @@ mod tests {
         );
     }
 
-    /// Same rule with no summary: the section still appears once any
-    /// member is documented, and still lists every member.
     #[test]
     fn format_class_docstring_section_appears_without_summary_when_any_documented() {
         let members = vec![

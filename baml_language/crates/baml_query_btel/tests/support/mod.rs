@@ -1,6 +1,3 @@
-//! Offline recordings produced by the real engine → processor → publisher →
-//! file sink path. Capture uses the AI-function policy on ordinary bytecode
-//! functions (as the engine's own telemetry tests do), so no model is called.
 #![allow(dead_code, unreachable_pub, clippy::print_stderr)]
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -85,7 +82,6 @@ function crash(i: int) -> int {
 }
 "#;
 
-/// Functions whose inputs/outputs/errors are captured.
 pub const CAPTURED: &[&str] = &["Extract", "Classify", "Validate", "Link"];
 
 pub fn program() -> bex_vm_types::Program {
@@ -132,14 +128,11 @@ pub async fn run_main(engine: &Arc<BexEngine>, i: i64, name: &str) -> BexExterna
         .expect("main")
 }
 
-/// Expected `main` result: sum of Leaf(0..10) = 55, Leaf(i) = i + 1, and
-/// Validate returns the age (20 + i) or 0 when it throws (age < 25).
 pub fn expected_main(i: i64) -> i64 {
     let age = 20 + i;
     55 + i + 1 + if age < 25 { 0 } else { age }
 }
 
-/// One recording with the given runs, flushed and shut down.
 pub async fn record(project: &Path, runs: &[(i64, &str)]) {
     let engine = engine(project, RecordingConfig::default());
     for (i, name) in runs {
@@ -148,7 +141,6 @@ pub async fn record(project: &Path, runs: &[(i64, &str)]) {
             BexExternalValue::Int(expected_main(*i))
         );
     }
-    // One uncaught throw: an errored execution with a captured error.
     let failed = engine
         .call_function(
             "crash",
@@ -158,7 +150,6 @@ pub async fn record(project: &Path, runs: &[(i64, &str)]) {
         )
         .await;
     assert!(failed.is_err(), "crash must throw");
-    // Like the CLI: the process ends when this engine shuts down.
     engine.record_process_exit(bex_engine::ProcessStatus::Error);
     tokio::time::timeout(Duration::from_secs(30), engine.shutdown())
         .await
@@ -188,9 +179,6 @@ pub fn column<'a>(result: &'a QueryResult, name: &str) -> Vec<&'a serde_json::Va
     result.rows.iter().map(|row| &row[at]).collect()
 }
 
-/// Record `calls` (entry function, int argument) of a custom program whose
-/// `captured` functions retain and capture like LLM functions. Returns each
-/// call's result; the engine is shut down so every file is published.
 pub async fn record_program(
     project: &Path,
     source: &str,
@@ -200,7 +188,6 @@ pub async fn record_program(
     record_program_with(project, source, captured, calls, RecordingConfig::default()).await
 }
 
-/// `record_program` with a recording configuration, e.g. small files.
 pub async fn record_program_with(
     project: &Path,
     source: &str,
@@ -222,8 +209,6 @@ pub async fn record_program_with(
     record_program_calls(project, source, captured, calls, config).await
 }
 
-/// `record_program_with` for calls that bind their own arguments, e.g. to
-/// leave a defaulted parameter omitted.
 pub async fn record_program_calls(
     project: &Path,
     source: &str,
@@ -235,8 +220,6 @@ pub async fn record_program_calls(
     record_compiled_calls(project, program, captured, calls, config).await
 }
 
-/// `record_program_calls` for a program compiled by the test, e.g. at another
-/// optimization level.
 pub async fn record_compiled_calls(
     project: &Path,
     mut program: bex_vm_types::Program,

@@ -1,15 +1,3 @@
-//! Type-alias recursion detection and declaration cycle diagnostics.
-//!
-//! Subtyping and equivalence live in the canonical algebra
-//! ([`crate::normalize`], driven by a a [`crate::normalize::TypeContext`] context); this
-//! module holds the two things that are *not* part of that relation:
-//!
-//! - recursive-alias detection (now `ResolvedAliases::from_aliases` in
-//!   `baml_type`): which type aliases are self-referential, so
-//!   runtime lowering ([`crate::ResolvedAliases`]) knows which to keep opaque
-//!   rather than expand.
-//! - [`find_invalid_alias_cycles`] / [`find_invalid_class_cycles`]: the
-
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet},
@@ -19,25 +7,6 @@ use baml_base::Name;
 
 use crate::{DeclName, ParamTy, Ty};
 
-// ═══════════════════════════════════════════════════════════════════════════
-// RECURSIVE ALIAS DETECTION
-// ═══════════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════════
-// INVALID CYCLE DETECTION (Tarjan's SCC + structural edges)
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// Mirrors the approach in `baml_compiler_tir/src/cycles.rs`:
-// 2. Find SCCs via Tarjan's algorithm (deterministic ordering).
-
-///
-///
-/// Returns a set of qualified type names that should receive cycle diagnostics.
-///
-/// Any Tarjan SCC containing a generic alias is unconditionally rejected
-/// (alias-level recursion on generic aliases is forbidden; class-mediated
-/// recursion like `type Expr<T> = Lit<T> | Add<T>` is not an alias cycle).
-/// Non-generic aliases follow the existing productivity rule (`Json` allowed).
 pub fn find_invalid_alias_cycles(aliases: &HashMap<DeclName, Ty>) -> HashSet<DeclName> {
     find_invalid_alias_cycles_with_generics(aliases, &HashSet::new())
 }
@@ -49,16 +18,6 @@ pub fn find_invalid_alias_cycles_with_generics(
     find_invalid_alias_cycles_impl(aliases, generic_aliases, &HashMap::new())
 }
 
-/// Like [`find_invalid_alias_cycles_with_generics`], but also receives generic
-/// alias `(params, rhs)` templates so productivity analysis evaluates
-/// instantiated generic alias bodies (e.g. `type Id<T> = T; type Bad = Id<Bad>`
-/// is rejected as non-productive while `type Wrap<T> = T[]; type Ok = Wrap<Ok>`
-/// is accepted).
-///
-/// `aliases` may contain both non-generic aliases and generic aliases (whose
-/// entries may include bound types for SCC detection); any alias present in
-/// `generic_alias_templates` is treated as a generic alias for the generic-SCC
-/// rule.
 pub fn find_invalid_alias_cycles_with_generic_templates(
     aliases: &HashMap<DeclName, Ty>,
     generic_alias_templates: &HashMap<DeclName, (Vec<ParamTy>, Ty)>,
@@ -97,7 +56,6 @@ fn find_invalid_alias_cycles_impl(
 ) -> HashSet<DeclName> {
     let graph = build_alias_graph(aliases);
 
-    // 2. Find SCCs via Tarjan's (deterministic, only real cycles)
     let sccs = Tarjan::components(&graph);
     let cyclic_generic_aliases = cyclic_generic_sccs(&sccs, |n| generic_aliases.contains(n));
     let productive = productive_aliases(aliases, generic_alias_templates, &cyclic_generic_aliases);
@@ -136,11 +94,6 @@ impl ProductivityCtx<'_> {
             && (!self.aliases.contains_key(qn) || self.known.contains(qn))
     }
 
-    /// Evaluate whether `ty` has a finite value under the current `known`
-    /// productive set and type-parameter environment `(env_params, env_vals)`.
-    ///
-    /// Returns `(is_productive, hit_cycle)` so partial results encountering a
-    /// `visiting` back-edge are never memoized.
     fn eval(
         &mut self,
         ty: &Ty,
@@ -169,7 +122,6 @@ impl ProductivityCtx<'_> {
                     return (self.is_alias_productive(qn), false);
                 };
                 if params.len() != args.len() {
-                    // Malformed arity is reported separately; treat like `Ty::Error`.
                     return (true, false);
                 }
                 let mut arg_vals = Vec::with_capacity(args.len());
@@ -249,8 +201,6 @@ fn productive_aliases(
     }
 }
 
-/// Extract type alias dependencies from a resolved type.
-///
 fn extract_type_alias_deps(
     ty: &Ty,
     aliases: &HashMap<DeclName, Ty>,
@@ -300,8 +250,6 @@ fn extract_type_alias_deps(
                 }
             }
             Ty::Class(_, type_args) => {
-                // Nominal type_args are pass-through for cycle classification.
-                // so their generic arguments inherit the surrounding context.
                 for t in type_args {
                     visit(t, aliases, unguarded, guarded, in_guard);
                 }
@@ -344,12 +292,6 @@ fn extract_type_alias_deps(
     (unguarded, guarded)
 }
 
-// ── Tarjan's SCC ─────────────────────────────────────────────────────────────
-//
-// Adapted from `baml_compiler_tir/src/cycles.rs` — deterministic ordering
-// via sorted traversal, component reversal, and rotation to minimum element.
-
-/// State of each node for Tarjan's algorithm.
 #[derive(Clone, Copy)]
 struct NodeState {
     index: usize,
@@ -357,10 +299,6 @@ struct NodeState {
     on_stack: bool,
 }
 
-/// Tarjan's strongly connected components algorithm.
-///
-/// Only returns real cycles (multi-node SCCs or single nodes with self-loops).
-/// Components are sorted deterministically.
 struct Tarjan<'g> {
     graph: &'g HashMap<DeclName, HashSet<DeclName>>,
     index: usize,
@@ -393,7 +331,6 @@ impl<'g> Tarjan<'g> {
             components: Vec::new(),
         };
 
-        // Sort nodes for deterministic traversal order.
         let mut nodes: Vec<_> = graph.keys().cloned().collect();
         nodes.sort();
 
@@ -403,7 +340,6 @@ impl<'g> Tarjan<'g> {
             }
         }
 
-        // Sort components by first element for deterministic output.
         tarjan.components.sort_by(|a, b| a[0].cmp(&b[0]));
 
         tarjan.components
@@ -419,7 +355,6 @@ impl<'g> Tarjan<'g> {
         self.state.insert(node_id.clone(), node);
         self.stack.push(node_id.clone());
 
-        // Sort successors for deterministic DFS order.
         let mut successors: Vec<_> = self.graph[node_id].iter().collect();
         successors.sort();
 
@@ -449,16 +384,12 @@ impl<'g> Tarjan<'g> {
                 }
             }
 
-            // Reverse: stack pop order → DFS visitation order
             component.reverse();
 
-            // Only keep real cycles: multi-node or single node with self-loop.
             let is_cycle = component.len() > 1
                 || (component.len() == 1 && self.graph[node_id].contains(node_id));
 
             if is_cycle {
-                // Rotate to start at the lexicographically smallest element
-                // for deterministic cycle paths.
                 if let Some(min_idx) = component
                     .iter()
                     .enumerate()
@@ -473,27 +404,11 @@ impl<'g> Tarjan<'g> {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// CLASS REQUIRED-FIELD CYCLE DETECTION
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// Classes with required (non-optional, non-list, non-map) fields that form
-// a cycle are impossible to construct at runtime. We detect these using the
-// same Tarjan's SCC infrastructure.
-//
-// Unlike type alias cycles, there is no "structural guard" exemption —
-// every SCC found is unconditionally an error.
-
-/// A class cycle: the classes participating, in cycle order.
 pub struct ClassCycleInfo {
-    /// All class names in this cycle.
     pub members: Vec<DeclName>,
 }
 
 impl ClassCycleInfo {
-    /// The cycle as a path, `A -> B -> A`, with each head spelled by `render`
-    /// (a compile-time head has no spelling of its own; the caller supplies
-    /// the viewpoint).
     pub fn cycle_path(&self, render: impl Fn(&DeclName) -> String) -> String {
         match self.members.as_slice() {
             [only] => render(only),
@@ -507,12 +422,6 @@ impl ClassCycleInfo {
     }
 }
 
-/// Find all classes that participate in unconstructable required-field cycles.
-///
-/// A "required" field is one that is NOT optional, NOT a list, and NOT a map.
-/// Optional/list/map fields can be null/empty, breaking the construction chain.
-///
-/// Returns a list of `ClassCycleInfo`, one per SCC found.
 pub fn find_invalid_class_cycles(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
@@ -520,10 +429,6 @@ pub fn find_invalid_class_cycles(
     find_invalid_class_cycles_with_generics(class_fields, type_aliases, &HashMap::new())
 }
 
-/// Like [`find_invalid_class_cycles`], but substitutes generic type alias
-/// arguments before collecting required class dependencies so applications like
-/// `Id<Node>` (`type Id<T> = T`) produce a `Node` edge while cycle-breaking
-/// aliases like `Many<Node>` (`type Many<T> = T[]`) do not.
 pub fn find_invalid_class_cycles_with_generics(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
@@ -576,13 +481,6 @@ impl ClassDepResolver<'_> {
         hit_cycle
     }
 
-    /// Extract required class dependencies from `ty` under `(env_params, env_deps)`.
-    ///
-    /// A class reference is required iff it is NOT behind Optional (`T | null`),
-    /// List, or Map. Generic alias arguments are evaluated to dep sets before
-    /// memoized body evaluation, avoiding exponential AST expansion.
-    ///
-    /// Returns `true` if a `visiting` cycle guard was hit during evaluation.
     fn eval_deps(
         &mut self,
         ty: &Ty,
@@ -642,7 +540,6 @@ impl ClassDepResolver<'_> {
                 deps.extend(body_deps);
                 args_hit_cycle || body_hit_cycle
             }
-            // `T?` lowers to `Union([T, Null])`; only a hard dep if ALL variants yield the same single class.
             Ty::Union(members) => {
                 let mut variants = Vec::with_capacity(members.len());
                 let mut hit_cycle = false;
@@ -662,13 +559,11 @@ impl ClassDepResolver<'_> {
             Ty::Tuple(elements) => elements.iter().fold(false, |hit, elem| {
                 hit | self.eval_deps(elem, env_params, env_deps, visiting, deps)
             }),
-            // List, Map, primitives, and all other types break or introduce no hard deps.
             _ => false,
         }
     }
 }
 
-/// Build a dependency graph of classes based on required field types.
 fn build_class_graph(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
@@ -722,7 +617,6 @@ mod tests {
 
     #[test]
     fn direct_self_reference_is_recursive() {
-        // `type List = null | List`
         let mut aliases = HashMap::new();
         aliases.insert(
             qn("List"),
@@ -738,7 +632,6 @@ mod tests {
 
     #[test]
     fn non_recursive_alias_is_not_marked() {
-        // `type MyInt = int`
         let mut aliases = HashMap::new();
         aliases.insert(qn("MyInt"), Ty::Int);
 
@@ -751,9 +644,6 @@ mod tests {
 
     #[test]
     fn recursion_through_class_type_arg_is_detected() {
-        // `type A = Box<A>` — recursion goes through a class generic argument.
-        // Cycle detection must descend into class type_args or it would miss this
-        // and expansion would recurse forever.
         let mut aliases = HashMap::new();
         aliases.insert(qn("A"), Ty::Class(qn("Box"), Box::new([type_alias("A")])));
 
@@ -767,8 +657,6 @@ mod tests {
 
     #[test]
     fn recursion_through_interface_type_arg_is_detected() {
-        // `type A = BoxLike<A>` — recursion through an interface generic argument,
-        // detected just like class generic arguments.
         let mut aliases = HashMap::new();
         aliases.insert(
             qn("A"),
@@ -1006,7 +894,6 @@ mod tests {
 
     #[test]
     fn repeated_acyclic_doubling_body_alias_is_linear() {
-        // `A0<T> = T; A1<T> = (A0<T>, A0<T>); ...; A28<T> = (A27<T>, A27<T>)`
         let t = ParamTy::new(0, Name::new("T"));
         let mut g = HashMap::from([(qn("A0"), (vec![t.clone()], tvar(&t)))]);
         let mut aliases = HashMap::from([(qn("A0"), tvar(&t))]);
@@ -1034,7 +921,6 @@ mod tests {
 
     #[test]
     fn repeated_acyclic_doubling_arg_alias_is_linear() {
-        // `A0<T> = Box<T>`, `B0<T> = T`, `U0<T> = T | Node`; `{A,B,U}{k}<T> = prev<(T, T)>`
         let t = ParamTy::new(0, Name::new("T"));
         let mut g = HashMap::new();
         let mut aliases = HashMap::new();

@@ -1,5 +1,3 @@
-// Delivery outcomes distinguish an HTTP rejection from an unavailable host.
-// The latter stops the backlog drain; both retain their queue file for retry.
 enum TelemetryDelivery {
     Delivered,
     Rejected,
@@ -32,12 +30,9 @@ class TelemetryQueue {
         if (!baml.fs.exists(self.directory)) {
             return null;
         }
-        // Helpers retry contention so a concurrent invocation's newly sealed
-        // file is not stranded after the current owner's directory scan.
         let started = baml.time.Instant.now();
         let handle = try_lock(`${baml_home()}/.wrapper-telemetry-drain.lock`);
         if (handle == null) {
-            // Explicit helpers report contention; detached workers discard stderr.
             baml.io.eprintln("waiting for wrapper telemetry drain lock") catch (error) {
                 _ => null
             };
@@ -75,7 +70,6 @@ class TelemetryQueue {
                 entry.name.starts_with("sealed_") && !entry.is_dir
             })
         ) {
-            // A competing helper can claim/remove a file after the listing.
             let outcome = self.deliver(entry.name) catch (error) {
                 baml.errors.Io => TelemetryDelivery.Rejected,
             };
@@ -110,7 +104,6 @@ class TelemetryQueue {
             }
         }
         if (name.starts_with("sending_")) {
-            // The drain lock is held, so this claim has no live owner, even without a timestamp.
             baml.fs.rename(path, `${self.directory}/sealed_recovered_${name}`);
         }
         null
@@ -120,7 +113,6 @@ class TelemetryQueue {
         let original = `${self.directory}/${name}`;
         let claimed = `${self.directory}/sending_${baml.sys.pid()}_${name}`;
         baml.fs.rename(original, claimed);
-        // Roll back the claim on any failure, including configuration failures.
         defer {
             if (baml.fs.exists(claimed)) { baml.fs.rename(claimed, original); }
         }
@@ -142,7 +134,6 @@ class TelemetryQueue {
         while (host.ends_with("/")) {
             host = host.slice(0, host.length() - 1);
         }
-        // An unreadable queue file is local to this item; later files can still drain.
         let text = baml.fs.read(path) catch (error) {
             baml.errors.Io => {
                 return TelemetryDelivery.Rejected;
@@ -154,7 +145,6 @@ class TelemetryQueue {
         let remaining = lines.length();
         for (let line in lines) {
             remaining -= 1;
-            // Malformed orphaned records do not prevent later valid records from draining.
             let valid = baml.json.decode<baml.json.json>(line) catch (error) {
                 baml.json.ParseError | baml.json.DecodeError => {
                     continue;
@@ -176,7 +166,6 @@ class TelemetryQueue {
             if (!response.ok()) {
                 return TelemetryDelivery.Rejected;
             }
-            // Persist progress before attempting another event in this file.
             write_atomic(path, lines.slice(lines.length() - remaining, lines.length()).join("\n"));
         }
         TelemetryDelivery.Delivered

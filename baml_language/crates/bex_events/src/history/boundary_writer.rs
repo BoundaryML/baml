@@ -1,5 +1,3 @@
-//! Mixed legacy-history writer retained only for non-profile lifecycle and logs.
-
 use std::{collections::HashMap, fs, io};
 
 use super::path::BoundaryHistoryPath;
@@ -41,8 +39,6 @@ impl Default for SegmentRotationPolicy {
 }
 
 impl SegmentRotationPolicy {
-    /// Rotates after every `value_max_records` records; tests use it to force
-    /// segment creation at a chosen point.
     #[cfg(test)]
     pub(crate) fn with_max_records(value_max_records: u64) -> Self {
         Self {

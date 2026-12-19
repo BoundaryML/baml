@@ -1,6 +1,3 @@
-# Mise tasks for baml_language
-# Ordering between tasks is enforced by .pre-commit-config.yaml priorities, not here
-
 [tasks.validate-markdown]
 description = "Validate markdown files"
 run = "scripts/validate_markdown.py"
@@ -11,7 +8,6 @@ description = "Run cargo fmt"
 run = "cargo fmt --all -- --config imports_granularity=Crate --config group_imports=StdExternalCrate"
 sources = ["**/*.rs"]
 
-# Note that clippy-fix and clippy are separate tasks because clippy-fix is substantially slower.
 [tasks.clippy-fix]
 description = "Auto-fix clippy warnings"
 run = "cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged --allow-no-vcs -- -D warnings"
@@ -85,10 +81,6 @@ sources = ["tools/type_quiz/**/*.baml", "tools/type_quiz/lint.sh"]
 
 [tasks.type-quiz-test]
 description = "Run the type-quiz conformance suite (offline profile)"
-# Deliberately no `sources`: the suite's real inputs include the whole
-# compiler, because its job is to notice when a compiler change makes the quiz
-# stale. Listing only the package's own files would let an up-to-date check
-# skip exactly the run that matters.
 run = '''
 set -euo pipefail
 # Keep the CLI's home under target/, as

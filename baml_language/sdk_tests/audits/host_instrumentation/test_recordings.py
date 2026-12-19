@@ -1,9 +1,3 @@
-"""End-to-end host instrumentation: generated SDK -> native bridge -> baml query.
-
-Prerequisites are deliberately explicit: build the CLI and both bridges and run
-sdk_test_codegen for python_pydantic2 and typescript from this same checkout.
-See README.md. No credentials or network-dependent BAML functions are used.
-"""
 
 import json
 import os
@@ -113,8 +107,6 @@ def test_recorded_values_and_context(recording):
         ORDER BY start_time""",
         "spans",
     )
-    # Host definition keys are language-specific. The original host function's
-    # name occurs in Python's FQN; Node deliberately uses a stable source hash.
     hosts = [row for row in rows if row[7].startswith(language + ":")]
     assert len(hosts) == (11 if language == "python" else 12), hosts
     by_case = {row[0]: row for row in hosts}
@@ -197,7 +189,6 @@ def test_recorded_values_and_context(recording):
     }
     assert by_case["marker"][8] == "future"
     assert by_case["marker"][9] is None
-    # Current public SQL contract is FQN; custom labels remain definition metadata.
     assert all(row[7] != "audit custom sync" for row in hosts)
 
 

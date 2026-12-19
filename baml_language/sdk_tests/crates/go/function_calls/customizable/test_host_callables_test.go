@@ -193,8 +193,6 @@ func Test_host_callable_optional_names_avoid_generated_and_projection_collisions
 }
 
 func Test_host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run(t *testing.T) {
-	// Two callback parameters whose names differ by a `_returns` suffix each
-	// keep their own function: `f(1) + f_returns(2)`.
 	got, err := baml_sdk.HostCallableTestsTwoCbs(
 		context.Background(),
 		func(_ context.Context, x int64) int64 { return x * 10 },
@@ -466,10 +464,6 @@ func Test_host_callable_panic_does_not_cross_cgo_boundary(t *testing.T) {
 	}
 }
 
-// A callback slot without `throws` leaves its effect open, so a Go failure
-// (panic, runtime.Goexit) is raised: the engine builds a
-// baml.errors.HostCallable around it, BAML catches it, and when rethrown it
-// reaches Go as a BAML error rather than a host-contract violation.
 func Test_host_callable_failure_under_open_throws_is_catchable(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
@@ -669,9 +663,6 @@ func Test_host_callable_late_and_uncaught_failures_release_native_identity(t *te
 }
 
 func Test_host_callables_throwing_callable_bamlerror_wrapping_codegenned_class_is_caught_in_baml(t *testing.T) {
-	// A callback whose declared throws names a BAML class throws a value of
-	// it with baml_go.Throw; it crosses as that class, so BAML's typed catch
-	// arm matches and reads its fields.
 	got, err := baml_sdk.HostCallableTestsCallWithTypedThrows(context.Background(), func(context.Context, int64) (string, error) {
 		return "", baml_go.Throw(baml_sdk.HostCallableTestsValidationError{
 			Code: 4, Message: "bad shape", Fields: []string{"name", "age", "email", "phone"},
@@ -698,7 +689,6 @@ func Test_host_callables_throwing_callable_bamlerror_propagates_back_with_typed_
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go's completion classification of a value thrown as a Go type other than the declared one
 func Test_host_callables_thrown_value_of_another_go_type_is_a_contract_violation(t *testing.T) {
 	_, err := baml_sdk.HostCallableTestsCallWithTypedThrows(context.Background(), func(context.Context, int64) (string, error) {
 		return "", baml_go.Throw("not a ValidationError")
@@ -710,7 +700,6 @@ func Test_host_callables_thrown_value_of_another_go_type_is_a_contract_violation
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go's completion classification of a returned value that does not fit its declared type
 func Test_host_callables_non_finite_json_result_is_a_contract_violation(t *testing.T) {
 	_, err := baml_sdk.GoJsonTestsCallJsonCallback(context.Background(), func(context.Context, any) any {
 		return math.NaN()
@@ -721,12 +710,8 @@ func Test_host_callables_non_finite_json_result_is_a_contract_violation(t *testi
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go's completion classification of a BAML error a callback forwards by panicking with it
 func Test_host_callables_baml_error_panicked_with_is_thrown_on(t *testing.T) {
 	ctx := context.Background()
-	// The callback's Go surface returns no error, so it forwards the BAML
-	// error it received by panicking with it: the error is thrown on as the
-	// value it is, caught and rethrown by BAML, and reaches Go as itself.
 	_, err := baml_sdk.HostCallableTestsCallbackErrorRethrown(ctx, func(ctx context.Context) int64 {
 		_, err := baml_sdk.ThrowsTestThrowMyError(ctx)
 		panic(err)
@@ -740,11 +725,8 @@ func Test_host_callables_baml_error_panicked_with_is_thrown_on(t *testing.T) {
 	}
 }
 
-// SDK_PARITY_LINT(skip): Go's completion classification of a forwarded BAML error held to the declared throws type
 func Test_host_callables_forwarded_baml_error_is_held_to_the_declared_throws(t *testing.T) {
 	ctx := context.Background()
-	// Thrown on, a BAML error the callback's declared throws does not admit
-	// is the callback's breach of contract, not a raised Go error.
 	_, err := baml_sdk.HostCallableTestsPropagateThrowingCallback(ctx, func(ctx context.Context, _ int64) (string, error) {
 		_, err := baml_sdk.ThrowsTestThrowMyError(ctx)
 		return "", err
@@ -755,11 +737,8 @@ func Test_host_callables_forwarded_baml_error_is_held_to_the_declared_throws(t *
 	}
 }
 
-// SDK_PARITY_LINT(skip): pins a typed SDK's completion of a forwarded panic under a single-class throws
 func Test_host_callables_forwarded_panic_stays_a_panic_under_a_declared_throws_class(t *testing.T) {
 	ctx := context.Background()
-	// A panic is a panic whatever the callback declares: BAML's catch-all
-	// does not catch it, and it reaches Go as the panic it was.
 	got, err := baml_sdk.HostCallableTestsCallWithThrowing(ctx, func(ctx context.Context, _ int64) (string, error) {
 		return "", baml_sdk.ThrowsTestDoPanic(ctx, "forwarded")
 	}, 1)

@@ -5,7 +5,6 @@ pub(super) fn parse<'s>(
     str: &'s str,
     options: &ParseOptions,
 ) -> Result<Vec<Value<'s>>, JsonishError> {
-    // Find all balanced JSON objects but w/o any fixes.
     let mut stack = Vec::new();
     let mut json_str_start = None;
     let mut json_objects = Vec::new();
@@ -72,7 +71,6 @@ pub(super) fn parse<'s>(
                     ) {
                         Ok(json) => json_objects.push(json),
                         Err(_e) => {
-                            // Ignore errors
                         }
                     }
                 }
@@ -82,7 +80,6 @@ pub(super) fn parse<'s>(
     }
 
     if !stack.is_empty() {
-        // We reached the end but the stack is not empty
         if let Some(start) = json_str_start {
             let json_str = &str[start..];
             match entry::parse_func(
@@ -95,7 +92,6 @@ pub(super) fn parse<'s>(
                     json_objects.push(json);
                 }
                 Err(_e) => {
-                    // Ignore errors
                 }
             }
         }

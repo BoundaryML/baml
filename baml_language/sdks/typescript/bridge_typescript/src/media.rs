@@ -1,24 +1,3 @@
-//! napi types for BAML media (`baml.media.{Image,Video,Audio,Pdf}`).
-//!
-//! Mirrors `bridge_python/src/media.rs`. Each class wraps a `HANDLE_TABLE`
-//! row that is a `CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(arc))`.
-//! Static constructors (`fromUrl`/`fromFileContent`/`fromBase64`) and
-//! accessors (`url`/`name`/`base64`/`mimeType`) dispatch natively here instead
-//! of round-tripping through the BAML engine. `fromFile` is the exception: it
-//! reads a file, which is BAML's `from_file`, so `typescript_src/media.ts`
-//! adds it as a call into the engine.
-//!
-//! These four are runtime-owned stdlib value classes: codegen does NOT emit
-//! a structural class body for them — it re-exports them from
-//! `@boundaryml/baml-bridge` under aliases (`BamlImage as Image`, etc.). See
-//! `00a-spec-codegen-mappings.md` "Stdlib Re-Exports".
-//!
-//! The key is stored inline as a raw `(key, handle_type)` pair (rather than a
-//! `napi::Reference<BamlHandle>`) to avoid napi reference-lifetime complexity;
-//! `ObjectFinalize` on the media class releases the table row. `_fromHandle`
-//! and `_toHandle` clone the table row so the input/output `BamlHandle` and the
-//! media wrapper own independent references.
-
 use bex_project::ConcreteMediaKind;
 use bridge_cffi::handle_cffi::{self, HandleError, HandleParts};
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
@@ -40,7 +19,6 @@ fn create_media(
     mime_type: Option<String>,
     context: &str,
 ) -> napi::Result<(u64, i32)> {
-    // Keep each language's existing argument error and field name.
     for (field, input) in [
         (context, value.as_str()),
         ("mimeType", mime_type.as_deref().unwrap_or_default()),
@@ -88,9 +66,6 @@ macro_rules! define_media_napi_class {
                 Ok(Self { key, handle_type })
             }
 
-            /// Base64 content that was read from `file`: named by its base
-            /// name, with the MIME type it implies unless one is given.
-            /// Reads nothing.
             #[napi(factory, js_name = "fromFileContent")]
             pub fn from_file_content(
                 file: String,
@@ -132,7 +107,6 @@ macro_rules! define_media_napi_class {
                 media_string(self.key, self.handle_type, handle_cffi::media_url, "url")
             }
 
-            /// The base name of the file the content was read from, if any.
             #[napi]
             pub fn name(&self) -> napi::Result<Option<String>> {
                 media_string(self.key, self.handle_type, handle_cffi::media_name, "name")
@@ -158,10 +132,6 @@ macro_rules! define_media_napi_class {
                 )
             }
 
-            /// Internal: build from an existing `BamlHandle`. Used by proto
-            /// decode. Validates the handle's `handle_type` tag matches the
-            /// expected media kind, then clones the table row so the input
-            /// handle stays usable.
             #[napi(factory, js_name = "_fromHandle")]
             pub fn from_handle(handle: &BamlHandle) -> napi::Result<Self> {
                 if handle.handle_type() != $expected_ht as i32 {
@@ -182,8 +152,6 @@ macro_rules! define_media_napi_class {
                 })
             }
 
-            /// Internal: produce a fresh `BamlHandle` pointing at the same
-            /// table row (cloned). Used by inbound encode.
             #[napi(js_name = "_toHandle")]
             pub fn to_handle(&self) -> napi::Result<BamlHandle> {
                 let new_key = handle_clone(self.key, "_toHandle")?;

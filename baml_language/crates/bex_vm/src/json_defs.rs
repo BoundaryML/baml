@@ -1,36 +1,21 @@
-//! The heap's declarations as the JSON inhabitance analysis reads them
-//! ([`baml_type::json_inhabit`]): for the LLM output check, for the empty
-//! values schema-aligned parsing fills `@skip` fields with, and for naming the
-//! union members `baml.json` decoding drops.
-
 use baml_type::json_inhabit::{JsonClass, JsonDefs, JsonField, JsonStatus, JsonVariant};
 use bex_vm_types::{RealizedTy, RuntimeTy, TypeHead, types::Object};
 
 use crate::BexVm;
 
-/// A type the LLM output check rejects wherever a model's answer would have
-/// to fill it, each with the type as the check shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OutputReject {
-    /// `unknown`, which admits every value, so no schema describes it.
     Unknown(String),
-    /// An interface, which admits values of types not known here.
     Interface(String),
-    /// An enum variant type, which the output format has no form for.
     Unrenderable(String),
 }
 
-/// The heap's declarations.
 pub(crate) struct HeapDefs<'vm> {
     pub vm: &'vm BexVm,
-    /// Whether `baml.json` decoding reads them, which takes every type as it
-    /// is: `unknown` and an interface admit JSON values, and an enum variant
-    /// type is a JSON string. The LLM output check rejects those.
     pub decoding: bool,
 }
 
 impl<'vm> HeapDefs<'vm> {
-    /// The declarations as the LLM output check reads them.
     pub(crate) fn output(vm: &'vm BexVm) -> Self {
         Self {
             vm,
@@ -38,7 +23,6 @@ impl<'vm> HeapDefs<'vm> {
         }
     }
 
-    /// The declarations as `baml.json` decoding reads them.
     pub(crate) fn decoding(vm: &'vm BexVm) -> Self {
         Self { vm, decoding: true }
     }
@@ -59,16 +43,12 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
             .iter()
             .filter_map(|arg| RealizedTy::try_from(arg).ok())
             .collect();
-        // A class built only by the runtime has no JSON form: decoding,
-        // parsing, schemas and output formats all refuse it here.
         let Ok(fields) = class.buildable_fields() else {
             return Ok(JsonClass::RuntimeOwned);
         };
         let fields = fields
             .iter()
             .map(|field| {
-                // A runtime-built field carries the exact type it was built
-                // from; a declared one realizes at the class's arguments.
                 let ty = match &field.runtime_type {
                     Some(runtime) => RuntimeTy::from(&runtime.ty),
                     None => field
@@ -109,8 +89,6 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
         Ok(RuntimeTy::from(target))
     }
 
-    /// Decoding reads the JSON media object only for a `baml.media` class;
-    /// another implementer decodes by its fields.
     fn media(&self, head: &TypeHead) -> bool {
         self.vm
             .class_media(*head)
@@ -134,9 +112,6 @@ impl JsonDefs<TypeHead> for HeapDefs<'_> {
         }
     }
 
-    /// A model writes a type that implements `baml.FromLlmOutput` as its
-    /// `Shape`, so the LLM output check reads the shape. `baml.json` decoding
-    /// reads code's JSON, which `baml.FromJson` governs instead.
     fn shape(&self, ty: &RuntimeTy) -> Result<Option<RuntimeTy>, OutputReject> {
         if self.decoding {
             return Ok(None);

@@ -346,7 +346,6 @@ test_deserializer!(
     "TWO"
 );
 
-// Too many ties
 test_failing_deserializer!(
     multi_aliases_2,
     r#"k1 is the best! k-2-3.1_1 is bad. NUMBER_THREE!"#,
@@ -447,8 +446,6 @@ offers and urgency ($^{$_{Ω}$rel}$), which are common traits of spam messages. 
     "SPAM"
 );
 
-// Upstream marks the target `@stream.done`; that only shapes partial parses, and this is a
-// complete one.
 test_deserializer!(
     test_enum_from_string,
     " `k5`\n\nThe category \"k5: User is excited\" is designed to identify and classify user inputs that express strong positive emotions, enthusiasm, or anticipation. This classification applies when the language used by the user conveys an eagerness or thrill about something they are experiencing or expecting.\n\n### Characteristics of Excitement\n- **Emotional Expressions:** The use of exclamation marks, emphatic words like \"amazing,\" \"incredible,\" or \"fantastic.\"\n- **Positive Language:** Use of positive adjectives and adverbs such as \"can't wait,\" \"thrilled,\" \"excited,\" or \"elated.\"\n- **Anticipation:** Statements that show looking forward to an event, result, or item.\n  \n### Examples\n- *\"I can’t wait for the concert tonight! It's going to be amazing!\"*\n- *\"This new game release has me super excited. I've been waiting months for this!\"*\n\n### Long Description:\nWhen a user demonstrates excitement in their communication, it generally reflects an emotional high, eagerness, or intense positivity regarding whatever they are discussing. This could pertain to events like attending a sports game or concert, receiving positive news or achievements, encountering something novel and stimulating (like a new gadget or experience), or anticipating something eagerly awaited.\n\nThe user’s input might include dynamic language that conveys an elevated state of anticipation or satisfaction with an imminent or forthcoming occurrence. Often associated with increased energy levels in the text itself—through phrases like \"so excited!\" or actions (\"counting down until\") — this category taps into the positive psychology aspects, depicting a scenario where the user feels joyous eagerness and anticipatory pleasure.\n\nUnderstanding excitement is crucial because it can drive engagement, motivation, and personal enthusiasm which might influence decision-making and behavior. Recognizing exciting expressions helps in tailoring responses or actions that resonate with the user's emotional state, maintaining an enthusiastic interaction, and potentially amplifying positive outcomes.",
@@ -461,13 +458,6 @@ test_deserializer!(
     },
     "SPAM"
 );
-
-// ============================================================================
-// Matching a variant by its `@description`
-//
-// The output format renders a variant as `<name>: <description>`, so models
-// answer with the description alone, or with the whole rendered line.
-// ============================================================================
 
 fn described_category_db() -> TypeRefDb<'static, &'static str> {
     baml_db! {
@@ -519,7 +509,6 @@ test_deserializer!(
     ["ONE", "TWO", "THREE"]
 );
 
-// An alias replaces the name, with or without a description alongside it.
 test_failing_deserializer!(
     description_does_not_restore_aliased_name,
     r#"ONE"#,
@@ -536,8 +525,6 @@ fn colliding_description_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// A variant's name outranks another variant's description of the same text, whichever is
-// declared first.
 test_deserializer!(
     name_outranks_another_variants_description,
     r#"SECOND"#,
@@ -559,7 +546,6 @@ fn day_db() -> TypeRefDb<'static, &'static str> {
         enum Day {
             ONE @description("MONDAY"),
             TWO @description("TUESDAY"),
-            // Blank descriptions are not match candidates.
             THREE @description("  ")
         }
         class DayEntry {
@@ -585,7 +571,6 @@ test_deserializer!(
     "TWO"
 );
 
-// The name still matches when the variant has a description.
 test_deserializer!(
     name_with_description,
     r#"TWO"#,
@@ -617,7 +602,6 @@ test_deserializer!(
     {"day": "ONE", "note": "rest"}
 );
 
-// Every element survives: one named by its description, one by its name.
 test_deserializer!(
     description_in_list_of_classes,
     r#"[{"day": "MONDAY", "note": "rest"}, {"day": "TWO", "note": "run"}]"#,
@@ -641,13 +625,6 @@ test_deserializer!(
     "ONE"
 );
 
-// ============================================================================
-// Enum atomic streaming behavior
-//
-// Enums are atomic: incomplete enum values should be excluded in streaming.
-// ============================================================================
-
-// Incomplete enum in array is excluded (atomic behavior)
 test_partial_deserializer!(
     test_enum_in_array_partial_excluded,
     r#"["RED", "GR"#,
@@ -669,7 +646,6 @@ fn enum_field_db() -> TypeRefDb<'static, &'static str> {
     }
 }
 
-// An incomplete enum has no partial parse, so the nullable field falls back to `null`.
 test_partial_deserializer!(
     test_enum_field_partial_null,
     r#"{"color": "RE"#,
@@ -678,7 +654,6 @@ test_partial_deserializer!(
     {"color": null}
 );
 
-// Complete enum value is fine
 test_deserializer!(
     test_enum_field_complete,
     r#"{"color": "RED"}"#,

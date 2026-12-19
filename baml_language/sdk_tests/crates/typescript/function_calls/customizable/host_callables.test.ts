@@ -41,7 +41,6 @@ import {
 import { isTestRuntime } from "./test_runtime.js";
 
 describe("function_calls — generated SDK host callables", () => {
-  // SDK_PARITY_LINT(skip): TypeScript callback typing regression for explicit throws never
   it("host_callables_throws_never_accepts_sync_and_async_callbacks_typescript_only", async () => {
     await expect(callback_probe(value => value)).resolves.toBe("native callback");
     const calls: string[] = [];
@@ -60,9 +59,6 @@ describe("function_calls — generated SDK host callables", () => {
   });
 
   it("host_callables_async_callable_runs_to_completion", async () => {
-    // A Promise-returning callback runs to completion: the bridge awaits it.
-    // Node cannot block on a Promise, so this goes through the async entry;
-    // the sync entry rejects async callbacks (see callable_lifecycle).
     const cb = async (x: number) => {
       await Promise.resolve();
       return `async-${x}`;
@@ -84,19 +80,16 @@ describe("function_calls — generated SDK host callables", () => {
     await expect(call_int_callback(cb, 21)).resolves.toBe(42);
   });
 
-  // SDK_PARITY_LINT(skip): exercises the Node bridge's JavaScript number encoding for float host returns
   it("host_callables_resolves_integral_number_for_float_return", async () => {
     await expect(call_float_callback(() => 1)).resolves.toBe(1);
   });
 
-  // SDK_PARITY_LINT(skip): exercises JavaScript's distinct number and bigint host representations
   it("host_callables_preserves_number_kind_for_float_bigint_union", async () => {
     const result = await call_float_bigint_union_callback(() => 1);
     expect(result).toBe(1);
     expect(typeof result).toBe("number");
   });
 
-  // SDK_PARITY_LINT(skip): exercises the Node bridge's JavaScript number encoding in generated classes
   it("host_callables_resolves_integral_number_for_float_class_field", async () => {
     await expect(
       call_float_class_callback(() => new FloatSize({ width: 612 })),
@@ -123,9 +116,6 @@ describe("function_calls — generated SDK host callables", () => {
     expect(nextValue.callSync()).toBe(42);
   });
 
-  // A unit callable has no result to carry in either direction: a host
-  // callback returns `null` whatever its arity, and calling a BAML closure
-  // returned to the host yields `null`.
   it("host_callable_void_signatures", async () => {
     const seen: unknown[][] = [];
     const one = (value: number) => {
@@ -171,17 +161,12 @@ describe("function_calls — generated SDK host callables", () => {
   });
 
   it("host_callable_two_cbs_callbacks_named_f_and_f_returns_both_run", async () => {
-    // Two callback parameters whose names differ by a `_returns` suffix each
-    // keep their own callback: `f(1) + f_returns(2)`.
     await expect(
       two_cbs((x: number) => x * 10, (x: number) => x * 100),
     ).resolves.toBe(210);
   });
 
   it("host_callable_hof_receives_a_baml_closure", async () => {
-    // BAML hands the callback a closure of its own; it arrives as a plain
-    // JavaScript function, calls back into BAML each time it is called, and
-    // the callback's result flows back out through `hof`.
     const received: unknown[] = [];
     const cb = (f: { callSync(x: number): number }) => {
       received.push(f);
@@ -384,17 +369,11 @@ describe("function_calls — generated SDK host callables", () => {
     const pending = call_with_callback(callback, 12, { $baml: { cancel: ctx } });
     await wasDispatched;
     initializeRuntimeFromBlob(BYTECODE);
-    // A token is a reference into the runtime that made it, which a
-    // replacement retires: the new runtime refuses it.
     expect(() => ctx.cancel_sync()).toThrow(/stale or belongs to a different BAML runtime/);
-    // The call it was made for runs on in the retired runtime, which
-    // finishes it before shutting down.
     settle("late after replacement");
     await expect(pending).resolves.toBe("late after replacement");
   });
 
-  // FinalizationRegistry scheduling is nondeterministic and the runners do not expose forced GC; deterministic registry release is covered by the raw Web bridge tests.
-  // SDK_PARITY_LINT(skip): callable release coverage depends on host weak-reference support and remains nondeterministic
   it.skip("host_callables_release_fires_on_drop_of_callable", async () => {
     async function callAndDrop(): Promise<WeakRef<object>> {
       let cb: ((x: number) => string) | undefined = (x: number) => `${x}`;
@@ -483,11 +462,6 @@ describe("function_calls — generated SDK host callables", () => {
   });
 
   it("host_callables_call_with_throwing_in_baml_catches_host_callable_error", async () => {
-    // The fixture's body is `callback(x) catch (e) { _ => "caught:" + e.class_name }`.
-    // Now that sysop throws are injected into the VM's exception unwinder, the
-    // BAML `catch` actually fires and the function resolves to the caught
-    // string — instead of the pre-fix behaviour where the throw escaped the
-    // catch and surfaced to the host as a `baml.errors.HostCallable` reject.
     const cb = (_x: number): string => {
       throw new Error("boom from host");
     };
@@ -504,47 +478,23 @@ describe("function_calls — generated SDK sync guard for host callables", () =>
   });
 });
 
-// Optional args × host callables (the combination): a host callable whose
-// own type carries optional parameters (`(x: int, y?: int, z?: int) -> int`).
-// Defaults aren't allowed inside a callable type — only the `?` optional marker
-// — so the host's own default is the only source of a value when BAML omits the
-// arg. `y` and `z` cross the boundary by name, so each can be supplied or
-// omitted independently.
 describe("function_calls — optional-arg host callables (the combination)", () => {
-  // The callback type codegens with the optional args grouped into a trailing
-  // `$opts` object — `(x: number, $opts?: { y?: number; z?: number }) => number`
-  // — mirroring the convention for *calling* a BAML function. The engine
-  // dispatches positionally + by-name; the bridge's dispatch decoder
-  // (`makeHostCallableDispatch` in `proto.ts`) folds the supplied optionals back
-  // into the `$opts` object, so the callback below reads `$opts`. It returns
-  // `x*100 + y*10 + z` so each test can read off which optionals were delivered
-  // (omitted ones fall back to the callback's own `?? 8` / `?? 9`).
   const cb = (x: number, $opts?: { y?: number; z?: number }) =>
     x * 100 + ($opts?.y ?? 8) * 10 + ($opts?.z ?? 9);
 
   it("host_callables_omits_both_optionals_so_the_callback_s_own_defaults_apply", async () => {
-    // `callback(x)` supplies neither optional; both are dropped before dispatch,
-    // so the callback runs with no `$opts` object and its own `?? 8` / `?? 9`
-    // fill them, yielding `5*100 + 8*10 + 9 = 589`.
     await expect(
       call_callback_with_optional_args_all_unset(cb, 5),
     ).resolves.toEqual([589]);
   });
 
   it("host_callables_delivers_a_single_supplied_optional_by_name_defaulting_the_rest", async () => {
-    // Two calls each supplying exactly one optional: `callback(x, y = 2)`
-    // (→ 500 + 20 + 9 = 529) then `callback(x, z = 3)` (→ 500 + 80 + 3 = 583).
-    // Optionals cross by name, so each supplied value lands in `$opts` and the
-    // omitted one falls back to the default — including the case where the
-    // leading `y` is skipped while `z` is supplied.
     await expect(
       call_callback_with_optional_args_partially_set(cb, 5),
     ).resolves.toEqual([529, 583]);
   });
 
   it("host_callables_delivers_both_supplied_optionals_in_one_opts_object", async () => {
-    // `callback(x, y = 2, z = 3)` supplies both optionals; both arrive in `$opts`
-    // and override the callback's defaults.
     await expect(
       call_callback_with_optional_args_all_set(cb, 5),
     ).resolves.toEqual([523]);

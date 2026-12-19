@@ -1,5 +1,3 @@
-// Roundtrip coverage for `Baml.void` — port of python_pydantic2
-// `roundtrip_tests/test_void.py`. `void` return lowers to Swift `Void`.
 import XCTest
 import Baml
 

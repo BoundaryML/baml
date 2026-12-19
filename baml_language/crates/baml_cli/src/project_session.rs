@@ -1,17 +1,3 @@
-//! One shared setup path for every command that loads a BAML project.
-//!
-//! `check`, `run`, `test`, `pack`, `generate`, `describe`, and `codequality`
-//! all need the same preamble — resolve the project, read sources, build the
-//! salsa database — and [`ProjectSession`] is the single implementation.
-//!
-//! The phases stay separate on purpose:
-//!
-//! 1. [`ProjectSession::open`] / [`ProjectSession::open_lenient`] — resolve +
-//!    read sources + build the salsa database. No expensive compiler work.
-//! 2. [`ProjectSession::prime`] — parallel per-file semantic-index prime for
-//!    commands that query whole-package aggregates without running the check
-//!    collectors (which prime internally): `generate`, `describe`.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -22,23 +8,15 @@ use crate::project_load::{
     resolve_search_start,
 };
 
-/// The optimization level every CLI compile uses (the emit default).
 pub(crate) const CLI_OPT_LEVEL: OptLevel = OptLevel::Two;
 
-/// A loaded project: the shared preamble every project-consuming command
-/// starts from.
 pub(crate) struct ProjectSession {
     pub(crate) resolved: ResolvedProject,
     pub(crate) db: ProjectDatabase,
-    /// The user's package — the `Workspace` root the project's sources were
-    /// added under — which every command-level query is asked of.
     pub(crate) package: SourceRoot,
 }
 
 impl ProjectSession {
-    /// Strict open of the one package `command` acts on: the one called `name`,
-    /// else the one `from` is in, else the only one. The session may still have
-    /// zero files — commands own their empty-project error text.
     pub(crate) fn open(from: Option<&Path>, name: Option<&str>, command: &str) -> Result<Self> {
         Self::open_package(&Scope::open(from)?.one(name, command)?)
     }
@@ -47,10 +25,6 @@ impl ProjectSession {
         Self::from_resolved(resolve_package(package)?)
     }
 
-    /// Lenient open for introspection commands (`describe`): never fails on a
-    /// missing or invalid `baml.toml`. Outside any project the session is an
-    /// empty database rooted at the search directory — introspection always has
-    /// *something* to work with.
     pub(crate) fn open_lenient(
         from: Option<&Path>,
         name: Option<&str>,
@@ -63,7 +37,6 @@ impl ProjectSession {
         Self::from_resolved(resolved)
     }
 
-    /// A session with the standard library and no package's code.
     pub(crate) fn projectless(from: Option<&Path>) -> Result<Self> {
         let folder = project_search_dir(&resolve_search_start(from)?);
         Self::from_resolved(ResolvedProject::projectless(folder))
@@ -78,10 +51,6 @@ impl ProjectSession {
         })
     }
 
-    /// Parallel per-file semantic-index prime. Commands that query
-    /// whole-package aggregates *outside* the check collectors (`generate`,
-    /// `describe`) call this so the aggregate fold is parallel-fed instead of
-    /// a serial parse of the project. Harmless to call twice.
     pub(crate) fn prime(&self) {
         baml_db::prime_file_indexes_parallel(&self.db);
     }
@@ -103,8 +72,6 @@ impl ProjectSession {
         &self.resolved.package.root
     }
 
-    /// Whether any source would change under `baml fmt` — the shared input
-    /// for `run`/`pack`'s format advisory.
     pub(crate) fn needs_format_hint(&self) -> bool {
         self.resolved
             .package

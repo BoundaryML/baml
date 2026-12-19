@@ -520,7 +520,6 @@ body:has([data-slot="docs"]) footer {
   color: var(--muted-foreground);
 }
 
-/* Section links stay quiet until the reader wants to share one. */
 .typeset :is(h1, h2, h3, h4, h5, h6) > a[data-card] {
   text-decoration: none;
 }
@@ -854,7 +853,6 @@ body:has([data-slot="docs"]) footer {
   display: block;
 }
 
-/* Keep syntax colors readable while marking the role of selected code. */
 [data-highlight="success"] {
   --highlight-color: #248553;
 }
@@ -1027,7 +1025,6 @@ body:has([data-slot="docs"]) footer {
   color: var(--foreground);
 }
 
-/* Image-input examples keep the source image readable beside its result. */
 .vision-result {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1094,13 +1091,10 @@ body:has([data-slot="docs"]) footer {
   }
 }
 
-/* Leave section headings visible below the book's persistent reading controls. */
 [data-book-perspective] .typeset [id] {
   scroll-margin-block-start: calc(var(--book-controls-height, 6rem) + 1rem);
 }
 
-/* Reserve the expanded height so compacting the sticky control cannot shift
-   the article or oscillate at the sticky boundary. Only the visible row paints. */
 .book-reading-sticky {
   height: 4.625rem;
   pointer-events: none;
@@ -1239,7 +1233,6 @@ body:has([data-slot="docs"]) footer {
   }
 }
 
-/* Perspective comparisons label the transfer, not whether a language is good. */
 .perspective-note,
 .perspective-section,
 .perspective-key-item {

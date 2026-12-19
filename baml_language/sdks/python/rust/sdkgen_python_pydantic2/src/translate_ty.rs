@@ -1,10 +1,3 @@
-//! Pure `Ty` -> Python type-expression translation for the phase-G3
-//! emitter rewrite.
-//!
-//! Rule sources:
-//! - `.humanlayer/tasks/clientpython/09b-codegen-rules.md` §6, §9
-//! - `.humanlayer/tasks/clientpython/11e-phaseg3-ty-translator.md`
-
 use std::collections::BTreeMap;
 
 use baml_base::{Literal, MediaKind, qualified_name::AI_STREAM_STREAM};
@@ -21,43 +14,12 @@ use crate::{
 pub(crate) struct TranslateCtx {
     pub(crate) current_leaf: LeafPath,
     pub(crate) self_ref: Option<SelfRef>,
-    /// 18c: set when emitting the body of a recursive
-    /// `typing_extensions.TypeAliasType` alias. The RHS of a
-    /// `TypeAliasType(...)` call evaluates eagerly at module load, so
-    /// every named reference in the body — same-leaf, cross-leaf,
-    /// root-routed — must be emitted as a string forward-ref to avoid
-    /// `NameError`. Same-leaf hoisting (recursive aliases land above
-    /// the rest of the leaf) and `TYPE_CHECKING`-guarded cross-leaf
-    /// imports both leave the names absent at line-eval time; the
-    /// quoted form defers resolution until pydantic walks the alias
-    /// later.
     pub(crate) defer_name_refs: bool,
-    /// `.pyi`-only: maps each optional-argument `Ty::Function` in the leaf to
-    /// the name of the `typing.Protocol` emitted for it. A function *type*
-    /// (`typing.Callable[[…], R]`) cannot express per-parameter optionality,
-    /// so a callback with optional params is rendered as a named Protocol
-    /// whose `__call__` carries the precise signature; the type expression for
-    /// such a callable is just that Protocol's name. Absent (`None`) in the
-    /// runtime `.py` path, where callable types fall back to
-    /// `typing.Callable[..., R]` (Protocol classes are stub-only).
     pub(crate) callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>>,
-    /// `.pyi`-only: maps each `Ty::Function` in the leaf whose values BAML
-    /// makes to the name of the `typing.Protocol` emitted for it, which has
-    /// the handle and the async entry path of a BAML closure.
     pub(crate) returned_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>>,
-    /// Rewrite source `ai.stream.Stream<T>` to the underlying host
-    /// `_BamlStream` type. `Stream` is a host re-export rather than a normal
-    /// generated class, so retaining the source spelling in annotations is
-    /// not valid Python codegen.
     pub(crate) type_stream_accessors: bool,
-    /// Stub-only: include the generated terminal marker in the raw-next stream
-    /// type argument so `next()` is typed as `T | Done`. Runtime annotations
-    /// keep only `T`; the `.pyi` is the authoritative public typing surface.
     pub(crate) include_stream_done: bool,
-    /// Shared declaration/module projection. Translator-only unit tests may
-    /// leave this unset to exercise the identity fallback.
     pub(crate) names: Option<std::rc::Rc<PythonNames>>,
-    /// Raw `TypeVar` spelling -> projected Python spelling in this scope.
     pub(crate) type_var_names: BTreeMap<String, String>,
 }
 
@@ -67,29 +29,13 @@ pub(crate) struct SelfRef {
     pub(crate) bare_name: String,
 }
 
-/// Which side makes the function values of a type. It decides the Python
-/// type of a callable: what it returns, and which Protocol names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallableSide {
-    /// The host may have made the callable: a function argument, a class
-    /// field, a type alias. It may be an `async def`: the bridge runs the
-    /// coroutine it returns to completion (`baml_bridge._dispatch`), so the
-    /// return type admits that coroutine too.
-    ///
-    /// A position that either side fills (a field of a class that the host
-    /// builds and that BAML returns) is on this side as well. A callable that
-    /// BAML made is also a value of the host's type: it returns a coroutine
-    /// of the value, and it takes every callback a host callable is given. So the host's
-    /// type is the one that every value of the position has.
     Host,
-    /// Only BAML makes the callable: a returned function, an argument of a
-    /// host callback. Calling it is async, as for generated functions: the
-    /// call returns a coroutine of the value (`call_sync` blocks instead).
     Baml,
 }
 
 impl CallableSide {
-    /// The side that makes the parameters of a function this side makes.
     pub(crate) fn of_params(self) -> Self {
         match self {
             Self::Host => Self::Baml,
@@ -97,8 +43,6 @@ impl CallableSide {
         }
     }
 
-    /// The Python return type of a callable this side makes, for a BAML
-    /// return type rendered as `ret`.
     fn return_ty(self, ret: &str) -> String {
         match self {
             Self::Host => host_callback_return_ty(ret),
@@ -107,20 +51,14 @@ impl CallableSide {
     }
 }
 
-/// What a host callback may return for a BAML return type rendered as `ret`:
-/// the value, or the coroutine of an `async def` callback. Spelled with
-/// `typing.Union` so the annotation also evaluates where `X | Y` does not.
 pub(crate) fn host_callback_return_ty(ret: &str) -> String {
     format!("typing.Union[{ret}, typing.Coroutine[typing.Any, typing.Any, {ret}]]")
 }
 
-/// The Python type of `ty` where the host supplies the value: a function
-/// argument, a class field, a type alias.
 pub(crate) fn translate_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
     translate_ty_from(ty, ctx, CallableSide::Host)
 }
 
-/// The Python type of a parameter of a host callback: BAML supplies the value.
 pub(crate) fn translate_callback_param_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
     translate_ty_from(ty, ctx, CallableSide::Baml)
 }
@@ -140,7 +78,6 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
         }
         Ty::Literal(Literal::Bool(true), ..) => "typing.Literal[True]".to_string(),
         Ty::Literal(Literal::Bool(false), ..) => "typing.Literal[False]".to_string(),
-        // Python does not allow float parameters to typing.Literal.
         Ty::Literal(Literal::Float(_), ..) => "typing.Any".to_string(),
         Ty::Uint8Array => "bytes".to_string(),
         Ty::Media(MediaKind::Image) => media_ref("Image", ctx),
@@ -213,9 +150,6 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
                 .join(", ")
         ),
         Ty::Union(items) => {
-            // `T | null` (a single non-null member plus null) is optionality —
-            // emit idiomatic `typing.Optional[T]`. Multi-member nullable unions
-            // fall through to `typing.Union[A, B, None]` (Null → "None").
             let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
             if non_null.len() == 1 && non_null.len() < items.len() {
                 format!(
@@ -240,10 +174,6 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
         | Ty::PromptAst
         | Ty::Future(..) => "typing.Any".to_string(),
         Ty::Function { params, ret, .. } => {
-            // A callable that `typing.Callable` cannot describe is emitted as
-            // a named `typing.Protocol`, and the type expression here is that
-            // Protocol's name: a host callback with optional params, and
-            // every callable that BAML makes.
             let protocols = match side {
                 CallableSide::Host => &ctx.callback_protocols,
                 CallableSide::Baml => &ctx.returned_protocols,
@@ -255,8 +185,6 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
                 .iter()
                 .any(|param| param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional);
             if has_optional {
-                // Runtime `.py` path (no Protocol map): `typing.Callable` can't
-                // express per-param optionality, so widen the arg list.
                 format!(
                     "typing.Callable[..., {}]",
                     side.return_ty(&translate_ty_from(ret, ctx, side))
@@ -277,10 +205,6 @@ fn translate_ty_from(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String 
     }
 }
 
-/// Whether the class `name` is a host's own value, which crosses as the
-/// host's handle to it and so renders as the runtime's `_BamlPyHandle`.
-/// Without the declaration projection (translator-only unit tests) no class
-/// is.
 pub(crate) fn is_host_value(name: &Name, names: Option<&PythonNames>) -> bool {
     match names.and_then(|names| names.crossing(name)) {
         Some(ClassCrossing::HostValue) => true,
@@ -296,9 +220,6 @@ pub(crate) fn is_host_value(name: &Name, names: Option<&PythonNames>) -> bool {
     }
 }
 
-/// Async iteration consumes the raw `next()` protocol: `Done` terminates the
-/// iterator and top-level null partials are skipped. Render the value that can
-/// actually reach the loop body rather than reusing the broader next type.
 fn translate_stream_yield_ty(ty: &Ty, ctx: &TranslateCtx, side: CallableSide) -> String {
     match ty {
         Ty::Null => "typing_extensions.Never".to_string(),
@@ -351,20 +272,6 @@ fn should_quote_self_ref(name: &Name, ctx: &TranslateCtx) -> bool {
     }
 }
 
-/// 18c: in a recursive-alias body, every named reference is emitted as
-/// a string forward-ref. The body is the RHS of a `TypeAliasType(...)`
-/// call which evaluates eagerly at module load, but the names it can
-/// touch are unavailable then:
-///
-/// - same-leaf names: the recursive alias is hoisted to the top of
-///   the leaf, so the class/alias/enum being referenced may not yet
-///   be defined when this line runs.
-/// - cross-leaf and root-routed names: their imports live under
-///   `if typing.TYPE_CHECKING:` (false at runtime), so the symbols
-///   aren't present in the module's runtime globals.
-///
-/// Quoting them as forward-ref strings defers resolution to pydantic's
-/// schema-build pass, which walks the alias lazily.
 fn should_defer_name_ref(ctx: &TranslateCtx) -> bool {
     ctx.defer_name_refs
 }
@@ -401,9 +308,6 @@ fn projected_bare_name(name: &Name, ctx: &TranslateCtx) -> String {
     )
 }
 
-/// The Python type of `ty` where BAML supplies the value: what a function
-/// returns. Function values returned by BAML expose controls and an async
-/// entry path.
 pub(crate) fn translate_return_ty(ty: &Ty, ctx: &TranslateCtx) -> String {
     translate_ty_from(ty, ctx, CallableSide::Baml)
 }
@@ -463,9 +367,6 @@ mod tests {
         }
     }
 
-    /// Mirrors how `render_type_alias` builds the ctx for a recursive
-    /// alias's RHS: `defer_name_refs` is on, `self_ref` is set, and
-    /// every named leaf in the body becomes a string forward-ref.
     fn ctx_recursive_alias_body(
         current_segments: &[&str],
         self_segments: &[&str],
@@ -589,8 +490,6 @@ mod tests {
         }
     }
 
-    /// A function that BAML returns is BAML-made: a call returns a coroutine
-    /// of the value. The callbacks the host passes into it are host-made.
     #[test]
     fn returned_callable_returns_its_value_and_takes_host_callbacks() {
         let returned = callable(
@@ -610,9 +509,6 @@ mod tests {
         );
     }
 
-    /// A callable is named by the Protocol of the side that makes it, at
-    /// every depth: the same function type is a different Python type as a
-    /// host callback and as a BAML closure.
     #[test]
     fn callable_takes_the_protocol_of_the_side_that_makes_it() {
         let optional = callable(
@@ -639,7 +535,6 @@ mod tests {
             "_BamlReturned1"
         );
 
-        // A host callback is handed a BAML closure, and returns a host one.
         let takes = callable(vec![callable_param(optional.clone())], Box::new(Ty::Bool));
         assert_eq!(
             translate_ty(&takes, &ctx),
@@ -650,7 +545,6 @@ mod tests {
             translate_ty(&gives, &ctx),
             "typing.Callable[[], typing.Union[_HostCallback, typing.Coroutine[typing.Any, typing.Any, _HostCallback]]]",
         );
-        // A list keeps the side of the value that holds it.
         assert_eq!(
             translate_return_ty(&list(Box::new(optional)), &ctx),
             "typing.List[_BamlReturned1]",
@@ -986,7 +880,6 @@ mod tests {
                 ctx: ctx(&["lorem"]),
                 expected: "typing.Callable[..., typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]",
             },
-            // A callable that BAML hands to a host callback returns its value.
             Case {
                 label: "callable that takes a callable",
                 ty: callable(
@@ -999,7 +892,6 @@ mod tests {
                 ctx: ctx(&["lorem"]),
                 expected: "typing.Callable[[typing.Callable[[int], typing.Coroutine[typing.Any, typing.Any, str]]], typing.Union[bool, typing.Coroutine[typing.Any, typing.Any, bool]]]",
             },
-            // A callable that a host callback returns is host-made too.
             Case {
                 label: "callable that returns a callable",
                 ty: callable(
@@ -1075,12 +967,6 @@ mod tests {
                 ctx: ctx_with_self(&["util"], &["util"], "RecList"),
                 expected: "typing.List[Other]",
             },
-            // 18c: real recursive-alias bodies set `defer_name_refs`,
-            // which forces every named leaf to be a string forward-ref
-            // — including same-leaf siblings, cross-leaf names, and
-            // root-routed names. The RHS of `TypeAliasType(...)`
-            // evaluates eagerly at module load and these names aren't
-            // in scope then (hoisting + TYPE_CHECKING guards).
             Case {
                 label: "recursive body quotes same-leaf sibling",
                 ty: list(Box::new(class_ty(name("user", &["util"], "Other"), vec![]))),
@@ -1142,7 +1028,6 @@ mod tests {
                 ctx: ctx(&["lorem"]),
                 expected: "typing.Union[Resume, vendor.aws.s3.Bucket, baml.http.Response]",
             },
-            // Generics — `13a` §3.1, §3.2, §3.4.
             Case {
                 label: "generic class same leaf concrete int",
                 ty: class_ty(name("user", &["lorem"], "Box"), vec![Ty::Int]),

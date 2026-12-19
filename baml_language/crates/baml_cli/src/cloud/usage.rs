@@ -1,5 +1,3 @@
-//! `baml cloud usage`.
-
 use std::{
     borrow::Cow,
     io::{self, Write},
@@ -24,7 +22,6 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum UsageCommands {
-    /// Show how much the organization recorded, day by day.
     #[command(
         after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get\n\n  Show the last week:\n    baml cloud usage get --days 7"
     )]
@@ -41,17 +38,14 @@ impl UsageCommands {
 
 #[derive(Args, Debug)]
 pub(crate) struct UsageGetArgs {
-    /// How many days back from now to report.
     #[arg(long, value_name = "N", default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..))]
     pub days: u32,
 }
 
-/// An organization's usage over a period.
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub(crate) struct UsageReport(Usage);
 
-/// A data volume Boundary may not have measured yet.
 fn volume(style: &Style, volume: Option<i64>) -> String {
     volume.map_or_else(|| style.dim("-"), count_bytes)
 }

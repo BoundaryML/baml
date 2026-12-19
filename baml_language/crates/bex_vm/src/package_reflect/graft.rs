@@ -1,51 +1,3 @@
-//! The loader for runtime-compiled output: one [`EmittedPackage`] grafted
-//! onto the heap as a runtime package's image — a fresh `Package.compile`
-//! package. The runtime twin of the
-//! static linker: the same unit convention read the same way, with pointers
-//! where the linker writes image indices and fresh dynamic tags where it
-//! assigns image positions.
-//!
-//! # What binds what
-//!
-//! A unit names everything foreign by [`DeclKey`]: a dependency SLOT and a
-//! declaration PATH. A slot binds to a package object — `SELF` is the
-//! package being loaded, a direct edge is the package in its dependency
-//! table (an artifact's pins), a prelude name is the
-//! host image's package — and a path resolves through the bound package's
-//! own tables, kind-directed. Nothing is looked up by a rendered spelling.
-//!
-//! An interface body has no name in any table. Within its own package it is
-//! addressed through the package's slot entry — the tail reaching a body the
-//! package pooled. From a dependency, a default body is the function its
-//! interface binds, and a provided body is the function in the dependency's
-//! cell for its path, exactly as a free function is.
-//!
-//! # The image
-//!
-//! The package's object table is the operand space: the unit's and the
-//! tail's locals in their order, and one entry per distinct declaration the
-//! package imports. An import the image already holds — the unit's own
-//! reached from its tail, a prelude class named twice — is that entry, so the
-//! table grows by what a load declares and first reaches, never by what it
-//! repeats.
-//!
-//! # Publish once
-//!
-//! A load builds the package's next image in full — its objects and cells,
-//! the declaration and slot tables that index them, its rules, and the
-//! tail — and writes it into the package object once, at the end. The tail
-//! names the unit's
-//! declarations as `SELF` imports, so own resolution reads the image being
-//! built, never the package object. A load that fails publishes nothing: the
-//! package is exactly what it was, and what the load allocated is garbage.
-//!
-//! # Allocation and collection
-//!
-//! Every pointer here is held in plain locals across allocations. That is
-//! sound for the same reason it is in the rest of the reflection natives: a
-//! native call runs between safepoints, and the collector moves nothing
-//! until the VM reaches one.
-
 use std::collections::{HashMap, HashSet};
 
 use baml_linker_types::{
@@ -73,17 +25,12 @@ use crate::{
     errors::{VmInternalError, VmRustFnError},
 };
 
-/// Why a compiled unit failed to load into its package.
 pub(crate) enum LinkError {
-    /// The unit does not fit the package or the dependencies it binds.
     Link(String),
     Internal(VmInternalError),
 }
 
 impl LinkError {
-    /// The error the loading native returns: a link failure throws
-    /// `reflect.errors.InvalidArgument`, since `reflect` does not depend on
-    /// `baml`.
     pub(super) fn into_native_error(self, vm: &mut BexVm) -> VmRustFnError {
         match self {
             Self::Link(message) => super::type_kinds::invalid_argument(vm, message),
@@ -92,11 +39,9 @@ impl LinkError {
     }
 }
 
-/// How a patch's unit relates to the package it updates.
 #[derive(Clone, Copy)]
 pub(crate) struct PatchPlan<'a> {
     pub(crate) live: HeapPtr,
-    /// Whether the declaration at this path is the live one, unchanged.
     pub(crate) keep: &'a dyn Fn(&DeclPath) -> bool,
 }
 
@@ -109,46 +54,22 @@ impl PatchPlan<'_> {
     }
 }
 
-/// Whose image a load extends.
 #[derive(Clone, Copy)]
 pub(crate) enum LoadTarget<'a> {
-    /// A fresh `Package.compile` package: its tables start empty, so its
-    /// unit imports nothing at `SELF` — the static linker's malformed-unit
-    /// rule — and only the tail names the unit just loaded.
     Package,
-    /// A new version of a live package (a hot swap patch): what `keep`
-    /// says is unchanged binds to the live package's objects.
     Patch(&'a PatchPlan<'a>),
 }
 
-/// What a load produced beyond the tables it filled.
 pub(crate) struct Loaded {
-    /// The package's `$init`, when its tail has one.
     pub(super) init: Option<HeapPtr>,
-    /// A patch's commits in execution order: each helper's pointer and the
-    /// package slot of the cell it commits into.
     pub(crate) commits: Vec<(HeapPtr, usize)>,
 }
 
-/// One initializer a hot swap patch runs: the tail slot of the helper
-/// computing the value and the `let` whose cell receives it.
 pub(crate) struct Commit<'a> {
     pub(crate) helper: u32,
     pub(crate) target: &'a LocalName,
 }
 
-/// Graft `emitted` onto `package_ptr`'s image. The package object already
-/// exists (its dependency table is what slots bind through); on return its
-/// declaration tables, slot table, object table, rules, and `$init`s hold
-/// the output — written once, after the whole load succeeded — and the
-/// tail's `$init` is returned for the caller to run.
-///
-/// # Errors
-///
-/// A dependency the package cannot bind, an import naming nothing in the
-/// bound package, an operand outside the unit, a switch table no hash
-/// separates, or a commit into a cell the package does not own: each is a
-/// link error, never a dangling reference, and leaves the package untouched.
 pub(crate) fn load_package(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
@@ -168,8 +89,6 @@ pub(crate) fn load_package(
             misplaced.bucket
         )));
     }
-    // A package's unit imports nothing at `SELF` — the static linker's
-    // malformed-unit rule — and only the tail names the unit just loaded.
     if let Some(entry) = unit
         .object_imports
         .iter()
@@ -201,8 +120,6 @@ pub(crate) fn load_package(
         &unit.object_imports,
         &reuse,
     )?;
-    // The unit's own slots — every function and `let` in export order — then
-    // one slot per global import that copies a dependency's value.
     let base_slot = image.cells.len();
     let local_count = unit.exports.globals.len();
     image
@@ -216,9 +133,6 @@ pub(crate) fn load_package(
         import_slots,
     };
 
-    // Relocation: every operand and head of every owned object, then the
-    // rules the unit declares. The unit's slots are filled once the objects
-    // are published, since filling them checks each object's kind.
     let mut functions = relocate_all(vm, &mut image, &space, pending)?;
     slot_unit_functions(vm, &mut image, unit, &space.locals, base_slot)?;
     if let LoadTarget::Patch(plan) = target {
@@ -226,8 +140,6 @@ pub(crate) fn load_package(
     }
     let type_count = unit.type_object_count();
     for rule in &unit.impl_rules {
-        // A rule over a body the live package already has is the live rule:
-        // dispatch finds the live body, and its redirect reaches a new one.
         if rule.methods.iter().any(|(_, body)| {
             reuse.contains_key(&(type_count + body.code_offset as usize))
                 || matches!(target, LoadTarget::Patch(plan)
@@ -276,17 +188,13 @@ pub(crate) fn load_package(
     Ok(Loaded { init, commits })
 }
 
-/// What a tail added to the image beyond its objects and cells.
 #[derive(Default)]
 struct LoadedTail {
     init: Option<HeapPtr>,
     commits: Vec<(HeapPtr, usize)>,
-    /// The tail's functions, for [`verify_operand_stacks`].
     functions: Vec<HeapPtr>,
 }
 
-/// Graft a package's tail after its unit: the `let` helpers and `$init`,
-/// each in a slot of its own.
 fn load_tail(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
@@ -363,11 +271,7 @@ fn load_tail(
     })
 }
 
-/// The one write of a load into its package: every table, the cells and
-/// objects, the rules, and the tail's `$init`.
 fn publish(vm: &mut BexVm, package_ptr: HeapPtr, image: Image, init: Option<HeapPtr>) {
-    // SAFETY: a package being loaded is reachable through its pointer, but no
-    // reader consults its tables until this write makes the load visible.
     #[expect(unsafe_code, reason = "write a package before its load is visible")]
     let mut metered = unsafe { vm.get_object_mut(package_ptr) };
     let Object::Package(package) = &mut *metered else {
@@ -392,12 +296,9 @@ fn publish(vm: &mut BexVm, package_ptr: HeapPtr, image: Image, init: Option<Heap
     };
     package.objects = Objects::Own(image.objects.into_boxed_slice());
     package.init = init;
-    // The package's rule tables changed in place, under the same pointer
-    // every cached resolver answer keys this world by.
     vm.dynamic_dispatch.bump_generation();
 }
 
-/// The live object behind each local a patch keeps, by unit-local index.
 fn reused_locals(
     vm: &BexVm,
     unit: &CompilationUnit,
@@ -428,8 +329,6 @@ fn reused_locals(
     reuse
 }
 
-/// Whether the impl body at `code_offset` is one a patch replaces: its rule
-/// stays the live one either way.
 fn patch_replaces_body(
     vm: &BexVm,
     plan: &PatchPlan<'_>,
@@ -443,7 +342,6 @@ fn patch_replaces_body(
     })
 }
 
-/// A patch never re-runs an unchanged `let`: its cell holds the live value.
 fn share_kept_lets(
     vm: &BexVm,
     image: &Image,
@@ -474,13 +372,6 @@ fn live(ptr: HeapPtr) -> Option<HeapPtr> {
     (!ptr.is_null()).then_some(ptr)
 }
 
-/// The package's image as this load extends it, and what [`publish`]
-/// writes: the object table with each entry's declaration tag beside it
-/// (what a head relocates to and a switch table is solved over), the entry
-/// each pointer holds, the cells, and the tables that index them — the
-/// declarations by kind and item, the slot each `let`, function, and body
-/// owns, and the rules by interface. Own resolution reads these, so the tail
-/// sees the unit's declarations before either is published.
 #[derive(Default)]
 struct Image {
     objects: Vec<HeapPtr>,
@@ -496,9 +387,6 @@ struct Image {
 }
 
 impl Image {
-    /// Enter the unit's declarations from its export table: each from the
-    /// bucket its path says, of the kind its path says, once — checked
-    /// against the slot table the unit's own exports produced.
     fn declare(
         &mut self,
         vm: &BexVm,
@@ -522,8 +410,6 @@ impl Image {
                 .copied()
                 .ok_or_else(|| link_error(format!("`{path}` points outside the unit")))?;
             let ptr = self.objects[local];
-            // The buckets hold their kind (checked before placement); a code
-            // export must be the function its path says.
             if let DeclPath::Function(_) | DeclPath::InterfaceBody(_) = path {
                 let is_body = matches!(path, DeclPath::InterfaceBody(_));
                 if !matches!(
@@ -549,8 +435,6 @@ impl Image {
                 DeclPath::TypeAlias(item) => {
                     self.type_aliases.insert(item.clone(), ptr);
                 }
-                // A callable is reached through its cell (a method also
-                // through its class's method table).
                 DeclPath::Function(_) => {}
                 DeclPath::InterfaceBody(_) => {
                     if !slots.contains_key(path) {
@@ -567,13 +451,10 @@ impl Image {
         Ok(())
     }
 
-    /// Append `ptr` as a new entry.
     fn add(&mut self, vm: &BexVm, ptr: HeapPtr) -> usize {
         self.add_tagged(ptr, bex_heap::BexHeap::declaration_tag(vm.get_object(ptr)))
     }
 
-    /// Append `ptr` as a new entry whose declaration tag is already known:
-    /// an object not yet published at that address.
     fn add_tagged(&mut self, ptr: HeapPtr, tag: Option<TypeTag>) -> usize {
         let index = self.objects.len();
         self.objects.push(ptr);
@@ -582,7 +463,6 @@ impl Image {
         index
     }
 
-    /// The entry holding `ptr`, appended if the image has none.
     fn place(&mut self, vm: &BexVm, ptr: HeapPtr) -> usize {
         match self.entry_of.get(&ptr) {
             Some(&index) => index,
@@ -596,12 +476,10 @@ impl Image {
         slot
     }
 
-    /// The tag of the entry at `index`, where it is a declaration.
     fn tag(&self, index: usize) -> Option<TypeTag> {
         self.tags.get(index).copied().flatten()
     }
 
-    /// The head of the declaration at `index`.
     fn head(&self, index: usize) -> Result<TypeHead, LinkError> {
         match self.tag(index) {
             Some(tag) => Ok(TypeHead::new(self.objects[index], tag)),
@@ -612,28 +490,18 @@ impl Image {
     }
 }
 
-/// A table's owned objects, placed but not yet published: each has its
-/// address in the image and awaits relocation ([`relocate_all`]).
 struct Pending {
     index: usize,
     reservation: Reservation,
     object: Object,
 }
 
-/// What [`place_objects`] produced: the owned entries' and the imports' image
-/// indices, each in table order, and the owned objects awaiting publication.
 struct Placed {
     locals: Vec<usize>,
     imports: Vec<usize>,
     pending: Vec<Pending>,
 }
 
-/// Reserve a table's owned objects' addresses and place its object imports.
-///
-/// Owned objects name each other, so each gets its address first and is
-/// published only once every operand can be bound — the objects' own slots
-/// hold tombstones until [`relocate_all`] fills them, and nothing between
-/// reads through those addresses.
 fn place_objects<'a>(
     vm: &mut BexVm,
     image: &mut Image,
@@ -643,8 +511,6 @@ fn place_objects<'a>(
     imports: &[ImportEntry],
     reuse: &HashMap<usize, HeapPtr>,
 ) -> Result<Placed, LinkError> {
-    // A declaration is minted with its identity here — the only place a
-    // runtime tag comes from.
     let mut locals = Vec::new();
     let mut pending = Vec::new();
     for (local, object) in owned.into_iter().enumerate() {
@@ -654,9 +520,6 @@ fn place_objects<'a>(
         }
         let mut object = object.clone();
         adopt(&mut object, package_ptr);
-        // A class with a finalizer joins the heap: the collector's
-        // finalizer scan must run from now on, whatever the host's classes
-        // declare.
         if let Object::Class(class) = &object
             && class.cleanup.is_some()
         {
@@ -686,7 +549,6 @@ fn place_objects<'a>(
     })
 }
 
-/// Place a table's global imports: the slot each ordinal reads.
 fn place_globals(
     vm: &BexVm,
     image: &mut Image,
@@ -706,9 +568,6 @@ fn place_globals(
     Ok(placed)
 }
 
-/// Fill the unit's own function and body slots with their objects, checking
-/// the slot table on the way: every slot within the table, none owned twice.
-/// A `let`'s slot stays `null` for its initializer.
 fn slot_unit_functions(
     vm: &BexVm,
     image: &mut Image,
@@ -783,9 +642,6 @@ fn slot_unit_functions(
     Ok(())
 }
 
-/// Relocate every pending local of `space` and publish it at its reserved
-/// address, keeping the float constants it boxes (the few with no inline
-/// encoding) in the image.
 fn relocate_all(
     vm: &mut BexVm,
     image: &mut Image,
@@ -803,9 +659,6 @@ fn relocate_all(
         if matches!(object, Object::Function(_)) {
             functions.push(image.objects[index]);
         }
-        // A runtime function takes its telemetry identity as it is published.
-        // SAFETY: the load runs no code and reaches no safepoint, so no
-        // collection has run since `place_objects` reserved the slot.
         #[expect(unsafe_code, reason = "publish a reserved object")]
         let ptr = unsafe { vm.publish_runtime_object(reservation, object) }
             .map_err(LinkError::Internal)?;
@@ -820,11 +673,6 @@ fn relocate_all(
     Ok(functions)
 }
 
-/// Verify every function this load grafted and give it compact code a frame
-/// can run ([`bex_vm_types::Bytecode::lower_verified`]). A call without a
-/// recorded layout passes its callee's arity, read through the package's
-/// slots, so this runs once every object is published and every slot bound,
-/// and before [`publish`] makes any of them reachable.
 fn verify_operand_stacks(
     vm: &BexVm,
     image: &Image,
@@ -851,8 +699,6 @@ fn verify_operand_stacks(
                     function.name()
                 ))
             })?;
-        // SAFETY: as in `publish`: nothing reaches the package's objects
-        // until its load is published, so no reader observes this write.
         #[expect(unsafe_code, reason = "complete an object before its load is visible")]
         let mut metered = unsafe { vm.get_object_mut(ptr) };
         let Object::Function(function) = &mut *metered else {
@@ -863,18 +709,12 @@ fn verify_operand_stacks(
     Ok(())
 }
 
-/// What a dependency slot binds to: a package, or — through an anonymous
-/// edge — a class or enum declaration belonging to no package, which exports
-/// exactly itself.
 #[derive(Clone, Copy)]
 enum Bound {
     Package(HeapPtr),
     Declaration(HeapPtr),
 }
 
-/// Bind a dependency table's slots (slot `k + 1` is `entries[k]`) against the
-/// running program ([`baml_type::wire::bind`]): a language package by
-/// identity, anything else by the table's edges over the mounted packages'.
 fn bind_slots(
     vm: &BexVm,
     package_ptr: HeapPtr,
@@ -896,8 +736,6 @@ fn bind_slots(
         .collect())
 }
 
-/// The running program's packages, as a dependency table is bound against
-/// them.
 struct Mounted<'a>(&'a BexVm);
 
 impl baml_type::wire::PackageGraph for Mounted<'_> {
@@ -907,8 +745,6 @@ impl baml_type::wire::PackageGraph for Mounted<'_> {
         self.0.packages.lang_package(language)
     }
 
-    /// An edge of a mounted package or anonymous declaration, to either. A
-    /// language package is bound by identity, never through an edge.
     fn edge(&self, from: HeapPtr, edge: &baml_base::Name) -> Option<HeapPtr> {
         let target = match self.0.get_object(from) {
             Object::Package(package) => package.edges.get(edge)?.target,
@@ -925,11 +761,6 @@ impl baml_type::wire::PackageGraph for Mounted<'_> {
         (!self.0.is_language_package(target)).then_some(target)
     }
 
-    /// The fingerprint law: a package served from a compiled blob must still
-    /// carry the bytes the artifact was compiled against. A projected surface
-    /// (a `with_types` view, an anonymous declaration) has no payload: the
-    /// compile read the seam's projection of it, so how it is reached is its
-    /// whole identity.
     fn interface(&self, package: HeapPtr) -> InterfaceCheck {
         match self.0.get_object(package) {
             Object::Package(package) => match &package.surface {
@@ -958,9 +789,6 @@ fn slot_binding(package_ptr: HeapPtr, slots: &[Bound], dep: DepSlot) -> Result<B
     }
 }
 
-/// The object an anonymous declaration exports under `path`: itself, under
-/// its own kind and item name, and nothing else — it has no members a
-/// consumer imports (a minted class has no inherent methods).
 fn anonymous_export(vm: &BexVm, declaration: HeapPtr, path: &DeclPath) -> Option<HeapPtr> {
     let exported = match (vm.get_object(declaration), path) {
         (Object::Class(class), DeclPath::Class(item)) => {
@@ -974,10 +802,6 @@ fn anonymous_export(vm: &BexVm, declaration: HeapPtr, path: &DeclPath) -> Option
     exported.then_some(declaration)
 }
 
-/// The tables a path resolves through: the image being built when the slot
-/// is the package itself, the live package object for a dependency. A
-/// package's own declarations are never read off its object mid-load —
-/// they are not there until [`publish`].
 #[derive(Clone, Copy)]
 enum Tables<'a> {
     Own(&'a Image),
@@ -1013,7 +837,6 @@ impl Tables<'_> {
         }
     }
 
-    /// The slot `path` owns.
     fn slot(self, path: &DeclPath) -> Option<u32> {
         match self {
             Self::Own(image) => image.globals.get(path).copied(),
@@ -1021,7 +844,6 @@ impl Tables<'_> {
         }
     }
 
-    /// The value in the cell at `ordinal`.
     fn cell(self, vm: &BexVm, ordinal: u32) -> Option<Value> {
         match self {
             Self::Own(image) => image.cells.get(ordinal as usize).map(AtomicValueSlot::load),
@@ -1030,7 +852,6 @@ impl Tables<'_> {
     }
 }
 
-/// What `dep` resolves through: tables, or the declaration it binds.
 enum BoundTables<'a> {
     Tables(Tables<'a>),
     Declaration(HeapPtr),
@@ -1055,7 +876,6 @@ fn bound_tables<'a>(
     })
 }
 
-/// The object `key` names, through the bound package's tables.
 fn resolve_object(
     vm: &BexVm,
     image: &Image,
@@ -1116,16 +936,11 @@ fn resolve_object(
     })
 }
 
-/// A body, as the package that binds it holds it.
 enum BoundBody {
-    /// The package's own: the cell holding it, as an ordinal into its slots.
     Own(u32),
-    /// A dependency's body: the function its interface binds for a default,
-    /// the function in its cell for a provided body.
     Function(HeapPtr),
 }
 
-/// The value in the cell at `ordinal` of `package`'s slots.
 pub(crate) fn cell_value(vm: &BexVm, package: &Package, ordinal: u32) -> Option<Value> {
     match &package.slots {
         Slots::Program { base } => Some(vm.globals.get(
@@ -1136,10 +951,6 @@ pub(crate) fn cell_value(vm: &BexVm, package: &Package, ordinal: u32) -> Option<
     }
 }
 
-/// The body `key` names in `tables`. Within its own package a body is
-/// addressed through its slot entry; from a dependency a default body is the
-/// function its interface object binds, and a provided body is the function
-/// in the dependency's cell for its path, read as a free function's is.
 fn resolve_body(
     vm: &BexVm,
     tables: Tables<'_>,
@@ -1169,13 +980,8 @@ fn resolve_body(
     }
 }
 
-/// How a global import binds.
 enum GlobalBinding {
-    /// The package's own existing slot — a function the package already
-    /// holds.
     Slot(usize),
-    /// A dependency's slot value, copied at load. A compiled package's cells
-    /// are immutable after its `$init`.
     Value(Value),
 }
 
@@ -1222,10 +1028,6 @@ fn resolve_global(
         .ok_or_else(|| link_error(format!("`{}` names a slot outside its package", key.path)))
 }
 
-/// Give a freshly cloned unit object its runtime identity and owner edges
-/// before it is allocated: a declaration's tag (the one mint) and the package
-/// that owns it — the edge that keeps the package, and so its globals and
-/// dependencies, alive from any member — and a body's owning package.
 fn adopt(object: &mut Object, package_ptr: HeapPtr) {
     match object {
         Object::Class(class) => {
@@ -1246,7 +1048,6 @@ fn adopt(object: &mut Object, package_ptr: HeapPtr) {
         }
         Object::Function(function) => function.owner = package_ptr,
         Object::GenericFunction(function) => function.runtime_package = package_ptr,
-        // Neither a declaration nor a body: nothing to mint or own.
         Object::String(_)
         | Object::Bigint(_)
         | Object::Uint8Array(_)
@@ -1272,8 +1073,6 @@ fn adopt(object: &mut Object, package_ptr: HeapPtr) {
     }
 }
 
-/// One table's operand space: what each local index and import ordinal is
-/// in the package's object and slot tables.
 struct Space {
     locals: Vec<usize>,
     imports: Vec<usize>,
@@ -1299,10 +1098,6 @@ impl Space {
     }
 }
 
-/// Rewrite `object`'s operands and heads into the package's tables, solve its
-/// switch tables, resolve its constants, and bind the pointers its wire
-/// operands stood for. Returns the boxed float constants it allocated (the few
-/// with no inline encoding), which the package's object table must keep alive.
 fn relocate(
     vm: &mut BexVm,
     object: &mut Object,
@@ -1371,14 +1166,11 @@ fn relocate(
             let mut resolved = Vec::with_capacity(function.bytecode.constants.len());
             for constant in &function.bytecode.constants {
                 resolved.push(match constant {
-                    // Materialized at execution from `constants` itself.
                     ConstValue::Type(_)
                     | ConstValue::ClassWithTypeArgs { .. }
                     | ConstValue::Literal(_) => Value::NULL,
                     ConstValue::Float(value) => {
                         let float = vm.float_value(value.get());
-                        // An inline float needs no rooting; a boxed one
-                        // (NaN, `±inf`, extreme magnitudes) lives in the image.
                         if let Some(boxed) = float.as_object_ptr() {
                             floats.push(boxed);
                         }
@@ -1386,7 +1178,6 @@ fn relocate(
                     }
                     ConstValue::Int(value) => {
                         let int = vm.int_value(*value);
-                        // Likewise a boxed int (outside the inline range).
                         if let Some(boxed) = int.as_object_ptr() {
                             floats.push(boxed);
                         }
@@ -1396,8 +1187,6 @@ fn relocate(
                 });
             }
             function.bytecode.resolved_constants = resolved;
-            // Unverified until `verify_operand_stacks` replaces it once every
-            // callee is published; unverified code cannot enter a frame.
             function.bytecode.compact = Some(function.bytecode.lower_to_compact());
         }
         Object::Interface(interface) => {
@@ -1422,7 +1211,6 @@ fn relocate(
                 cleanup.function_ptr = image.objects[cleanup.function.raw()];
             }
         }
-        // No pointers to bind beyond the operand and head walks above.
         Object::Enum(_)
         | Object::TypeAlias(_)
         | Object::GenericFunction(_)
@@ -1452,7 +1240,6 @@ fn relocate(
     Ok(floats)
 }
 
-/// Relocate every head of a template through the space.
 fn relocate_template(
     template: &mut TyTemplate,
     space: &Space,
@@ -1474,16 +1261,11 @@ fn relocate_template(
     failure.map_or(Ok(()), Err)
 }
 
-/// The declaration operand of a unit-convention head; a head outside the
-/// convention is a link error.
 fn head_operand(head: &TypeHead) -> Result<ObjectIndex, LinkError> {
     head.try_operand()
         .ok_or_else(|| link_error("the unit carries a type head outside the unit convention"))
 }
 
-/// Build and allocate one `implements` rule from its fragment: the
-/// interface it implements, its provided bodies by code offset, and its
-/// patterns with every head relocated.
 fn load_rule(
     vm: &mut BexVm,
     rule: &ProgramImplRuleFrag,
@@ -1553,7 +1335,6 @@ fn load_rule(
     Ok((interface_ptr, rule_ptr))
 }
 
-/// The unit's objects in operand order and the bucket arithmetic behind it.
 trait UnitObjects {
     fn objects(&self) -> impl Iterator<Item = &Object>;
     fn type_object_count(&self) -> usize;
@@ -1609,7 +1390,6 @@ mod tests {
         package
     }
 
-    /// The function in `owner`'s cell for `path`.
     fn exported(vm: &BexVm, owner: HeapPtr, path: &DeclPath) -> HeapPtr {
         let owner = package(vm, owner);
         let ordinal = *owner
@@ -1621,8 +1401,6 @@ mod tests {
             .expect("the cell holds a function")
     }
 
-    /// The path of the body `method` that one of `owner`'s `implements`
-    /// blocks provides, chosen by `pick` among the blocks providing one.
     fn impl_body(
         vm: &BexVm,
         owner: HeapPtr,
@@ -1640,12 +1418,6 @@ mod tests {
             .expect("the package exports the body")
     }
 
-    /// A package loaded at run time binds a dependency's impl-provided body
-    /// as it binds the dependency's free function: the function the
-    /// dependency's cell holds under the path. One dependency is the host's
-    /// root, reached through an edge; the other is the language package
-    /// `baml`, reached by identity, whose array `iter` is the body every
-    /// `for` over an array runs.
     #[test]
     fn a_runtime_package_binds_a_dependencys_impl_body() {
         let mut vm = BexVm::from_program(
@@ -1740,7 +1512,6 @@ function control() -> int { 1 }
                 LinkError::Internal(error) => panic!("{error:?}"),
             }
         }
-        // The unit has no slots of its own: its cells are its imports, in order.
         let bound: Vec<HeapPtr> = (0..3)
             .map(|ordinal| {
                 cell_value(&vm, package(&vm, runtime), ordinal)

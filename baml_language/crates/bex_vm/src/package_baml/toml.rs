@@ -1,6 +1,3 @@
-//! TOML parsing and format-preserving serialization. Table mutation and
-//! TOML ↔ JSON conversions are ordinary BAML code.
-
 use std::str::FromStr;
 
 use bex_heap::TlabHolder;
@@ -50,13 +47,6 @@ impl super::BamlClassTomlTable for PackageBamlImpl {
     }
 }
 
-/// Convert a parsed `toml::Value` into a VM `Value`.
-///
-/// Scalars map onto VM primitives; arrays and tables recurse, with tables
-/// wrapped in a `baml.toml.Table` instance. TOML's four datetime kinds map
-/// losslessly onto the `baml.time` types per BEP-021: offset datetime →
-/// `ZonedDateTime` (fixed offset), local datetime → `PlainDateTime`, local
-/// date → `PlainDate`, local time → `PlainTime`.
 fn convert_toml_value(vm: &mut BexVm, value: ::toml::Value) -> Result<Value, VmRustFnError> {
     match value {
         toml::Value::String(s) => Ok(Value::object(vm.alloc_string(s))),
@@ -96,14 +86,6 @@ fn item_ty(vm: &BexVm) -> RealizedTy {
     )
 }
 
-/// Map a TOML datetime onto the `baml.time` types (BEP-021's interop table):
-///
-/// | TOML kind                                    | BAML type                      |
-/// | -------------------------------------------- | ------------------------------ |
-/// | Offset Date-Time `1979-05-27T07:32:00-07:00` | `ZonedDateTime` (fixed offset) |
-/// | Local Date-Time `1979-05-27T07:32:00`        | `PlainDateTime`                |
-/// | Local Date `1979-05-27`                      | `PlainDate`                    |
-/// | Local Time `07:32:00`                        | `PlainTime`                    |
 fn convert_toml_datetime(
     vm: &mut BexVm,
     datetime: ::toml::value::Datetime,
@@ -137,7 +119,6 @@ fn convert_toml_datetime(
     });
 
     match (days, time_ns, datetime.offset) {
-        // Offset Date-Time → ZonedDateTime with a fixed offset.
         (Some(days), Some(time_ns), Some(offset)) => {
             let offset_ns = match offset {
                 ::toml::value::Offset::Z => 0,
@@ -152,7 +133,6 @@ fn convert_toml_datetime(
             };
             Ok(zoned.to_value(vm))
         }
-        // Local Date-Time → PlainDateTime.
         (Some(days), Some(time_ns), None) => {
             let civil = i128::from(days) * NANOS_PER_DAY + i128::from(time_ns);
             let plain = super::copy::time::PlainDateTime {
@@ -160,15 +140,11 @@ fn convert_toml_datetime(
             };
             Ok(plain.to_value(vm))
         }
-        // Local Date → PlainDate.
         (Some(days), None, None) => Ok(super::copy::time::PlainDate { _days: days }.to_value(vm)),
-        // Local Time → PlainTime.
         (None, Some(time_ns), None) => Ok(super::copy::time::PlainTime {
             _nanoseconds: time_ns,
         }
         .to_value(vm)),
-        // The `toml` crate never produces other combinations (an offset
-        // requires both a date and a time).
         _ => Err(VmRustFnError::thrown_fresh(make_toml_parse_error(
             vm,
             format!("invalid TOML datetime: {datetime}"),
@@ -189,8 +165,6 @@ fn invalid_argument(message: impl Into<String>) -> VmRustFnError {
     .into()
 }
 
-/// A snapshot of the BAML values. Edits are made to those values, not to a
-/// second native document. Only the serializer reconciles them with the source.
 enum Node {
     Scalar(toml_edit::Value),
     Array(Vec<Node>),
@@ -269,8 +243,6 @@ fn snapshot(vm: &BexVm, value: Value, active: &mut Vec<Value>) -> Result<Node, V
                     )
                 } else if class == vm.lang_object(crate::lang_items::BAML_TIME_ZONED_DATE_TIME) {
                     let zoned = view::time::ZonedDateTime { instance };
-                    // TOML has offsets, not IANA zone identifiers. Named zones
-                    // serialize as UTC while preserving the absolute instant.
                     let offset = zoned._offset_ns(vm).unwrap_or(0);
                     if offset % super::time::NANOS_PER_MINUTE != 0 {
                         return Err(invalid_argument("TOML offsets must be whole minutes"));
@@ -312,7 +284,6 @@ fn as_value(node: &Node) -> toml_edit::Value {
     }
 }
 
-/// Compare scalar values without treating equivalent zero-offset spellings as edits.
 fn scalar_eq(left: &toml_edit::Value, right: &toml_edit::Value) -> bool {
     use toml_edit::Value as V;
     match (left, right) {
@@ -341,8 +312,6 @@ fn reconcile_table(
     renamed: &IndexMap<String, Option<String>>,
     inline: bool,
 ) {
-    // Capture all original entries before inserting destinations. Otherwise
-    // a key swap overwrites the next source and loses its comments/formatting.
     let mut moved = Vec::new();
     for (to, from) in renamed {
         if let Some(from) = from
@@ -353,8 +322,6 @@ fn reconcile_table(
             moved.push((to, key, item));
         }
     }
-    // New entries must not inherit an earlier, removed entry's comments.
-    // Do this after capturing moves so a reused source name cannot erase them.
     for (key, source) in renamed {
         if source.is_none() {
             table.remove(key);
@@ -435,8 +402,6 @@ fn reconcile(item: &mut Item, node: &Node) {
                     if let Some(value) = array.get_mut(index) {
                         let mut entry = Item::Value(value.clone());
                         reconcile(&mut entry, node);
-                        // Array entries are values, so a newly inserted table
-                        // must be inline rather than a document section.
                         *value = entry.into_value().unwrap_or_else(|_| as_value(node));
                     } else {
                         array.push(as_value(node));

@@ -49,14 +49,9 @@ import {
   SIDEBAR_LEAF_ROW_CLASS,
 } from './function-test-sidebar-row-styles';
 
-// ---------------------------------------------------------------------------
-// TestTreeNode — recursive tree renderer for SerializedTestDef items
-// ---------------------------------------------------------------------------
-
 interface TestTreeNodeProps {
   def: SerializedTestDef;
   depth?: number;
-  /** Disable run/retry actions while the runtime is unavailable. */
   disabled?: boolean;
   selectedTestName?: string | null;
   onSelectTest?: (name: string) => void;
@@ -190,7 +185,6 @@ function TestTreeNode({
     );
   }
 
-  // Expanded testset: has `name` + `items` (no `type` field, or type absent)
   const set = def as SerializedTestSet;
   return (
     <Collapsible open={expanded} onOpenChange={setExpanded}>
@@ -236,20 +230,12 @@ function TestTreeNode({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
-
 export interface FunctionSidebarProps {
   functions: FunctionInfo[];
-  /** Rendered workflow graph node count for each function. */
   workflowNodeCounts?: ReadonlyMap<string, number>;
-  /** Whether internal functions are currently shown (toggled from the
-   * panel's settings gear menu) — used only for the empty-state message. */
   showInternalFunctions: boolean;
   internalFunctionCount: number;
   isLoadingProject?: boolean;
-  /** Disable Run/Test-derived actions until the current build is ready. */
   runtimeControlsDisabled?: boolean;
   testTree?: SerializedTestDef[] | null;
   selectedTestName?: string | null;
@@ -259,15 +245,10 @@ export interface FunctionSidebarProps {
   onRefreshTests: () => void;
   onRunTest?: (name: string) => void;
   testRunResults?: Map<string, unknown>;
-  /** Testset names whose expansion failed — shows error state instead of spinner */
   failedExpands?: Set<string>;
-  /** Called when the user clicks retry on a failed testset expansion */
   onRetryExpand?: (name: string) => void;
-  /** Number of debug fetch logs captured while collecting or expanding tests. */
   collectionLogCount?: number;
-  /** True when the main panel is showing the collection view */
   viewingCollection?: boolean;
-  /** Called when the user clicks the collection debug icon */
   onSelectCollectionView?: () => void;
 }
 
@@ -424,10 +405,6 @@ function FunctionTreeNode({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
 export const FunctionSidebar: FC<FunctionSidebarProps> = ({
   functions,
   workflowNodeCounts,
@@ -450,7 +427,6 @@ export const FunctionSidebar: FC<FunctionSidebarProps> = ({
   onSelectCollectionView,
 }) => {
   const [search, setSearch] = useState('');
-  // Accordion state: tests are the primary view; functions start collapsed.
   const [functionsOpen, setFunctionsOpen] = useState(false);
   const [functionSortOrder, setFunctionSortOrder] =
     useState<FunctionSortOrder>('workflowNodeCount');
@@ -488,7 +464,6 @@ export const FunctionSidebar: FC<FunctionSidebarProps> = ({
 
   return (
     <div className="flex flex-col h-full">
-      {/* Search */}
       <div className="px-2 py-1.5 border-b border-vsc-border shrink-0">
         <div className="flex items-center gap-1 px-1.5 py-0.5 rounded border border-vsc-input-border bg-vsc-input-bg">
           <Search className="h-3 w-3 text-vsc-text-faint shrink-0" />
@@ -501,9 +476,7 @@ export const FunctionSidebar: FC<FunctionSidebarProps> = ({
         </div>
       </div>
 
-      {/* Accordion: Functions (collapsed by default) + Tests (open) */}
       <div className="flex-1 overflow-y-auto py-0.5">
-        {/* Functions section — typing in the filter forces it open */}
         <Collapsible
           open={functionsOpen || hasFunctionSearch}
           onOpenChange={setFunctionsOpen}
@@ -620,7 +593,6 @@ export const FunctionSidebar: FC<FunctionSidebarProps> = ({
           </CollapsibleContent>
         </Collapsible>
 
-        {/* Tests section — open by default */}
         <div className="border-t border-vsc-border mt-1">
           <Collapsible open={testsOpen} onOpenChange={setTestsOpen}>
             <div className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-vsc-text-muted">

@@ -1,9 +1,3 @@
-//! Tests for concurrent execution with multiple VMs sharing the heap.
-//!
-//! These tests verify that `BexEngine` can safely execute multiple function
-//! calls concurrently via `tokio::spawn`, with each call getting its own VM
-//! and TLAB.
-
 mod common;
 
 use std::sync::{
@@ -16,12 +10,10 @@ use bex_vm_types::RustDataArc as _;
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-/// Helper type alias for spawned task results
 type TaskResult = Result<BexExternalValue, bex_engine::EngineError>;
 
 #[tokio::test]
 async fn test_concurrent_calls_no_race() {
-    // Create a simple BAML program with a function that does some allocation
     let source = r#"
         function test_function() -> int {
             let a = 10 + 1;
@@ -40,7 +32,6 @@ async fn test_concurrent_calls_no_race() {
         .expect("Failed to create engine"),
     );
 
-    // Spawn 10 concurrent calls
     let mut handles = vec![];
     for _ in 0..10 {
         let engine = Arc::clone(&engine);
@@ -56,21 +47,18 @@ async fn test_concurrent_calls_no_race() {
         }));
     }
 
-    // All should complete successfully
     for (i, handle) in handles.into_iter().enumerate() {
         let result: TaskResult = handle.await.expect("task panicked");
         assert!(result.is_ok(), "concurrent call {i} failed: {result:?}");
 
-        // Verify the result
         let value = result.unwrap();
-        let expected = BexExternalValue::Int(22); // (10 + 1) * 2
+        let expected = BexExternalValue::Int(22);
         assert_eq!(value, expected, "Result mismatch for call {i}");
     }
 }
 
 #[tokio::test]
 async fn test_concurrent_allocations_no_overlap() {
-    // Create a BAML program that allocates many objects
     let source = r#"
         function allocate_many() -> string[] {
             let items = ["a", "b", "c", "d", "e"];
@@ -88,7 +76,6 @@ async fn test_concurrent_allocations_no_overlap() {
         .expect("Failed to create engine"),
     );
 
-    // Track allocations from each concurrent call
     let allocation_count = Arc::new(AtomicUsize::new(0));
 
     let mut handles = vec![];
@@ -96,7 +83,6 @@ async fn test_concurrent_allocations_no_overlap() {
         let engine = Arc::clone(&engine);
         let count = Arc::clone(&allocation_count);
         handles.push(tokio::spawn(async move {
-            // Function that allocates many objects
             let result = engine
                 .call_function(
                     "allocate_many",
@@ -114,7 +100,6 @@ async fn test_concurrent_allocations_no_overlap() {
         let result: TaskResult = handle.await.expect("task panicked");
         assert!(result.is_ok(), "call failed: {result:?}");
 
-        // Verify the result is correct
         let value = result.unwrap();
         let expected = BexExternalValue::Array {
             element_type: bex_engine::WireTy::String,
@@ -134,7 +119,6 @@ async fn test_concurrent_allocations_no_overlap() {
 
 #[tokio::test]
 async fn test_heap_stats_during_concurrent_execution() {
-    // Create a simple BAML program
     let source = r#"
         function test_function() -> int {
             42
@@ -153,7 +137,6 @@ async fn test_heap_stats_during_concurrent_execution() {
 
     let initial_stats = engine.heap_stats();
 
-    // Run concurrent calls
     let mut handles = vec![];
     for _ in 0..3 {
         let engine = Arc::clone(&engine);
@@ -175,8 +158,6 @@ async fn test_heap_stats_during_concurrent_execution() {
 
     let final_stats = engine.heap_stats();
 
-    // Should have allocated TLAB chunks for concurrent VMs
-    // Note: Each VM gets its own TLAB, so we expect at least 3 chunks
     assert!(
         final_stats.tlab_chunks >= initial_stats.tlab_chunks,
         "Expected TLAB chunks to be allocated (initial: {}, final: {})",
@@ -187,8 +168,6 @@ async fn test_heap_stats_during_concurrent_execution() {
 
 #[tokio::test]
 async fn test_concurrent_string_allocations() {
-    // Test that string allocations don't overlap between concurrent calls
-    // Each function allocates different strings
     let source = r#"
         function create_string_a() -> string {
             "string_a"
@@ -213,7 +192,6 @@ async fn test_concurrent_string_allocations() {
         .expect("Failed to create engine"),
     );
 
-    // Spawn many concurrent calls that allocate different strings
     let mut handles = vec![];
     for func_name in ["create_string_a", "create_string_b", "create_string_c"]
         .iter()
@@ -236,12 +214,10 @@ async fn test_concurrent_string_allocations() {
         }));
     }
 
-    // Collect all results
     for handle in handles {
         let result: Result<(String, BexExternalValue), _> = handle.await.expect("task panicked");
         let (func_name, value) = result.expect("call failed");
 
-        // Extract expected suffix from function name
         let suffix = func_name.strip_prefix("create_string_").unwrap();
         let expected = BexExternalValue::String(format!("string_{suffix}").into());
         assert_eq!(value, expected, "String mismatch for {func_name}");
@@ -250,7 +226,6 @@ async fn test_concurrent_string_allocations() {
 
 #[tokio::test]
 async fn test_concurrent_array_allocations() {
-    // Test concurrent array allocations with different functions
     let source = r#"
         function create_array_5() -> int[] {
             [0, 1, 2, 3, 4]
@@ -275,7 +250,6 @@ async fn test_concurrent_array_allocations() {
         .expect("Failed to create engine"),
     );
 
-    // Spawn concurrent calls with different array sizes
     let mut handles = vec![];
     for (func_name, size) in [
         ("create_array_5", 5i64),
@@ -297,12 +271,10 @@ async fn test_concurrent_array_allocations() {
         }));
     }
 
-    // Verify all arrays are correct
     for handle in handles {
         let result: Result<(i64, BexExternalValue), _> = handle.await.expect("task panicked");
         let (size, value) = result.expect("call failed");
 
-        // Build expected array [0, 1, 2, ..., size-1]
         let expected = BexExternalValue::Array {
             element_type: bex_engine::WireTy::Int,
             items: (0..size).map(BexExternalValue::Int).collect(),
@@ -311,10 +283,8 @@ async fn test_concurrent_array_allocations() {
     }
 }
 
-/// Test that `BexExternalValue` arguments are properly allocated on the heap.
 #[tokio::test]
 async fn test_call_function_with_external_args() {
-    // Create a BAML program with a function that takes arguments
     let source = r#"
         function concat_strings(a: string, b: string) -> string {
             a + " " + b
@@ -343,7 +313,6 @@ async fn test_call_function_with_external_args() {
         .expect("Failed to create engine"),
     );
 
-    // Test passing strings via BexExternalValue
     let result = engine
         .call_function(
             "concat_strings",
@@ -359,7 +328,6 @@ async fn test_call_function_with_external_args() {
         BexExternalValue::String("Hello World".to_string().into())
     );
 
-    // Test passing an array via BexExternalValue
     let arr = BexExternalValue::Array {
         element_type: bex_engine::WireTy::Int,
         items: vec![
@@ -379,9 +347,8 @@ async fn test_call_function_with_external_args() {
         .await
         .expect("call_function failed");
 
-    assert_eq!(result, BexExternalValue::Int(10)); // 1 + 2 + 3 + 4
+    assert_eq!(result, BexExternalValue::Int(10));
 
-    // Test passing primitives via ExternalValue
     let result = engine
         .call_function(
             "add_numbers",
@@ -395,8 +362,6 @@ async fn test_call_function_with_external_args() {
     assert_eq!(result, BexExternalValue::Int(42));
 }
 
-/// Native authentication calls back through `RuntimeIo` into the host's IO table.
-/// Sharing that table must not share the invoking call's context or env result.
 #[tokio::test]
 async fn runtime_io_preserves_concurrent_invocation_contexts() {
     let program = compile_for_engine(
@@ -437,8 +402,6 @@ async fn runtime_io_preserves_concurrent_invocation_contexts() {
             let cancel = ctx.cancel.clone();
             let rendezvous = Arc::clone(&rendezvous);
             sys_types::SysOpResult::Async(Box::pin(async move {
-                // Neither callback may finish before the other has entered
-                // the generated adapter; fail promptly if one never arrives.
                 tokio::time::timeout(std::time::Duration::from_secs(5), rendezvous.wait())
                     .await
                     .expect("both invocation callbacks must overlap");
@@ -492,16 +455,6 @@ async fn runtime_io_preserves_concurrent_invocation_contexts() {
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
 
-/// Spawned tasks hammering one shared array and one shared map, on worker
-/// threads that really run in parallel. The containers' locks are the only
-/// thing keeping a racing `push` from tearing the `Vec` (or a racing insert
-/// from corrupting the map's table) while it reallocates, and contended
-/// waiters back off for a long time between looks, so this checks that no
-/// write is lost, none lands twice, and readers only ever see initialized
-/// elements.
-///
-/// A BAML `test` block can't pick a multi-threaded runtime, so this one lives
-/// here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn spawned_tasks_share_containers_without_losing_writes() {
     let source = r#"

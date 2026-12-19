@@ -62,7 +62,7 @@ message ThreadKeyV1 {
   bytes process_id = 1;
   uint64 engine_id = 2;
   uint64 thread_id = 3;
-  reserved 4; // Retired per-invocation identity.
+  reserved 4;
 }
 
 message SourceLocationV1 {

@@ -1,9 +1,5 @@
 name: BAML SDK Release - Build Web
 
-# Builds the platform-independent WASM/TypeScript package once and uploads its
-# dist/ directory. Publishing is deliberately separate so dry runs exercise the
-# complete build and the registry job receives only the frozen build artifact.
-
 on:
   workflow_call:
     inputs:

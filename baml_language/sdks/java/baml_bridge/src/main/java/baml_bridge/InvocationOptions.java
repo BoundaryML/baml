@@ -1,6 +1,5 @@
 package baml_bridge;
 
-/** Private lowering of the generated SDK's immutable BamlOptions. */
 public class InvocationOptions {
     public static final InvocationOptions EMPTY = new InvocationOptions(null, null, null);
     private final BamlHandle trace; private final Object cancel; private final Long timeoutMs;

@@ -1,10 +1,7 @@
-//! Small internal utilities (checked integer narrowing, compact bitsets, LEB128).
-
 pub(crate) fn to_u32(v: usize) -> u32 {
     u32::try_from(v).expect("index fits in u32")
 }
 
-/// A dense bit set backed by `u64` words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BitSet {
     words: Vec<u64>,
@@ -46,7 +43,6 @@ impl BitSet {
         self.words.fill(0);
     }
 
-    /// `self |= other`. Returns `true` if `self` changed.
     pub(crate) fn union_with(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (a, &b) in self.words.iter_mut().zip(&other.words) {
@@ -59,7 +55,6 @@ impl BitSet {
         changed
     }
 
-    /// `self &= other`. Returns `true` if `self` changed.
     pub(crate) fn intersect_with(&mut self, other: &Self) -> bool {
         let mut changed = false;
         for (a, &b) in self.words.iter_mut().zip(&other.words) {
@@ -72,7 +67,6 @@ impl BitSet {
         changed
     }
 
-    /// `self |= (other & !sub)`. Returns `true` if `self` changed.
     pub(crate) fn union_diff(&mut self, other: &Self, sub: &Self) -> bool {
         let mut changed = false;
         for ((a, &b), &c) in self.words.iter_mut().zip(&other.words).zip(&sub.words) {
@@ -115,7 +109,6 @@ impl Iterator for BitWordIter {
     }
 }
 
-/// Writes an unsigned LEB128 integer to `out`.
 pub(crate) fn write_uleb128(out: &mut Vec<u8>, mut val: u32) {
     loop {
         let mut byte = u8::try_from(val & 0x7F).unwrap_or(0);
@@ -130,8 +123,6 @@ pub(crate) fn write_uleb128(out: &mut Vec<u8>, mut val: u32) {
     }
 }
 
-/// Writes a fixed 5-byte padded unsigned LEB128 `u32` (required by `wasm-ld`
-/// for relocatable `R_WASM_*_LEB` immediates).
 pub(crate) fn write_uleb128_5(out: &mut Vec<u8>, mut val: u32) {
     for i in 0..5 {
         let mut byte = u8::try_from(val & 0x7F).unwrap_or(0);
@@ -143,7 +134,6 @@ pub(crate) fn write_uleb128_5(out: &mut Vec<u8>, mut val: u32) {
     }
 }
 
-/// Writes a signed LEB128 `i32` to `out`.
 pub(crate) fn write_sleb128(out: &mut Vec<u8>, mut val: i32) {
     loop {
         let byte = u8::try_from(val & 0x7F).unwrap_or(0);
@@ -156,8 +146,6 @@ pub(crate) fn write_sleb128(out: &mut Vec<u8>, mut val: i32) {
     }
 }
 
-/// Writes a fixed 5-byte padded signed LEB128 `i32` (required by `wasm-ld`
-/// for relocatable `R_WASM_*_SLEB` immediates).
 pub(crate) fn write_sleb128_5(out: &mut Vec<u8>, mut val: i32) {
     for i in 0..5 {
         let mut byte = u8::try_from(val & 0x7F).unwrap_or(0);

@@ -1,11 +1,3 @@
-//! Unit and integration tests for `baml_wasm` core passes:
-//! - Relocatable `.o` linking with real `rust-lld -flavor wasm --gc-sections`
-//! - Compile-time GC-root verifier
-//! - Liveness-based local allocator compaction
-//! - Interference-based spill-slot sharing & clean-in-slot dirty tracking
-//! - Zero scalar reloads on normal call return paths
-//! - Single-pass dynamic `.wasm` emission
-
 use std::process::Command;
 
 use baml_wasm::{
@@ -93,7 +85,6 @@ fn local_allocator_compacts_200_sequential_temporaries() {
     mb.define_function(fid, &f).expect("define_function");
     let out = mb.finish_dynamic().expect("finish_dynamic");
 
-    // Inspect the emitted wasm code section to verify local count is tiny (<= 6, not 201)!
     let mut local_count = 0u32;
     for payload in wasmparser::Parser::new(0).parse_all(&out.bytes) {
         if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
@@ -133,9 +124,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
     let b2 = f.new_block();
     let b3 = f.new_block();
 
-    // v1 live across safepoint 1, then dead; v2 live across safepoint 2 AND unmodified across
-    // safepoint 3 -> v1 and v2 MUST share one 16B slot (32B frame), and safepoint 3 MUST elide
-    // redundant spills of v2!
     f.push(b0, Inst::i64_const(1));
     f.push(b0, Inst::local_set(v1.header));
     f.push(b0, Inst::i64_const(2));
@@ -157,7 +145,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
         })),
     );
 
-    // Use v1 once to define v2, then v1 dies and v2 crosses safepoint 2.
     f.push(b1, Inst::local_get(v1.header));
     f.push(b1, Inst::local_set(v2.header));
     f.push(b1, Inst::local_get(v1.payload));
@@ -178,7 +165,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
             on_exception: None,
         })),
     );
-    // Third safepoint with `v2` still live and unmodified: already clean in its slot!
     f.terminate(
         b2,
         Terminator::Safepoint(Box::new(SafepointCall {
@@ -204,9 +190,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
     let out = mb.finish_dynamic().expect("finish_dynamic");
     assert_eq!(out.site_count, 3);
 
-    // 1. Decode site table from the emitted Wasm data section and verify slot sharing:
-    //    frame header (16B) + ONE shared Value slot (16B) = 32B across all 3 sites,
-    //    all referencing the same Value slot offset.
     let site_table_addr = out.seg_addrs[out.site_table_seg.index() as usize];
     let mut site_bytes: Option<Vec<u8>> = None;
     let mut slot_store_count = 0usize;
@@ -265,8 +248,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
         vec![16, 16, 16],
         "v1 and v2 must share the exact same Value slot offset 16"
     );
-    // 2. Clean-slot store elision: v1 stored before site 0 (2 i64.stores), v2 stored before
-    //    site 1 (2 i64.stores), and v2's spill before site 2 is elided (0 stores) -> total 4.
     assert_eq!(
         slot_store_count, 4,
         "expected exactly 4 i64.stores (v1 once + v2 once, elided on clean site 2), got {slot_store_count}"
@@ -275,12 +256,6 @@ fn spill_slot_sharing_and_clean_in_slot_tracking() {
 
 #[test]
 fn relocatable_object_links_cleanly_with_real_rust_lld() {
-    // Emit a realistic relocatable program.o exercising:
-    // - external function import (`baml_rt_alloc_string` from libbex2_runtime.a)
-    // - external data symbol (`BAML_WASM_WORKER` from libbex2_runtime.a)
-    // - internal suspendable BAML function + resume thunk + site table (R_WASM_TABLE_INDEX_I32)
-    // - exported data symbol (`BAML_PROGRAM`) with R_WASM_MEMORY_ADDR_I32 + R_WASM_TABLE_INDEX_I32
-    // - exported entry function (`baml_test_entry`)
     let mut mb = ModuleBuilder::new_object(RuntimeConfig::for_object(test_layout()));
     let rt_alloc_str = mb.import_function(
         "env",
@@ -298,10 +273,8 @@ fn relocatable_object_links_cleanly_with_real_rust_lld() {
     let entry_fn = mb.declare_raw_function("baml_test_entry", &[], &[ValType::I64]);
     mb.export_function(entry_fn, "baml_test_entry");
 
-    // Static literal string segment "hello"
     let lit_seg = mb.add_data_segment(".rodata.lit_hello", 1, b"hello".to_vec(), vec![], vec![]);
 
-    // Define `baml_demo(fp, x: i64) -> i64`: calls `baml_rt_alloc_string` + `baml_rt_yield`, returns x + 1.
     {
         let mut f = Function::new(
             "baml_demo",
@@ -365,7 +338,6 @@ fn relocatable_object_links_cleanly_with_real_rust_lld() {
         mb.define_function(baml_fn, &f).expect("define baml_demo");
     }
 
-    // Emit a mock `BAML_PROGRAM` segment containing pointers to the site table and `baml_demo`!
     let prog_seg = mb.add_data_segment(
         ".rodata.BAML_PROGRAM",
         8,
@@ -411,7 +383,6 @@ fn relocatable_object_links_cleanly_with_real_rust_lld() {
     let out_wasm = tmp.path().join("linked.wasm");
     std::fs::write(&obj_path, &obj.bytes).expect("write program.o");
 
-    // Locate `rust-lld` from the active rustc sysroot and `libbex2_runtime.a` if built.
     let sysroot_out = Command::new("rustc")
         .args(["--print", "sysroot"])
         .output()
@@ -519,14 +490,12 @@ fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
     let poll = f.new_block();
     let exit = f.new_block();
 
-    // i = 0; acc = 0; goto header
     f.push(b0, Inst::i64_const(0));
     f.push(b0, Inst::local_set(i));
     f.push(b0, Inst::i64_const(0));
     f.push(b0, Inst::local_set(acc));
     f.terminate(b0, Terminator::Goto(header));
 
-    // header: if i < n { body } else { exit }
     f.push(header, Inst::local_get(i));
     f.push(header, Inst::local_get(n));
     f.push(header, Instruction::I64LtS.into());
@@ -540,7 +509,6 @@ fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
         },
     );
 
-    // body: acc += i; i += 1; if (i & 63) == 0 { poll } else { header }
     f.push(body, Inst::local_get(acc));
     f.push(body, Inst::local_get(i));
     f.push(body, Instruction::I64Add.into());
@@ -563,7 +531,6 @@ fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
         },
     );
 
-    // poll: suspendable yield whose `next` is `header` directly!
     f.terminate(
         poll,
         Terminator::Safepoint(Box::new(SafepointCall {
@@ -586,7 +553,6 @@ fn backedge_fuel_poll_pointing_to_loop_header_stays_reducible() {
     mb.define_function(fid, &f).expect("define sum_loop");
     let out = mb.finish_dynamic().expect("finish_dynamic");
 
-    // Verify `sum_loop` has 1 clean wasm loop and ZERO `br_table` inside the loop!
     let mut loops = 0usize;
     let mut br_tables_inside_loop = 0usize;
     for payload in wasmparser::Parser::new(0).parse_all(&out.bytes) {

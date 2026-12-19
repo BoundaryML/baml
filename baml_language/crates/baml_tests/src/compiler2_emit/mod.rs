@@ -1,11 +1,3 @@
-//! Integration tests for `baml_compiler2_emit`.
-//!
-//! Each test creates a minimal DB, adds a `.baml` file, runs the full
-//! compiler2 pipeline through the build-time, byte-identical stdlib prefix,
-//! and verifies the resulting `Program` has the expected structure.
-//! Basic function, enum, and class execution is covered by the native suites
-//! in `baml_src/prompt_parameter`, `enums`, and `classes`.
-
 use baml_db::{CheckedWorld, ProjectDatabase};
 
 use crate::{
@@ -41,8 +33,6 @@ fn compile(db: &ProjectDatabase) -> bex_vm_types::Program {
         .expect("compilation should succeed")
 }
 
-/// The object index of the callable rendered `name` — `pkg.ns.name` for a
-/// free function, `pkg.ns.Class.name` for a method — from the package tables.
 fn callable(program: &bex_vm_types::Program, name: &str) -> usize {
     program
         .rendered_callables()
@@ -57,14 +47,12 @@ fn callable(program: &bex_vm_types::Program, name: &str) -> usize {
         .raw()
 }
 
-/// Every rendered callable name, sorted, for diagnostics.
 fn rendered_names(program: &bex_vm_types::Program) -> Vec<String> {
     let mut names: Vec<String> = program.rendered_callables().into_keys().collect();
     names.sort();
     names
 }
 
-/// The workspace package (spelled `user`) and its ordinal in the executable.
 fn user_package(program: &bex_vm_types::Program) -> (u32, &bex_vm_types::types::ProgramPackage) {
     (program.root, &program.packages[program.root as usize])
 }
@@ -136,7 +124,6 @@ fn builtin_functions_included() {
     let mut db = make_db();
     db.file("test.baml", "function f() -> string { return \"x\"; }");
     let program = compile(&db);
-    // Builtins from the baml and env packages should be present
     let names = rendered_names(&program);
     let has_baml = names.iter().any(|k| k.starts_with("baml."));
     let has_baml_env = names.iter().any(|k| k.starts_with("baml.env."));
@@ -169,8 +156,6 @@ fn optional_param_metadata_and_omitted_sentinel_emit() {
         "expected default prologue to compare against OmittedArg"
     );
 
-    // The call site's sentinel, where the call is still a call: at `Two` it
-    // is inlined and the omission folds away with it.
     let unoptimized = CheckedWorld::collect(&db, db.workspace_root().expect("workspace root"))
         .expect("the world checks")
         .compile_with(OptLevel::One, prefix(OptLevel::One))
@@ -193,16 +178,6 @@ fn optional_param_metadata_and_omitted_sentinel_emit() {
     );
 }
 
-// ─── Phase 3 let-binding tests ────────────────────────────────────────────────
-//
-// Note: `set_synthetic_items_for_file` was removed from the DB trait as part of
-// the compiler2 migration (Phase 2). These tests now use actual BAML source
-// values (`const Name = <expr>;`) which produce `Item::Let` bindings
-// and exercise the same let-binding infrastructure.
-
-/// Verify that a global holding a client:
-/// - Produces a let binding with a global slot
-/// - Gives the user package an `$init`, scheduled in the init order
 #[test]
 fn let_binding_global_slot_and_init_function() {
     let mut db = make_db();
@@ -216,7 +191,6 @@ fn let_binding_global_slot_and_init_function() {
 
     let program = compile(&db);
 
-    // The client let binding owns a global slot.
     let lets = program.rendered_lets();
     assert!(
         lets.keys().any(|k| k.contains("MyClient")),
@@ -224,7 +198,6 @@ fn let_binding_global_slot_and_init_function() {
         lets.keys().collect::<Vec<_>>()
     );
 
-    // $init should be synthesized and scheduled.
     let (ordinal, user) = user_package(&program);
     assert!(
         user.init.is_some(),
@@ -237,11 +210,6 @@ fn let_binding_global_slot_and_init_function() {
     );
 }
 
-// ─── Test file globals ──────────────────────────────────────────────────────
-
-/// A file with `test` blocks declares one `$tests_<file>` global, written by
-/// the package's `$init`: the declaration the testing package finds a
-/// package's tests through. A file without tests declares none.
 #[test]
 fn test_blocks_declare_one_test_file_global() {
     let test_globals = |program: &bex_vm_types::Program| -> usize {
@@ -284,9 +252,6 @@ fn test_blocks_declare_one_test_file_global() {
     assert_eq!(test_globals(&compile(&db)), 0);
 }
 
-/// Verify that multiple globals holding clients:
-/// - Both own global slots
-/// - `$init` is synthesized to initialize them
 #[test]
 fn multiple_let_bindings_with_valid_dependencies() {
     let mut db = make_db();
@@ -301,7 +266,6 @@ fn multiple_let_bindings_with_valid_dependencies() {
 
     let program = compile(&db);
 
-    // Both clients own global slots.
     let lets = program.rendered_lets();
     assert!(
         lets.keys().any(|k| k.contains("ClientA")),
@@ -314,21 +278,12 @@ fn multiple_let_bindings_with_valid_dependencies() {
         lets.keys().collect::<Vec<_>>()
     );
 
-    // $init should be synthesized
     assert!(
         user_package(&program).1.init.is_some(),
         "expected the user package to own an `$init`"
     );
 }
 
-/// `InterfaceDef::fields` is the interface's field *index space*: every
-/// implementation's `RuntimeImplRule::field_links` is baked parallel to it, and a
-/// virtual field access carries a position into it. So the list must hold every
-/// declared field, in declaration order, with nothing dropped.
-///
-/// The regression this pins: a field whose type mentions `Self` or an associated
-/// type (`key: Self.Key`) used to fail runtime lowering and be silently filtered
-/// out, shifting every later field's index.
 #[test]
 fn interface_field_index_space_keeps_every_declared_field() {
     let mut db = make_db();
@@ -373,8 +328,6 @@ function main() -> int { 0 }
         "every declared field must keep its declared position",
     );
 
-    // The `Self.Key` field stays symbolic — a declaration has no implementor, so it
-    // is resolved against the receiver's impl at run time rather than erased here.
     assert!(
         matches!(
             iface.fields[1].ty,
@@ -390,10 +343,6 @@ function main() -> int { 0 }
     );
 }
 
-/// `RuntimeImplRule::field_links` is the interface-field-index → class-slot table a
-/// virtual field access indexes. It must be ordered by the *interface's* field
-/// declarations — not by the class's field order, and not by the order the
-/// `field as class_field` links happen to be written.
 #[test]
 fn impl_rule_field_links_are_ordered_by_the_interface() {
     let mut db = make_db();
@@ -442,7 +391,6 @@ function main() -> int { 0 }
     let rules: Vec<_> = program
         .packages
         .iter()
-        // The standard library's own interfaces have fields too.
         .filter(|pkg| !matches!(pkg.kind, bex_vm_types::types::PackageKind::Language(_)))
         .flat_map(|pkg| pkg.impl_rules.values().flatten())
         .filter(|rule| !rule.field_links.is_empty())
@@ -453,8 +401,6 @@ function main() -> int { 0 }
         "expected exactly one field-bearing impl rule"
     );
 
-    // Positional over `Shelf`'s declarations: index 0 is `label` (linked to
-    // `title`), index 1 is `count` (same-named).
     assert_eq!(
         rules[0].field_links.as_ref(),
         [slot("title") as u32, slot("count") as u32],
@@ -462,8 +408,6 @@ function main() -> int { 0 }
     );
 }
 
-/// The same-name default is applied at bake time, so an `implements` block that
-/// writes no links at all still produces a complete table.
 #[test]
 fn impl_rule_field_links_fill_the_same_name_default() {
     let mut db = make_db();
@@ -489,18 +433,13 @@ function main() -> int { 0 }
     let rule = program
         .packages
         .iter()
-        // The standard library's own interfaces have fields too.
         .filter(|pkg| !matches!(pkg.kind, bex_vm_types::types::PackageKind::Language(_)))
         .flat_map(|pkg| pkg.impl_rules.values().flatten())
         .find(|rule| !rule.field_links.is_empty())
         .expect("expected a field-bearing impl rule");
-    // `name` is `Person`'s second field, so an unlinked interface field must still
-    // resolve to slot 1 rather than defaulting to 0.
     assert_eq!(rule.field_links.as_ref(), [1]);
 }
 
-/// BAML runtime assertions cannot observe handler identities or PC ranges.
-/// Keep every clause distinct through optimized and compact bytecode.
 #[test]
 fn chained_catches_keep_separate_bytecode_handlers() {
     use bex_vm_types::Instruction;
@@ -564,9 +503,6 @@ function main(n: int) -> int {{
                     code.exception_handlers_for_pc(outer).next().is_none(),
                     "the last handler must not catch its own failures"
                 );
-                // `fail`'s own throw may be inlined ahead of the first arm's,
-                // where both handlers cover it. The first arm's throw is
-                // covered by the second handler alone.
                 assert!(
                     code.instructions
                         .iter()

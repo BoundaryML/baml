@@ -1,12 +1,3 @@
-//! Turning a decided plan into the wire, with every effect exactly once.
-//!
-//! Commit is the only phase that touches the host for anything but reading:
-//! a callable is registered, a handle cloned, a payload copied, each once per
-//! node the plan ships. Everything created is recorded for the caller, who
-//! releases it if the request never reaches the engine. Before any of that,
-//! the plan's own depth is measured so a value the wire cannot carry is
-//! refused with nothing created.
-
 use bridge_ctypes::{
     ProtoHead,
     baml_bridge::cffi::{
@@ -23,24 +14,16 @@ use crate::{
     plan::{KeyNode, Node},
 };
 
-/// How many wire messages `node` will nest below itself, counted as the
-/// decoder counts them, from the plan alone. Exact for everything but a
-/// leaf's payload, whose nesting the host produces at commit and the final
-/// measure catches; this one refuses the common case before any effect.
 pub(crate) fn depth<V>(node: &Node<'_, V, StatedTy>) -> usize {
-    // A live head's key does not change how deep the statement nests.
     let statement =
         |ty: &StatedTy| 1 + baml_ty_depth(&wire_ty_to_proto_ty(ty, &mut |_| ProtoHead::Live(1)));
     match node {
         Node::Null | Node::Scalar { .. } => 0,
-        // `InboundEnumValue`, `BamlHandle`: one message, no nesting.
         Node::EnumVariant { .. } | Node::Leaf { .. } => 1,
         Node::Callable { signature, .. } => statement(signature).max(1),
-        // `InboundListValue` → each `InboundValue`.
         Node::List { ty, items } => {
             statement(ty).max(1 + items.iter().map(|item| 1 + depth(item)).max().unwrap_or(0))
         }
-        // `InboundMapValue` → `InboundMapEntry` → `InboundValue`.
         Node::Map { ty, entries } => statement(ty).max(
             1 + entries
                 .iter()
@@ -48,7 +31,6 @@ pub(crate) fn depth<V>(node: &Node<'_, V, StatedTy>) -> usize {
                 .max()
                 .unwrap_or(0),
         ),
-        // `InboundClassValue` → `InboundMapEntry` → `InboundValue`.
         Node::Class { ty, fields, .. } => statement(ty).max(
             1 + fields
                 .iter()
@@ -59,9 +41,6 @@ pub(crate) fn depth<V>(node: &Node<'_, V, StatedTy>) -> usize {
     }
 }
 
-/// Lower `node` to the wire through `host`, recording what was created in
-/// `created`. A host failure leaves `created` holding what preceded it, for
-/// the caller to release.
 pub(crate) fn commit<V: HostValue, H: Host<V>>(
     node: &Node<'_, V, StatedTy>,
     host: &H,
@@ -99,8 +78,6 @@ pub(crate) fn commit<V: HostValue, H: Host<V>>(
                     LeafWire::Handle(handle) => Value::Handle(handle),
                     LeafWire::Media(media) => Value::MediaValue(media),
                     LeafWire::Prompt(prompt) => Value::PromptAstValue(prompt),
-                    // The type as the host holds it: no alias is expanded,
-                    // the value denotes exactly the type it was.
                     LeafWire::TypeValue(ty) => Value::TyValue(referenced(&ty, host, created)?),
                 }),
             })
@@ -162,9 +139,6 @@ pub(crate) fn commit<V: HostValue, H: Host<V>>(
     }
 }
 
-/// `ty` on the wire as it is, every runtime declaration it names referenced
-/// by a fresh reference of the host's, one per occurrence, each recorded for
-/// the caller to release if the request never reaches the engine.
 pub(crate) fn referenced<V: HostValue, H: Host<V>>(
     ty: &StatedTy,
     host: &H,
@@ -180,7 +154,6 @@ pub(crate) fn referenced<V: HostValue, H: Host<V>>(
     }))
 }
 
-/// Bigints cross the wire in base sixteen with a leading minus.
 fn hex(value: &BigInt) -> String {
     format!("{value:x}")
 }

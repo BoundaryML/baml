@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Run the native telemetry resource matrix with an out-of-process HTTP sink."""
 
 import argparse
 import ctypes

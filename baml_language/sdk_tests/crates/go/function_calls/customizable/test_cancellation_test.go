@@ -9,8 +9,6 @@ import (
 	"baml.local/sdk/baml_sdk"
 )
 
-// Direct synchronous Go counterparts to Python test_cancellation.py. Go uses
-// context cancellation rather than a separate generated async API.
 func Test_sync_call_returns_null(t *testing.T) {
 	if err := baml_sdk.ThrowsTestSleepMs(context.Background(), 1); err != nil {
 		t.Fatal(err)
@@ -31,4 +29,3 @@ func Test_sync_cancel_via_context(t *testing.T) {
 	}
 }
 
-// Python async cancellation variants are N/A; Go cancellation is context-based.

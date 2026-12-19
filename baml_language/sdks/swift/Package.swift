@@ -1,15 +1,4 @@
 // swift-tools-version: 6.1
-// BAML Swift SDK runtime package.
-//
-// `BamlBridgeFFI` is the Rust bridge staticlib (bridge_cffi via
-// sdks/swift/rust/bridge_swift) wrapped in an XCFramework together with
-// the C header + modulemap from Sources/CBamlBridge/include. It is NOT
-// checked in — build it first:
-//
-//   sdks/swift/scripts/build-xcframework.sh --host-only
-//
-// (sdk_tests/crates/swift/setup.sh does this automatically for test runs;
-// released packages substitute a remote binaryTarget with a checksum.)
 import PackageDescription
 
 let package = Package(
@@ -36,7 +25,6 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ],
             linkerSettings: [
-                // System deps of the Rust staticlib (TLS roots, DNS, CF).
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),

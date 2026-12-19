@@ -1,19 +1,3 @@
-// Roundtrip coverage for the symbol-collision suite — three distinct `Bar`
-// classes at different namespace depths plus the consumers (`Ipsum`,
-// `Deep`) that compose all three.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_symbol_collisions.py — same test names, cases, inputs, assertions.
-//
-// java-port note: Python's collision is class-only (`Bar` appears in three
-// namespaces) because free functions keep distinct BAML-declared names
-// (`make_foo_bar`, `make_fizz_foo_bar`, `make_fizz_buzz_foo_bar`) that never
-// collide, so each imports cleanly by name. In Java, free functions are
-// static methods on a per-namespace holder that is *always* named `Fns`
-// (per the conventions doc), so the same-name collision also applies to the
-// function holders here, not just the `Bar` classes. Every symbol below is
-// therefore referenced fully qualified rather than imported, to keep all
-// five namespaces unambiguous side by side.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

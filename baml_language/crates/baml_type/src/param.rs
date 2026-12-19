@@ -4,10 +4,6 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{Name, is_synthetic_effect_param};
 
-/// A generic type parameter in its flattened declaration environment.
-///
-/// `index` is the parameter's slot within its owner's flattened generic frame.
-/// `name` is retained for diagnostics and display.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
 pub struct ParamTy {
     index: u32,
@@ -23,8 +19,6 @@ impl ParamTy {
         self.index
     }
 
-    /// Whether this is a block-scoped `let type T = …` parameter (its index
-    /// carries [`SCOPED_PARAM_BIT`]) rather than a declared generic.
     pub fn is_scoped(&self) -> bool {
         self.index & SCOPED_PARAM_BIT != 0
     }
@@ -54,19 +48,11 @@ impl fmt::Display for ParamTy {
     }
 }
 
-/// The generic parameters that survive into one runtime call frame.
-///
-/// TIR may carry compiler-only parameters for effect inference. Runtime frames
-/// omit those parameters and assign dense slots to everything that remains.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeGenericLayout {
     params: Vec<ParamTy>,
 }
 
-/// The index bit that marks a block-scoped `let type T = …` parameter. Declared
-/// generic parameters are De Bruijn positions in a frame and never reach it;
-/// a scoped parameter's identity is its binding statement's index in the
-/// body, and this bit keeps the two spaces disjoint.
 pub const SCOPED_PARAM_BIT: u32 = 0x8000_0000;
 
 impl RuntimeGenericLayout {
@@ -74,10 +60,6 @@ impl RuntimeGenericLayout {
         Self {
             params: params
                 .iter()
-                // A synthetic effect parameter (`__effect_param_N`, minted
-                // into item signatures) is slot-less by ABI. A block-scoped
-                // binding is told apart by its index bit, never by its name,
-                // so a user's `type __effect_param_0 = …` keeps its slot.
                 .filter(|param| param.is_scoped() || !is_synthetic_effect_param(param.name()))
                 .cloned()
                 .collect(),
@@ -124,7 +106,6 @@ mod tests {
         let first = ParamTy::new(0, Name::new("T"));
         let effect = ParamTy::new(1, Name::new("__effect_param_0"));
         let last = ParamTy::new(2, Name::new("U"));
-        // A scoped binding is a slot whatever it is called.
         let scoped = ParamTy::new(SCOPED_PARAM_BIT | 5, Name::new("__effect_param_0"));
         let layout = RuntimeGenericLayout::new(&[
             first.clone(),

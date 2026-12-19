@@ -1,28 +1,3 @@
-"""BEP-081 invocation audit spec, using the function_calls fixture.
-
-Ordinary calls and assertions; no runner, mock runtime, or dispatch helpers.
-These examples are outside the active test overlay until BEP-081 exists.
-The shared scenario names/groups match invocation.ts. Language-only scenarios
-have a _python_only suffix. Existing callable suites cover execution patterns.
-Run potentially blocking scenarios with an external process deadline.
-
-Boundary-only requirements, to test directly when the ABI exists:
-  - allocation binds the runtime immediately; replacement cannot redirect it;
-  - pre-submission cancellation persists; failed encoding releases allocation;
-  - submission consumes allocation once, including native preparation failure;
-  - wrong-runtime/stale target, token, frame, and reservation handles reject;
-  - target pinning survives release of the original wrapper after preparation;
-  - deadline includes encoding/preparation; inherited re-entry cannot reset it;
-  - cancellation arriving before enqueue/start is retained, duplicates harmless;
-  - waiter retirement does not close a live callback or prevent late cleanup;
-  - late/duplicate completions dispose payloads and cannot resettle/reuse IDs;
-  - every envelope, including empty controls, requires protocol 1 / ABI 3;
-  - old envelopes/controls and partial protocol implementations reject;
-  - defaults/hooks never run before admission; omitted defaults run once.
-These are requirements, not claims that public assertions inspect native state.
-Stream producer cancellation and visibility during defaults/hooks remain open
-in BEP-081; this spec does not settle them. No instrumentation or flush.
-"""
 
 from __future__ import annotations
 
@@ -43,7 +18,6 @@ from baml_sdk.baml.spawn import CancelToken
 from baml_sdk.experimental import invoke_sync
 
 
-# invocation_options: the four forms, empty controls, and omission.
 def four_call_forms():
     opts: BamlOptions = {"timeout_ms": 1000}
     assert optional_args_probe(1) == [1, 5, 99]
@@ -98,7 +72,6 @@ def timeout_upper_bound_accepted():
     assert hello_world(_baml={"timeout_ms": 2147483647}) == "hello world"
 
 
-# invocation_surfaces: each surface shares controls and argument binding.
 def methods_accept_controls():
     box = OptBox.make(1, _baml={})
     assert box.base == 8
@@ -125,11 +98,7 @@ def dynamic_call_accepts_controls():
         None,
         99,
     ]
-    # Dynamic application maps never strip a key named _baml as a control.
-    # Generic _types is separate; specialized handles reject new type bindings.
 
-
-# invocation_lifecycle: admission, linked sources, and reservation ownership.
 async def pre_cancelled_call_does_not_enter_callback():
     token = CancelToken.new()
     token.cancel()
@@ -186,7 +155,6 @@ async def child_cancellation_does_not_cancel_input():
         active = trace.current_cancel_token()
         assert active is not None
         active.cancel()
-        # Exact token operations remain serviceable under ambient cancellation.
         assert active.is_cancelled()
         assert not upstream.is_cancelled()
         return value
@@ -195,7 +163,6 @@ async def child_cancellation_does_not_cancel_input():
         await baml.call_int_callback_async(callback, 1, _baml={"cancel": upstream})
     except asyncio.CancelledError as error:
         assert isinstance(error.reason, BamlCancelledError)
-    # Callback success may win the completion race; either outcome is valid.
     assert not upstream.is_cancelled()
     assert await hello_world_async(_baml={"cancel": upstream}) == "hello world"
 
@@ -222,10 +189,7 @@ async def concurrent_reservation_attaches_once():
     )
     assert sum(result == "hello world" for result in results) == 1
     assert sum(isinstance(result, BaseException) for result in results) == 1
-    # Losing call must have the documented attachment failure, never enter body.
 
-
-# invocation_callbacks: state visible to ordinary, uninstrumented callbacks.
 async def callback_frame_and_reentry():
     assert trace.current_cancel_token() is None
     upstream = CancelToken.new()
@@ -235,7 +199,6 @@ async def callback_frame_and_reentry():
         active = trace.current_cancel_token()
         assert active is not None
         assert not active.is_cancelled()
-        # Re-entry has a fresh execution identity; wrapper identity is unspecified.
         return value + 1
 
     async def callback(value):
@@ -271,8 +234,6 @@ async def null_controls_preserve_inherited_context():
         )
         == 7
     )
-    # Context survives even with recording disabled; no extra plumbing span.
-
 
 async def configuration_snapshot_is_not_live():
     opts: BamlOptions = {"trace": trace.context(metadata={"request": 7})}
@@ -317,8 +278,6 @@ async def live_token_cancels_after_admission():
     assert not exited.is_set()
     release_cleanup.set()
     await exited.wait()
-    # Waiter cancellation precedes actual host exit; cleanup still has an owner.
-
 
 async def retained_effective_token_stays_live_after_callback():
     source = CancelToken.new()
@@ -336,10 +295,7 @@ async def retained_effective_token_stays_live_after_callback():
     assert trace.current_cancel_token() is None
     source.cancel()
     assert retained[0].is_cancelled()
-    # Keeping the token does not restore the frame or callback completion ID.
 
-
-# invocation_options_python_only: execution-time snapshot is Python-specific.
 async def options_snapshot_when_coroutine_starts_python_only():
     opts: BamlOptions = {"timeout_ms": 1000}
     pending = hello_world_async(_baml=opts)

@@ -1,6 +1,3 @@
-//! Runtime IDs cannot be asserted in BAML: inspect the final heap objects and
-//! engine-owned metadata across dynamic linking, GC, and serialization.
-
 use std::{collections::HashSet, sync::Arc};
 
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder, FunctionId};
@@ -50,13 +47,11 @@ async fn package_functions(
     let inactive = engine.heap_permit_manager().new_permit(()).await;
     let active = inactive.acquire().await;
     let pointer = engine.resolve_handle(active.proof(), handle).unwrap();
-    // SAFETY: the active permit prevents collection; the handle roots the wrapper.
     let wrapper = unsafe { bex_vm_types::InstanceRef::of(pointer) }.expect("not a package wrapper");
     let pointer = wrapper
         .load_value(0)
         .as_object_ptr()
         .expect("package payload");
-    // SAFETY: the wrapper roots its package payload under the same permit.
     let Object::Package(package) = (unsafe { pointer.get() }) else {
         panic!("not a package")
     };
@@ -66,9 +61,6 @@ async fn package_functions(
         .expect("a runtime package owns its objects")
         .iter()
         .copied();
-    // A function import binds a cell of the importing package to the
-    // dependency's function: the object table holds only what the package
-    // placed, so its cells are where an imported function shows.
     let bound = package
         .slots
         .own()
@@ -80,7 +72,6 @@ async fn package_functions(
         .chain(bound)
         .filter(|pointer| seen.insert(*pointer))
         .filter_map(|pointer| {
-            // SAFETY: the owning package roots its objects under the same permit.
             match unsafe { pointer.get() } {
                 Object::Function(function) => Some((
                     function
@@ -139,7 +130,6 @@ function invoke(pkg: reflect.Package) -> int {
         leaf(&second_functions),
         "same source is two runtime objects"
     );
-    // Unregistered definitions can move before their first observation too.
     engine.collect_garbage().await;
     assert_eq!(package_functions(&engine, &first).await, first_functions);
     let dependent = call(&engine, "user.dependent", vec![first.clone()]).await;
@@ -162,8 +152,6 @@ function invoke(pkg: reflect.Package) -> int {
             .await
             .is_none()
     );
-    // Concurrent first observations must publish once, before either call path
-    // can refer to the definition. Independent VMs create distinct call paths.
     let (left, right) = tokio::join!(
         call(&engine, "user.invoke", vec![dependent.clone()]),
         call(&engine, "user.invoke", vec![dependent.clone()]),
@@ -206,7 +194,6 @@ function invoke(pkg: reflect.Package) -> int {
         1,
         "only the observed definition registers; imports reuse it"
     );
-    // Live dynamic definitions survive every collection.
     for _ in 0..4 {
         engine.collect_garbage().await;
         assert_eq!(package_functions(&engine, &first).await, first_functions);
@@ -230,8 +217,6 @@ function invoke(pkg: reflect.Package) -> int {
             }
         }
     }
-    // Resolve while another task requests moving collections. Lookup must
-    // hold its permit through metadata copying, without rooting the function.
     let lookup_engine = Arc::clone(&engine);
     let lookup_id = leaf(&first_functions);
     let reader = tokio::spawn(async move {
@@ -267,7 +252,6 @@ function invoke(pkg: reflect.Package) -> int {
     );
     let available = engine.program_metadata().await.function_table;
     assert!(available.get(retained.function_id).is_none());
-    // IDs never recycle, including when all previous dynamic entries are gone.
     let later = call(&engine, "user.make", vec![]).await;
     let later_functions = package_functions(&engine, &later).await;
     let previous_max = before.function_table.functions.last().unwrap().function_id;
@@ -295,8 +279,6 @@ async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
     let serialized = borsh::to_vec(&program).unwrap();
     let reloaded = borsh::from_slice(&serialized).unwrap();
     let second = from_program(reloaded);
-    // The program's identity is its content, which serialization carries;
-    // the engine and its function ids are not part of it.
     assert_eq!(
         first.program_metadata().await.program_id,
         second.program_metadata().await.program_id
@@ -313,7 +295,6 @@ async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
             if !matches!(object, Object::Function(_)) {
                 continue;
             }
-            // SAFETY: immutable compile-time region, with a heap permit held.
             let Object::Function(function) =
                 (unsafe { engine.heap().compile_time_ptr(index).get() })
             else {
@@ -328,7 +309,6 @@ async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
                 "preserve initial object-pool numbering"
             );
         }
-        // SAFETY: the same active permit covers the final runtime function.
         let Object::Function(function) = (unsafe { engine.heap().compile_time_ptr(index).get() })
         else {
             unreachable!()

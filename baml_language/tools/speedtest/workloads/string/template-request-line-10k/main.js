@@ -1,5 +1,3 @@
-// The request line an HTTP client builds, as one backtick template with
-// string and int holes, 10,000 times.
 function main() {
   const names = ["apple", "pear", "plum", "fig", "kiwi"];
   const families = ["FR", "VG", "DY"];

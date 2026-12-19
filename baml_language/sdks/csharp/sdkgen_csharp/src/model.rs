@@ -1,5 +1,3 @@
-//! C#-owned callable projection over Canary's generator-facing symbol pool.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use baml_base::Name as BaseName;
@@ -38,11 +36,6 @@ pub(crate) struct CodegenModel {
     pub(crate) callables: HashMap<CallableKey, CallableIdentity>,
 }
 
-/// Runtime names from the compiled Canary program. Generator-facing class
-/// methods retain their source identity (`Rows.next`), while an interface
-/// implementation is emitted under its dispatch identity
-/// (`Rows.root.iter.Iterator.next`). C# calls the engine by name, so it must
-/// use the latter without changing the shared symbol-pool contract.
 pub(crate) struct RuntimeCallableIdentities {
     function_names: BTreeSet<String>,
 }

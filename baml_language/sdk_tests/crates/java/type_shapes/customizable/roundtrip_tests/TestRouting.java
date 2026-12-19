@@ -1,24 +1,3 @@
-// Roundtrip coverage for the cross-namespace routing-rules suite: root
-// (`baml_sdk`), `a`, `a.b`, `lorem`, and `ipsum` leaves.
-//
-// The `baml.http.Response` arms in `lorem` need an engine-minted handle and
-// can't be built host-side; the handle round trip is covered by
-// TestHandles.java.
-//
-// java-port note: `Resume | baml.http.Response` -> `Union2<Resume,
-// baml.http.Response>`; see TestUnions.java for the general generic-family
-// shape. Arms are positional in BAML declaration order, so only the
-// host-constructible `Resume` arm (Arm0) is exercised here.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_routing.py — same test names, cases, inputs, assertions.
-//
-// java-port note: every namespace here generates its own free-function
-// holder class named `Fns` (per the conventions doc), so at most one `Fns`
-// can be imported by simple name in a single file. Only the root
-// `baml_sdk.Fns` is imported; the leaf-namespace calls below are fully
-// qualified (`baml_sdk.a.Fns...`, `baml_sdk.a.b.Fns...`,
-// `baml_sdk.lorem.Fns...`, `baml_sdk.ipsum.Fns...`).
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,8 +66,6 @@ class TestRouting {
 
     @Test
     void test_routing_round_trip_resume_or_http_response() {
-        // Pass the `Resume` arm; the `baml.http.Response` arm isn't
-        // host-constructible.
         Resume r = new Resume("lovelace", "a@x.com");
         Object result =
                 baml_sdk.lorem.Fns.round_trip_resume_or_http_response(

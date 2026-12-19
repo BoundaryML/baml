@@ -1,25 +1,17 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { Post } from './get-posts';
 
-// A drawn preview for a post on the blog index, in place of its share card: a small diagram of the
-// post's point, such as messy code beside the clean version. Each is an SVG on a 1200 by 630 canvas
-// (the share card's shape), so it scales to the lead slot or a card. Posts without one fall back to
-// their first image, then to a plain pattern.
-
 const W = 1200;
 const H = 630;
 const PAD = 48;
-// Ligatures off, so `=>` and `!=` show as typed.
 const MONO = { fontFamily: 'var(--font-mono)', fontVariantLigatures: 'none' };
 const SANS = { fontFamily: 'var(--font-sans)' };
 const DISPLAY = { fontFamily: 'var(--font-display)' };
-// A soft red for what a post shows going wrong. It is only used beside words that say so.
 const WRONG = '#f0857a';
 
 const KEYWORDS =
   /("[^"]*"|\/\/.*$|```\w*|\b(?:function|let|if|else|while|for|in|match|enum|return|break|loop|continue)\b)/;
 
-/** One line of code, colored: keywords in the accent, strings in white, comments muted. */
 function CodeLine({
   size,
   text,
@@ -61,8 +53,6 @@ function CodeLine({
   );
 }
 
-/** A dark pane with a title, its contents clipped to it, and a fade where long lines run off its
- *  right edge. */
 function Pane({
   children,
   id,
@@ -121,7 +111,6 @@ function Pane({
   );
 }
 
-/** Code lines in a pane, from its top, with faint guides at each level of indentation. */
 function Code({
   guides = false,
   lines,
@@ -172,7 +161,6 @@ function Code({
   );
 }
 
-/** A label and a large value at the bottom of a pane. */
 function Stat({
   color = 'var(--head)',
   label,
@@ -223,8 +211,6 @@ const HALF = (W - PAD * 2 - 36) / 2;
 const LEFT = PAD;
 const RIGHT = PAD + HALF + 36;
 
-/** "Teaching Agents to Write Maintainable Code": the agent's chess move generator before and after the
- *  new skill, with each function's cognitive complexity. */
 function MaintainableCode({ id }: { id: string }) {
   return (
     <>
@@ -277,8 +263,6 @@ function MaintainableCode({ id }: { id: string }) {
   );
 }
 
-/** "Prompting vs JSON Mode vs ... SAP": a model's sloppy answer, which isn't JSON, and the typed value
- *  schema-aligned parsing reads out of it. The lines that break JSON are marked. */
 function SchemaAlignedParsing({ id }: { id: string }) {
   const raw = [
     { bad: true, text: "Sure! Here's the resume:" },
@@ -342,8 +326,6 @@ function SchemaAlignedParsing({ id }: { id: string }) {
   );
 }
 
-/** "Structured Outputs Create False Confidence": the same receipt read by the structured outputs API
- *  and by plain text output that is then parsed. Only the second gets the bananas' quantity right. */
 function FalseConfidence({ id }: { id: string }) {
   const item = (price: string, quantity: string) =>
     [
@@ -401,8 +383,6 @@ const CRITERIA = [
   'Tests',
 ];
 
-/** "Every Way To Get Structured Output From LLMs": the survey's comparison table, sketched, with its
- *  frameworks down the side and its questions across the top. */
 function ComparisonChart({ id }: { id: string }) {
   const w = W - PAD * 2;
   const nameW = 230;
@@ -444,8 +424,6 @@ function ComparisonChart({ id }: { id: string }) {
             >
               {name}
             </text>
-            {/* Each cell is a placeholder line of text, of a length that varies to look like a
-                written answer. They carry no data. */}
             {CRITERIA.map((c, j) => (
               <rect
                 fill="var(--rule)"
@@ -464,8 +442,6 @@ function ComparisonChart({ id }: { id: string }) {
   );
 }
 
-/** "1 co-founder, 5 years, 12 pivots": a winding path with a stop at each pivot, ending at the 12th,
- *  BAML. */
 function Pivots({ id }: { id: string }) {
   const stops: [number, number][] = [
     [130, 470],
@@ -532,8 +508,6 @@ function Pivots({ id }: { id: string }) {
   );
 }
 
-/** "Compiling BAML to Rust": a BAML function beside the Rust the new backend emits for it, with the
- *  post's headline speedup. Both listings are copied from the post. */
 function CompilingToRust({ id }: { id: string }) {
   return (
     <>
@@ -597,12 +571,8 @@ const ART: Record<string, (props: { id: string }) => ReactNode> = {
   'teaching-agents-to-write-maintainable-code': MaintainableCode,
 };
 
-/** Whether a post has a drawn preview. */
 export const hasArt = (post: Post) => post.slug in ART;
 
-/** Throws when a drawing's key matches no post. That happens when a post's slug changes and its key
- *  here doesn't, and the post quietly loses its preview. The post pages call this while they build,
- *  so the build fails instead. */
 export function checkArt(posts: Post[]) {
   const slugs = new Set(posts.map((post) => post.slug));
   const stale = Object.keys(ART).filter((slug) => !slugs.has(slug));
@@ -613,7 +583,6 @@ export function checkArt(posts: Post[]) {
   }
 }
 
-/** A post's drawing inside its own body, or wherever else the post is featured. */
 export function PostDrawing({
   alt,
   className = 'my-8',
@@ -630,7 +599,6 @@ export function PostDrawing({
       aria-label={alt}
       className={`not-prose aspect-[1200/630] w-full overflow-hidden rounded-xl bg-raised ${className}`}
       role="img"
-      // Post bodies redefine --muted as a dark background color.
       style={{ '--muted': '#828280' } as CSSProperties}
       viewBox={`0 0 ${W} ${H}`}
       xmlns="http://www.w3.org/2000/svg"
@@ -640,8 +608,6 @@ export function PostDrawing({
   );
 }
 
-/** A post's preview at the share card's shape: its drawing, else its first image, else a plain
- *  pattern. `id` keeps the drawing's clip paths apart when one post's preview shows twice. */
 export function PostArt({
   className = '',
   id,

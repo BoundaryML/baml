@@ -84,11 +84,9 @@ class BridgeLoaderTest < Minitest::Test
       *arguments
     )
     assert status.success?, <<~MESSAGE
-      Ruby bridge scenario #{([name] + arguments).join(" ")} failed
+      Ruby bridge scenario
       stdout:
-      #{stdout}
       stderr:
-      #{stderr}
     MESSAGE
   end
 end

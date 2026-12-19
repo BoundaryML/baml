@@ -1,9 +1,3 @@
-//! Native implementations for `namespace baml.spawn`: `CancelToken`, and
-//! [`spawn_launch`], which reads what a `spawn` starts out of its `Plan`
-//! (including its `baml.sync.Semaphore`s).
-//!
-//! `CancelToken` is a `rust class` whose state is its payload.
-
 use std::sync::Arc;
 
 use bex_vm_types::{
@@ -18,9 +12,6 @@ use crate::{
     errors::{VmInternalError, VmRustFnError},
 };
 
-/// The tokens a `baml.spawn.CancelToken` value fires on (see
-/// [`CancelTokenState`]), or `None` if the value is not a `CancelToken`
-/// (including the `OmittedArg` sentinel for an omitted optional argument).
 pub fn cancel_token_members(vm: &BexVm, value: Value) -> Option<Vec<CancellationSource>> {
     match &vm.as_rust_instance(&value).ok()?.payload {
         RustPayload::CancelToken(state) => Some(state.sources().collect()),
@@ -28,8 +19,6 @@ pub fn cancel_token_members(vm: &BexVm, value: Value) -> Option<Vec<Cancellation
     }
 }
 
-/// A concrete generated token observing the effective task, including its
-/// deadline. Its own authority cancels that task, never its input sources.
 pub fn alloc_projected_cancel_token(
     vm: &mut BexVm,
     own: CancellationToken,
@@ -38,7 +27,6 @@ pub fn alloc_projected_cancel_token(
     alloc_cancel_token(vm, CancelTokenState::new(own, inputs))
 }
 
-/// Allocate a `baml.spawn.CancelToken` instance holding `state`.
 fn alloc_cancel_token(vm: &mut BexVm, state: CancelTokenState) -> Value {
     copy::spawn::CancelToken {
         payload: Arc::new(state),
@@ -46,24 +34,17 @@ fn alloc_cancel_token(vm: &mut BexVm, state: CancelTokenState) -> Value {
     .to_value(vm)
 }
 
-/// Convert a `usize` count/limit to `i64`, saturating at `i64::MAX`. Group
-/// counts and limits are always small in practice; this just makes the cast
-/// explicitly lossless-or-saturating for clippy.
 pub(super) fn clamp_to_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 impl BamlClassSpawnCancelToken for PackageBamlImpl {
-    // The generated trait fixes the return type as `Value` (the heap
-    // `CancelToken` instance), so it cannot return `Self`.
     #[allow(clippy::new_ret_no_self)]
     fn new(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         Ok(alloc_cancel_token(vm, CancelTokenState::fresh()))
     }
 
     fn any(vm: &mut BexVm, tokens: &[Value]) -> Result<Value, VmRustFnError> {
-        // Holds its inputs instead of forwarding them (see `CancelTokenState`),
-        // under a fresh own token so cancelling the composite stays one-way.
         let inputs = tokens
             .iter()
             .filter_map(|&token| cancel_token_members(vm, token))
@@ -80,7 +61,6 @@ impl BamlClassSpawnCancelToken for PackageBamlImpl {
             instance: vm.as_rust_instance(canceltoken)?,
         };
         Ok(
-            // Best-effort under concurrent cancels (see `CancelTokenState::cancel`).
             i64::from(canceltoken.payload().cancel()),
         )
     }
@@ -93,25 +73,17 @@ impl BamlClassSpawnCancelToken for PackageBamlImpl {
     }
 }
 
-/// What a `spawn` starts, read out of its `baml.spawn.Plan<T, E>`.
 #[derive(Debug)]
 pub struct SpawnLaunch {
-    /// The callable the task runs: `() -> T throws E`.
     pub body: HeapPtr,
     pub name: Option<String>,
-    /// The `T` of the `Future<T, E>` the spawn yields.
     pub returns: RealizedTy,
-    /// That future's `E`.
     pub throws: RealizedTy,
-    /// Every limit of the plan, taken together before the task starts.
     pub limits: LimitSet,
-    /// Tokens linked into the task's own: any of them firing cancels it.
     pub cancel: Vec<CancellationSource>,
-    /// The task's cancellation parent is the runtime, not the spawner.
     pub root: bool,
 }
 
-/// The callable a launch `plan` (a `baml.spawn.Plan<T, E>` instance) runs.
 pub fn plan_body(vm: &BexVm, plan: Value) -> Result<HeapPtr, VmInternalError> {
     let body = view::spawn::Plan {
         instance: &vm.as_instance(&plan)?,
@@ -124,7 +96,6 @@ pub fn plan_body(vm: &BexVm, plan: Value) -> Result<HeapPtr, VmInternalError> {
         })
 }
 
-/// Read the launch `plan` (a `baml.spawn.Plan<T, E>` instance) describes.
 pub fn spawn_launch(vm: &BexVm, plan: Value) -> Result<SpawnLaunch, VmInternalError> {
     let body = plan_body(vm, plan)?;
     let instance = vm.as_instance(&plan)?;
@@ -163,12 +134,9 @@ pub fn spawn_launch(vm: &BexVm, plan: Value) -> Result<SpawnLaunch, VmInternalEr
     })
 }
 
-/// The shared admission state behind a `baml.sync.Semaphore` value.
 pub(super) fn limit_inner(vm: &BexVm, limit: Value) -> Result<Arc<LimitInner>, VmInternalError> {
     let instance = vm.as_rust_instance(&limit)?;
     Ok(Arc::clone(view::sync::Semaphore { instance }.payload()))
 }
 
-// The namespace declares no free functions of its own beyond `__spawn`,
-// which the compiler lowers at the call site.
 impl BamlNamespaceSpawn for PackageBamlImpl {}

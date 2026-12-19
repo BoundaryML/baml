@@ -1,4 +1,3 @@
-//! Build registration (BEP-088) against a loopback mock of BCS.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use btel_bcs::{
@@ -19,8 +18,6 @@ use wiremock::{
 mod finish;
 use finish::finish;
 
-/// The source of BCS's own verification test, and its `source_hash`
-/// (`data-plane/.../projector/source.rs`).
 const SOURCE: &str = r#"{"main.baml":"hello"}"#;
 const SOURCE_HASH: &str = "72659bc07e31fabd0451aee9113c58816e63d541556e402bc8d6938ef354cd1d";
 
@@ -110,7 +107,6 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
         panic!("one registration and one upload: {requests:?}");
     };
     assert_eq!(post.headers["authorization"], "Bearer register-only-secret");
-    // The body names its build, which is what BCS deduplicates by.
     assert!(!post.headers.contains_key("idempotency-key"));
     let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
     assert_eq!(
@@ -148,14 +144,11 @@ async fn a_build_registers_its_rows_then_uploads_the_source_bcs_verifies() {
             },
         })
     );
-    // The presigned URL is the upload's whole authorization.
     assert!(!put.headers.contains_key("authorization"));
     assert_eq!(put.headers["content-type"], "application/json");
     assert_eq!(put.body, SOURCE.as_bytes());
 }
 
-/// A build compiled at run time sends only the keys BCS takes: BCS refuses
-/// a key it does not know.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_build_compiled_at_run_time_registers_as_dynamic() {
     let server = MockServer::start().await;
@@ -268,8 +261,6 @@ async fn an_upload_url_off_https_is_never_sent_the_source() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-/// A recording's delivery registers builds beside its uploads, and shutdown
-/// waits for one already handed over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delivery_registers_a_build_in_the_background_and_drains_it() {
     let server = MockServer::start().await;
@@ -287,7 +278,6 @@ async fn delivery_registers_a_build_in_the_background_and_drains_it() {
     );
 }
 
-/// Answers every registration after `delay`, and remembers when each arrived.
 struct Slow {
     delay: Duration,
     arrivals: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
@@ -305,8 +295,6 @@ impl wiremock::Respond for Slow {
     }
 }
 
-/// A host that compiles faster than BCS answers holds a bounded number of
-/// registrations in flight: the rest wait in the bounded queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delivery_bounds_the_registrations_in_flight() {
     let delay = Duration::from_millis(250);
@@ -331,6 +319,5 @@ async fn delivery_bounds_the_registrations_in_flight() {
     finish(delivery).await.unwrap();
     let arrivals = arrivals.lock().unwrap();
     assert_eq!(arrivals.len(), limit + 1, "every build registers");
-    // The one past the limit is sent only once an earlier one was answered.
     assert!(arrivals[limit].duration_since(arrivals[0]) >= delay);
 }

@@ -8,15 +8,6 @@ import type { WorkflowNodeData } from '../types';
 import { NodeHandles } from './NodeHandles';
 import { NodeOutputPreview } from './NodeOutputPreview';
 
-/**
- * Visual frame for a subgraph (function root, branch arm, loop body, scope).
- *
- * Design intent:
- *  - Stays out of the way when not selected (1px, subtle border, transparent fill).
- *  - Nested groups stack visually because each layer adds a small +alpha tint —
- *    nesting depth is encoded in the canvas itself, no per-depth styling needed.
- *  - Floating label chip with backdrop blur reads cleanly over edges/nodes.
- */
 export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
   const d = data as WorkflowNodeData;
   const label = d.label || id;
@@ -27,9 +18,7 @@ export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
       : label;
   const [isLabelHovered, setIsLabelHovered] = useState(false);
   const isHighlighted = d.selected;
-  // Set by the level-of-detail pass when the user expanded this container.
   const expandable = d.expanded === true;
-  // Deeper containers get a smaller label chip (semantic-zoom hierarchy).
   const s = depthScale(typeof d.depth === 'number' ? d.depth : 0);
   const theme = useGraphThemeContext();
   const chrome = getChrome(theme);
@@ -48,8 +37,6 @@ export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
   return (
     <div
       style={{
-        // Frame-only: no fill, so the canvas reads through. Nested groups
-        // never stack into a darker patch — they just compose hairline frames.
         background: 'transparent',
         border: `1.5px ${isStateful || isHighlighted ? 'solid' : 'dashed'} ${borderColor}`,
         borderRadius: 12,
@@ -65,7 +52,6 @@ export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
     >
       <NodeHandles />
 
-      {/* Floating label chip — sits on the top edge of the frame */}
       <div
         className="baml-graph-group-label"
         onMouseEnter={() => setIsLabelHovered(true)}
@@ -85,7 +71,6 @@ export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
           color: isHighlighted
             ? chrome.groupLabelTextSelected
             : chrome.groupLabelText,
-          // Manually-expanded containers collapse on click of this chip.
           cursor: expandable ? 'zoom-out' : 'pointer',
           display: 'inline-flex',
           fontFamily:
@@ -110,7 +95,6 @@ export const GroupNode: ComponentType<NodeProps> = memo(({ data, id }) => {
         }}
         title={title}
       >
-        {/* State accent dot (only for stateful runs) */}
         {isStateful && (
           <span
             style={{

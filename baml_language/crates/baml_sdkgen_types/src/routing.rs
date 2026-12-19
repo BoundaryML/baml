@@ -2,10 +2,6 @@ use baml_base::{LangPackage, VENDOR_SEGMENT};
 
 use crate::Name;
 
-/// Package and namespace segments before target-language identifier escaping.
-/// Core language packages live at the SDK root; other dependencies live under vendor.
-/// The segments name one package each: a local namespace directly in the
-/// package cannot be called like one of [`baml_base::dependency_root_segments`].
 pub fn namespace_segments(name: &Name) -> Vec<String> {
     let mut segments = Vec::new();
     if !name.is_local() {

@@ -1,22 +1,3 @@
-//! End-to-end tests for host-language callables: a host-language callable is
-//! bound to an `Object::HostClosure` at the FFI boundary and dispatched
-//! through `SysOp::BamlHostCallHostValue` when BAML code invokes it.
-//!
-//! The tests stand up a fake host dispatcher that:
-//! 1. Decodes the engine-side `BamlToHostCall` (the resolved, declared-order
-//!    supplied args, per `host_impls::_call_host_value`) and flattens it back to
-//!    a positional list.
-//! 2. Looks up the per-key behaviour registered by the test.
-//! 3. Calls `sys_native::host_dispatch::complete_with_value` (or
-//!    `complete_with_error`) directly with a `BexExternalValue`. This
-//!    bypasses the `bridge_cffi` proto-decode path because we already have
-//!    the value in-process — the test mirrors what
-//!    `bridge_cffi::complete_host_call` does internally, just without the
-//!    intermediate `InboundValue` proto round trip.
-//!
-//! No real bridge is involved — the dispatcher and behaviour table both
-//! live in this test binary.
-
 #![allow(unsafe_code)]
 
 mod common;
@@ -44,39 +25,9 @@ use indexmap::IndexMap;
 use prost::Message;
 use sys_native::SysOpsExt;
 
-// ============================================================================
-// Feasibility probe: `let x: T = v` / `match (v) { let x: T => x, _ => ... }`
-//         in a generic context must (a) compile (exhaustiveness analyzer
-//         must not treat generic-typed patterns as exhaustive) and (b) at
-//         runtime, test the value's type against the substituted T.
-//
-// Probe result: **(a) fails for `match`** (E0063 unreachable arm — the
-// analyzer treats `let x: T => …` as covering everything). With `if let`
-// the compile error goes away (single-arm condition; the else is implicit),
-// but **(b) also fails**: the runtime pattern is essentially always-false
-// — `if let x: T = v { x } else { fallback }` with T=int and v=Int(42)
-// returns `fallback`. So generic-typed patterns don't perform the runtime
-// type test against the substituted T; monomorphization isn't reaching the
-// pattern-compilation path.
-//
-// Implication: a BAML-side wrapper for `_call_host_value` that uses
-// pattern matching to do its return-shape check or throws-contract check
-// against a generic `T` / `E` is **not viable today** — it would need
-// (a) the exhaustiveness analyzer to treat generic-typed patterns as
-// non-exhaustive, AND (b) pattern compilation to emit a runtime
-// type-test against the substituted type at monomorphization. Both are
-// real compiler / VM changes; absent those, the host-call typechecking
-// must stay in Rust (as it is today) or use a different BAML construct
-// (e.g. an explicit `reflect.Type.of<T>().matches(v)` builtin if added).
-// ============================================================================
-
 #[ignore = "documents a compiler gap: generic-typed patterns don't substitute T at runtime"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn smoke_generic_pattern_in_match_substitutes_t() {
-    // `match` failed E0063 (unreachable arm — analyzer treats `let x: T`
-    // with a generic T as exhaustive). Try `if let` instead (refutable
-    // pattern in condition position; the else branch is the implicit
-    // mismatch case).
     let source = r#"
         function pick<T>(v: unknown, fallback: T) -> T {
             if let x: T = v {
@@ -129,47 +80,19 @@ async fn smoke_generic_pattern_in_match_substitutes_t() {
     );
 }
 
-// ============================================================================
-// Fake host dispatch infrastructure
-// ============================================================================
-
-/// Result of a fake host invocation.
 enum FakeReturn {
-    /// Complete the call with this successful value.
     Ok(BexExternalValue),
-    /// Complete the call with a `HostCallable` error.
     Err { class_name: String, message: String },
-    /// Complete the call by throwing this BAML value, as a host that caught
-    /// a BAML error or panic and rethrows it through its callback does.
     Throw(BexExternalValue),
-    /// Complete the call with a fatal `VmInternalError::BridgeFailure` —
-    /// models a fault in the bridge's own machinery (a completion payload
-    /// the engine cannot decode, a handle that could not be cloned). Must
-    /// surface to the engine as `EngineError::VmInternalError` /
-    /// `TracedVmInternalError` rather than an `UnhandledThrow`.
     BridgeFailure { message: String },
-    /// Do **not** complete the call — model a hung host. The dispatched
-    /// `call_id` is published on [`PENDING_CALL_ID`] so the test can cancel the
-    /// BAML call and then assert the in-flight table entry was evicted.
     NeverComplete,
 }
 
-// `Arc` (not `Box`) so `global_dispatch` can clone the behaviour out and run
-// it without holding the table lock — and so a single host callable can be
-// invoked more than once (e.g. as the callback to `xs.map(f)`, which dispatches
-// the same key once per element).
 type Behaviour = Arc<dyn Fn(Vec<BamlOutboundValue>) -> FakeReturn + Send + Sync>;
 
 static BEHAVIOUR_TABLE: OnceLock<Mutex<HashMap<u64, Behaviour>>> = OnceLock::new();
 static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
 static DISPATCH_REGISTERED: OnceLock<()> = OnceLock::new();
-/// Per-`host_value_key` channel senders used by [`FakeReturn::NeverComplete`]
-/// to publish the dispatched `call_id` back to the test that armed the
-/// hung-host behaviour. Keyed by `host_value_key` (rather than a single shared
-/// slot) because the whole test binary runs in one process under libtest: a
-/// single slot would let concurrently-running `NeverComplete` tests clobber
-/// each other's sender — dropping it so `recv` sees `Disconnected` — or
-/// cross-route a `call_id` into the wrong test's channel.
 static PENDING_CALL_ID: OnceLock<Mutex<HashMap<u64, std::sync::mpsc::Sender<u32>>>> =
     OnceLock::new();
 
@@ -190,8 +113,6 @@ fn next_host_key() -> u64 {
     }
 }
 
-/// One-time install of the C dispatch entry point that delegates to the
-/// per-key behaviour table.
 fn ensure_dispatch_registered() {
     DISPATCH_REGISTERED.get_or_init(|| {
         sys_native::host_dispatch::set_dispatch_v2(global_dispatch_v2);
@@ -200,12 +121,10 @@ fn ensure_dispatch_registered() {
 }
 
 extern "C" fn cancel_fake_dispatch(call_id: u32) {
-    // NeverComplete parks delivery but runs no host body after dispatch returns.
     sys_native::host_dispatch::finish_abi_execution(call_id);
 }
 
 extern "C" fn global_dispatch_v2(request: *const u8, length: usize) {
-    // SAFETY: the engine supplies a live request slice for this callback.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = OwnedHostInvocation(HostInvocation::decode(bytes).expect("valid host invocation"));
     global_dispatch(
@@ -214,23 +133,15 @@ extern "C" fn global_dispatch_v2(request: *const u8, length: usize) {
         frame.0.application_args.as_ptr(),
         frame.0.application_args.len(),
     );
-    // The fake host consumes controls here; it never schedules another host body.
 }
 
 extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8, length: usize) {
     let bytes: Vec<u8> = if length == 0 || args.is_null() {
         Vec::new()
     } else {
-        // SAFETY: the engine passes a slice valid for `length` bytes for the
-        // duration of this call.
         unsafe { std::slice::from_raw_parts(args, length) }.to_vec()
     };
 
-    // The engine sends a `BamlToHostCall` it already resolved against the
-    // callable's declared params (omitted optionals dropped), with `args` in
-    // declared order. Real bridges apply their calling convention (TS `$opts`,
-    // Python kwargs); these tests invoke positionally, so we take every arg's
-    // value in order. The callables exercised here have no optional params.
     let to_host_call = match BamlToHostCall::decode(bytes.as_slice()) {
         Ok(v) => v,
         Err(e) => {
@@ -244,8 +155,6 @@ extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8
         .filter_map(|arg| arg.value)
         .collect();
 
-    // Clone the behaviour out and drop the lock before invoking it; keep the
-    // entry so the same key can be dispatched again (reusable callable).
     let behaviour = table().lock().unwrap().get(&host_value_key).cloned();
     let Some(behaviour) = behaviour else {
         complete_with_test_error(
@@ -282,11 +191,6 @@ extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8
             );
         }
         FakeReturn::NeverComplete => {
-            // Model a hung host: publish the call_id (routed to the test that
-            // armed *this* key) and return without completing. The engine's
-            // sysop future stays pending until the BAML call is cancelled, at
-            // which point the future (and its InflightGuard) is dropped,
-            // evicting the table entry.
             if let Some(slot) = PENDING_CALL_ID.get() {
                 if let Some(tx) = slot.lock().unwrap().get(&host_value_key) {
                     let _ = tx.send(call_id);
@@ -297,12 +201,6 @@ extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8
 }
 
 fn complete_with_test_error(call_id: u32, class_name: &str, message: &str) {
-    // Mirror what a real bridge SDK does when surfacing a native host
-    // exception: complete the call with the exception's identity and the
-    // host's registration of it. The engine builds the
-    // `baml.errors.HostCallable`, holds it to the callable's declared throws
-    // type, and injects it as a throw. The test never rehydrates the
-    // registration, so its key is arbitrary.
     sys_native::host_dispatch::complete_with_outcome(
         call_id,
         sys_types::HostOutcome::Raised(Box::new(sys_types::HostException {
@@ -318,9 +216,6 @@ fn complete_with_test_error(call_id: u32, class_name: &str, message: &str) {
     );
 }
 
-/// A host callable with the function type it inhabits: positional `params`,
-/// `ret`, and the `throws` the slot declares (`unknown` where the BAML
-/// signature leaves a callback's error type open).
 fn callable(
     arc: &Arc<HostValueArc>,
     params: &[WireTy],
@@ -338,13 +233,10 @@ fn callable(
     }
 }
 
-/// The existential type of the interface `name`.
 fn interface(name: &str) -> WireTy {
     WireTy::static_interface(TypeName::from_dotted_path(name))
 }
 
-/// Register a per-key behaviour and return a `HostValueArc` whose key is
-/// recognised by `global_dispatch`.
 fn register_host_callable<F>(behaviour: F) -> Arc<HostValueArc>
 where
     F: Fn(Vec<BamlOutboundValue>) -> FakeReturn + Send + Sync + 'static,
@@ -358,10 +250,6 @@ where
     )
 }
 
-// ============================================================================
-// Success path: f(41) returns 42
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_returns_int_result() {
     let source = r#"
@@ -370,7 +258,6 @@ async fn host_callable_returns_int_result() {
         }
     "#;
 
-    // Behaviour: extract the int arg, return n + 1.
     let arc = register_host_callable(|items| {
         let n = match items.first().and_then(|v| v.value.as_ref()) {
             Some(baml_outbound_value::Value::IntValue(i)) => *i,
@@ -407,15 +294,9 @@ async fn host_callable_returns_int_result() {
         BexExternalValue::Int(42) => {}
         other => panic!("expected Int(42), got {other:?}"),
     }
-    // Hold the Arc until the end of the test so the dispatch table entry
-    // is not released early.
     drop(arc);
 }
 
-/// A callable that crosses a host boundary may itself be host-owned. APIs such
-/// as the HTTP server retain a callable handle and later ask the engine to
-/// invoke it as a fresh VM root, so that entry path must accept the same
-/// `HostClosure` values that `CallIndirect` accepts inside BAML bytecode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_handle_can_be_invoked_as_engine_entry_point() {
     let source = r#"
@@ -492,9 +373,6 @@ async fn an_explicit_type_argument_wins_over_a_live_handles_type() {
     let BexExternalValue::Handle(_) = &returned else {
         panic!("returned closure should cross the boundary as a handle");
     };
-    // The closure's own type is `(int) -> int throws never`; the host binds
-    // `T` to the wider `((int) -> int throws never) | null`. The frame holds
-    // the host's `T`, so the list comes back at the wider element type.
     let closure_ty = WireTy::Function {
         params: Box::new([WireFunctionParamTy::required(None, WireTy::int())]),
         ret: Box::new(WireTy::int()),
@@ -547,7 +425,6 @@ async fn a_callable_value_takes_no_type_arguments() {
     let BexExternalValue::Handle(handle) = returned else {
         panic!("returned closure should cross the boundary as a handle");
     };
-    // The closure is already specialized; a type argument has nothing to bind.
     let err = engine
         .call_callable(
             handle,
@@ -861,17 +738,6 @@ async fn host_callable_optional_union_is_omitted_or_sent_with_selected_arm() {
     drop(arc);
 }
 
-// ============================================================================
-// Indirect dispatch: a host callable invoked as a native higher-order-builtin
-//         callback. `xs.map(f)` routes each element through the native
-//         `Array.map` continuation, which `YieldToCall`s the callback `f`.
-//         When `f` is a host callable, that funnels through
-//         `execute_call_from_locals_offset` (the indirect path, distinct from a
-//         direct `f(x)` `CallIndirect`), which must recognise the `HostClosure`
-//         and yield `SysOp::BamlHostCallHostValue`. The host result lands on the
-//         stack like any callback's return, resuming the `map` continuation.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_invoked_from_native_map_continuation() {
     let source = r#"
@@ -880,8 +746,6 @@ async fn host_callable_invoked_from_native_map_continuation() {
         }
     "#;
 
-    // Doubles each element; invoked once per array element (so the behaviour
-    // must survive repeated dispatch — see `global_dispatch`).
     let arc = register_host_callable(|items| {
         let n = match items.first().and_then(|v| v.value.as_ref()) {
             Some(baml_outbound_value::Value::IntValue(i)) => *i,
@@ -942,39 +806,6 @@ async fn host_callable_invoked_from_native_map_continuation() {
     drop(arc);
 }
 
-// ============================================================================
-// Operand-layout pin: the VM hand-builds the `SysOp::BamlHostCallHostValue`
-//        args as `[handle, args_pack, ret_ty, throws_ty]` to match the
-//        codegen-generated glue (`sys_ops/.../io_generated.rs` extracts `__arg0`
-//        as the handle via `as_owned_but_very_slow`, `__arg1` as the args pack,
-//        and `__arg2`/`type_arg_0` + `__arg3`/`type_arg_1` via
-//        `as_baml_type_owned`). Nothing else pins this contract,
-//        so a future codegen change to the type-arg operand position (or a swap
-//        of any two operands) would silently break host calls. This test makes
-//        the contract explicit and fails loudly if the operand order changes:
-//
-//   * `args[0]` (handle) — proven by the dispatch firing for the *correct*
-//     registered key (the behaviour table lookup by `host_value_key` succeeds);
-//     if `args[0]` were not the handle, `as_owned_but_very_slow` would not yield
-//     a `HostValue` and the sys-op would fail with a `TypeError` before dispatch.
-//   * `args[1]` (args pack) — the `[positional_array, optional_map]` pair the VM
-//     builds; the dispatch decodes the `BamlToHostCall` args and asserts the
-//     values are exactly the user args, in order: `[Int(7), Int(8)]`. If
-//     `args[1]` carried the ret_ty `Object::Type` instead, the glue's
-//     `BexExternalValue::Array` extraction would fail.
-//   * `args[2]` (ret_ty) — proven to carry the declared return `WireTy` (`int`):
-//     the host returns the sum (an `Int`), which only passes return-type
-//     validation if `type_arg_0` decoded to `int`. If `args[2]` carried the
-//     args pack instead, `as_baml_type_owned` would fail and the call would
-//     error before reaching the host.
-//   * `args[3]` (throws_ty) — packed by codegen and consumed by the
-//     engine's host-throw injection site (`lib.rs::execute_sys_op` →
-//     `inject_sysop_throw`). The behaviour-level assertion lives in
-//     [`host_callable_off_contract_throw_panics_as_host_contract_violation`]:
-//     a recognizably-distinct `E` is declared and a mismatched host throw
-//     becomes `baml.panics.HostContractViolation`.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_sysop_operand_layout_is_pinned() {
     let source = r#"
@@ -983,10 +814,6 @@ async fn host_callable_sysop_operand_layout_is_pinned() {
         }
     "#;
 
-    // Behaviour: assert the decoded args array (`SysOp` operand `args[1]`) is
-    // exactly `[Int(7), Int(8)]` in order, then return their sum. Returning an
-    // `Int` only survives return-type validation if operand `args[2]` (ret_ty)
-    // decoded to the declared `int`.
     let arc = register_host_callable(|items| {
         assert_eq!(
             items.len(),
@@ -1031,19 +858,12 @@ async fn host_callable_sysop_operand_layout_is_pinned() {
         .expect("call_function should succeed");
 
     match result {
-        // The result reaching us as Int(15) proves `args[2]` (ret_ty) decoded to
-        // `int`: had the type-arg operand been displaced, return-type validation
-        // would have rejected the Int or the sys-op would have errored on
-        // `as_baml_type_owned` before the host ever ran.
         BexExternalValue::Int(15) => {}
         other => panic!("expected Int(15), got {other:?}"),
     }
     drop(arc);
 }
 
-/// A host callable's return value inhabits its declared type as it is: an
-/// integer where a `float` is declared is no float, at the root or in a class
-/// field, and the engine converts nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_int_returned_for_float_is_a_contract_violation() {
     let source = r#"
@@ -1101,13 +921,6 @@ async fn host_callable_int_returned_for_float_is_a_contract_violation() {
     }
     drop((float, size));
 }
-
-// ============================================================================
-// Nested panic: a host that rethrows a BAML panic through its callback keeps
-// the panic. A `baml.panics.Exit` thrown by a callable whose slot declares
-// `throws never` is still the Exit, not a contract violation, and escaping
-// every handler it still terminates the program with its code.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_thrown_panic_stays_a_panic_whatever_the_callable_declares() {
@@ -1185,7 +998,6 @@ async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_
             .expect("Failed to create engine"),
     );
 
-    // User-defined panic bypasses `throws never` and surfaces cleanly as MyPanic (is_panic = true).
     let panic_res = engine
         .call_function(
             "run",
@@ -1220,7 +1032,6 @@ async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_
         other => panic!("expected UnhandledThrow(MyPanic), got {other:?}"),
     }
 
-    // Non-panic MyError violates `throws never` and becomes HostContractViolation.
     let err_res = engine
         .call_function(
             "run",
@@ -1252,13 +1063,6 @@ async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_
     drop((throws_user_panic, throws_user_error));
 }
 
-// ============================================================================
-// Wrong-return-type path: host returns String where int is declared.
-//         This is a typed-contract violation — surfaces as a
-//         `baml.panics.HostContractViolation`, not a catchable
-//         `baml.errors.HostCallable`.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_wrong_return_type_panics_as_host_contract_violation() {
     let source = r#"
@@ -1267,7 +1071,6 @@ async fn host_callable_wrong_return_type_panics_as_host_contract_violation() {
         }
     "#;
 
-    // Behaviour: return a string where an int is expected.
     let arc = register_host_callable(|_items| {
         FakeReturn::Ok(BexExternalValue::String("not-an-int".to_string().into()))
     });
@@ -1299,8 +1102,6 @@ async fn host_callable_wrong_return_type_panics_as_host_contract_violation() {
                     class_name, "baml.panics.HostContractViolation",
                     "expected baml.panics.HostContractViolation instance, got {class_name}"
                 );
-                // The `message` field carries the type-mismatch diagnostic and
-                // must round-trip onto the surfaced instance.
                 match fields.get("message") {
                     Some(BexExternalValue::String(m)) => {
                         assert!(
@@ -1318,16 +1119,6 @@ async fn host_callable_wrong_return_type_panics_as_host_contract_violation() {
     drop(arc);
 }
 
-// ============================================================================
-// Wrong-return-type when the callable *also* declares a concrete throws
-//         contract. The engine builds a `HostContractViolation` panic for
-//         the wrong return, then injects it through the same throw machinery
-//         used by host throws. The contract-check pass must recognize the
-//         panic as a panic and NOT re-validate it against `E` (which would
-//         wrap it in a second `HostContractViolation` and overwrite the
-//         original diagnostic). Mirrors the BAML rule that a fn's `throws E`
-//         clause never includes panics.
-// ============================================================================
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_wrong_return_with_declared_throws_keeps_return_diagnostic() {
     let source = r#"
@@ -1339,12 +1130,6 @@ async fn host_callable_wrong_return_with_declared_throws_keeps_return_diagnostic
         }
     "#;
 
-    // Behaviour: return a string where an int is expected, on a callable
-    // with a concrete `throws ParseError`. Pre-fix this would rewrite the
-    // "expected int, got string" diagnostic into "host callable threw a
-    // value of type `baml.panics.HostContractViolation` that is not in
-    // its declared throws contract (`ParseError`)" — the int/string detail
-    // would be lost.
     let arc = register_host_callable(|_items| {
         FakeReturn::Ok(BexExternalValue::String("not-an-int".to_string().into()))
     });
@@ -1404,16 +1189,6 @@ async fn host_callable_wrong_return_with_declared_throws_keeps_return_diagnostic
     drop(arc);
 }
 
-/// Assert that an *uncaught* host-callable error surfaces as a structured
-/// `root.errors.HostCallable` throw at the engine boundary.
-///
-/// Sysop errors now ride the VM's exception machinery (`inject_sysop_throw`
-/// → `try_handle_external_exception`), so an in-BAML `try { … } catch (e: …)
-/// { … }` catches them like any other throw — exercised by the
-/// [`host_callable_throw_caught_in_baml`] test below. This helper covers
-/// the complementary case: no in-BAML handler matched, so the throw
-/// escapes all frames and lands on the host as `EngineError::UnhandledThrow`
-/// carrying the structured instance.
 fn assert_host_callable_throw(result: &Result<BexExternalValue, EngineError>) {
     match result {
         Err(EngineError::UnhandledThrow { value, .. }) => match value.as_ref() {
@@ -1424,7 +1199,6 @@ fn assert_host_callable_throw(result: &Result<BexExternalValue, EngineError>) {
                     class_name, "baml.errors.HostCallable",
                     "expected baml.errors.HostCallable instance, got {class_name}"
                 );
-                // The diagnostic must reach the surfaced instance's `message`.
                 assert!(
                     matches!(
                         fields.get("message"),
@@ -1433,8 +1207,6 @@ fn assert_host_callable_throw(result: &Result<BexExternalValue, EngineError>) {
                     "expected a non-empty message field, got {:?}",
                     fields.get("message")
                 );
-                // The host's own exception rides along by key, never as a
-                // handle-table entry.
                 assert!(
                     matches!(
                         fields.get("_handle"),
@@ -1450,11 +1222,6 @@ fn assert_host_callable_throw(result: &Result<BexExternalValue, EngineError>) {
     }
 }
 
-/// Assert that a host-callable contract violation surfaces as
-/// `baml.panics.HostContractViolation` — used for wrong-return-type and
-/// off-throws-contract scenarios. These are panics, not catchable errors:
-/// they ride the same `EngineError::UnhandledThrow` envelope but carry a
-/// `baml.panics.*` instance instead of `baml.errors.*`.
 fn assert_host_contract_violation_panic(result: &Result<BexExternalValue, EngineError>) {
     match result {
         Err(EngineError::UnhandledThrow { value, .. }) => match value.as_ref() {
@@ -1480,15 +1247,6 @@ fn assert_host_contract_violation_panic(result: &Result<BexExternalValue, Engine
     }
 }
 
-// ============================================================================
-// Class field-type mismatch: the declared return class has an `int`
-//         field, but the host fills it with a string. The shared FFI-boundary
-//         guard validates class-*name* identity; the engine-side schema-aware
-//         check rejects the wrong field *type*. This is still a wrong-return-
-//         type contract violation, so it panics with
-//         `baml.panics.HostContractViolation`.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_wrong_class_field_type_panics_as_host_contract_violation() {
     let source = r#"
@@ -1501,7 +1259,6 @@ async fn host_callable_wrong_class_field_type_panics_as_host_contract_violation(
         }
     "#;
 
-    // Behaviour: return a Point whose `x` field holds a string (declared int).
     let arc = register_host_callable(|_items| {
         let mut fields = IndexMap::new();
         fields.insert(
@@ -1551,14 +1308,6 @@ async fn host_callable_wrong_generic_class_field_type_panics_as_host_contract_vi
         }
     "#;
 
-    // Behaviour: return a Box whose generic `value` field is instantiated
-    // as `int`, but the host fills it with a string. Like the non-generic
-    // wrong-field-type case above, this is a typed-contract violation —
-    // the engine's deep schema check rejects the string-in-int slot and
-    // panics with `baml.panics.HostContractViolation`. (Earlier in the
-    // branch this surfaced as a catchable `HostCallable`; the design
-    // unifies wrong-return-type as a panic across the generic and non-
-    // generic cases, so this test now matches the non-generic variant.)
     let arc = register_host_callable(|_items| {
         let mut fields = IndexMap::new();
         fields.insert(
@@ -1598,22 +1347,6 @@ async fn host_callable_wrong_generic_class_field_type_panics_as_host_contract_vi
     assert_host_contract_violation_panic(&result);
     drop(arc);
 }
-
-// ============================================================================
-// Bridge-wire-protocol bug: the host bridge synthesises
-//         `VmInternalError::BridgeFailure` (e.g. a completion payload the
-//         engine cannot decode, or one that carries no outcome). This is
-//         *infrastructure*, not a user contract violation:
-//         it must surface as a fatal `EngineError::VmInternalError` /
-//         `TracedVmInternalError`, NOT as an `UnhandledThrow` of
-//         `baml.panics.HostContractViolation` (which would falsely accuse
-//         the user's callable of returning the wrong shape).
-//
-//         The host SDKs (bridge_python / bridge_typescript) then render this
-//         internal error as `baml.panics.SdkPanic` on their side, but that
-//         translation is the bridge SDK's responsibility; the engine's
-//         contract is only to surface it as an internal error.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_bridge_failure_surfaces_as_internal_error() {
@@ -1667,20 +1400,6 @@ async fn host_callable_bridge_failure_surfaces_as_internal_error() {
     drop(arc);
 }
 
-// ============================================================================
-// Off-contract throw: a callback declares `throws ParseError` but the host
-//         throws a different class. The engine's throws-contract check
-//         (`materialize_host_throw` against `type_arg_1 = E`) must reject this
-//         mismatch and surface it as `baml.panics.HostContractViolation` —
-//         NOT as a catchable `HostCallable` (that would silently admit a
-//         throw the BAML signature said couldn't happen).
-//
-//         Pairs with `wrong_return_type_panics_as_host_contract_violation`:
-//         that one covers the return-side contract (T), this covers the
-//         throws-side contract (E). Together they pin both halves of the
-//         host-callable typed-contract enforcement.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
     let source = r#"
@@ -1692,12 +1411,6 @@ async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
         }
     "#;
 
-    // Behaviour: throw something that is NOT a `ParseError`. The fake
-    // dispatch wraps every throw as a `baml.errors.HostCallable` Instance
-    // (per `complete_with_test_error`), which decidedly does not subtype
-    // the declared `throws ParseError` — so the engine's
-    // `materialize_host_throw` contract check must reject and panic with
-    // `HostContractViolation`.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "RuntimeError".to_string(),
         message: "boom".to_string(),
@@ -1730,27 +1443,8 @@ async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
     drop(arc);
 }
 
-// ============================================================================
-// On-contract throw via interface membership: a callback declares
-//         `throws HasMessage` (an interface) and the host throws a
-//         `baml.errors.HostCallable`, which *implements* `HasMessage` (via a
-//         standalone `implement HasMessage for baml.errors.HostCallable` block).
-//         The throws-contract check must see the membership and treat the throw
-//         as on-contract — surfacing it as a catchable `HostCallable`, NOT a
-//         `HostContractViolation` panic.
-//
-//         Pins the fix that routes the contract check through the canonical,
-//         program-aware type algebra (`baml_type::normalize::is_subtype` over the
-//         VM as its `TypeContext`), which resolves interface membership. The prior
-//         context-free `WireTy::is_subtype_of` fork saw no membership —
-//         `Class <: Interface` was simply `false` — and would have wrongly
-//         rejected this throw as a contract violation.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_throw_implementing_interface_contract_is_on_contract() {
-    // A method interface (not a field interface — those may only be implemented
-    // in-body, E0126) so `HostCallable` can implement it out-of-body.
     let source = r#"
         interface Failure {
             function kind(self) -> string throws never
@@ -1763,10 +1457,6 @@ async fn host_callable_throw_implementing_interface_contract_is_on_contract() {
         }
     "#;
 
-    // The fake dispatch materializes every throw as a `baml.errors.HostCallable`
-    // instance (per `complete_with_test_error`). `HostCallable` implements the
-    // declared `throws Failure` interface, so the throw is on-contract and must
-    // propagate as a catchable value rather than a contract-violation panic.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "RuntimeError".to_string(),
         message: "boom".to_string(),
@@ -1904,24 +1594,6 @@ async fn root_return_selects_implemented_interface_arm_in_union() {
     ));
 }
 
-// ============================================================================
-// Undeclared callback ⇒ `throws unknown` contract accepts a native throw as
-//         opaque. The synthesized effect param has no frame slot, so it
-//         reaches the FFI entry boundary as `WireTy::Unknown` and the contract
-//         check at `materialize_host_throw` treats any thrown value as
-//         on-contract — including the opaque `baml.errors.HostCallable`
-//         Instance the bridge synthesizes for a native host exception. The
-//         throw propagates as a regular catchable value through the call
-//         graph; with no in-BAML `catch`, it surfaces at the engine boundary
-//         as an `UnhandledThrow` carrying the original `HostCallable`.
-//
-//         This pins the "throws unknown" fallback: a host-provided callable
-//         whose error contract is undeclared must NOT be admitted by a
-//         concrete-throws check (that's the off-contract case above) and
-//         must NOT be rejected by an over-strict validator. Both failure modes
-//         are guarded against.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_undeclared_callback_accepts_native_throw_as_opaque() {
     let source = r#"
@@ -1930,11 +1602,6 @@ async fn host_callable_undeclared_callback_accepts_native_throw_as_opaque() {
         }
     "#;
 
-    // Behaviour: throw a generic native exception. With no declared throws
-    // on `f`, the synthesized effect param normalizes to `unknown` at the
-    // FFI boundary, and `unknown` admits every value, so the throw
-    // propagates as the catchable `HostCallable` instance the fake dispatch
-    // builds.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "ValueError".to_string(),
         message: "native exception from host".to_string(),
@@ -1958,26 +1625,9 @@ async fn host_callable_undeclared_callback_accepts_native_throw_as_opaque() {
         )
         .await;
 
-    // Assert the throw came through catchable (i.e. an `UnhandledThrow` of
-    // `HostCallable`, NOT a `HostContractViolation` panic). This is the
-    // critical distinction from the off-contract test above.
     assert_host_callable_throw(&result);
     drop(arc);
 }
-
-// ============================================================================
-// In-BAML catch of a host throw: a callback declares `throws HostCallable`
-//         and the surrounding BAML function wraps `f(x)` in a `catch` that
-//         returns a recovery string. The host raises; the VM's exception
-//         unwinder runs the catch handler, and the BAML function returns the
-//         recovery value instead of propagating the throw to the host.
-//
-//         This was the previously-documented limitation (`call_with_throwing`
-//         SDK xfail): a sysop throw bypassed the VM unwinder, so an in-BAML
-//         `catch` couldn't match. The engine now injects sysop throws into
-//         the same unwinder a `throw` opcode uses, so host throws are caught
-//         like any other throw.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_throw_caught_in_baml() {
@@ -1992,9 +1642,6 @@ async fn host_callable_throw_caught_in_baml() {
         }
     "#;
 
-    // The host's callable raises a generic `RuntimeError`. Because the
-    // declared contract is `HostCallable`, the throw is admitted and
-    // delivered as a catchable HostCallable; the in-BAML catch handles it.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "RuntimeError".to_string(),
         message: "boom".to_string(),
@@ -2026,7 +1673,6 @@ async fn host_callable_throw_caught_in_baml() {
         )
         .await;
 
-    // The catch ran; the function returned the recovery string.
     match &result {
         Ok(BexExternalValue::String(s)) => {
             assert_eq!(
@@ -2124,14 +1770,6 @@ async fn host_callable_throw_normalized_as_unknown_error_preserves_context() {
     drop(arc);
 }
 
-// ============================================================================
-// Cancel eviction: a hung host call leaves an in-flight `CompletionHandle`
-//        in the `host_dispatch` table; cancelling the BAML call drops the
-//        sysop future (and its `InflightGuard`), which must evict the entry so
-//        it does not leak. A leaked entry + a wrapping u32 call-id is the
-//        hazard (a stale late completion resolving a different live call).
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_cancel_evicts_in_flight_entry() {
     let source = r#"
@@ -2140,11 +1778,8 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
         }
     "#;
 
-    // Wire a channel so the hung-host behaviour can publish the dispatched
-    // call_id back to us.
     let (tx, rx) = std::sync::mpsc::channel::<u32>();
 
-    // Behaviour: never complete — model a hung host.
     let arc = register_host_callable(|_items| FakeReturn::NeverComplete);
     pending_call_ids().lock().unwrap().insert(arc.key.get(), tx);
 
@@ -2175,7 +1810,6 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
             .await
     });
 
-    // Wait until the host call has been dispatched (entry is now in-flight).
     let call_id = tokio::task::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("host dispatch should fire within 10s")
@@ -2183,8 +1817,6 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
     .await
     .expect("join spawn_blocking");
 
-    // Cancel the BAML call → engine drops the sysop future → InflightGuard drop
-    // → entry evicted.
     cancel.cancel();
     let result = call.await.expect("join call task");
     assert!(
@@ -2192,25 +1824,14 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
         "cancelled call should surface as an UnhandledThrow, got {result:?}"
     );
 
-    // The in-flight entry must be gone. If it leaked, `take` would return the
-    // still-present `CompletionHandle`.
     assert!(
         sys_native::host_dispatch::take(call_id).is_none(),
         "cancel must evict the in-flight entry (no leak); call_id {call_id}"
     );
 
-    // Tidy up the global channel slot so it does not dangle into other tests.
     pending_call_ids().lock().unwrap().remove(&arc.key.get());
     drop(arc);
 }
-
-// ============================================================================
-// Enum identity mismatch: the declared return is enum `Color`, but the
-//         host returns a `Variant` of a different enum `Status`. Rejected by
-//         the strict enum-identity check (shared FFI-boundary guard) and —
-//         like all wrong-return-type cases — surfaces as a
-//         `baml.panics.HostContractViolation`, not a catchable error.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_wrong_enum_identity_panics_as_host_contract_violation() {
@@ -2228,7 +1849,6 @@ async fn host_callable_wrong_enum_identity_panics_as_host_contract_violation() {
         }
     "#;
 
-    // Behaviour: return a variant of the WRONG enum (`Status.Ok` for `Color`).
     let arc =
         register_host_callable(|_items| FakeReturn::Ok(BexExternalValue::variant("Status", "Ok")));
 
@@ -2256,12 +1876,6 @@ async fn host_callable_wrong_enum_identity_panics_as_host_contract_violation() {
     drop(arc);
 }
 
-// ============================================================================
-// Function-typed return: the callback's declared return type is itself a
-// callable (`() -> int`) and the host returns a second `HostValue`. The engine
-// binds that result to a `HostClosure`, which can be invoked immediately.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_returning_a_callable_can_be_invoked() {
     let source = r#"
@@ -2270,7 +1884,6 @@ async fn host_callable_returning_a_callable_can_be_invoked() {
         }
     "#;
 
-    // The callback returns *another* host callable (a function-typed value).
     let returned = register_host_callable(|_items| FakeReturn::Ok(BexExternalValue::Int(99)));
     let returned_for_cb = Arc::clone(&returned);
     let arc = register_host_callable(move |_items| {
@@ -2312,18 +1925,6 @@ async fn host_callable_returning_a_callable_can_be_invoked() {
     drop(returned);
 }
 
-// ============================================================================
-// A moving GC during the host-call await must not invalidate return-type
-//         validation. The engine captures the declared return type as an owned
-//         `WireTy` before the await; if it instead re-read the raw `args[2]` heap
-//         pointer afterward, a GC during the await could relocate/collect that
-//         `Object::Type` (the engine-local `args` Vec is not a GC root and is
-//         never forwarded), so schema validation would read a dangling pointer
-//         and be silently skipped — wrongly accepting a type-violating return.
-//         Here we force a GC while the call is parked on the await, then
-//         complete it with a wrong-typed value, and assert it is still rejected.
-// ============================================================================
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_call_ret_ty_survives_gc_during_await() {
     let source = r#"
@@ -2332,10 +1933,8 @@ async fn host_call_ret_ty_survives_gc_during_await() {
         }
     "#;
 
-    // Publish the dispatched call_id so the test controls GC-vs-completion order.
     let (tx, rx) = std::sync::mpsc::channel::<u32>();
 
-    // Park the host call (don't complete) so we can run a GC during the await.
     let arc = register_host_callable(|_items| FakeReturn::NeverComplete);
     pending_call_ids().lock().unwrap().insert(arc.key.get(), tx);
 
@@ -2361,7 +1960,6 @@ async fn host_call_ret_ty_survives_gc_during_await() {
             .await
     });
 
-    // Wait until the host call is dispatched (engine is now parked on the await).
     let call_id = tokio::task::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .expect("host dispatch should fire within 10s")
@@ -2369,36 +1967,19 @@ async fn host_call_ret_ty_survives_gc_during_await() {
     .await
     .expect("join spawn_blocking");
 
-    // Force a moving GC while the engine is parked — relocates the `ret_ty`
-    // `Object::Type` that `args[2]` points at.
     engine.collect_garbage().await;
 
-    // Complete the parked call with a TYPE-VIOLATING value (a string where `int`
-    // is declared). With the fix, the pre-captured `ret_ty` drives schema
-    // validation → rejected. Without it, the GC-relocated `args[2]` makes
-    // validation a silent no-op and the string is wrongly accepted.
     sys_native::host_dispatch::complete_with_value(
         call_id,
         BexExternalValue::String("not-an-int".to_string().into()),
     );
 
     let result = call.await.expect("join call task");
-    // Wrong-return-type after a GC-relocated retty must still be caught by
-    // the pre-captured owned `WireTy`; the visible effect is the same as any
-    // other wrong-return-type violation — `HostContractViolation` panic.
     assert_host_contract_violation_panic(&result);
 
     pending_call_ids().lock().unwrap().remove(&arc.key.get());
     drop(arc);
 }
-
-// ============================================================================
-// A host callable that throws inside a BAML `spawn`ed body must settle the child
-//         future (errored) so the awaiting parent resolves with the throw rather
-//         than blocking forever. If the sys-op error path returned an unhandled
-//         throw without settling the child future, the child `Future` would stay
-//         Pending and `await` would hang the whole call.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
@@ -2409,7 +1990,6 @@ async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
         }
     "#;
 
-    // The host callable throws; the child must settle (errored), not hang.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "ValueError".to_string(),
         message: "boom from host".to_string(),
@@ -2431,8 +2011,6 @@ async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
         true,
     );
 
-    // Must resolve, not hang. Pre-fix the child future never settles and this
-    // times out.
     let result = tokio::time::timeout(std::time::Duration::from_secs(10), call)
         .await
         .expect("spawn + throwing host callable hung — child future never settled");
@@ -2440,15 +2018,6 @@ async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
     assert_host_callable_throw(&result);
     drop(arc);
 }
-
-// ============================================================================
-// A host callable bound to a generic function-typed parameter is rejected at
-//         call setup. A generic parameter's type variable gives the return
-//         validator nothing to check the host's value against,
-//         so the host could return a value of any type into a position BAML
-//         treats as the instantiated type. Rather than admit that unvalidatable
-//         return, binding the callable fails up front.
-// ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_callable_with_generic_return_is_rejected() {
@@ -2458,8 +2027,6 @@ async fn host_callable_with_generic_return_is_rejected() {
         }
     "#;
 
-    // The callable itself is well-formed; the rejection is about its declared
-    // (generic) return type, not its behaviour.
     let arc = register_host_callable(|_items| FakeReturn::Ok(BexExternalValue::Int(1)));
 
     let snapshot = compile_for_engine(source);
@@ -2475,16 +2042,11 @@ async fn host_callable_with_generic_return_is_rejected() {
                 callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(1),
             ],
-            // No `_types=` bindings: `T` is left unbound. The generic return
-            // can't be validated, so the call is rejected before the host
-            // callable is bound (full-binding enforcement, lib.rs).
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
         .await;
 
-    // Rejection: an unbound generic (its erased return can't be validated)
-    // fails up front.
     assert!(
         matches!(result, Err(EngineError::TypeMismatch { .. })),
         "a generic-return host callable must be rejected at bind, got {result:?}"
@@ -2492,35 +2054,6 @@ async fn host_callable_with_generic_return_is_rejected() {
     drop(arc);
 }
 
-// ============================================================================
-// Regression: a spawned child that AWAITS a future which settles to an
-// `InternalError` must not leak its own future as `Pending` forever.
-// ============================================================================
-
-// Root cause (engine-shutdown wedge, reproduced from the live `baml test`
-// sweep): when a spawned awaiter is PARKED on a future and that future settles
-// to `InternalError`, the engine's `Await`/`AwaitAny` arm resolves the
-// awaiter's `SetOnce` wait with an `Err(EngineError)` and propagates it via
-// `AwaitOutcome::Done(r) => r?`. That bubbles the error out of
-// `run_thread_event_loop` WITHOUT any `settle_child_*` running, so
-// `spawn_thread_inner` used to only *log* it — leaving the awaiter's heap
-// `Future` `Pending`. Its `ready` wake never fires, so ITS awaiter (and,
-// transitively, the root's B-650 end-of-run wait) parks forever: the VM did all
-// its work but the engine never observes quiescence and the process wedges.
-//
-// The live trigger was a VM `TracedVmInternalError` surfaced on live data (its
-// `Display` renders with a Python-style `Traceback (most recent call last):`
-// header — BAML's own internal-error formatter, not an actual Python
-// exception). Here we seed the SAME leak deterministically and offline with a
-// host-bridge fault (`FakeReturn::BridgeFailure`), which the engine surfaces as
-// an uncatchable `EngineError::VmInternalError { BridgeFailure }` — a permanent
-// host surface, so this regression test does not rot when unrelated language
-// features change (unlike a type-soundness-hole seed; see Linear B-797).
-//
-// The 50ms sleep forces the "awaiter parked first" ordering the leak needs.
-// The load-bearing assertion is COMPLETION, not a value: before the fix
-// `call_function` never resolves (the wedge), so the test hangs and the
-// `timeout` fires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
     let source = r#"
@@ -2539,8 +2072,6 @@ async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
         }
     "#;
 
-    // The host callable faults with a fatal BridgeFailure → uncatchable
-    // `EngineError::VmInternalError` in whichever thread invokes it (here, `f`).
     let arc = register_host_callable(|_items| FakeReturn::BridgeFailure {
         message: "boom".to_string(),
     });
@@ -2559,11 +2090,8 @@ async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
     );
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
 
-    // Load-bearing: the engine future RESOLVED (no wedge).
     let result =
         outcome.expect("engine wedged: call_function never resolved (the spawn-leak regressed)");
-    // With the fix the uncatchable internal error propagates deterministically
-    // up the await chain, so `main` returns an internal error rather than hanging.
     assert!(
         matches!(
             result,
@@ -2580,27 +2108,6 @@ async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
     drop(arc);
 }
 
-/// The scenario-15 "concurrent guards" topology: children spawned inside a
-/// closure (capturing a linked `CancelToken`), joined with `baml.future.all`
-/// under a spawned parent — and ONE child hitting an uncatchable engine error
-/// while its siblings are parked. Before the spawn-leak fix this parked at
-/// 0% CPU forever (the guardrail deadlock documented in
-/// `ai_scenarios/15_guardrails`); with it, the error propagates and the
-/// call resolves. Kept alongside the minimal nested-spawn repro because the
-/// closure + `all()` + cancel-token topology exercises the settle path
-/// through `future.all`'s cancel-the-rest arm as well.
-///
-/// NOTE vs #3959's verbatim form: the closure's typed effects are caught
-/// inside the spawn bodies and the futures annotated `never` — the original
-/// `Future<string, null>` claim is now rejected by (intentionally) stricter
-/// effect inference, and the host-callable `callback` effect is not nameable
-/// in user source while futures are invariant in the error parameter. The
-/// bridge fault this test pins is an UNCATCHABLE engine error, which strikes
-/// regardless of the catches. The `.map`-spawned shape itself also exercises
-/// the closure-signature deduction fix (an annotated lambda argument commits
-/// its written signature into the callee's expected function type), without
-/// which the `.map` call's `U` stays unsolved during the walk and the body
-/// miscompiles.
 #[tokio::test]
 async fn spawn_in_map_closure_with_erroring_child_does_not_wedge() {
     let source = r#"
@@ -2654,22 +2161,11 @@ async fn spawn_in_map_closure_with_erroring_child_does_not_wedge() {
     );
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
 
-    // Load-bearing assertion: the engine RESOLVED (no 0%-CPU park). The exact
-    // shape of the result is secondary — an uncatchable bridge fault may
-    // surface as an engine error or be absorbed by the catch_all depending on
-    // scheduling; the deadlock is what this test pins.
     let _result = outcome.expect(
         "engine wedged: spawn-in-map guard topology never resolved (the spawn-leak regressed)",
     );
 }
 
-/// Shutdown-deadline regression: a fire-and-forget spawn that outlives its
-/// call (the mock-server-leak shape — a test finishes but its background task
-/// never settles) must not park shutdown forever. With a grace of 500ms,
-/// `shutdown_with_deadline` cancels the straggler, force-settles it if it
-/// ignores the token, reports its spawn provenance, and returns. Without the
-/// deadline this waited the full sleep (60s) — the "Waiting for N remaining
-/// BAML futures" forever-loop, in miniature.
 #[tokio::test]
 async fn shutdown_deadline_abandons_leaked_spawn_and_reports_origin() {
     let source = r#"
@@ -2717,8 +2213,6 @@ async fn shutdown_deadline_abandons_leaked_spawn_and_reports_origin() {
     tokio::time::timeout(std::time::Duration::from_secs(20), shutdown)
         .await
         .expect("shutdown wedged: the deadline did not bound the leaked-spawn wait");
-    // Well under the leaked sleep's 60s: the deadline (0.5s) plus the bounded
-    // cooperative-settle window, not the sleep, decides the wall clock.
     assert!(
         started.elapsed() < std::time::Duration::from_secs(15),
         "shutdown took {:?}",
@@ -2734,13 +2228,6 @@ async fn shutdown_deadline_abandons_leaked_spawn_and_reports_origin() {
     );
 }
 
-/// Shutdown-deadline regression: an in-flight call may not finish in time
-/// once cancelled, because cancellation unwinds a call and its cleanup can
-/// take as long as it likes (a `defer` body runs shielded; a call can also
-/// catch its own `Cancelled` and keep going). The deadline bounds the wait for
-/// in-flight calls too: once it passes, the call's token fires, it gets one
-/// settle window, and shutdown stops waiting for it. Before, shutdown waited
-/// for in-flight calls with no bound, whatever the deadline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_deadline_abandons_a_call_whose_cleanup_outlasts_it() {
     let source = r#"
@@ -2770,7 +2257,6 @@ async fn shutdown_deadline_abandons_a_call_whose_cleanup_outlasts_it() {
             )
             .await
     });
-    // Let the call reach its first sleep.
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!call.is_finished(), "the call should still be running");
 
@@ -2783,8 +2269,6 @@ async fn shutdown_deadline_abandons_a_call_whose_cleanup_outlasts_it() {
     tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
         .await
         .expect("shutdown wedged: the deadline did not bound the in-flight call");
-    // The deadline (0.3s) plus the bounded settle window decide the wall
-    // clock, not the cleanup's 60s sleep.
     assert!(
         started.elapsed() < std::time::Duration::from_secs(15),
         "shutdown took {:?}",
@@ -2797,9 +2281,6 @@ async fn shutdown_deadline_abandons_a_call_whose_cleanup_outlasts_it() {
     call.abort();
 }
 
-/// `throws never` is a declared contract, not an absent one: a callback that
-/// promises it cannot throw must not have a native exception laundered into
-/// an accepted `unknown` throw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explicit_never_host_callback_rejects_native_throw() {
     let source = r#"

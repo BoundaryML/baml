@@ -1,7 +1,5 @@
 "use client";
 
-// The BCS forms. They submit to the server actions in actions.ts and, when a save is refused,
-// show why above the fields and keep what the editor submitted in them.
 import { useActionState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +10,6 @@ import { ContentField } from "./proposal-fields";
 
 type Action = (previous: FormState, form: FormData) => Promise<FormState>;
 
-/** A page that can be another page's parent: its slug, title and depth in the outline. */
 export type ParentChoice = { slug: string; title: string; depth: number };
 
 function Refused({ state }: { state: FormState }) {
@@ -103,7 +100,6 @@ export function NewProposalForm({ action }: { action: Action }) {
   );
 }
 
-/** Edits one page: its content, format, and for a sub-page, where it sits. */
 export function EditPageForm({
   action,
   baseVersion,
@@ -116,7 +112,6 @@ export function EditPageForm({
   baseVersion: number;
   content: string;
   format: string;
-  // Absent for the main page, which has no parent.
   parentSlug?: string;
   parents?: ParentChoice[];
 }) {
@@ -226,7 +221,6 @@ export function UpdateProposalForm({ action, title }: { action: Action; title: s
   );
 }
 
-/** The header's status menu: choosing a status saves it. */
 export function HeaderStatus({ action, status }: { action: Action; status: string }) {
   const [state, submit, pending] = useActionState(action, {});
   return (
@@ -254,7 +248,6 @@ export function HeaderStatus({ action, status }: { action: Action; status: strin
   );
 }
 
-/** Who shepherds the proposal, and once implemented, who implemented it. */
 export function PeopleForm({
   action,
   shepherds,

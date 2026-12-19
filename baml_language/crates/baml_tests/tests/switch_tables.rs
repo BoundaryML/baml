@@ -1,11 +1,3 @@
-//! The dispatch tables of a linked image.
-//!
-//! A match that dispatches through a switch table behaves the same whichever
-//! way the table was solved, so BAML source cannot tell a hashed table from a
-//! sorted one, nor see the tags its keys were assigned. These tests read the
-//! image instead; what the matches DO is pinned by the corpus
-//! (`baml_src/match_optimization`, `baml_src/match_wide_switch`).
-
 use std::fmt::Write as _;
 
 use baml_tests::stdlib_prefix::compile_source;
@@ -14,7 +6,6 @@ use bex_vm_types::{
     bytecode::{Instruction, SwitchDispatch, SwitchTable},
 };
 
-/// The function of `program` whose item name is `name`.
 fn function_named<'p>(program: &'p Program, name: &str) -> &'p Function {
     program
         .objects
@@ -32,7 +23,6 @@ fn function_named<'p>(program: &'p Program, name: &str) -> &'p Function {
         .unwrap_or_else(|| panic!("the program declares no function `{name}`"))
 }
 
-/// The one switch table `function` dispatches through.
 fn only_table(function: &Function) -> &SwitchTable {
     let tables: Vec<usize> = function
         .bytecode
@@ -68,10 +58,6 @@ fn a_sparse_match_dispatches_through_a_hashed_table() {
     assert_eq!(table.arm_of(2), None);
 }
 
-/// A match has no widest form. Seventy class arms are more than a hash is
-/// searched for, and they still take the switch road: one table, its keys the
-/// tags the link assigned the classes, in order. (Bare type patterns: an arm
-/// that binds tests and binds at once, and takes no switch.)
 #[test]
 fn a_match_wider_than_the_hash_search_dispatches_through_sorted_keys() {
     const ARMS: usize = 70;
@@ -129,8 +115,6 @@ fn a_match_wider_than_the_hash_search_dispatches_through_sorted_keys() {
     }
 }
 
-/// The link leaves no table for the loader to refuse: every table of the
-/// image, the standard library's included, dispatches.
 #[test]
 fn every_table_of_a_linked_image_dispatches() {
     let program = compile_source(
@@ -157,9 +141,6 @@ fn every_table_of_a_linked_image_dispatches() {
     }
 }
 
-/// SEED-01: reading the scrutinee inside an `int` literal or-pattern arm
-/// (`92 | 34 | 10 => b`) lowers to a direct integer switch followed by a
-/// `narrow` to `92 | 34 | 10`, which must satisfy `Rule::UntestedNarrow`.
 #[test]
 fn int_literal_or_pattern_reading_scrutinee_compiles_cleanly() {
     let program = compile_source(

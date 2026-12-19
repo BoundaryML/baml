@@ -1,15 +1,5 @@
 name: BAML SDK Release - Build Node.js
 
-# Per-platform NAPI prebuild matrix for the Node.js SDK runtime package
-# `@boundaryml/baml-bridge`. Mirrors `build2-python-sdk.reusable.yaml` (same
-# 8-target set), with `napi-rs` standing in for `maturin`. Each job builds one
-# `*.node` native addon, assembles it into its publishable per-platform sub-package
-# (`@boundaryml/baml-bridge-<platform>`), and uploads that as `nodejs-sdk-<target>`.
-# The publish-npm job downloads them all, wires the umbrella package's
-# optionalDependencies, and publishes the umbrella + sub-packages.
-# Release builds must pass the frozen BAML language release plan so package.json
-# and Rust version surfaces are stamped before any build reads them.
-
 on:
   workflow_call:
     inputs:
@@ -25,15 +15,12 @@ on:
         required: false
   push:
     branches:
-      # Mirror the Python reusable workflow's rehearsal-branch trigger so the
-      # Node build matrix can be exercised on a branch before release.
       - sam/publish-nodejs
 
 permissions:
   contents: read
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-build-nodejs-sdk
   cancel-in-progress: true
 
@@ -52,10 +39,6 @@ jobs:
         _:
           - target: aarch64-unknown-linux-gnu
             host: ubuntu-24.04-arm
-            # Target glibc 2.28 for aarch64 using the available rust-cross image.
-            # This is newer than the ideal glibc floor; our users still need the oldest
-            # practical compatible baseline we can support for this target.
-            # See https://github.com/BoundaryML/baml/issues/2736
             container: us-central1-docker.pkg.dev/baml-infra/ghcr-cache/rust-cross/manylinux_2_28-cross:aarch64
             before: |
               echo "CFLAGS_aarch64_unknown_linux_gnu=-D__ARM_ARCH=8" >> "$GITHUB_ENV"
@@ -68,7 +51,6 @@ jobs:
           - target: aarch64-pc-windows-msvc
             host: windows-11-arm
           - target: x86_64-unknown-linux-gnu
-            # Do not use -latest, since it uses a newer glibc version.
             host: ubuntu-22.04
           - target: x86_64-unknown-linux-musl
             host: ubuntu-22.04
@@ -131,10 +113,6 @@ jobs:
 
       - name: Align HOME with container root
         if: matrix._.container
-        # The manylinux container runs as root (euid home /root), but GitHub sets
-        # HOME=/github/home. mise/npm/rustup install under HOME yet npm resolves
-        # against the euid home, so binaries land where PATH can't see them. Point
-        # HOME at the real root home before any tool setup runs.
         run: echo "HOME=/root" >> "$GITHUB_ENV"
 
       - name: Setup tools (sccache, direnv, node, pnpm)
@@ -144,20 +122,12 @@ jobs:
 
       - name: Set up Node.js (container)
         if: matrix._.container
-        # The manylinux container has no system node/npm and mise doesn't expose
-        # npm on PATH here, but pnpm/action-setup shells out to npm. Provide a real
-        # node/npm first (this is what the setup-node composite did in the original
-        # all-green run).
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Set up pnpm (container)
         if: matrix._.container
-        # mise's npm backend doesn't expose pnpm inside the manylinux container
-        # (it works on every hosted runner); install it with the official action.
-        # No version here: the action reads packageManager from package.json (as
-        # the setup-node composite did), avoiding a hardcoded/conflicting version.
         uses: pnpm/action-setup@v6
 
       - name: Setup Rust toolchain
@@ -190,12 +160,6 @@ jobs:
 
       - name: Build native addon (${{ matrix._.target }})
         working-directory: baml_language/sdks/typescript/bridge_typescript
-        # Build through the package.json script so CI and local dev share one napi
-        # invocation (writes ./dist/native.js + ./dist/native.d.ts with --esm, which
-        # the published umbrella's `files: ["dist"]` ships). build:clean recreates
-        # dist/ first since clean-dist.js owns its creation; the appended
-        # --target/--use-napi-cross flow through to `napi build` because it is the
-        # final command in build:napi-release.
         run: |
           pnpm build:clean
           pnpm build:napi-release --target ${{ matrix._.target }} ${{ matrix._.napi_args }}
@@ -265,20 +229,10 @@ jobs:
       - name: Upload per-platform npm package
         uses: actions/upload-artifact@v7
         with:
-          # Each artifact contains a single npm/<platform>/ tree (package.json +
-          # *.node); the publish job downloads them all with merge-multiple to
-          # reconstruct the full npm/ directory.
           name: nodejs-sdk-${{ matrix._.target }}
           path: baml_language/sdks/typescript/bridge_typescript/npm
           if-no-files-found: error
 
-      # The umbrella package ships `files: ["dist"]`, and that dist/ is
-      # platform-agnostic: the napi loader (dist/native.js, already built above by
-      # build:napi-release) plus the tsc output. Build it exactly once, on the
-      # linux-gnu job, and hand it to the publish job; the per-target .node binaries
-      # ship in the sub-packages, so strip any that copy-native-dts pulled into dist/
-      # to keep the umbrella platform-independent. (If this target is ever dropped
-      # from the matrix, move these two steps to another non-cross target.)
       - name: Build umbrella dist (platform-agnostic)
         if: matrix._.target == 'x86_64-unknown-linux-gnu'
         working-directory: baml_language/sdks/typescript/bridge_typescript
@@ -295,9 +249,6 @@ jobs:
         if: matrix._.target == 'x86_64-unknown-linux-gnu'
         uses: actions/upload-artifact@v7
         with:
-          # Named so it does NOT match the publish job's `nodejs-sdk-*` download
-          # pattern (that one is merged into npm/); this is downloaded separately
-          # into the umbrella's dist/.
           name: nodejs-umbrella-dist
           path: baml_language/sdks/typescript/bridge_typescript/dist
           if-no-files-found: error

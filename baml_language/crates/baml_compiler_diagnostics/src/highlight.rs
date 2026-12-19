@@ -57,11 +57,6 @@ pub type SourceHighlights = HashMap<FileId, Vec<HighlightSpan>>;
 pub struct DiagnosticMessageHighlightError;
 
 pub trait DiagnosticMessageHighlighter {
-    /// Return semantic spans for a diagnostic-message fragment.
-    ///
-    /// An error asks the human renderer to retry the entire diagnostic with its
-    /// graphical no-color theme. This preserves the source diagram and labels
-    /// when a synthesized fragment cannot be parsed safely.
     fn highlight(
         &self,
         kind: DiagnosticMessageKind,

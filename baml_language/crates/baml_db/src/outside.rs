@@ -1,5 +1,3 @@
-//! Tells the packages of a project from those outside it.
-
 use std::path::{Component, Path, PathBuf};
 
 use baml_base::{SourceRoot, SourceRootKind};
@@ -7,14 +5,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{ProjectDatabase, canonicalize_lossy};
 
-/// The top of the workspace that the package at `root` is in, or its folder.
-/// Without links.
 pub fn home_of(db: &ProjectDatabase, root: SourceRoot) -> PathBuf {
     home_of_folder(db.root_directory(root))
 }
 
-/// [`home_of`] for the folder of a package, by
-/// [`baml_project_root::find_baml_home`], like everything else baml writes.
 #[must_use]
 pub fn home_of_folder(dir: &Path) -> PathBuf {
     let dir = real(dir);
@@ -25,12 +19,6 @@ fn real(path: &Path) -> PathBuf {
     canonicalize_lossy(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
-/// What tells `package` from another one with the same name in one program.
-/// `None` for BAML's own packages and those of the project at `home`, where no
-/// two have the same name.
-///
-/// Comes from the path between the two, so it is the same on every machine that
-/// has them in the same places.
 pub fn outside_suffix(db: &ProjectDatabase, home: &Path, package: SourceRoot) -> Option<String> {
     if package.kind(db) == SourceRootKind::Stdlib {
         return None;
@@ -38,7 +26,6 @@ pub fn outside_suffix(db: &ProjectDatabase, home: &Path, package: SourceRoot) ->
     outside_suffix_of_folder(home, db.root_directory(package))
 }
 
-/// [`outside_suffix`] for the folder of a package.
 #[must_use]
 pub fn outside_suffix_of_folder(home: &Path, dir: &Path) -> Option<String> {
     let home = real(home);
@@ -53,7 +40,6 @@ pub fn outside_suffix_of_folder(home: &Path, dir: &Path) -> Option<String> {
     Some(hex::encode(&hash.finalize()[..8]))
 }
 
-/// The path from the folder `from` to `to`, which are both absolute.
 #[must_use]
 pub fn relative(from: &Path, to: &Path) -> PathBuf {
     let shared = from
@@ -62,7 +48,6 @@ pub fn relative(from: &Path, to: &Path) -> PathBuf {
         .take_while(|(a, b)| a == b)
         .count();
     if shared == 0 {
-        // Another drive on Windows.
         return to.to_path_buf();
     }
     let up = from.components().skip(shared).map(|_| Component::ParentDir);

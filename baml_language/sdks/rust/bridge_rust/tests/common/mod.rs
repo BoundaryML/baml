@@ -1,14 +1,5 @@
-//! Shared support for the integration tests: locating the
-//! workspace-built engine cdylib. (Mirror of `src/test_support.rs`, which
-//! is `#[cfg(test)]`-private and not visible here.)
-
 use std::sync::Once;
 
-/// Point the loader at the engine built by `cargo build -p bridge_cffi`,
-/// unless the caller already provided one via `BAML_BRIDGE_PATH`.
-///
-/// Cargo puts it in `<target>/<profile>/`, and the test binary somewhere below
-/// that, at a depth that depends on the version of Cargo.
 pub(crate) fn locate_dev_engine() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {

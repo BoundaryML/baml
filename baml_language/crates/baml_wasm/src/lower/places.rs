@@ -1,5 +1,3 @@
-//! Places (locals, captures, cells, fields, indexes) and aggregates.
-
 use baml_bcu::{
     LocalTypeDecl,
     mir::{
@@ -34,7 +32,6 @@ use super::{
 use crate::ir::{LocalId, Operand, ValueLocal};
 
 impl<'a> FnCx<'_, 'a> {
-    /// The static type of a place, when MIR knows it.
     pub(crate) fn static_place_ty(&self, place: &Place) -> Option<&'a RuntimeTy> {
         let body = self.body;
         match place {
@@ -53,7 +50,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// The static type of a MIR operand, when known.
     pub(crate) fn static_operand_ty(&self, op: &MOp) -> Option<&'a RuntimeTy> {
         static STR_TY: RuntimeTy = RuntimeTy::String;
         static INT_TY: RuntimeTy = RuntimeTy::Int;
@@ -67,8 +63,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// `1` when `v` is a heap object whose layout is `layout` (an `i32`
-    /// local).
     pub(crate) fn push_is_layout(&mut self, v: ValueLocal, layout: ObjectLayout) -> LocalId {
         let res = self.new_i32();
         self.i32c(0);
@@ -91,8 +85,6 @@ impl<'a> FnCx<'_, 'a> {
         res
     }
 
-    /// The byte offset of field `field` in the object `base_val` (an `i32`
-    /// local).
     fn field_offset(&mut self, base_val: ValueLocal, base: &Place, field: usize) -> FieldOff {
         match self.static_place_ty(base) {
             Some(RuntimeTy::Class(cid, _)) => {
@@ -135,7 +127,6 @@ impl<'a> FnCx<'_, 'a> {
         FieldOff::Dyn(off)
     }
 
-    /// The address of a field as a derived `i32` plus a constant offset.
     fn field_addr(&mut self, base_val: ValueLocal, base: &Place, field: usize) -> (LocalId, u32) {
         match self.field_offset(base_val, base, field) {
             FieldOff::Const(c) => (self.derived_ptr(base_val), c),
@@ -148,7 +139,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// The cell object pointer for `cell` (derived `i32`).
     fn cell_ptr(&mut self, cell: CellId) -> R<LocalId> {
         match cell {
             CellId::Local(l) => {
@@ -214,8 +204,6 @@ impl<'a> FnCx<'_, 'a> {
         }
     }
 
-    /// `arr[idx]`: an inline load for an in-bounds non-negative index on an
-    /// `Array`, else `baml_rt_array_get`.
     fn array_get_fast(&mut self, base: &Place, arr: ValueLocal, idx: LocalId) -> R<ValueLocal> {
         let res = self.new_val();
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
@@ -256,8 +244,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(res)
     }
 
-    /// `arr.push(val)`: lock-free single-threaded wasm inline push when
-    /// `len < storage.capacity`, else `baml_rt_array_push`.
     pub(crate) fn array_push_fast(
         &mut self,
         arr: ValueLocal,
@@ -327,8 +313,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(res)
     }
 
-    /// Inline TLAB nursery bump-allocation for `CellObject`, falling back to
-    /// `baml_rt_alloc_cell` when the TLAB is full or `RuntimeProfile::Checked`.
     pub(crate) fn alloc_cell_fast(&mut self, init: ValueLocal) -> R<ValueLocal> {
         if self.m.options.profile == RuntimeProfile::Checked {
             return self.rt_out(RtImport::AllocCell, &[A::W, A::V(init)]);
@@ -388,8 +372,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(res)
     }
 
-    /// `array_at(arr, idx)`: negative indices count from the end; out of
-    /// bounds gives null.
     pub(crate) fn array_at_fast(&mut self, arr: ValueLocal, idx: LocalId) -> ValueLocal {
         let res = self.null_val();
         let is_arr = self.push_is_layout(arr, ObjectLayout::Array);
@@ -437,8 +419,6 @@ impl<'a> FnCx<'_, 'a> {
             self.write_local(*l, v);
             return Ok(());
         }
-        // Known unboxed immediate scalars (Int, Float, Bool) can never point into
-        // the GC heap, so skip the card-marking write barrier!
         let needs_barrier = matches!(v, Val::Boxed(_));
         let b = self.boxed(v);
         self.write_place_inner(place, b, needs_barrier)
@@ -512,9 +492,6 @@ impl<'a> FnCx<'_, 'a> {
         Ok(())
     }
 
-    /// `arr[idx] = val`: lock-free single-threaded wasm inline store for an
-    /// in-bounds non-negative index on an `Array` (skipping the write barrier
-    /// when `needs_barrier == false`), else `baml_rt_array_set`.
     fn array_set_fast(
         &mut self,
         base: &Place,
@@ -632,7 +609,6 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     return Ok(inst);
                 }
-                // Nursery bump allocation.
                 let raw = self.new_derived();
                 let cur = self.new_i32();
                 self.worker();

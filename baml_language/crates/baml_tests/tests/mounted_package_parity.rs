@@ -1,29 +1,3 @@
-//! BEP-066 mounted-package linking capstone: consuming a dependency from source and from its
-//! `PackageInterface` blob must be observationally equivalent.
-//!
-//! The SOURCE path puts the rich `app` fixture and the consumer in one database.
-//! The BLOB path compiles `app` independently into its check artifact (borsh of
-//! `PackageInterface`) and run artifact (its `EmittedPackage`), then mounts the
-//! former in a fresh source-less consumer database and links the latter through
-//! `CheckedWorld::compile_with`, served for the mount.
-//!
-//! The oracle pins four boundaries:
-//!
-//! 1. normalized diagnostic bytes (code, message, and user-source range),
-//! 2. runtime values and caught throws,
-//! 3. the emitted program: a consumer linked against the served dependency
-//!    is byte-identical to one compiled beside its source,
-//! 4. primary-only E0132 attribution for a user impl conflicting with a
-//!    span-less mounted impl.
-//!
-//! Unit import tables do not legitimately diverge: both paths name library
-//! symbols by the same fully-qualified B-693 identities. Raw consumer units and
-//! programs differ only in debug `FileId`s: removing the dependency source shifts
-//! the fresh consumer database's numeric id for `main.baml`. After normalizing
-//! those database-local ids (function span, line table, local-scope spans), every
-//! emitted byte is identical. Source paths/ranges and all executable content are
-//! unchanged.
-
 use baml_base::Name;
 use baml_compiler2_emit::{OptLevel, emit_package};
 use baml_compiler2_hir_ty::package_interface::{BcuMeta, ExportedType, export_interface};
@@ -39,9 +13,6 @@ use indexmap::IndexMap;
 const ROOT: &str = "/mounted-parity";
 const OPT: OptLevel = OptLevel::One;
 
-/// A deliberately broad package surface: requires/default methods, associated
-/// defaults, attrs, generic class/function bounds, enum/alias rows, every impl
-/// shape, a callback-effect impl method, and a throwing function.
 const LIB: &str = r#"
 interface Named {
     name string
@@ -157,16 +128,10 @@ fn library_db() -> ProjectDatabase {
 struct LibraryArtifacts {
     blob: Vec<u8>,
     interface: BcuMeta,
-    /// `app`'s run artifact: what a store serves for its mount.
     emitted: EmittedPackage,
 }
 
-/// The store the blob path compiles against: it serves `app`'s output —
-/// emitted once in the library database — for the consumer database's
-/// source-less mount of `app`, and nothing else.
 struct ServedLibrary<'a> {
-    /// The consumer database's mount of `app`: the one root the output is
-    /// served for, by identity.
     root: baml_db::SourceRoot,
     app: &'a EmittedPackage,
 }
@@ -211,8 +176,6 @@ fn library_artifacts() -> LibraryArtifacts {
     }
 }
 
-/// The workspace root the fixture builder added: the package whose program
-/// the test compiles.
 fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
     db.workspace_root()
         .unwrap_or_else(|| unreachable!("the fixture builder adds one workspace root"))
@@ -254,9 +217,6 @@ fn compile_blob(user: &str, artifacts: &LibraryArtifacts) -> Program {
         .expect("blob-path compile and link")
 }
 
-/// A program's bytes with every database-local debug `FileId` normalized:
-/// the two lanes number `main.baml` differently, and nothing else about
-/// the program may differ.
 fn normalized_bytes(mut program: Program) -> Vec<u8> {
     let normalized = baml_base::FileId::new(0);
     for object in program.objects.iter_mut() {
@@ -274,11 +234,6 @@ fn normalized_bytes(mut program: Program) -> Vec<u8> {
     borsh::to_vec(&program).expect("serialize program")
 }
 
-/// The static cache lane's oracle: a consumer compiled against `app`
-/// MOUNTED from its interface and linked against `app`'s SERVED unit is,
-/// byte for byte, the consumer compiled beside `app`'s source — every
-/// import key, slot, operand, and tag the served lane produces is what the
-/// source lane produces.
 #[test]
 fn a_consumer_linked_against_the_served_dependency_is_byte_identical_to_the_source_compile() {
     let artifacts = library_artifacts();
@@ -305,10 +260,6 @@ function main() -> int throws never {
     );
 }
 
-/// A mounted dependency is in the program through the output a store holds
-/// for it. A store that holds nothing is refused by name — never a package
-/// quietly missing from the link set with the consumer's imports of it left
-/// to fail as unknown edges.
 #[test]
 fn a_mounted_dependency_without_served_output_is_refused_by_name() {
     let artifacts = library_artifacts();
@@ -450,10 +401,6 @@ function main() -> string {
     .await;
 }
 
-/// A stable byte record deliberately excludes `FileId`: the source database
-/// allocates one extra id for the library file, while the blob database has no
-/// such file. Codes, messages, severity, phase, and user-text ranges are the
-/// user-observable diagnostic contract and must match byte-for-byte.
 fn diagnostic_bytes(db: &ProjectDatabase) -> Vec<u8> {
     let rows: Vec<String> = collect_diagnostics(db)
         .into_iter()
@@ -598,10 +545,6 @@ implement app.Tagged for Mine {
     assert!(overlap.related_info.is_empty());
 }
 
-/// A user impl for a mounted ALIAS overlaps a user impl for the alias's body
-/// in both lanes: the blob's alias rows are the only place a mounted
-/// package's aliases exist, and an alias coherence cannot expand fails open —
-/// the unifier's fallback verdict is "disjoint".
 #[test]
 fn alias_headed_overlap_is_e0132_in_both_lanes() {
     const USER: &str = r#"
@@ -635,21 +578,8 @@ implement Marker for int {
     assert_eq!(from_blob, from_source);
 }
 
-/// Two valid, independently checked mounted blobs cannot introduce a new
-/// blob-vs-blob overlap: the orphan rule requires either the interface or the
-/// receiver constructor to be local. Distinct packages therefore own distinct
-/// receiver constructors, while a package attempting to overlap a dependency's
-/// blanket impl is rejected by this same E0132 check before its blob is emitted.
-/// This makes user-vs-blob the only expressible load-time direction for valid
-/// mounted-package artifacts. An artifact whose OWN rows overlap is not the
-/// export of a checked package; the mount boundary refuses only the
-/// degenerate identity-level duplicate (`ImportError::DuplicateImpl`), so a
-/// served root's rows are trusted to be what its own compile checked.
 #[test]
 fn blob_vs_blob_overlap_is_not_expressible_for_valid_artifacts() {
-    // Keep the argument executable: the rich fixture's blanket impl is exported
-    // and therefore would reject any downstream overlapping source impl before
-    // that downstream package could become a second valid blob.
     let artifacts = library_artifacts();
     assert!(artifacts.interface.rows.impls.iter().any(|implementation| {
         implementation.interface.name.name().as_str() == "Tagged"
@@ -664,8 +594,6 @@ fn blob_vs_blob_overlap_is_not_expressible_for_valid_artifacts() {
     ));
 }
 
-/// `app`'s interface with one free function the consumers below never name
-/// removed: a different interface, hence a different fingerprint.
 fn mutated_interface(artifacts: &LibraryArtifacts) -> BcuMeta {
     let mut interface = artifacts.interface.clone();
     let root_functions = interface
@@ -706,10 +634,6 @@ fn assert_interface_mismatch(error: baml_db::CompileProgramError) {
     }
 }
 
-/// The consumer compiled against a mutated `app` interface; the store serves
-/// `app`'s real output. The unit records the digest of what it read, so the
-/// link refuses to bind it to the package it did not compile against — the
-/// edge locates, the fingerprint binds.
 #[test]
 fn a_consumer_compiled_against_a_mutated_interface_is_refused() {
     let artifacts = library_artifacts();
@@ -728,9 +652,6 @@ fn a_consumer_compiled_against_a_mutated_interface_is_refused() {
     assert_interface_mismatch(error);
 }
 
-/// The consumer compiled against the real interface; the store serves an
-/// `app` output whose record carries a mutated interface — a stale or forged
-/// artifact. Refused the same way.
 #[test]
 fn a_served_output_carrying_another_interface_is_refused() {
     let artifacts = library_artifacts();
@@ -747,7 +668,6 @@ fn a_served_output_carrying_another_interface_is_refused() {
         .compile_with(OPT, &served)
         .expect_err("a stale served output must not link");
     assert_interface_mismatch(error);
-    // The honest pairing links.
     let served = ServedLibrary {
         root: db.dependency_named("app"),
         app: &artifacts.emitted,

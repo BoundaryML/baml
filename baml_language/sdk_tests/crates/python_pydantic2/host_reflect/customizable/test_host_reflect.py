@@ -9,7 +9,6 @@ from baml_bridge import BamlError, BamlType
 from baml_sdk import HostParse_sync, HostTypeEqual_sync, HostTypeName_sync, StaticNamed, StaticRecord, reflect
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_runtime_enum_definition_decodes_alias():
     red = reflect.Enum.value_sync("RED", alias="k7", description="warm")
     category = reflect.Enum.new_sync("Category", [red, "BLUE"])
@@ -18,7 +17,6 @@ def test_runtime_enum_definition_decodes_alias():
     assert HostParse_sync('"k7"', _types={"T": category}) == "RED"
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_runtime_class_definition_preserves_nested_metadata():
     category = reflect.Enum.new_sync("Category", [reflect.Enum.value_sync("RED", alias="k7")])
     record = reflect.Class.new_sync(
@@ -37,7 +35,6 @@ def test_runtime_class_definition_preserves_nested_metadata():
     assert parsed == {"label": "ok", "category": "RED", "scores": [1, 2]}
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_compiled_package_returns_class_graph():
     package = reflect.Package.compile_sync(
         {"runtime.baml": "class CompiledRow { amount int note string? }"}
@@ -55,16 +52,13 @@ def test_compiled_package_returns_class_graph():
     assert package.find_class_sync("Missing") is None
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_a_runtime_type_is_one_declaration_and_rejects_serialization():
     runtime_type = reflect.Class.new_sync("Fresh", {"value": reflect.Type.of(int)})
-    # A runtime declaration crosses by reference, so both arguments name it.
     assert HostTypeEqual_sync(_types={"A": runtime_type, "B": runtime_type}) is True
     with pytest.raises(TypeError, match="cannot be serialized"):
         pickle.dumps(runtime_type)
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_known_type_tokens_compose_and_reject_unknowns():
     assert HostTypeName_sync(_types={"T": int}) == "int"
     assert HostTypeName_sync(_types={"T": list[Optional[str]]}) == "(string | null)[]"
@@ -80,7 +74,6 @@ def test_known_type_tokens_compose_and_reject_unknowns():
         HostTypeName_sync(_types={"T": NotGenerated})
 
 
-# SDK_PARITY_LINT(skip): Python and TypeScript have generated-class subclass tokens; Go has no subclass construct
 def test_generated_class_subclasses_resolve_to_declared_type():
     class ChildRecord(StaticRecord):
         pass
@@ -88,7 +81,6 @@ def test_generated_class_subclasses_resolve_to_declared_type():
     assert HostTypeName_sync(_types={"T": ChildRecord}) == "StaticRecord"
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_host_handles_expose_composition_only():
     runtime_type = reflect.Type.of(int)
     assert not hasattr(runtime_type, "kind")
@@ -96,7 +88,6 @@ def test_host_handles_expose_composition_only():
     assert not hasattr(runtime_type, "as_type")
 
 
-# SDK_PARITY_LINT(skip): BEP-066 host reflection is currently exposed only by Python, TypeScript, and Go
 def test_reflection_compile_errors_are_typed():
     with pytest.raises(BamlError) as exc_info:
         reflect.Package.compile_sync({"broken.baml": "class {"})

@@ -1,5 +1,3 @@
-//! What the generated crate has to say about each Rust function.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::RustDirective;
@@ -12,11 +10,8 @@ use super::{
 };
 use crate::ident::to_pascal_case;
 
-/// The trait that holds the functions of a namespace. The classes of BAML have
-/// traits next to it, with their own names.
 pub(super) const NAMESPACE_TRAIT: &str = "Namespace";
 
-/// One trait for people to implement.
 #[derive(Debug)]
 pub(super) struct Trait {
     pub(super) owner: Owner,
@@ -25,16 +20,12 @@ pub(super) struct Trait {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Owner {
-    /// The free functions and the Rust classes of a namespace.
     Namespace { classes: Vec<ItemPath> },
-    /// The Rust methods of a BAML class.
     Class,
-    /// The methods of a Rust class.
     RustClass,
 }
 
 impl Owner {
-    /// The Rust classes that this trait has the structs of.
     pub(super) fn rust_classes(&self) -> &[ItemPath] {
         match self {
             Self::Namespace { classes } => classes,
@@ -43,55 +34,41 @@ impl Owner {
     }
 }
 
-/// How much a function can do with BAML's objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
-    /// Reads its arguments and returns a result.
     Plain,
-    /// `//rust:allow_object_writes`.
     Writes,
-    /// `//rust:async`.
     Async,
 }
 
 #[derive(Debug)]
 pub(super) struct Function {
-    /// As BAML writes it, such as `root.oauth.login`.
     pub(super) path: String,
     pub(super) name: String,
     pub(super) symbol: String,
     pub(super) abi: RustCallAbi,
     pub(super) mode: Mode,
-    /// Whether it is a method of a Rust class on an object, which comes first
-    /// in the call but is not one of the `params`.
     pub(super) has_self: bool,
-    /// Declared type parameters, with their place among those of the call.
     pub(super) type_params: Vec<(usize, String)>,
-    /// The object of a BAML method is the first one.
     pub(super) params: Vec<(String, RustTy)>,
     pub(super) ret: RustTy,
     pub(super) throws: RustTy,
 }
 
 impl Function {
-    /// How many arguments come before the type arguments.
     pub(super) fn arg_count(&self) -> usize {
         usize::from(self.has_self) + self.params.len()
     }
 
-    /// Whether an argument points into BAML's memory.
     pub(super) fn takes_objects(&self) -> bool {
         !self.type_params.is_empty() || self.params.iter().any(|(_, ty)| ty.has_objects())
     }
 
-    /// Whether the code can run while the collector does, because it cannot
-    /// hold anything that the collector moves.
     pub(super) fn needs_no_objects(&self) -> bool {
         self.mode == Mode::Plain && !self.takes_objects()
     }
 }
 
-/// The traits of a package, by module and name.
 pub(super) type Traits = BTreeMap<ItemPath, Trait>;
 
 pub(super) fn traits(
@@ -260,7 +237,6 @@ fn plan_function(
     })
 }
 
-/// `name`, with underscores after it until no other one in `used` is the same.
 pub(super) fn unique(mut name: String, used: &mut BTreeSet<String>) -> String {
     while !used.insert(name.clone()) {
         name.push('_');
@@ -268,7 +244,6 @@ pub(super) fn unique(mut name: String, used: &mut BTreeSet<String>) -> String {
     name
 }
 
-/// `passwordHash` and `PasswordHash` become `password_hash`.
 pub(super) fn to_snake_case(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
     let mut previous = '_';

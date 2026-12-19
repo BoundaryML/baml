@@ -1,20 +1,5 @@
 name: BAML SDK Release - Verify C++
 
-# The C++ SDK ships no artifact of its own: `baml-cli generate` vendors the
-# bridge headers into the generated source tree, and the runtime library is
-# the shared language-neutral `bridge_cffi` cdylib built once by
-# build2-bridge-cffi.reusable.yaml (invariant: language jobs consume shared
-# artifacts, never rebuild private runtimes).
-#
-# This workflow is therefore verify-only: for every supported target it
-# downloads the final `bridge-cffi-<target>` artifact, renames it to the
-# canonical loader filename, compiles the in-repo bridge consumer smoke
-# (runtime_smoke.cc via CMake: load via BAML_BRIDGE_PATH, ABI-table
-# validation, register_bridge, bytecode-init error surface, decode over the
-# pinned protobuf-lite runtime), runs it against the
-# artifact, and asserts the canonical version. musl runs inside a real
-# Alpine userspace; Windows compiles with MSVC.
-
 on:
   workflow_call:
     inputs:
@@ -28,7 +13,6 @@ on:
         required: true
 
 concurrency:
-  # suffix is important to prevent a concurrency deadlock with the calling workflow
   group: ${{ github.workflow }}-${{ github.ref }}-verify-cpp-sdk
   cancel-in-progress: true
 
@@ -37,8 +21,6 @@ defaults:
     shell: bash
 
 jobs:
-  # Matrices are derived from the repository-owned platform contract so the
-  # target list is not another copied YAML matrix (bridge-release-contract.md).
   platform-matrix:
     runs-on: ubuntu-latest
     outputs:

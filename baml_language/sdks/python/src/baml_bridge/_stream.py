@@ -1,21 +1,3 @@
-"""`BamlStream` — pure-Python wrapper for a BAML stream handle.
-
-Holds a `BamlPyHandle` whose `HANDLE_TABLE` row is a
-`CffiHandleTableEntry::Adt(BexExternalAdt::TaggedHeapHandle { ty, heap_handle })`.
-`next` / `final` (async, plus blocking `next_sync` / `final_sync`) round-trip through `BamlRuntime.call_function`
-exactly like any codegen-emitted instance method — `encode_call_args`
-emits `handle_value(ADT_TAGGED_HEAP_HANDLE)` for `{"self": self}`, the
-engine substitutes `T` / `S`, and `decode_call_result` produces the
-typed Python return.
-
-Lives outside the PyO3 module because nothing on the call path needed
-Rust: the args encoder, runtime accessor, and result decoder are all
-already exposed to Python; the previous Rust impl just duplicated the
-plumbing in `bridge_python/src/stream.rs`. The handle-table entry, the
-`BexExternalAdt::TaggedHeapHandle` variant, and the `ADT_TAGGED_HEAP_HANDLE`
-proto tag stay in Rust — those are engine-side and not reachable from
-Python.
-"""
 
 from __future__ import annotations
 
@@ -29,26 +11,10 @@ TNext = TypeVar("TNext")
 TYield = TypeVar("TYield")
 TFinal = TypeVar("TFinal")
 
-# Terminal marker FQN for async iteration; resolved lazily through the
-# installed typemap so the bridge never imports the generated package.
 _DONE_FQN = "ai.stream.Done"
 
 
 class BamlStream(Generic[TNext, TYield, TFinal]):
-    """Opaque wrapper around a streaming-call handle.
-
-    The type arguments are erased at runtime. `TNext` is the complete return
-    type of `next` (including null and the generated `ai.stream.Done` terminal
-    marker), `TYield` is the non-null partial produced by async iteration, and
-    `TFinal` is the settled return type of `final`.
-    Codegen emits those concrete annotations in generated leaves; they
-    evaluate to a parameterized alias whose `isinstance` falls back to the
-    unparameterized origin, which is what `proto.py` checks against.
-
-    BAML's `Stream<T>` supplies all three host views from its one type: raw
-    next (`T` or the terminal marker), filtered iteration (non-null `T`), and
-    final (`T`).
-    """
 
     def __init__(self, handle: BamlPyHandle) -> None:
         self._handle = handle
@@ -60,23 +26,15 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
 
     @classmethod
     def _from_pyhandle(cls, pyhandle: BamlPyHandle) -> "BamlStream":
-        """Internal: build a `BamlStream` from a `BamlPyHandle`. Used by
-        `proto.py::_decode_handle`, which has already dispatched on the
-        trusted stream handle tag."""
         return cls(pyhandle)
 
     def _to_pyhandle(self) -> BamlPyHandle:
-        """Internal: expose the inner `BamlPyHandle` for inbound encode."""
         return self._handle
 
     def __aiter__(self) -> "BamlStream[TNext, TYield, TFinal]":
         return self
 
     async def __anext__(self) -> TYield:
-        """Async-iteration sugar over the sentinel protocol: yields each
-        non-null partial, translating the `ai.stream.Done` terminal marker
-        into `StopAsyncIteration`. `final()` / `final_sync()` remain the
-        way to obtain the settled value after the loop."""
         from .typemap import get_type_map
 
         done_cls = get_type_map().get_class(_DONE_FQN)
@@ -112,8 +70,6 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
             execution.finish(outcome, value)
 
     def __del__(self):
-        # An abandoned stream is not a successful invocation. No recording
-        # producer is kept bound while the Python handle is idle.
         try:
             self._finish("cancelled")
         except Exception:
@@ -134,9 +90,6 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
             try:
                 result = self._call_sync("ai.stream.Stream.next", _baml=_baml)
                 if self._execution is not None and self._done(result):
-                    # EOF is not success until final parsing succeeds. Preserve
-                    # the final result/error for final(), without changing the
-                    # sentinel protocol or raising a final parse error at EOF.
                     try:
                         self.final_sync(_baml=_baml)
                     except Exception:
@@ -168,11 +121,8 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
         return self._final_value
 
     def _cache_final_error(self, error):
-        """Retain terminal errors, allowing cancellation and interrupts through."""
         from .errors import BamlCancelledError, BamlPanic
 
-        # Task cancellation and Python interrupts are control flow, rather
-        # than a settled stream result to replay on subsequent final calls.
         if isinstance(error, (Exception, BamlPanic)) and not isinstance(
             error, (asyncio.CancelledError, BamlCancelledError)
         ):
@@ -206,9 +156,6 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
                 self._failed(error)
                 raise
 
-    # `proto.py` imports `BamlStream` at module load, so the call-path
-    # imports (`get_runtime`, `encode_call_args`, `decode_call_result`)
-    # have to be method-local to avoid a circular import.
     def _call_sync(self, fqn: str, *, _baml: Any = None) -> Any:
         from . import get_runtime
         from .baml_py import new_function_call
@@ -251,8 +198,6 @@ class BamlStream(Generic[TNext, TYield, TFinal]):
 
     @classmethod
     def __get_pydantic_core_schema__(cls, _source_type: Any, _handler: Any) -> Any:
-        """Pydantic v2 hook so user models can declare `BamlStream`-typed
-        fields without `arbitrary_types_allowed=True`."""
         from pydantic_core import core_schema  # type: ignore[import-untyped]
 
         return core_schema.is_instance_schema(cls)

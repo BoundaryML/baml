@@ -1,16 +1,3 @@
-// BamlError / BamlPanic delivery contract — port of python_pydantic2
-// `test_errors.py`.
-//
-// Contract: a thrown BAML value surfaces as a `BamlError` (or
-// `BamlPanic`) wrapper carrying the decoded value — Swift spells
-// Python's `exc.value` + `isinstance` as `err.value(as: T.self)` —
-// plus `className` (FQN, peeled through union-throws wrappers) and
-// `bamlTrace`.
-//
-// Not ported (Python-specific): the kwargs-injection InvalidArgument
-// case (compile error in Swift), asyncio cancellation mapping (Phase
-// 5), traceback splicing, and the subprocess exit-code cases
-// (`baml.sys.exit` hard-exits the process; covered manually).
 import XCTest
 import Baml
 import BamlBridge
@@ -33,7 +20,6 @@ final class TestErrors: XCTestCase {
 
     func test_errors_stdlib_error_surfaces_as_baml_error() throws {
         let err = expectBamlError { _ = try Baml.throws_test.ParseJson_sync(s: badJSON) }
-        // Typed decode succeeding IS the isinstance assertion.
         _ = try XCTUnwrap(err).value(as: Baml.baml.json.ParseError.self)
     }
 
@@ -69,7 +55,6 @@ final class TestErrors: XCTestCase {
         let err = try XCTUnwrap(expectBamlError { _ = try Baml.throws_test.ThrowMyError_sync() })
         XCTAssertFalse(err.bamlTrace.isEmpty)
         let last = try XCTUnwrap(err.bamlTrace.last)
-        // Last frame: `File "<...types.baml>", line N, in user.throws_test.ThrowMyError`
         XCTAssertTrue(last.contains("types.baml"), "unexpected trace frame: \(last)")
         XCTAssertTrue(last.contains("user.throws_test.ThrowMyError"), "unexpected trace frame: \(last)")
     }

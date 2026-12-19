@@ -1,24 +1,3 @@
-// Stand a language model in for a learner and have it sit the quiz.
-//
-// One run is one model taking one sitting in mastery mode, exactly as the page
-// puts it: the same adaptive selection, the same three answers, the same reveal
-// after each one. The quiz is driven through `root.adaptive_step`, whose
-// `asked` half carries only what a learner may see, so this harness cannot
-// pass on a key it never receives. It calls the quiz in-process: nothing here
-// shells out to the CLI, and a step costs what the model takes to answer.
-//
-// The model is a `claude -p` session with EVERY tool denied and no MCP server
-// (proved, not assumed: ask it what tools it has and it says none). It cannot
-// read the bank, run the compiler, or search. It has the specification and its
-// own reasoning, which is what we are trying to measure.
-//
-//   baml run take_quiz --project-dir tools/type_quiz -- --sessions 3 --models opus,sonnet,haiku
-//
-// run from `baml_language`, where TYPE_SYSTEM.md and target/ are. Every run
-// writes as it goes and can be resumed, because the whole state of a sitting
-// is its session number and the answers given so far.
-
-/// Every tool the model must not have. Denying them all leaves it with none.
 function denied() -> string[] throws never {
     [
         "Bash",
@@ -66,7 +45,6 @@ function denied() -> string[] throws never {
     ]
 }
 
-/// The settings of a sweep, as the flags arrive.
 class Settings {
     out: string,
     spec: string,
@@ -75,8 +53,6 @@ class Settings {
     billing: string,
 }
 
-/// What `claude -p --output-format json` prints; every other field it prints
-/// is ignored on decoding.
 class Reply {
     session_id: string,
     result: string?,
@@ -84,7 +60,6 @@ class Reply {
     is_error: bool?,
 }
 
-/// One model taking one sitting, as written to disk after every answer.
 class Run {
     model: string,
     session: int,
@@ -93,28 +68,17 @@ class Run {
     marks: root.Marked[],
     cost: float,
     session_id: string?,
-    /// Why the harness stopped early, when it did; null for a sitting the
-    /// quiz itself ended.
     stopped: string?,
     ended: root.Ended?,
     debrief: string?,
-    /// The scales at the end of the debrief, as the JSON block the model
-    /// ended with; null when it ended with no such block.
     ratings: string?,
-    /// The transcript a learner would have downloaded, as its JSON.
     transcript: string?,
 }
 
-/// Three backticks. A template ends at a backtick, so a fence is spelled from
-/// a plain string wherever a prompt needs one.
 function fence() -> string throws never {
     "```"
 }
 
-// ─── the system prompt ───────────────────────────────────────────────────────
-
-/// The system prompt every run shares, written beside the runs so what the
-/// models were told is part of the record. Returns its path.
 function system_prompt(settings: Settings) -> string
     throws baml.errors.Io | baml.errors.ParseError
 {
@@ -151,10 +115,6 @@ function system_prompt(settings: Settings) -> string
     path
 }
 
-// ─── one question ────────────────────────────────────────────────────────────
-
-/// What to put to the model for this step: how the last answer went, the rule
-/// to read first if there is one, and the question.
 function ask(asked: root.Asked, marked: root.Marked?, index: int) -> string throws never {
     let lines: string[] = [];
     match (marked) {
@@ -219,11 +179,8 @@ function ask(asked: root.Asked, marked: root.Marked?, index: int) -> string thro
     lines.join("\n")
 }
 
-/// The answer word in a reply, or null when its ANSWER line does not hold
-/// exactly one of `allowed`.
 function answer_in(reply: string, allowed: string[]) -> string? throws never {
     let lines = reply.lines();
-    // The last line that names an answer.
     let found: string? = null;
     for (let line in lines) {
         if (line.to_lower_case().includes("answer")) {
@@ -247,15 +204,6 @@ function answer_in(reply: string, allowed: string[]) -> string? throws never {
     }
 }
 
-// ─── asking the model ────────────────────────────────────────────────────────
-
-/// One turn of a `claude -p` session, resumed when there is one.
-///
-/// On the plan, `ANTHROPIC_API_KEY` takes precedence over a claude.ai login,
-/// so leaving it in the environment would spend API credits without anyone
-/// choosing to — measured, not assumed. The default removes it from the child
-/// environment and runs on the plan; spending credits is something you have
-/// to ask for.
 function put(
     model: string,
     session_id: string?,
@@ -304,9 +252,6 @@ function put(
     baml.json.decode<Reply>(printed)
 }
 
-// ─── the debrief ─────────────────────────────────────────────────────────────
-
-/// The end-of-sitting readout, as a learner is shown one.
 function readout(run: Run, rules: int?) -> string throws never {
     let held = run.answers.filter((a) -> { a == "unsure" }).length();
     let right = run.marks.filter((m) -> { m.correct == true }).length();
@@ -358,14 +303,6 @@ function readout(run: Run, rules: int?) -> string throws never {
     lines.join("\n")
 }
 
-/// The debrief. It is asked in the same session, so the model still has every
-/// question it answered and can point at them.
-///
-/// It is about the INSTRUMENT, not the type system, and every question asks
-/// for something the model is actually in a position to know: what it noticed
-/// while sitting, not whether our estimates are any good. A model told to
-/// critique will praise unless praise is made worthless, so the prompt says so
-/// and every question demands a specific case.
 function debrief_prompt(run: Run, rules: int?) -> string throws never {
     [
         "That is the end of the sitting. Here is the readout a learner is shown:",
@@ -439,7 +376,6 @@ function debrief_prompt(run: Run, rules: int?) -> string throws never {
     .join("\n")
 }
 
-/// The JSON block a debrief ends with, when it ends with one.
 function ratings_in(reply: string) -> string? throws never {
     let open = `${fence()}json`;
     let start = reply.last_index_of(open) ?? return null;
@@ -448,16 +384,10 @@ function ratings_in(reply: string) -> string? throws never {
     rest.slice(0, close).trim()
 }
 
-// ─── one sitting ─────────────────────────────────────────────────────────────
-
 function keep(path: string, run: Run) -> void throws baml.errors.Io | baml.json.SerializationError {
     let _ = baml.fs.write(path, baml.json.stringify(run));
 }
 
-/// The sitting driven to its end, or to the harness's own stop, on a run that
-/// may already hold answers from an earlier attempt. Every failure it can
-/// meet — the model not answering, a file not reading, a reply not parsing —
-/// is thrown, and `sit` records it on the run.
 function drive(settings: Settings, model: string, session: int, system: string, run: Run) -> void {
     let path = `${settings.out}/${model}-${session}.json`;
     if (baml.fs.exists(path)) {
@@ -475,9 +405,6 @@ function drive(settings: Settings, model: string, session: int, system: string, 
     let going = true;
     while (going) {
         let step = baml.json.decode<root.Step>(root.adaptive_step(session, run.answers.join(",")));
-        // The marking is always of the answer just given, so it is stored by
-        // the answer it belongs to and a resumed run rewrites it rather than
-        // appending a second copy.
         match (step.marked) {
             let m: root.Marked => {
                 if (run.marks.length() < run.answers.length()) {
@@ -546,8 +473,6 @@ function drive(settings: Settings, model: string, session: int, system: string, 
     }
     run.transcript = root.adaptive_record(session, run.answers.join(","));
     keep(path, run);
-    // The debrief runs in the same session, so the model still has every
-    // question it answered and can point at them.
     if (run.session_id != null && run.debrief == null) {
         let rules = match (run.ended) {
             root.Ended => 30,
@@ -570,9 +495,6 @@ function drive(settings: Settings, model: string, session: int, system: string, 
     }
 }
 
-/// One model taking one sitting, written as it goes so nothing is lost. A
-/// failure ends the run and is written on it, so the sweep goes on and the
-/// summary says which sittings did not finish and why.
 function sit(settings: Settings, model: string, session: int, system: string) -> Run throws never {
     let run = Run {
         model,
@@ -614,7 +536,6 @@ function sit(settings: Settings, model: string, session: int, system: string) ->
     run
 }
 
-/// How a run turned out, in one line.
 function summarise(run: Run) -> string throws never {
     let held = run.answers.filter((a) -> { a == "unsure" }).length();
     let right = run.marks.filter((m) -> { m.correct == true }).length();
@@ -629,16 +550,6 @@ function summarise(run: Run) -> string throws never {
     `${run.model}/${run.session} questions=${run.answers.length()} why=${why} right=${right} committed=${run.answers.length() - held} withheld=${held} mastered=${mastered} ratings=${run.ratings != null} cost=$${run.cost}`
 }
 
-// ─── the sweep ───────────────────────────────────────────────────────────────
-
-/// Every model sits every session — the same questions for all of them until
-/// their answers part company — `concurrency` sittings at a time.
-///
-/// `models` is comma-separated; `billing` is `plan` (the claude.ai login, with
-/// `ANTHROPIC_API_KEY` unset for the models) or `api`; `max` stops a sitting
-/// after that many answers, zero for never; `spec` is the specification the
-/// models are given. The cost a run reports is what its tokens would cost at
-/// API rates — on the plan nothing is charged.
 function take_quiz(
     sessions: int = 1,
     models: string = "haiku",
@@ -670,8 +581,6 @@ function take_quiz(
     let named = models.split(",").map((m) -> { m.trim() }).filter((m) -> {
         m != ""
     });
-    // `Limit` replaced `TaskGroup`: a pure admission counter, capacity
-    // positive (`.max(1)` is what makes the arm below unreachable).
     let limit = baml.sync.Semaphore.new(concurrency.max(1)) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic("max(1) is positive"),
     };

@@ -7,7 +7,6 @@ use baml_pkg_io::{
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-/// A folder of JSON files, which is deleted with the last reference to it.
 pub struct FileStore {
     folder: TempDir,
 }

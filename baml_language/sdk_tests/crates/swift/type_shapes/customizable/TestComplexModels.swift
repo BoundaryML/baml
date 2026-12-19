@@ -1,9 +1,3 @@
-// Roundtrip coverage for a complex nested object graph — port of
-// python_pydantic2 `test_complex_models.py`, on the BamlUnionN family.
-//
-// Union-typed slots take positional cases (`payment: .t0(card)`);
-// literal-union fields (`status`, `action`) collapse to String (no
-// generated literal enums — the engine validates values).
 import XCTest
 import Baml
 import BamlBridge
@@ -92,8 +86,6 @@ final class TestComplexModels: XCTestCase {
         let result = try M.round_trip_complex_profile_sync(profile: profile)
         XCTAssertEqual(result, profile)
 
-        // Class-arm identity survives the round trip: the wire says
-        // WHICH payment class was selected, decode doesn't guess.
         XCTAssertNotNil(result.invoices[0].payment?.t0)
         XCTAssertNotNil(result.invoices[1].payment?.t1)
     }

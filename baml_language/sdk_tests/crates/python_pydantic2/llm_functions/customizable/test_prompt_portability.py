@@ -20,7 +20,6 @@ def _walk_dicts(value):
             yield from _walk_dicts(child)
 
 
-# SDK_PARITY_LINT(skip): validates Python's portable Prompt and media wrapper surface
 def test_prompt_is_reusable_and_media_survives_request_preview():
     image = Image.from_base64(PNG_B64, "image/png")
     spec = lorem.InspectMedia_spec_sync(photo=image)
@@ -43,8 +42,6 @@ def test_prompt_is_reusable_and_media_survives_request_preview():
     assert len(media_parts) == 1
     assert media_parts[0].mime_type() == "image/png"
 
-    # Rendering another portable Prompt from the same live spec must not
-    # consume either the spec or the first Prompt's owned AST.
     second_prompt = spec.prompt_sync()
     assert second_prompt.text_sync() == first_text
     assert second_prompt.messages_sync()[0].parts[1].mime_type() == "image/png"
@@ -60,7 +57,6 @@ def test_prompt_is_reusable_and_media_survives_request_preview():
     assert spec.build_request_sync().body == request.body
 
 
-# SDK_PARITY_LINT(skip): validates Python's generated FunctionSpec parse surface
 def test_function_spec_parse_replaces_the_parse_companion():
     spec = lorem.ExtractResume_spec_sync(text="Ada Lovelace")
     parsed = spec.parse_sync('{"name":"Ada Lovelace","email":null}')

@@ -1,4 +1,3 @@
-//! Real host producer → BAML child → persisted recording, without trace hooks.
 #![cfg(not(target_arch = "wasm32"))]
 mod common;
 
@@ -92,8 +91,6 @@ async fn host_context_and_recording_owner_have_independent_lifetimes() {
         InvocationOutcome::Ok,
         Some(&bex_engine::HostCapture::Int(7)),
     );
-    // A later child inherits a closed host parent, without keeping its work
-    // registration, producer, or completion owner alive.
     assert_eq!(
         engine
             .call_function(
@@ -359,8 +356,6 @@ async fn host_definitions_and_call_sites_are_structural_across_modes() {
             }
         }
         assert_eq!(spans, 5, "Timing and Hidden must not emit function spans");
-        // Runtime roots such as shutdown GC have their own paths. Count
-        // only the host definitions whose tracing modes this test exercises.
         paths.retain(|path| {
             functions
                 .iter()
@@ -390,7 +385,6 @@ async fn host_definitions_and_call_sites_are_structural_across_modes() {
 extern "C" fn callback_dispatch(request: *const u8, length: usize) {
     use bridge_ctypes::{OwnedHostInvocation, baml_bridge::cffi::HostInvocation};
     use prost::Message;
-    // SAFETY: the native trampoline owns this slice until dispatch returns.
     let bytes = unsafe { std::slice::from_raw_parts(request, length) };
     let frame = OwnedHostInvocation(HostInvocation::decode(bytes).unwrap());
     let id = frame.0.callback_id;
@@ -564,7 +558,6 @@ async fn callback_options_resolve_once_and_reserved_id_reaches_recording() {
     tokio::time::timeout(Duration::from_secs(5), engine.shutdown())
         .await
         .unwrap();
-    // Retained contexts above must own no running invocation or producer.
     if let Some(path) = engine.telemetry_recording_directory() {
         assert_eq!(engine.telemetry_result(), Some(Ok(())));
         let mut entries = vec![];

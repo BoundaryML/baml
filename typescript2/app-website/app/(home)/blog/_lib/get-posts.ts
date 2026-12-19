@@ -12,9 +12,7 @@ export interface Author {
 
 export interface Post {
   title: string;
-  /** Plain text, for cards, meta tags and RSS. */
   description: string;
-  /** The description as written, where `__text__` marks text to underline in the post's header. */
   descriptionMarked: string;
   slug: string;
   date: string;
@@ -27,11 +25,8 @@ export interface Post {
     image?: string;
   };
   author?: Author;
-  /** Shown in the index's "Start here" row. */
   featured?: boolean;
-  /** Outdated: kept at its URL but left off the index, the feed, and "Read next". */
   archived?: boolean;
-  /** Puts a link to the quickstart under the post's description, for posts that teach BAML. */
   quickstart?: boolean;
   readingTime?: string;
   firstImage?: string | null;

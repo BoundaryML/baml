@@ -1,5 +1,3 @@
-//! The packed wrapper's actual local recordings, queried in a fresh process.
-//! BAML cannot inspect the persisted process outcome or span announcements itself.
 mod common;
 
 use std::{
@@ -65,8 +63,6 @@ fn canonical_commands_join_local_process_outcomes_with_posthog_disabled() {
             .unwrap(),
     );
     let project_path = project.to_str().unwrap();
-    // The launch command intentionally conflicts with our computed label: the
-    // wrapper owns this key in dispatch, while unrelated launch keys survive.
     let cases = [
         ("empty", vec![], "baml", 0, false),
         ("help", vec!["--help"], "baml", 0, false),
@@ -240,7 +236,6 @@ fn canonical_commands_join_local_process_outcomes_with_posthog_disabled() {
             .unwrap();
         assert_eq!(output.status.code(), Some(*code), "{scenario}: {output:?}");
     }
-    // These helper invocations must clear an inherited foreground command.
     for (scenario, args, code) in [
         ("flush-helper", vec!["__flush-wrapper-telemetry"], 0),
         ("replace-helper", vec!["--replace"], 1),
@@ -283,9 +278,6 @@ fn canonical_commands_join_local_process_outcomes_with_posthog_disabled() {
         succeeded(&output);
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["rows"].take()
     };
-    // Exactly one dispatch per foreground process: no multiply-counting the
-    // inherited parser/management spans. sys.exit cancels delegated dispatch,
-    // so process status, not dispatch status, supplies the invocation outcome.
     let rows = query(
         "SELECT s.context_metadata['scenario'], s.context_metadata['command'],
                 p.status, s.status, COUNT(*)

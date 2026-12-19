@@ -16,10 +16,7 @@ import { Panel } from '@/components/home/phase';
 import { Hyper, Played } from '@/components/home/pinned';
 import { ramp } from '@/components/home/scroll';
 
-// ---------- the code and the traces ----------
-
 type Kind = 'logic' | 'span' | 'metric' | 'hist' | 'log';
-// `at` is the order the tracing piles on. `d` is the final indent, `d0` the indent before any tracing.
 type Line = { at: number; d: number; d0?: number; k: Kind; s: string };
 
 const TS: Line[] = [
@@ -104,18 +101,12 @@ type Span = {
   name: string;
   start: number;
   auto?: boolean;
-  // Instead of a duration, for something that isn't a span.
   kind?: string;
-  // The step of the build that adds it.
   step?: number;
 };
 
 const TOTAL = 1842;
 
-// The BAML side's trace, as tall as the left side. Only what the runtime records: a timing for every
-// function call, including both AI functions it calls and their HTTP requests with their events, and
-// garbage collector runs with their stats. `classify` and `write_reply` are AI functions whose source
-// isn't shown. The timings are illustrative.
 const DEEP: Span[] = [
   { depth: 0, ms: 1842, name: 'draft_reply', start: 0 },
   { depth: 1, ms: 612.3, name: 'classify', start: 0.4 },
@@ -175,9 +166,6 @@ const DEEP: Span[] = [
   },
 ];
 
-// Which code line each part of the BAML trace comes from, so hovering one lights up the other: the
-// function's own span, and each AI call with everything under it. The garbage collector and the
-// match have no line of their own.
 const DEEP_GROUPS = (() => {
   let group: string | null = null;
   return DEEP.map((s) => {
@@ -200,8 +188,6 @@ const BAML_GROUPS = [
   'draft_reply',
 ];
 
-// What the TypeScript records, built up step by step: each row arrives with the step that adds it.
-// The HTTP span is there from the start, from OpenTelemetry's auto-instrumentation.
 const BUILT: Span[] = [
   { depth: 0, ms: 1842, name: 'draftReply', start: 0, step: 1 },
   { auto: true, depth: 1, ms: 611.4, name: 'http.post', start: 0.9, step: 0 },
@@ -226,7 +212,6 @@ const BUILT: Span[] = [
   { depth: 1, kind: 'log', ms: 0, name: 'drafted', start: 1841, step: 4 },
 ];
 
-// Every row is this tall, sized by the figure so the whole thing fits in the window.
 const ROW = 'var(--r)';
 
 const TS_TOKENS =
@@ -234,8 +219,6 @@ const TS_TOKENS =
 const TS_KEYWORD =
   /^(const|async|function|return|await|try|catch|finally|throw|if)$/;
 
-/** A line of TypeScript, highlighted: strings, keywords and calls each get a color. The tracing lines
- *  use a yellow set of the same three, so they stay yellow while still reading as code. */
 function TsText({ line, tracing }: { line: string; tracing?: boolean }) {
   const [string, keyword, call] = tracing
     ? ['text-[#efd9a4]', 'text-[#f7c548]', 'text-[#fff3d1]']
@@ -260,16 +243,9 @@ function TsText({ line, tracing }: { line: string; tracing?: boolean }) {
   );
 }
 
-/** The TypeScript listing. `level` is how much tracing has piled on, from 0 to 4; fractions ease a
- *  line in. Only the tracing is tinted, yellow; the logic it wraps is plain. */
 function TsCode({ level }: { level: number }) {
   return (
-    // On a phone the longest lines are wider than the panel. The listing scrolls sideways there
-    // rather than cutting them off; the inner block is as wide as the longest line, so every
-    // row's tint runs the whole way across.
     <div className="code-pane py-3 font-mono text-[12.5px] text-[#BDBDC4]">
-      {/* Where the two sides stack, the listing holds its finished height from the start, so the
-          lines it gains while playing don't push the rest of the page down. */}
       <div
         className="w-max min-w-full max-md:min-h-[calc(var(--r)_*_var(--rows))]"
         style={{ '--rows': TS.length } as CSSProperties}
@@ -279,8 +255,6 @@ function TsCode({ level }: { level: number }) {
           const indent = level > 0.5 ? l.d : (l.d0 ?? l.d);
           return (
             <div
-              // Only the tracing you write by hand is highlighted, in yellow; the logic it wraps, like
-              // the BAML beside it, has no background, so the yellow is the extra work.
               className={`flex items-center overflow-hidden whitespace-pre px-4 transition-[padding] duration-300 ${l.k === 'logic' ? 'text-white' : 'bg-[#f5c451]/12 text-[#c9ab68]'}`}
               // biome-ignore lint/suspicious/noArrayIndexKey: fixed listing
               key={i}
@@ -299,16 +273,13 @@ function TsCode({ level }: { level: number }) {
   );
 }
 
-/** A group being hovered, and how to set it, shared by the BAML code and its trace. */
 type Hover = { hot: string | null; onHot: (group: string | null) => void };
 
-/** How much a row dims while another group is hovered. */
 const dim = (hot: string | null, group: string | null) =>
   hot !== null && group !== hot ? 0.35 : 1;
 
 function BamlCode({ hot, onHot }: Hover) {
   return (
-    // Scrolls sideways on a phone, like the TypeScript listing.
     <div className="code-pane py-3 font-mono text-[12.5px] text-[#BDBDC4]">
       <div className="w-max min-w-full">
         {BAML.map((l, i) => {
@@ -332,8 +303,6 @@ function BamlCode({ hot, onHot }: Hover) {
   );
 }
 
-/** One trace as a waterfall. Rows take up no room until they arrive, so the panel expands as they do:
- *  `steps` reveals the rows tagged with a step, `shown` reveals the rest from the top. */
 function Waterfall({
   groups,
   hover,
@@ -341,7 +310,6 @@ function Waterfall({
   shown = rows.length,
   steps,
 }: {
-  /** The code line each row comes from, for the hover highlight. */
   groups?: (string | null)[];
   hover?: Hover;
   rows: Span[];
@@ -395,13 +363,9 @@ function Waterfall({
   );
 }
 
-// ---------- the code, side by side, the left side building as it plays ----------
-
 const STEP_GAP = 0.28;
 const STEP_LEN = 0.18;
 
-/** How many of the four tracing steps are done at progress `p`, holding still between them. The
- *  first, a span around the function, is in from the start; playing adds the other three. */
 function stepsDone(p: number) {
   return [0, 1, 2].reduce(
     (sum, i) =>
@@ -410,8 +374,6 @@ function stepsDone(p: number) {
   );
 }
 
-/** A code panel whose bar says which language it is, with the line count, the number that matters,
- *  out on the right. */
 function FilePanel({
   children,
   file,
@@ -435,8 +397,6 @@ function FilePanel({
   );
 }
 
-// Rows on each side once everything is in: the TypeScript and what it records on the left, the BAML
-// and its trace on the right. The two have to match, or the sides end at different heights.
 const SIDE_ROWS = TS.length + BUILT.length;
 if (BAML.length + DEEP.length !== SIDE_ROWS) {
   throw new Error(
@@ -444,9 +404,6 @@ if (BAML.length + DEEP.length !== SIDE_ROWS) {
   );
 }
 
-// Every tracing step the TypeScript needs, all in from the start.
-/** The BAML side: its code and its trace, every span in from the start. Hovering a line lights up the
- *  spans it records, and hovering a span lights up its line. */
 function HyperSide() {
   const [hot, setHot] = useState<string | null>(null);
   return (
@@ -489,8 +446,6 @@ function SideBySide() {
     <Played line={0.45} linear ms={6500}>
       {(p) => {
         const steps = stepsDone(p);
-        // The TypeScript starts with a span around its logic and piles on more tracing as it plays; the BAML
-        // side has every span from the start.
         const lines = Math.round(
           TS.reduce(
             (sum, l) => sum + (l.at === 0 ? 1 : ramp(steps, l.at - 1, l.at)),
@@ -500,7 +455,6 @@ function SideBySide() {
         return (
           <div
             className="grid md:grid-cols-2 gap-6 items-start"
-            // SIDE_ROWS rows a side, sized so the whole figure fits in the window.
             style={
               {
                 '--r': `clamp(13px, calc((100vh - 335px) / ${SIDE_ROWS}), 18px)`,
@@ -529,8 +483,6 @@ function SideBySide() {
                 <TsCode level={steps} />
               </FilePanel>
               <Panel className="mt-3" title="what you get">
-                {/* Holds its finished height where the sides stack, like the listing above: the
-                    rows plus the waterfall's own padding. */}
                 <div
                   className="max-md:min-h-[calc(var(--r)_*_var(--rows)_+_1.5rem)]"
                   style={{ '--rows': BUILT.length } as CSSProperties}
@@ -547,8 +499,6 @@ function SideBySide() {
   );
 }
 
-// ---------- slow vs fast decisions, as two team chats ----------
-
 export function SideName({ lit }: { lit?: boolean }) {
   return lit ? (
     <p className="v4-h3">
@@ -559,7 +509,6 @@ export function SideName({ lit }: { lit?: boolean }) {
   );
 }
 
-// Illustrative days in November 2026, which starts on a Monday the 2nd.
 const FIRST_DATE = 2;
 
 export type Msg = [
@@ -569,7 +518,6 @@ export type Msg = [
   opts?: { decides?: boolean; pr?: PullRequest; react?: string },
 ];
 
-/** A pull request a message links to, shown the way chat apps unfurl a GitHub link. */
 export type PullRequest = {
   additions: number;
   deletions: number;
@@ -579,7 +527,6 @@ export type PullRequest = {
   title: string;
 };
 
-// Claude's pull request on the left: tracing inside the tool, which nobody added before the question.
 const TRACING_PR: PullRequest = {
   additions: 52,
   deletions: 2,
@@ -589,18 +536,10 @@ const TRACING_PR: PullRequest = {
   title: 'Trace issue_refund and its retries',
 };
 
-/** One calendar day of both teams' chats. */
 export type ThreadDay = { day: number; hyper: Msg[]; obs: Msg[] };
 
 const DECIDES = { decides: true };
 
-// Both teams ask Claude the same question on Monday evening: the support agent refunded a customer
-// twice. The model asked for one refund through the issue_refund tool; the bug is inside the tool,
-// where the client gave up on a slow POST at 30s and sent it again. On the right everything the agent
-// ran was recorded, so Claude finds it, and the 23 other customers it hit, in minutes, and the fix
-// ships that night. On the left the LLM trace shows one tool call and nothing inside it, so Claude
-// adds tracing and waits for it to happen again, which it does on the ninth day. Nobody can say who
-// else it hit, because none of that was recorded.
 const THREAD: ThreadDay[] = [
   {
     day: 0,
@@ -706,12 +645,9 @@ const THREAD: ThreadDay[] = [
   },
 ];
 
-// Just past the left team's fix on day 8, so its star burst finishes.
 const THREAD_DAYS = 9.2;
-// Where the right team's chat sits: just past its fix on day 0.
 const HYPER_DAY = 1.2;
 
-/** The day number a reader sees, counting the day of the question as day 1. */
 const dayNumber = (day: number) => Math.max(1, Math.floor(day - 0.3) + 1);
 
 export type Skin = 'slack' | 'teams';
@@ -740,7 +676,6 @@ export type ChatItem = { when: number } & (
     }
 );
 
-/** One side's chat in order, with a date only on days something was said. */
 export function chatItems(thread: ThreadDay[], lit: boolean): ChatItem[] {
   return thread.flatMap((r): ChatItem[] => {
     const msgs = lit ? r.hyper : r.obs;
@@ -757,13 +692,11 @@ export function chatItems(thread: ThreadDay[], lit: boolean): ChatItem[] {
           decides: opts?.decides === true,
           from,
           kind: 'msg',
-          // Too long for one line on a phone, so it gets a second line everywhere.
           long: text.length > 32,
           pr: opts?.pr,
           react: opts?.react,
           text,
           time,
-          // A busy day fits its messages into the same day.
           when: r.day + 0.15 + (i * 0.75) / msgs.length,
         }),
       ),
@@ -777,10 +710,8 @@ const PEOPLE: Record<string, { photo: string; x: string }> = {
   Vaibhav: { photo: '/profile-vbv.jpeg', x: 'https://x.com/vaibcode' },
 };
 
-/** Anyone not in `PEOPLE` is an app in the channel, like Claude. */
 const isApp = (from: string) => !PEOPLE[from];
 
-/** A person's photo, which quietly links to their profile on X, or an app's mark. */
 function Avatar({ from, round }: { from: string; round: boolean }) {
   if (isApp(from)) {
     return (
@@ -827,8 +758,6 @@ function Star({ size = 15 }: { size?: number }) {
 
 const SPARKS = [-60, -25, 15, 55, 100, 140, 200, 250, 300];
 
-/** The celebration: once the message has arrived, the tag pops in and small stars burst out of it.
- *  CSS animations, so they run on the compositor at their own pace, not the scroll's. */
 function DecisionTag({ on }: { on: boolean }) {
   return (
     <span
@@ -862,7 +791,6 @@ function DecisionTag({ on }: { on: boolean }) {
   );
 }
 
-/** An emoji reaction under the team's fun. */
 function Reaction({ react }: { react: string }) {
   return (
     <span className="shrink-0 rounded-full border border-white/15 bg-white/8 px-2 text-[12px] leading-[20px] text-white/80">
@@ -871,7 +799,6 @@ function Reaction({ react }: { react: string }) {
   );
 }
 
-/** A message's text with @claude set like a chat app sets a mention, and `code` set as code. */
 function Mentions({ text }: { text: string }) {
   return (
     <>
@@ -900,7 +827,6 @@ function Mentions({ text }: { text: string }) {
   );
 }
 
-/** A GitHub pull request unfurled under a message: repo, number and title, and its diff size. */
 function PrCard({ pr }: { pr: PullRequest }) {
   return (
     <span className="mt-1.5 flex max-w-[22rem] gap-2.5 rounded-[4px] border-l-[3px] border-white/20 bg-white/[0.04] py-1.5 pr-3 pl-2.5 text-left">
@@ -929,7 +855,6 @@ function PrCard({ pr }: { pr: PullRequest }) {
 }
 
 const PR_H = 70;
-// A message's second line.
 const LINE_H = 20;
 const MSG_H = 56;
 const REACTION_H = 28;
@@ -1025,7 +950,6 @@ function ChatMessage({
   );
 }
 
-/** A chat item's height once it has arrived. */
 function fullHeight(item: ChatItem) {
   return item.kind === 'date'
     ? DATE_H
@@ -1035,11 +959,8 @@ function fullHeight(item: ChatItem) {
         (item.pr ? PR_H : 0);
 }
 
-/** Whether a chat item has arrived by `day`. Scrolling only decides when; the motion itself is a
- *  CSS transition, so it plays at the same smooth pace however the reader scrolls. */
 const arrived = (day: number, item: ChatItem) => day >= item.when + 0.05;
 
-/** A chat window. New messages take up room at the bottom, pushing older ones up and out of view. */
 export function ChatWindow({
   day,
   height = 'h-[clamp(330px,calc(100vh-300px),580px)]',
@@ -1047,7 +968,6 @@ export function ChatWindow({
   skin,
 }: {
   day: number;
-  // The height of the messages, as a class.
   height?: string;
   items: ChatItem[];
   skin: Skin;
@@ -1075,10 +995,6 @@ export function ChatWindow({
             day {dayNumber(day)}
           </span>
         </div>
-        {/* Every message keeps its full height and the whole list slides up as one, on the GPU. A
-            message that hasn't arrived yet sits below the bottom edge; as it arrives the list moves
-            up by its height, pushing older messages out of view at the top. Nothing is laid out
-            again while it moves, so it stays smooth. */}
         <div className={`relative ${height} overflow-hidden`}>
           <div
             className="absolute inset-x-0 bottom-0 will-change-transform transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
@@ -1091,8 +1007,6 @@ export function ChatWindow({
               return (
                 <div
                   className="will-change-[opacity,transform] transition-[opacity,transform] delay-100 duration-400 ease-out motion-reduce:transition-none"
-                  // Not arrived yet: out of the tab order and the accessibility tree, so keyboard
-                  // focus can't scroll it into view early and screen readers don't read ahead.
                   inert={!on}
                   key={`${item.when}-${item.kind}`}
                   style={{
@@ -1125,14 +1039,8 @@ export function ChatWindow({
   );
 }
 
-// ---------- the two chats on one timeline ----------
-
-// One thing that happened on a side's timeline. `at` is when it shows, on the chats' clock, in days
-// from Monday; `pos` is where it's drawn, when that differs, for the right side, whose hours would
-// otherwise be a hairline. An answer and its shipped fix are joined by the same green line.
 type TimelineEvent = {
   at: number;
-  // Right-aligned, for labels near the end of the lane.
   end?: boolean;
   kind: 'event' | 'answer' | 'shipped';
   label: string;
@@ -1141,7 +1049,6 @@ type TimelineEvent = {
   sub?: string;
 };
 
-// A stretch spent only waiting on someone else, in amber. `open` runs off the end of the timeline.
 type Wait = {
   count?: boolean;
   from: number;
@@ -1225,9 +1132,7 @@ const WAITS: Wait[] = [
   },
 ];
 
-// Monday the 2nd through Thursday the 12th: the left side's nine days, and finance after them.
 const SPAN = 11;
-// How long it plays the first time it comes into view.
 const PLAY_MS = 24000;
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const AMBER = '#f5c451';
@@ -1237,7 +1142,6 @@ const LABEL_W = '11rem';
 const posOf = (e: TimelineEvent) => e.pos ?? e.at;
 const at = (x: number) => `${(Math.max(0, Math.min(x, SPAN)) / SPAN) * 100}%`;
 
-/** A stretch of waiting: amber and striped, with what it's waiting on. It grows as the clock runs. */
 function WaitBand({ day, w }: { day: number; w: Wait }) {
   if (day <= w.from) return null;
   const until = Math.min(day, w.to);
@@ -1275,7 +1179,6 @@ function WaitBand({ day, w }: { day: number; w: Wait }) {
   );
 }
 
-/** One thing that happened: a dot on the lane's line, and a small card above or below it. */
 function Pin({ day, e }: { day: number; e: TimelineEvent }) {
   const green = e.kind !== 'event';
   return (
@@ -1306,7 +1209,6 @@ function Pin({ day, e }: { day: number; e: TimelineEvent }) {
   );
 }
 
-/** What a side's lane says about itself, at this point on the clock. */
 function laneStatus(events: TimelineEvent[], day: number, lit: boolean) {
   const answer = events.find((e) => e.kind === 'answer');
   const shipped = events.find((e) => e.kind === 'shipped');
@@ -1321,8 +1223,6 @@ function laneStatus(events: TimelineEvent[], day: number, lit: boolean) {
     : `shipped on day ${dayNumber(shipped.at)}`;
 }
 
-/** Both sides on one calendar from Monday November 2, and the section's only control: drag anywhere
- *  on it, or use the arrow keys, and the chats above it move to that moment. */
 function Timeline({
   day,
   onReplay,
@@ -1338,7 +1238,6 @@ function Timeline({
     if (!r) return day;
     return Math.max(0, Math.min(SPAN, ((clientX - r.left) / r.width) * SPAN));
   };
-  // The same day the chats count, which turns over a little into each column.
   const today = Math.min(SPAN - 1, dayNumber(day) - 1);
   return (
     <div className="mt-6 overflow-x-auto">
@@ -1349,7 +1248,6 @@ function Timeline({
             'linear-gradient(180deg, rgb(255 255 255 / 0.04), rgb(255 255 255 / 0.015))',
         }}
       >
-        {/* the ruler */}
         <div
           className="grid h-11 border-b border-white/[0.07]"
           style={{ gridTemplateColumns: `${LABEL_W} minmax(0, 1fr)` }}
@@ -1377,7 +1275,6 @@ function Timeline({
           </div>
         </div>
 
-        {/* the lanes */}
         {[false, true].map((lit) => {
           const events = lit ? LANES.hyper : LANES.obs;
           const first = events[0];
@@ -1401,7 +1298,6 @@ function Timeline({
                 </span>
               </div>
               <div className="relative mr-6 h-[148px]">
-                {/* the weekend */}
                 {Array.from({ length: SPAN }, (_, d) =>
                   d % 7 >= 5 ? (
                     <span
@@ -1412,7 +1308,6 @@ function Timeline({
                     />
                   ) : null,
                 )}
-                {/* the question, open from when it's asked to the last thing on the lane */}
                 {first && last && (
                   <span
                     className="absolute top-1/2 h-[2px] -translate-y-1/2 bg-white/15"
@@ -1424,7 +1319,6 @@ function Timeline({
                 )}
                 {!lit &&
                   WAITS.map((w) => <WaitBand day={day} key={w.label} w={w} />)}
-                {/* the answer to the shipped fix: the same green line on both sides */}
                 {answer && shipped && day >= answer.at && (
                   <span
                     className="absolute top-1/2 h-[3px] -translate-y-1/2 rounded-full transition-[width] duration-500"
@@ -1454,7 +1348,6 @@ function Timeline({
           );
         })}
 
-        {/* now: the future is dimmed, and dragging anywhere moves it */}
         <div
           aria-label="Day"
           aria-valuemax={SPAN}
@@ -1507,14 +1400,11 @@ function Timeline({
   );
 }
 
-/** Time to a decision: minutes on the right, and on the left, the days it's been waiting. */
 function Decided({ day, lit }: { day: number; lit: boolean }) {
   const waiting = !lit && day < THREAD_DAYS - 0.4;
   return (
     <p className="text-right leading-tight">
       <span className="block text-[12px] text-muted">Time to a decision</span>
-      {/* One line at every width, so the chats below don't move as the days pass: the type is
-          smaller on a phone, and the narrowest phones drop "still". */}
       <span
         className={`whitespace-nowrap font-mono text-[15px] tabular-nums sm:text-[18px] ${lit ? 'text-clover' : 'text-head'}`}
       >
@@ -1533,12 +1423,9 @@ function Decided({ day, lit }: { day: number; lit: boolean }) {
   );
 }
 
-/** The two chats over one timeline. It plays once, the first time it comes into view; after that
- *  the timeline is the control. */
 function Threads() {
   const [skin, setSkin] = useState<Skin>('slack');
   useEffect(() => {
-    // The easter egg: Windows gets Teams, and everyone else gets Slack.
     if (/Windows/i.test(navigator.userAgent)) setSkin('teams');
   }, []);
   const [day, setDay] = useState(0);
@@ -1608,10 +1495,6 @@ function Threads() {
   );
 }
 
-// ---------- the section ----------
-
-/** What hyperobservability is: the definition, what the runtime does, and the same function written
- *  both ways with what each records. */
 export default function Hyperobs() {
   return (
     <section
@@ -1639,8 +1522,6 @@ export default function Hyperobs() {
   );
 }
 
-/** Why it matters now: code is written faster than a team can find out what it did, so a decision
- *  waits on data. The double-refund story under it is the same incident with and without the data. */
 export function WhyNow() {
   return (
     <section
@@ -1658,8 +1539,6 @@ export function WhyNow() {
           cost, allowing you to have more complete information.
         </p>
 
-        {/* The two chats carry the comparison themselves: each column is titled with its side and
-            its time to a decision. */}
         <div className="mt-10 md:mt-12">
           <Threads />
         </div>

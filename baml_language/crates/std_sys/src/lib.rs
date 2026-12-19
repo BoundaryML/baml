@@ -1,8 +1,5 @@
-//! Native BEP-092 implementation for sync/host-info `baml.sys` functions.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -92,7 +89,6 @@ impl crate::bindings::sys::Rust for Natives {
     }
 }
 
-/// Host queries answered by the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{
@@ -154,16 +150,12 @@ mod os {
     }
 }
 
-/// Host queries on wasm. There is no process: `pid` is 0, `current_dir` asks
-/// the host filesystem provider (`fs_proto::CWD`), `home_dir` reads `HOME` /
-/// `USERPROFILE` through `env_get`, and `current_exe` fails.
 #[cfg(any(target_family = "wasm", test))]
 mod web {
     use baml_native_rt::host::{self, Status, fs_proto};
 
     use super::{IoResult, SysPlatform, io_err};
 
-    /// Value of `platform()` and `HostInfo.platform` on wasm.
     pub(crate) const PLATFORM: &str = "wasm";
 
     pub(crate) struct Web;
@@ -282,7 +274,6 @@ mod tests {
         use crate::{SysPlatform as _, web::Web};
 
         assert_eq!(Web::pid(), 0);
-        // Without a filesystem provider installed, `Web::current_dir` returns HostUnavailable.
         assert!(matches!(
             block_on_ready(Web::current_dir()),
             Err(crate::bindings::OwnedThrow::Panic(
@@ -312,12 +303,10 @@ mod tests {
         let mut worker_a = OSWorker::new(Arc::clone(&rt_a));
         let mut worker_b = OSWorker::new(Arc::clone(&rt_b));
 
-        // Unset runtime falls back to process `std::env::args()`.
         let expected_process_args: Vec<String> = std::env::args().collect();
         assert_eq!(call_sys_argv(&mut worker_a), expected_process_args);
         assert_eq!(rt_a.argv(), expected_process_args);
 
-        // Overriding `rt_a` does not affect `rt_b`.
         rt_a.set_argv(vec![
             "app-a".to_string(),
             "--mode".to_string(),
@@ -329,7 +318,6 @@ mod tests {
         );
         assert_eq!(call_sys_argv(&mut worker_b), expected_process_args);
 
-        // Both runtimes independently hold their own `argv`.
         rt_b.set_argv(vec!["app-b".to_string(), "subcmd".to_string()]);
         assert_eq!(
             call_sys_argv(&mut worker_a),

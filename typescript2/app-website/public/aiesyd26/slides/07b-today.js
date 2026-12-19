@@ -1,7 +1,4 @@
-// Slide 77: what we build today. The ladder with rungs 1 to 3, then the workshop architecture,
-// all lit, the strict parts marked, then back to step 1.
 (() => {
-  // the boxes we keep strict: the model never changes them
   const strict = { approvals: "wait", secrets: "wait", cloud: "wait", users: "wait" };
 
   Deck.add({

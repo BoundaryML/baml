@@ -1,7 +1,3 @@
-//! Host-fetch behaviour against a hostile or buggy host: completions out of
-//! order, after the end, for aborted operations; malformed heads; chunk
-//! boundaries inside UTF-8 sequences and events; concurrent readers.
-
 use std::{
     future::Future,
     pin::pin,
@@ -82,7 +78,6 @@ fn get() -> impl Future<Output = Result<CompletedHttpResponse, HttpRequestError>
     )
 }
 
-/// Starts a GET and delivers `messages` before the first poll of the head.
 fn response_after(
     fake: &FakeHost,
     messages: &[(Status, Vec<u8>)],
@@ -176,7 +171,6 @@ fn end_or_error_before_head() {
             ..
         })
     ));
-    // Unknown status codes are errors.
     let mut fut = Box::pin(get());
     assert!(poll_once(fut.as_mut()).is_pending());
     assert!(host::complete(last_op(&fake), 7, Vec::new()));
@@ -207,7 +201,6 @@ fn data_after_end_end_twice_and_completions_for_dead_ops_are_ignored() {
         panic!("body not ready");
     };
     assert_eq!(body, b"abc");
-    // The operation finished normally: no abort, and its id is gone.
     assert!(fake.aborted.lock().unwrap().is_empty());
     assert!(!host::complete(op, Status::Data as u32, Vec::new()));
     assert!(!host::complete(0, Status::End as u32, Vec::new()));
@@ -240,7 +233,6 @@ fn reading_a_body_twice_fails_the_second_time() {
 fn sse_chunks_split_inside_utf8_crlf_and_events() {
     let text = "event: grüße\r\ndata: 日本語\r\nid: 1\r\n\r\ndata: ✓\n\n";
     let bytes = text.as_bytes();
-    // Every split into single bytes gives the same events as one chunk.
     let mut whole = SseParser::default();
     let w1 = whole.feed(bytes);
     assert!(w1.error.is_none());
@@ -266,7 +258,6 @@ fn sse_chunks_split_inside_utf8_crlf_and_events() {
     assert_eq!(got[0].event, "grüße");
     assert_eq!(got[0].data, "日本語");
     assert_eq!(got[1].data, "✓");
-    // A stream that ends inside an event and right after a CR.
     let mut p = SseParser::default();
     let r = p.feed(b"data: tail\r");
     assert!(r.error.is_none());
@@ -296,9 +287,6 @@ fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
 
 #[test]
 fn two_concurrent_readers_of_one_sse_stream_are_both_woken() {
-    // Two tasks call `next()` on the same stream. Both wait; one message
-    // arrives (one reader takes it), then the stream ends. The other reader
-    // must be woken to see the end, or it waits forever.
     let fake = install();
     let (op, inner) = open_stream(&fake);
     let a_count = Arc::new(CountingWaker(AtomicUsize::new(0)));

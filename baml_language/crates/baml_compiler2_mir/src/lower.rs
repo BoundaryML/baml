@@ -32,40 +32,22 @@ use crate::{
     optimize::{self, contract},
 };
 
-/// Compiler-side `DeclName`-headed types used throughout lowering's type
-/// reasoning before interning into `baml_bcu::mir`'s `TypeDefId`-headed MIR
-/// nodes via `ModuleInterner`.
 type RuntimeTy = baml_type::RuntimeTy<DeclName>;
 type TyTemplate = baml_type::TyTemplate<DeclName>;
 type TyTemplateInterface = baml_type::TyTemplateInterface<DeclName>;
 type RealizedTy = baml_type::RealizedTy<DeclName>;
 
-/// What lowering one construct yields: the value, or the internal
-/// inconsistency that abandons the whole unit. `?` propagates it straight to
-/// the entry point, which answers with the error instead of MIR; the
-/// half-built graph it leaves behind (an unterminated block, a lambda's
-/// swapped-out builder) is dropped with the context and observed by nothing.
 type Lowered<T> = Result<T, MirInternalError>;
 
-/// Classifies what kind of switch a match/catch expression lowers to.
-///
-/// `Integer` and `EnumDiscriminant` are currently implemented.
-/// `TypeTag` dispatches class-type and primitive-type match arms via runtime
-/// type tags, using `Rvalue::TypeTag` for the switch operand.
 enum SwitchKind {
     Integer,
     EnumDiscriminant(DeclName),
     TypeTag,
 }
 
-/// What happens in the otherwise block of a switch.
 #[derive(Clone, Copy)]
 enum SwitchOtherwise {
-    /// Match expression: goto join (non-exhaustive) or unreachable (exhaustive).
     Match { is_exhaustive: bool },
-    /// Catch expression: rethrow unmatched errors with their landing's
-    /// context. If `wildcard_skips_panics` is true, a panic passes over the
-    /// wildcard body (see [`LoweringContext::emit_catch_wildcard_entry`]).
     Catch {
         error_local: Local,
         context_local: Local,
@@ -74,8 +56,6 @@ enum SwitchOtherwise {
     },
 }
 
-/// The bindings a catch clause names, each by the pattern that binds it:
-/// `e` and `trace` of `catch (e, trace)`. Every arm creates them anew.
 #[derive(Clone, Copy)]
 struct CatchBindings {
     error: Option<AstPatId>,
@@ -85,39 +65,17 @@ struct CatchBindings {
 struct LoopContext {
     break_target: BlockId,
     continue_target: BlockId,
-    /// Depth of `defer_stack` at loop entry (BEP-042). `break`/`continue`
-    /// replay the defers declared inside the loop body so far (down to this
-    /// depth) before jumping.
     defer_depth: usize,
 }
 
-/// A `defer` body armed in the scope being lowered (BEP-042), with the
-/// handler in force where it was armed. Every copy of the body — the inline
-/// replays at the non-throwing exits and the landing pad — unwinds to that
-/// handler: the pad of the defer armed before it, or the enclosing `catch`.
-/// Never to its own pad, and never to the pad of a defer armed after it.
 #[derive(Clone, Copy)]
 struct ArmedDefer {
-    /// The body, an inline `Expr::Block`.
     body: AstExprId,
-    /// `MirBuilder::unwind()` at arming.
     unwind: Option<BlockId>,
 }
 
-// ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
-
 use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
 
-/// Build the [`ResolvedAliases`] type-alias environment for a package: every
-/// alias visible to it (its own plus its dependency closure's), whichever lane
-/// each package is served from — `hir_ty`'s one alias environment
-/// (`interfaces::package_resolved_aliases`). The pure erasure that consumes it
-/// lives in `baml_type` ([`ResolvedAliases::convert`]), wrapped compiler-side
-/// by `convert_tir_ty_for_runtime`; only this db-querying constructor stays
-/// compiler-side. An alias this environment is missing cannot be classified
-/// (recursive → pooled as a declaration) or expanded (non-recursive →
-/// inlined) — it survives as a name nothing declares, which `lower_to_runtime`
-/// rejects.
 #[salsa::tracked(returns(ref))]
 pub fn resolved_aliases_for_package(
     db: &dyn crate::Db,
@@ -129,9 +87,6 @@ pub fn resolved_aliases_for_package(
     ))
 }
 
-/// A package's memoized alias environment ([`resolved_aliases_for_package`]).
-/// `baml_type` owns [`ResolvedAliases`] and knows nothing of salsa; this
-/// wrapper is what makes it a query value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageAliases(pub ResolvedAliases);
 
@@ -143,13 +98,6 @@ impl std::ops::Deref for PackageAliases {
     }
 }
 
-// ─── RuntimeTy → TyTemplate conversion for already-resolved RuntimeTy values ──────────────
-
-/// Lower a type expression, treating the `bindings` map's keys as the in-scope type variables,
-/// then substitute those bindings. Threads the in-scope typevar `bounds` so a `T.member`
-/// projection resolves through `T`'s bound rather than erasing to `unknown`. Replaces the
-/// removed `lower_type_expr_with_generics` (a bare lower-then-substitute that dropped bounds);
-/// `bounds` is required, so bound-erasure is unrepresentable at the call sites.
 fn lower_ty_with_bindings<'db>(
     db: &'db dyn crate::Db,
     expr: &baml_compiler2_ast::TypeExpr,
@@ -158,19 +106,12 @@ fn lower_ty_with_bindings<'db>(
     bindings: &FxHashMap<ParamTy, Tir2Ty>,
     bounds: &FxHashMap<ParamTy, Vec<baml_type::Interface>>,
 ) -> Tir2Ty {
-    // The AST node lowers through hir's firewall into a scratch store,
-    // then through hir_ty's ONE type-lowering road (S16: MIR's
-    // declaration-site lowering re-pointed off TIR). Errors are the
-    // sentinel in the lowered type, not a diag side-channel (S17's).
     let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
     let id = builder.lower(expr);
     let (store, _spans) = builder.finish();
     lower_ref_with_bindings(db, &store, id, pkg_items, namespace_path, bindings, bounds)
 }
 
-/// The `TypeRef`-arena twin of [`lower_ty_with_bindings`], for callers holding
-/// firewall data (`*_data(…).type_refs` + a `TypeRefId`) rather than an AST node.
-/// Identical behavior — lowers through `lower_type_ref` instead of `lower_type_expr`.
 fn lower_ref_with_bindings<'db>(
     db: &'db dyn crate::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -189,9 +130,6 @@ fn lower_ref_with_bindings<'db>(
     baml_type_runtime::substitute_ty(&lowered, bindings)
 }
 
-/// The IN-SCOPE twins of the binding wrappers above: explicit frame, no
-/// substitution - the same `hir_ty` road for sites that keep their type
-/// variables rigid (turbofish args, annotations, dispatch targets).
 #[allow(clippy::too_many_arguments)]
 fn lower_ref_in_scope<'db>(
     db: &'db dyn crate::Db,
@@ -216,9 +154,6 @@ fn lower_ref_in_scope<'db>(
     )
 }
 
-/// [`lower_ref_in_scope`] at an explicit position - for `implements` /
-/// dispatch targets, which are constraint heads (written pins only, no
-/// existential completeness demands).
 #[allow(clippy::too_many_arguments)]
 fn lower_ref_in_scope_at<'db>(
     db: &'db dyn crate::Db,
@@ -239,7 +174,6 @@ fn lower_ref_in_scope_at<'db>(
     baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref_at(store, id, position))
 }
 
-/// The AST twin of [`lower_ref_in_scope`] (scratch firewall store).
 #[allow(clippy::too_many_arguments)]
 fn lower_expr_in_scope<'db>(
     db: &'db dyn crate::Db,
@@ -265,9 +199,6 @@ fn lower_expr_in_scope<'db>(
     )
 }
 
-/// Literals widened to their bases REGARDLESS of freshness - impl
-/// dispatch is by base type (`hir_ty`'s operand-dispatch discipline; a
-/// `"x"`-typed receiver IS a string at runtime).
 fn widen_literal_bases(ty: &Tir2Ty) -> Tir2Ty {
     match ty {
         Tir2Ty::Literal(lit, _) => {
@@ -279,9 +210,6 @@ fn widen_literal_bases(ty: &Tir2Ty) -> Tir2Ty {
     }
 }
 
-/// A type test of `template`, stated by declaration where it is nominal: a
-/// class or an enum is tested by the declaration its head names. `None` when
-/// a head names no declaration in this compilation.
 pub(crate) fn type_test_of(
     interner: &mut ModuleInterner<'_>,
     template: TyTemplate,
@@ -308,17 +236,6 @@ pub(crate) fn type_test_of(
     })
 }
 
-/// The template a value is tested against for a type `T` that is not a
-/// union: a type carrying the enclosing function's type variables is tested
-/// at their realizations in the frame, every other type by its run-time form
-/// (an interface or generic class at its arguments, a literal by its value).
-/// `None` is a test that fails closed (an unresolvable projection or a
-/// slotless type variable). Each arm of a dispatch split over a union is
-/// tested by this, and so is every type test of a pattern
-/// ([`LoweringContext::emit_type_pattern_test`]): its type-variable road
-/// calls it, and its run-time road ends in this function's second step,
-/// [`ty_to_pattern_template_from_resolved_ty`], after a union walk and a
-/// coarse tag test when the match proves one enough.
 pub(crate) fn arm_test_template(
     ty: &Tir2Ty,
     runtime: &RuntimeLowering<'_>,
@@ -331,9 +248,6 @@ pub(crate) fn arm_test_template(
     }
 }
 
-/// The value of `func` over the frame `templates`: the function itself when
-/// the frame is empty, a pooled instantiation when every slot is realized,
-/// and otherwise an instantiation made in the running frame.
 pub(crate) fn resolved_function_value<'db>(
     interner: &mut ModuleInterner<'db>,
     func: FunctionRef<'db>,
@@ -363,12 +277,6 @@ pub(crate) fn resolved_function_value<'db>(
     }
 }
 
-/// `receiver.func` as a bound method over `func`'s whole frame `templates`.
-/// The run time reads a frame off a bound value: a class's type arguments,
-/// an array's element type, a map's key and value types, a future's value
-/// and error types, none for anything else. When that is `func`'s frame
-/// (`carried`, the receiver's declared type's, read the same way), the
-/// method takes it from the receiver; otherwise the frame is written out.
 pub(crate) fn bound_method<'db>(
     interner: &mut ModuleInterner<'db>,
     func: FunctionRef<'db>,
@@ -403,10 +311,6 @@ pub(crate) fn bound_method<'db>(
     }
 }
 
-/// Whether `ty` is a builtin type whose components are all builtin
-/// (primitives, literals, `null`, `type`, and arrays and maps of those), so
-/// no package can give it, or anything inside it, an implementation of its
-/// own.
 fn has_closed_implementations(ty: &Tir2Ty) -> bool {
     match ty {
         Tir2Ty::List(inner) => has_closed_implementations(inner),
@@ -426,20 +330,12 @@ fn has_closed_implementations(ty: &Tir2Ty) -> bool {
     }
 }
 
-/// How `string.from` renders a value of a primitive type, which no package
-/// can change (E0139).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimitiveRendering {
-    /// A string renders as itself.
     Itself,
-    /// An `int`, `float`, `bool` or `null` renders through
-    /// `baml._to_string_primitive`.
     Formatted,
 }
 
-/// The [`PrimitiveRendering`] of every value of checked type `ty`, or `None`
-/// when `ty` admits a value that is not a primitive, or a union mixes the two
-/// renderings.
 fn primitive_rendering(ty: &Tir2Ty) -> Option<PrimitiveRendering> {
     use baml_base::Literal;
     match ty {
@@ -462,8 +358,6 @@ fn primitive_rendering(ty: &Tir2Ty) -> Option<PrimitiveRendering> {
     }
 }
 
-/// Resolve a written interface reference to its declaration: the `hir_ty`
-/// lowering road (written pins only) plus the facts definition lookup.
 fn resolve_ref_to_interface_loc<'db>(
     db: &'db dyn crate::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -492,8 +386,6 @@ fn resolve_ref_to_interface_loc<'db>(
     }
 }
 
-/// A definition's head: its declaring file's package and namespace plus
-/// the short name.
 fn qualify_def(
     db: &dyn crate::Db,
     def: baml_compiler2_hir::contributions::Definition<'_>,
@@ -502,20 +394,10 @@ fn qualify_def(
     baml_compiler2_hir_ty::lower::qualify_def(db, def, name)
 }
 
-/// An interned interface bound as the plain interface TYPE - the
-/// dispatch view MIR's per-param bound map holds.
 fn plain_interface_ty(bound: &baml_type::Interface) -> Tir2Ty {
     bound.to_ty()
 }
 
-/// Whether `ty` contains an associated-type projection node at any depth.
-///
-/// The companion of [`baml_type_runtime::contains_typevar`] for the
-/// other symbolic node kind: `contains_typevar` sees a projection only through
-/// its base/interface *type variables*, so a projection whose base is already
-/// concrete (`(int as Foo).Assoc` left unresolved by inference) slips past it.
-/// Template lowering must route either symbolic kind through the structured
-/// template arms rather than asserting realizedness.
 fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool {
     match ty {
         Tir2Ty::AssociatedTypeProjection { .. } => true,
@@ -565,9 +447,6 @@ fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool 
     }
 }
 
-/// Whether `ty` contains any symbolic node — a type variable or an
-/// associated-type projection — that has no realized runtime form and must be
-/// lowered through the structured template arms.
 fn tir_contains_symbolic(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool {
     baml_type_runtime::contains_typevar(ty) || tir_contains_projection(ty, resolved)
 }
@@ -585,24 +464,12 @@ fn lower_tir_template(
     mode: TemplateMode,
 ) -> Option<TyTemplate> {
     match ty {
-        // An associated type is never a frame slot (`function_generic_frame`):
-        // `Self.X` stays a structured projection over the `Self` slot and
-        // reduces through the resolver at use. Looking `X` up in the layout by
-        // NAME would hand a same-named parameter appended after the frame — a
-        // block-scoped `type X = …` — the implementor's binding.
         Tir2Ty::AssociatedTypeProjection {
             base,
             interface,
             member,
             ..
         } => {
-            // Always a projection template, never a frame slot: associated
-            // types are not frame slots, so a `Self.X` here has no slot to
-            // reference. (A name-based slot shortcut for `member` lived
-            // here from the slotted era; after de-slotting it could only ever
-            // match a GENERIC that happens to share the member's name —
-            // `function pick<Item>(...) -> Self.Item` — silently substituting
-            // the own generic for the projection.)
             Some(TyTemplate::AssociatedTypeProjection {
                 base: Box::new(lower_tir_template(base, resolved, generic_layout, mode)?),
                 interface: Box::new(TyTemplateInterface {
@@ -770,11 +637,6 @@ fn lower_tir_template(
     }
 }
 
-/// The checker → MIR crossing for one package: alias expansion, with every
-/// head kept as the declaration's identity. It also renders a head
-/// canonically ([`Self::wire`]) for the places that SHOW one — operand
-/// metadata, a dump, a message — and for nothing else: no declaration is
-/// ever resolved from a rendering.
 #[derive(Clone, Copy)]
 pub struct RuntimeLowering<'a> {
     pub aliases: &'a ResolvedAliases,
@@ -782,8 +644,6 @@ pub struct RuntimeLowering<'a> {
 }
 
 impl<'a> RuntimeLowering<'a> {
-    /// The crossing for `root`'s declarations: its memoized alias
-    /// environment.
     pub fn of(db: &'a dyn crate::Db, root: baml_base::SourceRoot) -> Self {
         Self {
             aliases: &resolved_aliases_for_package(db, root).0,
@@ -791,32 +651,19 @@ impl<'a> RuntimeLowering<'a> {
         }
     }
 
-    /// A compile-time type as MIR carries it: aliases expanded, every head
-    /// still the declaration's identity.
     pub fn convert(&self, ty: &Tir2Ty) -> RuntimeTy {
         self.aliases.convert(ty)
     }
 
-    /// A compile-time head rendered canonically, packed into a wire name for
-    /// printers that take one ([`Viewpoint::wire_head`]): what operand
-    /// metadata and a dump say. Never an identity — nothing resolves a
-    /// declaration from it.
     pub fn wire(&self, decl: &DeclName) -> TypeName {
         Viewpoint::canonical(self.db).wire_head(decl)
     }
 }
 
-/// Whether `param` is a synthetic effect parameter, which has no frame slot
-/// by ABI and is erased wherever a template needs a slot. Synthetic effect
-/// parameters are still told apart by their name, so a block-scoped
-/// `type __effect_param_0 = …` — a user binding that always has a slot — is
-/// excluded by its identity, not its spelling.
 fn is_slotless_effect_param(param: &ParamTy) -> bool {
     !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
 }
 
-/// Convert a `Tir2Ty` to `TyTemplate`, mapping each type variable to its
-/// canonical runtime frame index.
 pub fn tir2_to_template(
     ty: &Tir2Ty,
     resolved: &RuntimeLowering<'_>,
@@ -828,17 +675,6 @@ pub fn tir2_to_template(
         .unwrap_or_else(|| unreachable!("value template lowering is infallible"))
 }
 
-/// Lower a realized interface **constraint** to its template form: each generic
-/// argument and associated binding lowered individually, so an argument that is an
-/// enclosing generic becomes a `TypeArgRef` and reaches the runtime resolver
-/// realized against the caller's frame.
-///
-/// Deliberately not `tir2_to_template` over a `Ty::Interface`. That lowers the
-/// interface as a *type*, and yields two different shapes for one meaning — a
-/// `TyTemplate::Interface` when some argument is symbolic, a `Concrete` leaf when
-/// none is. A dispatch site names the interface it resolves *through*, which is a
-/// constraint, not an existential; carrying it as one gives a single shape and
-/// makes a non-interface in that position unrepresentable.
 pub(crate) fn tir2_interface_to_template(
     name: &DeclName,
     args: &[Tir2Ty],
@@ -859,11 +695,6 @@ pub(crate) fn tir2_interface_to_template(
     }
 }
 
-/// A resolved `RuntimeTy` with no residual type variables, as a leaf template:
-/// it narrows to a [`RealizedTy`] (proving realizedness) and widens into a
-/// `Concrete`-equivalent `TyTemplate`. Panics if the type still contains a type
-/// variable — callers guarantee realizedness (see the `tir_contains_symbolic`
-/// gate), so a failure is a compiler invariant violation, not silent erasure.
 fn realized_leaf_template(ty: &RuntimeTy) -> TyTemplate {
     TyTemplate::from(
         RealizedTy::try_from(ty.clone())
@@ -871,13 +702,6 @@ fn realized_leaf_template(ty: &RuntimeTy) -> TyTemplate {
     )
 }
 
-/// Whether every value of `ty` is a raw `int` — the precondition an integer
-/// `Switch` reads its discriminant under.
-///
-/// Int literals count: they are singleton subsets of `int`, so a switch over
-/// `1 | 2 | 3` needs no guard. A `bigint` or `float` does not, however close
-/// its values look in source — they are disjoint concrete types with their own
-/// runtime representations (`TYPE_SYSTEM.md` "Concrete Types").
 fn runtime_ty_is_int_only(ty: &RuntimeTy) -> bool {
     match ty {
         RuntimeTy::Int => true,
@@ -887,9 +711,6 @@ fn runtime_ty_is_int_only(ty: &RuntimeTy) -> bool {
     }
 }
 
-/// Whether every value admitted by `ty` has an enum discriminant belonging to
-/// `enum_name`. Nullable and mixed-enum scrutinees must use the comparison
-/// chain so non-matching values can reach a wildcard arm.
 fn runtime_ty_is_enum_only(ty: &RuntimeTy, enum_name: &DeclName) -> bool {
     match ty {
         RuntimeTy::Enum(name) | RuntimeTy::EnumVariant(name, _) => name == enum_name,
@@ -900,8 +721,6 @@ fn runtime_ty_is_enum_only(ty: &RuntimeTy, enum_name: &DeclName) -> bool {
     }
 }
 
-/// Convert a TIR pattern type into a complete [`TyTemplate`], failing closed
-/// when a type variable has no runtime frame slot.
 fn tir2_to_pattern_template(
     ty: &Tir2Ty,
     resolved: &RuntimeLowering<'_>,
@@ -911,28 +730,8 @@ fn tir2_to_pattern_template(
     lower_tir_template(ty, resolved, &generic_layout, TemplateMode::Pattern)
 }
 
-/// Convert an already-resolved `baml_type::RuntimeTy` into a complete
-/// [`TyTemplate`], or `None` when any position is unresolvable.
-///
-/// This is used for `IsType` pattern-matching where the pattern type comes
-/// through `convert_tir_ty_for_runtime`, which keeps type variables faithful —
-/// so a pattern like `(int) -> T` still carries `T` by name here. A realized
-/// type becomes a `Concrete`-equivalent leaf (the VM's tag / class-identity
-/// fast paths); a composite decomposes structurally.
-///
-/// FIXME(typevar-templates): a residual `TypeVar`/projection yields `None` —
-/// validated here at construction, and emitted as a fail-closed branch by
-/// `emit_pattern_template_test` — rather than being erased to a type. This
-/// conversion has no frame context, so even a frame-resolvable type variable
-/// is unresolvable *here*. No known TIR path still delivers one: every
-/// type-variable-carrying pattern (including `Self`, which interface-owned
-/// bodies carry at frame slot 0) routes through `tir2_to_pattern_template`
-/// instead. Once that is verified across every body kind, collapse this into
-/// the infallible realized conversion.
 pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<TyTemplate> {
     match ty {
-        // See the FIXME above: an unresolved type variable or projection is
-        // reported at construction rather than smuggled by name.
         RuntimeTy::TypeVar(..) | RuntimeTy::AssociatedTypeProjection { .. } => None,
         RuntimeTy::List(inner) => Some(TyTemplate::list(ty_to_pattern_template_from_resolved_ty(
             inner,
@@ -961,8 +760,6 @@ pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<
                 .collect::<Option<Vec<_>>>()?
                 .into(),
         )),
-        // Interfaces decompose so the membership test keeps its instantiation
-        // (args + associated bindings).
         RuntimeTy::Interface(tn, args, assoc) => Some(TyTemplate::interface(
             tn.clone(),
             args.iter()
@@ -1001,20 +798,12 @@ pub(crate) fn ty_to_pattern_template_from_resolved_ty(ty: &RuntimeTy) -> Option<
             Box::new(ty_to_pattern_template_from_resolved_ty(value)?),
             Box::new(ty_to_pattern_template_from_resolved_ty(error)?),
         )),
-        // A realized leaf (incl. a monomorphic class): narrow and widen. A
-        // non-realized value would be a composite handled above or a residual
-        // type variable handled at the top — a failure is a compiler invariant
-        // violation, not silent erasure.
         other => Some(realized_leaf_template(other)),
     }
 }
 
-/// The value an enclosing `match` scrutinizes, for the coarse-tag proofs.
 struct MatchScrutinee {
-    /// The local the match evaluated its scrutinee into, then each snapshot a
-    /// narrowing arm (`let x: T`) copies it into and tests in its place.
     locals: Vec<Local>,
-    /// The scrutinee's resolved static type.
     ty: RuntimeTy,
 }
 
@@ -1026,13 +815,10 @@ impl MatchScrutinee {
         }
     }
 
-    /// The scrutinee's static type when `local` holds the scrutinee.
     fn ty_held_by(&self, local: Local) -> Option<&RuntimeTy> {
         self.locals.contains(&local).then_some(&self.ty)
     }
 
-    /// Records that `copy` was assigned a copy of `source`: if `source` holds
-    /// the scrutinee, so does `copy`.
     fn record_copy(&mut self, source: Local, copy: Local) {
         if self.locals.contains(&source) {
             self.locals.push(copy);
@@ -1040,17 +826,6 @@ impl MatchScrutinee {
     }
 }
 
-/// A scrutinee member is *opaque* for a coarse-tag soundness proof when it could
-/// dynamically resolve to a container or class instantiation its static type
-/// does not reveal — a type alias (`json` keeps its `json[]`/`map` arms hidden
-/// behind an opaque leaf), a type variable, `unknown`, an interface (a container
-/// or class may implement it), or an associated projection. A coarse
-/// type-tag test can never be *proven* equivalent to the structural test against
-/// such a member, so a tag-sufficiency proof must fail closed on it and emit the
-/// element/arg-precise structural test instead.
-///
-/// Exhaustive on purpose: a new `RuntimeTy` variant must force a deliberate
-/// classification here rather than silently defaulting to "safe".
 fn member_is_opaque_for_tag_proof(m: &RuntimeTy) -> bool {
     match m {
         RuntimeTy::TypeAlias(..)
@@ -1058,10 +833,7 @@ fn member_is_opaque_for_tag_proof(m: &RuntimeTy) -> bool {
         | RuntimeTy::Unknown
         | RuntimeTy::AssociatedTypeProjection { .. }
         | RuntimeTy::Interface(..) => true,
-        // A union should have been flattened before this check; recurse
-        // defensively so a nested one can't smuggle an opaque member past it.
         RuntimeTy::Union(members) => members.iter().any(member_is_opaque_for_tag_proof),
-        // Every concrete leaf carries a fixed runtime tag we can reason about.
         RuntimeTy::Int
         | RuntimeTy::Bigint
         | RuntimeTy::Float
@@ -1085,23 +857,13 @@ fn member_is_opaque_for_tag_proof(m: &RuntimeTy) -> bool {
     }
 }
 
-/// A parametric shape whose every instantiation collapses onto one coarse type
-/// tag. Two arms at different instantiations therefore dedup onto the same
-/// jump-table slot, and the first swallows the rest — the conflation
-/// [`parametric_arm_tag_sufficient`] has to rule out. Values of *different*
-/// shapes carry different tags and can never collide.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TagConflatedShape {
     List,
     Map,
-    /// A `Future<T, E>`: every instantiation is `FUTURE`-tagged, and a spawned
-    /// future carries the `<T, E>` its spawn site was typed at, so the tag alone
-    /// no longer pins which arm a value belongs to.
     Future,
 }
 
-/// The [`TagConflatedShape`] of `ty`, or `None` when its tag already pins its
-/// values (a primitive, a monomorphic class, …).
 fn tag_conflated_shape(ty: &RuntimeTy) -> Option<TagConflatedShape> {
     match ty {
         RuntimeTy::List(..) => Some(TagConflatedShape::List),
@@ -1111,27 +873,6 @@ fn tag_conflated_shape(ty: &RuntimeTy) -> Option<TagConflatedShape> {
     }
 }
 
-/// Whether a coarse `LIST`/`MAP`/`FUTURE` type-tag test for the parametric arm
-/// `arm` is a *provably sound* substitute for the argument-discriminating
-/// structural test, for values of the scrutinee's resolved static type
-/// `scrutinee`.
-///
-/// Generic-argument positions are invariant (`TYPE_SYSTEM.md` "Variance"): `int[]`,
-/// `string[]`, and `json[]` are mutually unrelated types, as are
-/// `Future<int, never>` and `Future<string, never>`. So the coarse "any list" /
-/// "any map" / "any future" tag is sound only when no value the scrutinee admits
-/// could carry that tag with different type arguments than the arm. That holds
-/// when every same-shape member of the scrutinee shares the arm's constructor
-/// identity, and every other member carries a tag that provably can't be the
-/// arm's — a different parametric shape or a concrete leaf.
-///
-/// We **fail closed**: an opaque member (see [`member_is_opaque_for_tag_proof`])
-/// could hide an instantiation with differing arguments, so it blocks the proof
-/// and routes the arm through the structural matcher. In particular a `json`
-/// scrutinee (an opaque alias leaf) no longer makes an element-specific `int[]`
-/// arm "tag-sufficient" — that was fail-*open* covariance, matching any array.
-///
-/// Returns `false` for a non-parametric `arm` (the caller only asks about one).
 fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool {
     use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     let Some(arm_shape) = tag_conflated_shape(arm) else {
@@ -1140,68 +881,28 @@ fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool
     let arm_id = ty_ctor_identity(arm.as_ty());
     let members = scrutinee.union_members();
     members.iter().all(|m| match tag_conflated_shape(m) {
-        // Same shape: sound only for the arm's exact instantiation.
         Some(shape) if shape == arm_shape => ty_ctor_identity(m.as_ty()) == arm_id,
-        // A different parametric shape carries a tag that can't be the arm's.
         Some(_) => true,
-        // Anything else is sound iff it cannot secretly be a differing
-        // instantiation — i.e. iff it is not opaque. Every concrete leaf carries
-        // a tag that can't be the arm's, so it passes.
         None => !member_is_opaque_for_tag_proof(m),
     })
 }
 
-/// Whether the coarse type tag fully discriminates values reaching a switch arm
-/// whose (already union-flattened) member type is `member`, given the enclosing
-/// match scrutinee's resolved static type when known.
-///
-/// Type tags conflate every list, every map, and every instantiation of a
-/// generic class, so a tag-keyed jump table sends *any* same-tag value to the
-/// first arm carrying that tag. A member is tag-sufficient only when no value
-/// the scrutinee admits could be conflated onto it:
-///
-/// - a list/map/future member defers to [`parametric_arm_tag_sufficient`] (which
-///   deliberately treats opaque scrutinee members as non-blockers, preserving
-///   the pre-structural erased semantics the chain path keeps for them); with
-///   no scrutinee the equivalence is unprovable, so it fails closed to the
-///   precise chain;
-/// - a parametric class member requires every same-class member of the
-///   scrutinee to share its constructor identity (`Foo<int>` is sufficient only
-///   if the scrutinee cannot hold a `Foo<string>`), and — being a gate for the
-///   arg-precise `ClassWithTypeArgs` chain test rather than a legacy-semantics
-///   bridge — fails closed on opaque scrutinee members that could dynamically
-///   hold another instantiation;
-/// - every other member (primitive, monomorphic class, enum, …) keeps its
-///   existing tag behavior.
 fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy>) -> bool {
     use baml_compiler2_hir_ty::exhaustiveness::ty_ctor_identity;
     match member {
         RuntimeTy::List(..) | RuntimeTy::Map { .. } | RuntimeTy::Future(..) => {
             scrutinee.is_some_and(|scrutinee| parametric_arm_tag_sufficient(member, scrutinee))
         }
-        // Every enum collapses onto the single shared `ENUM` type tag, so the
-        // jump table can key an enum-type arm only when no *other* enum type
-        // reaches this match — otherwise two enum arms dedup onto that one tag
-        // and the first swallows the rest. When several enum types coexist the
-        // arm falls to the precise chain, which dispatches on enum-pointer
-        // identity (`is Color` compares the value's enum object).
         RuntimeTy::Enum(name) => {
             let Some(scrutinee) = scrutinee else {
                 return false;
             };
             let flat = scrutinee.union_members();
             flat.iter().all(|m| match enum_type_name(m) {
-                // Another enum type shares this arm's `ENUM` tag → collision.
                 Some(m_name) => m_name == name,
-                // A concrete non-enum member carries a different runtime tag and
-                // can't collide, but an opaque member could dynamically be a
-                // *different* enum (also `ENUM`-tagged) — so it fails closed, like
-                // the container and class branches.
                 None => !member_is_opaque_for_tag_proof(m),
             })
         }
-        // A specific variant type (`Color.Red`) needs variant-level discrimination
-        // the shared `ENUM` tag can't express, so always take the precise chain.
         RuntimeTy::EnumVariant(..) => false,
         RuntimeTy::Tuple(..) => false,
         RuntimeTy::Class(name, args) => {
@@ -1217,10 +918,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
                 RuntimeTy::Class(m_name, _) if m_name == name => {
                     ty_ctor_identity(m.as_ty()) == member_id
                 }
-                // A different class dispatches on a different tag.
                 RuntimeTy::Class(..) => true,
-                // An opaque member may admit another instantiation of this
-                // class at runtime; the proof fails closed.
                 _ => !member_is_opaque_for_tag_proof(m),
             })
         }
@@ -1228,10 +926,6 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
     }
 }
 
-/// The enum type name of an enum-shaped type. A bare enum (`Color`) and any of
-/// its variants (`Color.Red`) collapse onto the same shared `ENUM` type tag, so
-/// both count as "an enum of this type" for the tag-collision check in
-/// [`switch_member_tag_sufficient`].
 fn enum_type_name(ty: &RuntimeTy) -> Option<&DeclName> {
     match ty {
         RuntimeTy::Enum(name) | RuntimeTy::EnumVariant(name, _) => Some(name),
@@ -1239,26 +933,11 @@ fn enum_type_name(ty: &RuntimeTy) -> Option<&DeclName> {
     }
 }
 
-// ─── Link names: the one place MIR renders a declaration as a string ────────
-
 use baml_compiler2_hir::{contributions::Definition, file_package::file_package};
 
-/// The name a definition links and displays as: `pkg.ns.name` for a free
-/// item, `pkg.ns.Class.name` for a class-inherent method, and — for an
-/// interface-machinery body — `pkg.ns.<display owner>.name`, where the
-/// display owner is the interface's bare name for a default body and the
-/// synthesized `<(target as iface)>` segment for an impl-provided one.
-///
-/// A canonical rendering, never an identity: MIR carries declarations and
-/// refs, and emit renders this exactly where a declaration is SHOWN —
-/// operand metadata, dumps, messages. The package segment is the package's
-/// display label ([`Viewpoint::display_package`]).
 pub fn definition_display_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>) -> String {
     use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
     let pkg_info = file_package(db, def.file(db));
-    // An impl-provided body is no item of a namespace: it is identified by
-    // the implements relation, so its spelling is the package label and the
-    // `<(target as iface)>.m` tail alone — the runtime's `Function::name`.
     let namespace: &[Name] = match def {
         Definition::Function(func)
             if matches!(method_owner(db, func), Some(MethodOwner::Impl(_))) =>
@@ -1274,9 +953,6 @@ pub fn definition_display_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>
     )
 }
 
-/// The display name of a top-level binding, wherever it is declared: a source
-/// `let` by its declaration, an exported row of a served package by its head
-/// (the same `package.namespace….name` spelling).
 pub fn global_display_name<'db>(
     db: &'db dyn crate::Db,
     global: baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>,
@@ -1287,13 +963,6 @@ pub fn global_display_name<'db>(
     }
 }
 
-/// The owner-qualified tail of a declaration's display name — everything after
-/// the package and namespace segments: `f` for a free function, `Class.m`
-/// for a class-inherent method, `Interface.m` for an interface's default
-/// body, `<(target as iface)>.m` for an impl-provided one, and the bare name
-/// for every other item. This is the ONE spelling of a declaration's tail:
-/// [`definition_display_name`] prefixes it, and a nested synthetic function
-/// (`<lambda(owner, i)>`) names its owner by it, so the two cannot drift.
 pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition<'db>) -> String {
     use baml_compiler2_hir::item_data::{
         MethodOwner, class_data, enum_data, function_data, interface_data, let_data, method_owner,
@@ -1309,8 +978,6 @@ pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition
         Definition::Let(loc) => &let_data(db, loc).name,
     };
 
-    // A method's name is qualified by its owner so it gets a distinct global
-    // slot instead of colliding with a same-named free function.
     let Definition::Function(func_loc) = def else {
         return name.as_str().to_string();
     };
@@ -1323,13 +990,6 @@ pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition
             )
         }
         Some(MethodOwner::Interface(iface_loc)) => {
-            // NOTE: a REQUIRED method has a valid NAME (change-propagation
-            // and display renderers spell every declaration through
-            // here) but resolves to no slot or object — only
-            // default-BODIED methods are compiled. Callee positions gate
-            // on `function_has_body` before naming one (the `default.`
-            // bypass and default-adoption do); emit's slot resolution
-            // panics loudly on any that slips through.
             format!(
                 "{}.{}",
                 interface_data(db, iface_loc).name.as_str(),
@@ -1337,23 +997,12 @@ pub(crate) fn definition_short_name<'db>(db: &'db dyn crate::Db, def: Definition
             )
         }
         Some(MethodOwner::Impl(impl_loc)) => {
-            // The identity is the DECLARATION (an opaque session id);
-            // only the DISPLAY segment is synthesized (the lambda
-            // convention), spelled with the language's own qualification
-            // syntax: `<(target as iface)>` — both halves resolved and
-            // spelled from the body's own package by edge path (`root.X`,
-            // `edge.ns.X`), exactly as the runtime renders the body's
-            // key; generic and interface arguments appear in the
-            // spelling, associated-type pins do NOT (members of the impl,
-            // outputs of the match); the impl's own type variables render
-            // as frame indices (`#0`).
             format!("{}.{}", impl_display_segment(db, impl_loc), name.as_str())
         }
         None => name.as_str().to_string(),
     }
 }
 
-/// `package.ns….tail…` — the one dotted spelling every display name uses.
 fn dotted_name(package: &Name, namespace: &[Name], tail: &[&str]) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(1 + namespace.len() + tail.len());
     parts.push(package.as_str());
@@ -1362,8 +1011,6 @@ fn dotted_name(package: &Name, namespace: &[Name], tail: &[&str]) -> String {
     parts.join(".")
 }
 
-/// The synthesized `<(target as iface)>` display segment for an anonymous
-/// impl block — see the `MethodOwner::Impl` arm of [`definition_display_name`].
 fn impl_display_segment<'db>(
     db: &'db dyn crate::Db,
     impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
@@ -1381,7 +1028,6 @@ fn impl_display_segment<'db>(
         baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
     );
     let iface_ty = baml_compiler2_hir_ty::lower::reject_holes(&iface_ty);
-    // Associated-type pins are excluded from the rendered identity.
     let iface_ty = match &iface_ty {
         baml_type::Ty::Interface(qtn, args, _pins) => {
             baml_type::Ty::Interface(qtn.clone(), args.clone(), Box::default())
@@ -1398,9 +1044,6 @@ fn impl_display_segment<'db>(
     )
 }
 
-/// `<(target as iface)>` for an impl block of `body_root` over `frame`,
-/// whether the block is compiled from source or served: `iface` carries no
-/// associated-type pins.
 fn impl_segment(
     db: &dyn crate::Db,
     body_root: baml_base::SourceRoot,
@@ -1416,12 +1059,6 @@ fn impl_segment(
     )
 }
 
-/// Heads spelled from an impl body's own package: its own declarations by
-/// the package's display label (`user.ns.X`, the label the loaded function's
-/// name is prefixed with), a dependency's by the edges that reach it
-/// (`edge.ns.X`) — which is how the runtime renders the body's key
-/// (`PathName`), so MIR's display of the body and the loaded function's name
-/// are one spelling.
 struct BodyPackageSpelling<'db> {
     db: &'db dyn crate::Db,
     body_root: baml_base::SourceRoot,
@@ -1449,28 +1086,6 @@ impl baml_type::TyRenderStrategy<baml_type::DeclName> for BodyPackageSpelling<'_
     }
 }
 
-/// The `where` suffix of an impl-provided interface body's DISPLAY: the
-/// impl's constraint set, rendered with frame indices. Display only — the
-/// body's identity is its structural `ImplBodyKey`, whose coherence part
-/// carries the same constraints.
-///
-/// The impl identity key must include every input coherence's admissibility
-/// check discriminates on (see `interfaces::coherence` in `hir_ty`). Under the
-/// open-world regime, positive bounds cannot separate two impls sharing a
-/// head — some later type can satisfy both — so coherence rejects such
-/// pairs and this suffix never distinguishes two admitted impls today. It
-/// exists because that argument is a property of the REGIME: negative
-/// bounds or specialization would admit same-head impls that differ only in
-/// constraints, so the constraint set joins the KEY now while the
-/// human-facing display stays head-only. Bound-side associated pins are
-/// inputs and participate; the impl's own associated BINDINGS are match
-/// outputs and do not.
-///
-/// `None` for anything that is not an impl-provided body (interface default
-/// bodies are interface-owned and carry no constraint set) and for an
-/// unbounded impl — so the common case's key is exactly its display spelling.
-/// Within a param the bounds are sorted by rendering, so a written reorder
-/// (`A + B` vs `B + A`) cannot fork the key.
 pub fn interface_body_link_bounds_suffix<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -1506,9 +1121,6 @@ pub fn interface_body_link_bounds_suffix<'db>(
     Some(format!(" where {}", parts.join(", ")))
 }
 
-/// Render `ty` canonically with the impl frame's type variables spelled as
-/// their frame indices (`#0`) instead of their declared names — the declared
-/// names are the block's private spelling, not part of its identity.
 fn render_with_frame_indices(
     ty: &baml_type::Ty,
     frame: &[baml_type::ParamTy],
@@ -1531,15 +1143,6 @@ fn render_with_frame_indices(
         .render_with(spelling)
 }
 
-/// The codegen-lockstep NATIVE KEY for a builtin body: the dot-free
-/// `{iface as written}$for${target as written}` scheme that
-/// `baml_builtins2_codegen::extract` produces byte-for-byte for its dispatch
-/// tables and sys-op paths, with a written `root.` spelled as the package
-/// ([`baml_base::native_key_spelling`], shared with the extractor). This is a
-/// KEY, not a name — `Function.name` renders the canonical
-/// `<(target as iface)>` display form ([`definition_display_name`]) — so the
-/// written-form dependence here is confined to the attach boundary the
-/// codegen already owns.
 pub fn native_key_for<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -1549,9 +1152,6 @@ pub fn native_key_for<'db>(
         interface_data, method_owner,
     };
     let pkg_info = file_package(db, func_loc.file(db));
-    // A native body is the standard library's own: its package is a language
-    // package, keyed by its fixed name — the one the codegen extractor keys
-    // the same body under.
     let package = Name::new(
         lang_roots(db)
             .package_of(pkg_info.root)
@@ -1563,17 +1163,12 @@ pub fn native_key_for<'db>(
     let package = &package;
     let name = function_data(db, func_loc).name.clone();
     let item = match method_owner(db, func_loc) {
-        // A class-inherent method has no written-form target to key on: its
-        // key is its display name.
         Some(MethodOwner::Class(_)) => {
             return definition_display_name(db, Definition::Function(func_loc));
         }
         Some(MethodOwner::Interface(iface_loc)) => interface_data(db, iface_loc).name.clone(),
         Some(MethodOwner::Impl(impl_loc)) => {
             let block = impl_block_data(db, impl_loc);
-            // An in-body block's natives are keyed by its class's name (the
-            // codegen extractor keys them with the class); a free block's by
-            // its written for-target.
             let for_display = match impl_enclosing_class(db, impl_loc) {
                 Some(class) if block.origin == baml_compiler2_ast::ImplOrigin::InBody => {
                     class_data(db, class).name.to_string()
@@ -1600,38 +1195,17 @@ pub fn native_key_for<'db>(
     )
 }
 
-/// True if `func_loc` is an interface-machinery *body*: an impl-block method
-/// (in-class or free — the compiler sees no distinction) or an interface
-/// default-method body.
-///
-/// An interface body is not itself a logical item — it belongs to every
-/// `implements`
-/// relation that selects it — so it gets no runtime name: emit pools and slots
-/// it like any function, but it enters no package table (so no rendered view
-/// of the executable names it) and carries `Function::is_interface_body`. The
-/// [`definition_display_name`] rendering of a body is display only.
-///
-/// Required interface methods (signature-only, no body) never reach the
-/// emit paths that ask this; the interface-owner arm still classifies them
-/// consistently as bodies.
 pub fn function_is_interface_body<'db>(
     db: &'db dyn crate::Db,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> bool {
     use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
     match method_owner(db, func_loc) {
-        // Impl blocks own their methods regardless of spelling (in-class
-        // blocks are pure syntax), so class-owned methods are always real
-        // logical items.
         Some(MethodOwner::Interface(_) | MethodOwner::Impl(_)) => true,
         Some(MethodOwner::Class(_)) | None => false,
     }
 }
 
-/// Whether `func` is an I/O function written in Rust (IO `rust function`),
-/// declared in source. A call to one hands control to the engine and resumes
-/// later: it is a suspension point, has no body to inline, and the bytecode
-/// emitter gives it its own instruction.
 pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bool {
     let DeclRef::Source(func_loc) = func else {
         return false;
@@ -1642,11 +1216,6 @@ pub fn is_io_function<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> bo
     )
 }
 
-/// The name a callable links as, wherever it is declared: a source
-/// declaration by [`definition_display_name`]; a served package's row by its
-/// ADDRESS — its dispatch slot — never the heads the row's own `target`
-/// spells (a blob cannot point a consumer's call at another package's
-/// symbol).
 pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>) -> String {
     use baml_compiler2_hir_ty::{callable::ExternalCallTarget, extern_loc::ExternRowAddr};
     match func {
@@ -1671,9 +1240,6 @@ pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>
                         &[interface.name().as_str(), method.as_str()],
                     )
                 }
-                // The spelling of the same body compiled from source
-                // ([`definition_display_name`]): the package label and the
-                // `<(target as iface)>.m` tail, with no namespace.
                 ExternRowAddr::ImplProvided {
                     package,
                     identity,
@@ -1706,7 +1272,6 @@ pub fn function_display_name<'db>(db: &'db dyn crate::Db, func: FunctionRef<'db>
     }
 }
 
-/// The display name of a served package's exported row, by its head.
 fn head_display_name(db: &dyn crate::Db, head: &DeclName) -> String {
     dotted_name(
         &Viewpoint::canonical(db).display_label(head.root()),
@@ -1715,8 +1280,6 @@ fn head_display_name(db: &dyn crate::Db, head: &DeclName) -> String {
     )
 }
 
-/// The display name of a class, wherever it is declared: what emit renders
-/// into operand metadata.
 pub fn class_display_name<'db>(db: &'db dyn crate::Db, class: ClassRef<'db>) -> String {
     match class {
         DeclRef::Source(class_loc) => definition_display_name(db, Definition::Class(class_loc)),
@@ -1724,7 +1287,6 @@ pub fn class_display_name<'db>(db: &'db dyn crate::Db, class: ClassRef<'db>) -> 
     }
 }
 
-/// The display name of an enum, wherever it is declared.
 pub fn enum_display_name<'db>(db: &'db dyn crate::Db, enum_ref: EnumRef<'db>) -> String {
     match enum_ref {
         DeclRef::Source(enum_loc) => definition_display_name(db, Definition::Enum(enum_loc)),
@@ -1732,11 +1294,6 @@ pub fn enum_display_name<'db>(db: &'db dyn crate::Db, enum_ref: EnumRef<'db>) ->
     }
 }
 
-/// The body a resolution calls directly in THIS compilation: its callable,
-/// when declared in source. A served package's row has no body here, and a
-/// virtual interface method dispatches at runtime even when the interface
-/// declares a default. Fields, variants, and virtual fields are not
-/// callable.
 fn resolution_func_loc<'db>(
     res: &crate::inference_provider::MemberResolution<'db>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
@@ -1760,10 +1317,6 @@ fn resolution_func_loc<'db>(
     }
 }
 
-/// The exported row a resolution names, when its callee is a served
-/// package's: the row itself for a free function, a class method, or an
-/// impl-provided method; the interface's own declaration of the method for
-/// a virtual slot on a served interface.
 fn resolution_external_function<'db>(
     db: &'db dyn crate::Db,
     res: &crate::inference_provider::MemberResolution<'db>,
@@ -1774,9 +1327,6 @@ fn resolution_external_function<'db>(
     }
 }
 
-// ─── LoweringContext ─────────────────────────────────────────────────────────
-
-// Re-use ExprId from baml_compiler2_ast (already imported above via ExprId)
 use baml_compiler2_ast::{
     ArrayExprElement as AstArrayElement, AssignOp as AstAssignOp, AstSourceMap,
     BinaryOp as AstBinaryOp, Expr as AstExpr, ExprBody as AstExprBody, ExprId as AstExprId,
@@ -1796,33 +1346,11 @@ use baml_compiler2_hir::{
         PathResolution,
     },
 };
-/// What ONE interface declaration says a member name is — MIR's name for
-/// the layout answer (the crate's own [`InterfaceMember`] is the resolved
-/// view across a `requires` closure).
 use baml_compiler2_hir_ty::layout::InterfaceMember as DeclaredMember;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type InterfaceTypeView = (DeclName, Box<[Tir2Ty]>, Box<[(Name, Tir2Ty)]>);
 
-/// What a member name means in an interface view: the single answer every
-/// interface-member road asks for, resolved by one walk of the view and its
-/// `requires` closure.
-///
-/// This is the whole state space, so the three cases a road must distinguish
-/// cannot drift apart into separate probes that disagree:
-///
-/// - [`Self::Method`] — dispatchable. The virtual call keys on `declaring`,
-///   which may be a `requires` ancestor rather than the receiver's own
-///   interface (the impl registry has no entry under the child).
-/// - [`Self::Field`] — NOT dispatchable, whatever the field's type. A
-///   function-typed field is READ through the virtual-field view and the
-///   value called indirectly; keying dispatch on a field name yields a
-///   `virtual_call` that runtime resolution (`rule_method_impl`: provided
-///   rows, then the interface's `default_fn`) can never resolve.
-/// - [`Self::Undeclared`] — nothing in the closure declares the name. This is
-///   NOT proof it is absent: an interface this compilation cannot enumerate
-///   (an unreadable dependency) lands here too, so roads treat it as
-///   "unknown" and keep their permissive behavior rather than declining.
 #[derive(Clone, Debug)]
 enum InterfaceMember {
     Method {
@@ -1835,59 +1363,27 @@ enum InterfaceMember {
     Undeclared,
 }
 
-/// How an interface method's frame divides — see
-/// [`MirLower::interface_method_shape`].
 struct InterfaceMethodShape {
-    /// Whether the method's first parameter is the `self` receiver — the
-    /// SUGAR question (may `a.m(..)` stand for `I.m(a, ..)`; may a value
-    /// reference bind a receiver), never the dispatch one.
     takes_self: bool,
-    /// The declared index of the method's one required `Self`-typed
-    /// parameter ([`SelfDispatch::OnParam`]), the `self` receiver being one
-    /// such parameter at `0` — the value argument the VM derives `Self`
-    /// from. The checker admits an erased `Self` only for these, so every
-    /// other shape reaches lowering with a concrete `Self` and takes the
-    /// type-keyed road.
     dispatch_param: Option<usize>,
-    /// The interface's own declared generic parameter count.
     interface_generics: usize,
-    /// Frame index where the method's OWN generics start:
-    /// `1 (Self) + interface generics`, clamped to the frame length
-    /// (associated types are not frame slots).
     own_start: usize,
-    /// Total generic-frame length.
     frame_len: usize,
 }
 
-/// A virtual field access resolved down to what the instruction actually carries:
-/// the receiver, the interface the access travels on the wire, and the field's index
-/// in *that* interface's own declared field list.
-///
-/// Holding these together is what lets the write path resolve every fallible step
-/// before it lowers a single operand — see [`LoweringContext::virtual_field_assign_target`].
 struct VirtualFieldTarget {
     receiver: Local,
     field: Name,
-    /// The interface that *declares* `field`, realized at the receiver — never the
-    /// child interface a `requires` closure was entered through.
     iface: TyTemplateInterface,
     field_index: u32,
 }
 
-/// A class field as one receiver type sees it.
 struct FieldSlot {
-    /// The field's position in the class's layout.
     index: usize,
-    /// The declared type with the receiver's class arguments substituted.
     ty: RuntimeTy,
-    /// Whether the declaration names a type parameter of the class, so the
-    /// class declares the slot as something other than `ty`.
     generic: bool,
 }
 
-/// Lower the generic arguments of an interface target held as a `TypeRefId` in
-/// `store` (e.g. the `<int>` in `implements Slot<int>`). Non-`Path` targets
-/// contribute no arguments.
 fn lower_ref_interface_target_args<'db>(
     db: &'db dyn crate::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -1917,45 +1413,18 @@ fn lower_ref_interface_target_args<'db>(
     }
 }
 
-/// All package-invariant data needed to construct a [`LoweringContext`]: the
-/// resolved type-alias environment and the interface-method pre-filter.
-///
-/// `LoweringContext::new` runs once per function, but every function in a
-/// package sees the *same* environment; computing it once in the
-/// [`package_lowering_data`] Salsa query lets each `LoweringContext` borrow
-/// it. Class and enum LAYOUT is not here: it is a property of the
-/// declaration, read by identity through `hir_ty::layout` wherever a slot is
-/// needed.
 #[derive(Clone, PartialEq, Eq, Default)]
 struct PackageLoweringData {
     resolved_aliases: ResolvedAliases,
-    /// Every method name any in-scope interface (own package + dependency
-    /// closure) declares, required or default. Fast pre-filter for
-    /// [`LoweringContext::dispatch_target_for_concrete`]: a member name absent
-    /// here can never dispatch through an interface impl, so the (hot) impl
-    /// enumeration is skipped for the overwhelmingly common plain-method /
-    /// field-access case.
     interface_method_names: FxHashSet<Name>,
 }
 
-/// Build the package-invariant [`PackageLoweringData`] once per package,
-/// memoized by Salsa and shared across every function's `LoweringContext`.
 #[salsa::tracked(returns(ref))]
 fn package_lowering_data(db: &dyn crate::Db, pkg_id: baml_base::SourceRoot) -> PackageLoweringData {
     use baml_compiler2_hir::package::package_dependency_closure;
 
     let resolved_aliases = resolved_aliases_for_package(db, pkg_id).0.clone();
 
-    // Collect every interface-declared method name in scope (own package +
-    // dependency closure). `dispatch_target_for_concrete` previously enumerated
-    // every impl block in the closure (via `l1_impl_views_for_recv`, which probes
-    // each impl's pattern against the receiver — running alias normalization /
-    // subtype checks per probe) for EVERY method call and field access, just to
-    // conclude "no impl provides this member" for the overwhelmingly common
-    // non-interface member. This set answers that in one hash lookup. Names are
-    // collected package-wide (not per receiver type), so the filter stays a
-    // pure fast path: any name declared by ANY reachable interface still falls
-    // through to the full impl enumeration + `mir_interface_declares_method`.
     let mut interface_method_names = FxHashSet::default();
     let mut all_pkgs = vec![pkg_id];
     all_pkgs.extend(package_dependency_closure(db, pkg_id).iter().copied());
@@ -1973,11 +1442,6 @@ fn package_lowering_data(db: &dyn crate::Db, pkg_id: baml_base::SourceRoot) -> P
 
 type PatMetadataKey = (MetadataScope, AstPatId);
 
-/// Ordinals of the synthetic functions lowered under one top-level body,
-/// per [`SyntheticKind`]: the `i` in `<lambda(owner, i)>`. Counted across the
-/// whole body — a lambda nested in a lambda takes the next ordinal, not a
-/// fresh count — so every synthetic function of a body has a distinct
-/// identity.
 #[derive(Default)]
 struct SyntheticOrdinals {
     lambda: u32,
@@ -1985,7 +1449,6 @@ struct SyntheticOrdinals {
 }
 
 impl SyntheticOrdinals {
-    /// Claim the next ordinal for a synthetic function of `kind`.
     fn next(&mut self, kind: SyntheticKind) -> u32 {
         let counter = match kind {
             SyntheticKind::Lambda => &mut self.lambda,
@@ -1997,15 +1460,12 @@ impl SyntheticOrdinals {
     }
 }
 
-/// The parent body's state a closure body is lowered without, restored by
-/// [`LoweringContext::exit_closure`].
 struct ParentBody {
     builder: MirBuilder,
     binding_locals: HashMap<BindingId, Local>,
     catch_rethrow_locals: Vec<(Local, Local)>,
     exit_block: BlockId,
     loop_context: Option<LoopContext>,
-    /// `Some` when the closure body has a cleanup region of its own.
     defer_stack: Option<Vec<ArmedDefer>>,
     current_scope: FileScopeId,
     metadata_scope: MetadataScope,
@@ -2014,28 +1474,20 @@ struct ParentBody {
     transitive_captures_needed: Vec<BindingId>,
 }
 
-/// A closure body being lowered: what [`LoweringContext::enter_closure`]
-/// set up.
 struct ClosureBody {
     callee: InlineCallee,
     scope: FileScopeId,
-    /// The HIR captures of `scope`, in capture-slot order.
     captures: Vec<(Name, BindingId)>,
     arity: usize,
     parent: ParentBody,
 }
 
-/// How [`LoweringContext::bind_pattern_parts`] binds a name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatternBindMode {
-    /// Declare the name's local where it is reached.
     Declare,
-    /// Assign the local an enclosing or-pattern declared.
     Assign,
 }
 
-/// The names of `frame`'s type parameters, in slot order, as a signature
-/// records them.
 pub(crate) fn frame_type_param_names(frame: &[ParamTy]) -> Vec<String> {
     RuntimeGenericLayout::new(frame)
         .params()
@@ -2048,231 +1500,109 @@ struct LoweringContext<'a, 'db> {
     db: &'db dyn crate::Db,
     interner: &'a mut ModuleInterner<'db>,
     builder: MirBuilder,
-    /// The local holding each HIR binding the body being lowered declares.
-    /// Written only by `record_binding`; `verify_bindings_recorded` checks
-    /// at build time that no binding was left out.
     binding_locals: HashMap<BindingId, Local>,
-    /// The declared type of each binding given a local so far, kept across
-    /// lambda bodies (unlike `binding_locals`): the type of the value behind
-    /// a capture of the binding.
     binding_types: HashMap<BindingId, RuntimeTy>,
-    /// The `self` parameter of the method being lowered, for `default.<member>`
-    /// roots, which HIR does not resolve.
     self_binding: Option<BindingId>,
     loop_context: Option<LoopContext>,
-    /// The locals of the handler arms being lowered that hold a caught error
-    /// (the landing's error local, or a captured binding's own copy), each
-    /// with its landing's context local: `throw` of one is a rethrow that
-    /// carries that context. A lambda body starts with none, since its locals
-    /// are its own.
     catch_rethrow_locals: Vec<(Local, Local)>,
     exit_block: BlockId,
 
-    // `hir_ty`'s results for this owner's arenas, borrowed from the tracked
-    // queries.
     tables: crate::inference_provider::InferenceTables<'db>,
-    // The `hir_ty` facts oracle for this body: the one authority for alias,
-    // projection and subtype questions, built once so its memo of alias and
-    // enum definitions serves the whole body. It owns the generic bounds in
-    // scope, lowered in TIR space. MIR uses these to keep
-    // bounded type variables ABI-erased while still lowering bound-member
-    // access through the interface dispatch machinery. A bound *is* an interface
-    // constraint, never a type (`TYPE_SYSTEM.md` "Interfaces"), so it is held as
-    // `baml_type::Interface` — a non-interface bound is rejected at its
-    // declaration and never reaches here. One entry per parameter holding its
-    // full `extends A & B` conjunction: a member may be provided by any
-    // conjunct, so dispatch searches them in declaration order.
     facts: baml_compiler2_hir_ty::facts::Facts<'db>,
 
-    // Package-shared memo for interface-dispatch candidate resolution. Shared
-    // across every function the emit driver lowers in one package (fresh and
-    // private when constructed via the uncached entry points).
-
-    // TIR types of the in-scope lambda parameters, by name. TIR does not record
-    // `path_segment_types` for a lambda-parameter receiver (`(a: T) -> a.m()`),
-    // so interface dispatch on such a receiver falls back to this map to learn
-    // its static type — e.g. a bounded type variable whose `extends` bound
-    // names the dispatching interface (`a.cmp(b)` where `T extends
-    // baml.ops.Compare`). Saved/restored across nested lambdas.
     lambda_param_tir_types: FxHashMap<Name, Tir2Ty>,
 
-    /// The value the enclosing `match` is scrutinizing, set for the duration of
-    /// its arm lowering (save/restored across nested matches). A container
-    /// arm's runtime type test consults this — guarded on the tested local
-    /// holding the scrutinee — to decide whether a coarse `LIST`/`MAP` tag
-    /// suffices in place of a structural element check (see
-    /// [`parametric_arm_tag_sufficient`]). `None` outside a match, and the local
-    /// guard keeps `is` / standalone tests element-precise even inside one.
     match_scrutinee: Option<MatchScrutinee>,
 
-    /// Stable values read while testing patterns, keyed by pattern identity.
-    /// Binding lowering reuses these exact values instead of rereading mutable
-    /// captured cells or object fields after a successful test.
     tested_pattern_values: HashMap<PatMetadataKey, Local>,
-    /// Expressions already evaluated, with the local that holds each value:
-    /// the receiver or callee a `?.` tested for null, while the call past the
-    /// test is lowered. Lowering one again reads the tested value.
     evaluated: HashMap<ExprMetadataKey, Local>,
     atomic_pattern_test: bool,
-    /// Whether the value under test is the one a `catch` caught. It may be a
-    /// panic its declared type does not name, so that type proves nothing.
     testing_caught_error: bool,
 
-    // The FileScopeId of the expression body currently being lowered.
-    // Updated when descending into lambda bodies (Phase 3+).
     current_scope: FileScopeId,
-    // Metadata namespace for the expression arena currently being lowered.
     current_metadata_scope: MetadataScope,
-    // The inference result of that arena: it types the expressions being
-    // lowered, lambdas within it included.
     inference: &'db crate::inference_provider::InferenceResult<'db>,
 
-    // AST expression body and source map
     body: AstExprBody,
     source_map: Option<AstSourceMap>,
     file: baml_base::SourceFile,
     func_loc: Option<FunctionLoc<'db>>,
     let_loc: Option<LetLoc<'db>>,
     source_param_scope: Option<FileScopeId>,
-    /// Raw function name from the item tree (e.g. `"Foo@render_prompt"`).
-    /// Used to disambiguate companion scopes that share the same span.
     scope_func_name: Option<Name>,
 
-    // Schema maps built from PackageItems.
-    /// BEP-044: for every interface, the list of classes that implement it
-    /// (directly or transitively through interface `requires`). Lets the field-access
-    /// and method-call lowering paths emit a type-tag switch over the
-    /// implementor set when the static receiver type is an interface.
-    /// BEP-044: non-class concrete implementors, such as
-    /// `implements Debuggable for int`. These are kept separate from
-    /// `interface_implementors` because reflection/runtime metadata stores
-    /// named classes, while dispatch can use primitive type tags directly.
-    // Pre-computed type alias data for inline expansion in convert_tir_ty_for_runtime.
-    // Borrowed from `package_lowering_data` (shared across every function in
-    // the package) rather than cloned per context.
     resolved_aliases: &'db ResolvedAliases,
 
-    /// All method names declared by in-scope interfaces — see
-    /// [`PackageLoweringData::interface_method_names`]. Fast pre-filter in
-    /// `dispatch_target_for_concrete`.
     interface_method_names: &'db FxHashSet<Name>,
 
-    /// Stack of armed `defer` bodies (BEP-042), parallel to lexical scopes.
-    /// Pushed by `lower_scoped_block` as each `defer` statement is reached;
-    /// replayed (LIFO, re-lowered inline) at every non-throwing scope exit by
-    /// `replay_defers_to_depth`. Swapped at lambda boundaries so a lambda body
-    /// never replays the parent's defers.
     defer_stack: Vec<ArmedDefer>,
 
-    /// Ordinals of the synthetic functions lowered so far under the
-    /// top-level body — see [`SyntheticOrdinals`].
     synthetic_ordinals: SyntheticOrdinals,
 
-    // Lambda functions lowered during body traversal.
-    // Collected here and moved into MirFunction.lambdas at the end of lowering.
-    // Each entry is a fully-lowered MirFunction for one lambda expression.
     pending_lambdas: Vec<MirFunction>,
 
-    /// The lexical `let type T = …` parameters currently visible, innermost last.
-    /// Pushed at the binding statement and truncated at the closing brace, so
-    /// the frame layout this builds mirrors what inference had in scope.
     scoped_type_binding_params: Vec<ParamTy>,
 
-    // Capture map for the current lambda body.
-    // `Some(map)` when lowering inside a lambda body; `None` for top-level functions.
-    // Maps captured binding identity -> index into the closure's captures array.
-    // Used by `lower_path_expr` to resolve references to captured variables as
-    // `Place::Capture(idx)` instead of `Place::Local(_)`.
     capture_indices: Option<HashMap<BindingId, usize>>,
 
-    // Bindings that were added to the current lambda's capture list transitively
-    // because an inner lambda needed them but they were not in the HIR capture
-    // list for this lambda. Collected by the parent `lower_lambda` call after
-    // the body is lowered so it can extend the outer MakeClosure with extra captures.
     transitive_captures_needed: Vec<BindingId>,
 
-    /// The tagged-template body-lambda parameters currently in scope (BEP-049
-    /// §10 / M4e.1), mapped to the synthetic `BindingId::parameter` that
-    /// `build_tagged_body_closure` assigns each. These are MIR-only locals — they
-    /// have no HIR binding (the tag can't be resolved during the HIR walk), so
-    /// `resolve_name_at_in_scope` returns `Unknown` for them. `lower_path_expr`
-    /// consults this map to resolve them: directly from `binding_locals` when
-    /// the reference sits in the body closure itself, or — when a *nested* lambda
-    /// inside the interpolations references one — via a transitive capture keyed
-    /// on the stored `BindingId` (HIR can't list it, so the standard capture path
-    /// misses it). Saved/restored around each closure body so it stays scoped to
-    /// the right template.
     tagged_body_param_bindings: HashMap<Name, BindingId>,
 
-    /// Stack of null-exit blocks for active `OptionalChain` scopes.
-    /// When an `OptionalFieldAccess`/`OptionalIndex`/`OptionalCall` encounters null,
-    /// it jumps to the top of this stack instead of creating its own null block.
     chain_null_exits: Vec<BlockId>,
 
-    /// Optimization level controlling MIR-level transforms.
-    /// At `OptLevel::Two`, constant folding and advanced transforms are applied.
     opt: crate::OptLevel,
 }
 
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a, 'db> LoweringContext<'a, 'db> {
-    /// Intern a `DeclName`-headed runtime type into `baml_bcu::mir::RuntimeTy`.
     fn intern_ty(&mut self, ty: &RuntimeTy) -> crate::RuntimeTy {
         self.interner.intern_runtime_ty(ty)
     }
 
-    /// Intern a `DeclName`-headed type template into `baml_bcu::mir::TyTemplate`.
     fn intern_template(&mut self, tmpl: &TyTemplate) -> crate::TyTemplate {
         self.interner.intern_template(tmpl)
     }
 
-    /// Intern a `DeclName`-headed interface template into `baml_bcu::mir::TyTemplateInterface`.
     fn intern_iface_template(&mut self, iface: &TyTemplateInterface) -> crate::TyTemplateInterface {
         self.interner.intern_template_interface(iface)
     }
 
-    /// Resolve a local's declared `baml_bcu::mir::RuntimeTy` back to `DeclName`-headed `RuntimeTy`.
     fn local_decl_ty(&self, local: Local) -> RuntimeTy {
         self.interner
             .resolve_runtime_ty(&self.builder.local_ty(local))
     }
 
-    /// Allocate a temporary declared `ty` (in `DeclName` space), interned into `self.builder`.
     #[expect(clippy::needless_pass_by_value)]
     fn temp(&mut self, ty: RuntimeTy) -> Local {
         let bcu_ty = self.intern_ty(&ty);
         self.builder.temp(bcu_ty)
     }
 
-    /// Allocate a checked temporary declared `ty` (in `DeclName` space), interned into `self.builder`.
     #[expect(clippy::needless_pass_by_value)]
     fn checked_temp(&mut self, ty: RuntimeTy) -> Local {
         let bcu_ty = self.intern_ty(&ty);
         self.builder.checked_temp(bcu_ty)
     }
 
-    /// Declare a local variable with a `DeclName`-headed type and optional `baml_base::Span`.
     #[expect(clippy::needless_pass_by_value)]
     fn declare_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let bcu_ty = self.intern_ty(&ty);
         self.builder.declare_local(name, bcu_ty)
     }
 
-    /// Declare a captured local variable with a `DeclName`-headed type and optional `baml_base::Span`.
     #[expect(clippy::needless_pass_by_value)]
     fn declare_captured_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let bcu_ty = self.intern_ty(&ty);
         self.builder.declare_captured_local(name, bcu_ty)
     }
 
-    /// Declare a defaulted parameter local with a `DeclName`-headed type.
     #[expect(clippy::needless_pass_by_value)]
     fn declare_maybe_omitted(&mut self, ty: RuntimeTy) -> Local {
         let bcu_ty = self.intern_ty(&ty);
         self.builder.declare_maybe_omitted(bcu_ty)
     }
 
-    /// The crossing from this program's compile-time types to the wire.
     fn runtime(&self) -> RuntimeLowering<'db> {
         RuntimeLowering {
             aliases: self.resolved_aliases,
@@ -2280,14 +1610,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Where the language packages are installed.
     fn lang(&self) -> baml_base::LangRoots {
         lang_roots(self.db)
     }
 
-    /// A function the language ships and lowering targets by identity
-    /// (`baml.sys.panic`, the `baml.ops` drivers, ...), whichever lane serves
-    /// the package. Its absence is a compiler/stdlib mismatch.
     fn lang_function(
         &self,
         package: baml_base::LangPackage,
@@ -2308,8 +1634,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// [`Self::lang_function`] for a class-inherent method of a language
-    /// package's root class (`baml.String.from`, `baml.Array.slice`).
     fn lang_class_method(
         &self,
         package: baml_base::LangPackage,
@@ -2324,8 +1648,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// Whether `func` is the method `owner.name` of a language package's
-    /// root class or interface — the identity twin of a rendered-name test.
     fn is_lang_method(
         &self,
         func: FunctionRef<'db>,
@@ -2337,7 +1659,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             && callable_display_name(self.db, func).as_str() == name
     }
 
-    /// Whether `func` is owned by `owner`, a language package's root type.
     fn callee_owner_is_lang(
         &self,
         func: FunctionRef<'db>,
@@ -2348,9 +1669,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .is_some_and(|head| head.is_lang_root_type(self.lang(), package, owner))
     }
 
-    /// The declaration an enum head names, wherever it lives. TIR admits an
-    /// enum type only by resolving its declaration, so a head that names
-    /// none here is an internal inconsistency, never a state to fall open on.
     fn enum_ref_of(&self, qtn: &DeclName) -> Lowered<EnumRef<'db>> {
         layout::enum_ref_of(self.db, qtn).ok_or_else(|| {
             self.internal_error_here(&format!(
@@ -2360,9 +1678,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// The discriminant of `variant` in `enum_ref`'s declared order. TIR
-    /// admitted the variant against this very declaration, so a miss is a
-    /// compiler bug.
     fn enum_variant_index(&self, enum_ref: EnumRef<'db>, variant: &Name) -> Lowered<u32> {
         layout::enum_variant_index(self.db, enum_ref, variant).ok_or_else(|| {
             self.internal_error_here(&format!(
@@ -2372,10 +1687,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// A class the language ships and lowering constructs by identity
-    /// (`baml.TaggedString`, `baml.spawn.Params`), whichever lane serves the
-    /// package. Its absence is a compiler/stdlib mismatch.
-    /// The aggregate kind of a `class` literal written in this body.
     #[expect(clippy::needless_pass_by_value)]
     fn class_aggregate(
         &mut self,
@@ -2413,9 +1724,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// The declaration a class head names, wherever it lives. TIR admits a
-    /// class type only by resolving its declaration, so a head that names
-    /// none here is an internal inconsistency, never a state to fall open on.
     fn class_ref_of(&self, head: &DeclName) -> Lowered<ClassRef<'db>> {
         layout::class_ref_of(self.db, head).ok_or_else(|| {
             self.internal_error_here(&format!(
@@ -2425,8 +1733,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// A type test of `template`, stated by declaration where it is nominal:
-    /// a class or an enum is tested by the declaration its head names.
     fn type_test(&mut self, template: TyTemplate) -> Lowered<TypeTest> {
         type_test_of(self.interner, template).ok_or_else(|| {
             self.internal_error_here(
@@ -2435,11 +1741,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// Where `field` sits in `class`'s layout and the type it holds there, with
-    /// the receiver's class arguments substituted into the declared field type
-    /// — so a generic position (`item: T` in `Box<T>`) reads as the concrete
-    /// receiver-side binding rather than erased runtime metadata. `None` when
-    /// the class declares no such field.
     fn class_field_slot(
         &self,
         class: ClassRef<'db>,
@@ -2458,13 +1759,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// Project `slot` out of `base` for a field chain that goes on past it:
-    /// the projected place when the class declares the slot as `ty`, the
-    /// type of this read, else a temp of `ty` holding a copy of it. A slot
-    /// declared through a type parameter (`value: T`), or one the checker
-    /// narrowed along the path (`x.inner` after `x.inner is Inner`), is
-    /// declared otherwise, and what projects from it next must see a local
-    /// of the type it relies on.
     fn project_field_slot(
         &mut self,
         base: Place,
@@ -2486,10 +1780,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         (temp, ty)
     }
 
-    /// The viewpoint a function's DISPLAY fields (`display_param_types`,
-    /// `display_return_type`) spell types from: the package's root namespace,
-    /// facing a host that reads the package as a whole — the same one emit
-    /// uses for a declared function's, so a lambda's agree with its owner's.
     fn display_viewpoint(&self) -> baml_compiler2_hir_ty::render::Viewpoint<'db> {
         baml_compiler2_hir_ty::render::Viewpoint::user_facing(
             self.db,
@@ -2497,10 +1787,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         )
     }
 
-    /// `baml.<namespace>.<name>` as a head. Lowering names one only for a
-    /// construct the language package itself defines the meaning of (a `for`
-    /// loop's iterator protocol, an ordering operator), so the package's
-    /// absence there is a compiler/stdlib mismatch.
     fn baml_decl(&self, namespace: &str, name: &str) -> DeclName {
         let baml = self
             .lang()
@@ -2518,13 +1804,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         RuntimeTy::Class(self.baml_decl("iter", "Done"), Box::new([]))
     }
 
-    /// `baml.errors.Context`: what a handler's context local receives, for
-    /// every error.
     fn error_context_ty(&self) -> RuntimeTy {
         RuntimeTy::Class(self.baml_decl("errors", "Context"), Box::new([]))
     }
 
-    /// A MIR type rendered canonically, for a message.
     fn spelled(&self, ty: &RuntimeTy) -> baml_type::RuntimeTy {
         let runtime = self.runtime();
         ty.map_heads(&mut |decl| runtime.wire(decl))
@@ -2573,8 +1856,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         class_args: &[Tir2Ty],
         target_tn: &DeclName,
     ) -> Option<InterfaceTypeView> {
-        // In-body `implements` blocks are SOURCE data; a served class's
-        // witnesses are impl rows, read through the impl registry instead.
         let DeclRef::Source(class_loc) = layout::class_ref_of(self.db, class_qtn)? else {
             return None;
         };
@@ -2602,18 +1883,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         None
     }
 
-    /// The realized view of the `target_tn` interface a receiver of type `actual_ty`
-    /// provides — through its own `requires` closure for an interface-existential
-    /// receiver, or through one of its impls (own or `requires`-elaborated views) for
-    /// a concrete-headed receiver, enumerated via the canonical L1 substrate.
     fn realized_interface_view_for(
         &self,
         actual_ty: &Tir2Ty,
         target_tn: &DeclName,
     ) -> Option<InterfaceTypeView> {
-        // An existential receiver carries its own view; `target_tn` may be the
-        // interface itself or a `requires` parent (e.g. an `Iterator` value's
-        // `Iterable` view).
         if let Tir2Ty::Interface(qtn, args, assoc) = actual_ty {
             return self
                 .interface_closure_type_name_views(&qtn.clone(), args, assoc)?
@@ -2700,10 +1974,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.lower_expr(collection, Place::local(coll_local))?;
 
         let (iterable_tn, iterable_args, iterable_assoc) = iterable_view;
-        // A bare `Iterable` view pins nothing — iterating a `T extends Iterable`
-        // or an unpinned existential reaches here with an empty binding list.
-        // The element is then the projection `(collection as Iterable).Item`,
-        // which the runtime resolves from the receiver.
         let item_tir_ty = match Self::associated_binding_ty(&iterable_assoc, "Item") {
             Some(item) => item,
             None => Tir2Ty::AssociatedTypeProjection {
@@ -2720,9 +1990,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         let iterator_tn = self.baml_decl("iter", "Iterator");
         let iter_method = Name::new("iter");
-        // The iterator `iter()` returns: `Iterator<Item = .., Error = ..>`
-        // with the bindings the view pins, and the collection's own
-        // projections for those it does not.
         let iterator_assoc: Vec<(Name, Tir2Ty)> = ["Error", "Item"]
             .into_iter()
             .map(|member| {
@@ -2747,10 +2014,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             iterator_assoc.into_boxed_slice(),
         ));
         let iter_local = self.temp(iter_ty);
-        // `collection.iter()` on the collection's `Iterable` view, lowered as a
-        // dispatch; the dispatch rewrite at the end of optimization
-        // (`crate::dispatch`) makes it a direct call when the collection's
-        // type is exact.
         self.emit_virtual_call(
             coll_local,
             &iterable_tn,
@@ -2779,13 +2042,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         self.builder.set_current_block(bb_header);
         let next_method = Name::new("next");
-        // `Iterator.next` returns `Self.Item | Done`.
         let next_local = self.checked_temp(crate::ir::union_of(
             self.hir_facts(),
             [elem_ty.clone(), self.baml_iter_done_ty()],
         ));
-        // `iterator.next()`: the iterator value's concrete adapter class resolves
-        // its own `Iterator` impl at runtime.
         self.emit_virtual_call(
             iter_local,
             &iterator_tn,
@@ -2799,7 +2059,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.emit_is_type_branch(next_local, self.baml_iter_done_ty(), bb_exit, bb_body)?;
 
         self.builder.set_current_block(bb_body);
-        // The element: `next`'s result past its `Done` test.
         let Place::Local(elem_local) = self.value_at(Place::local(next_local), elem_ty) else {
             unreachable!("a local's value at a type is a local");
         };
@@ -2817,14 +2076,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// A `for let` over a collection typed `never`: only the collection
-    /// runs, and the checker types the loop and the code after it as dead.
-    /// The collection need not end its block with a terminator (a call typed
-    /// `never` returns to a successor), so the block ends with an
-    /// unreachable, as `let … else` does. The body is still lowered, in a
-    /// dead block, so every binding it declares gets its local (the tripwire
-    /// in [`Self::verify_bindings_recorded`]), as the code after a `return`
-    /// is; the statements after the loop follow in another dead block.
     fn lower_dead_for_loop(
         &mut self,
         stmt_id: AstStmtId,
@@ -2862,12 +2113,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// Declares a local for every binding `pat_id` introduces without
-    /// matching the pattern: for a pattern in dead code whose scrutinee
-    /// never exists (a `for let` over `never`). HIR registered each binding
-    /// against the root pattern and [`Self::verify_bindings_recorded`]
-    /// expects a local for each, while a projection (a class field, a tuple
-    /// slot) would need a value's type that `never` does not have.
     fn declare_dead_pattern_bindings(
         &mut self,
         pat_id: AstPatId,
@@ -2922,26 +2167,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let file = func_loc.file(db);
 
         let func_data = baml_compiler2_hir::item_data::function_data(db, func_loc);
-        // The scope this function opened, from the recorded item↔scope index.
-        // Exact — no span match, so companion functions and synthesized `0..0`
-        // functions (which the old scan special-cased) resolve correctly.
         let func_scope_id = baml_compiler2_hir::item_data::function_scope(db, func_loc)
             .expect("every item-tree function has a recorded scope")
             .file_scope_id(db);
 
-        // --- Inference: the body's and parameter defaults' results ---
-        // Lookups dispatch through the `tir_*` accessors.
         let inference = tables.body();
         let expr_body = with_bare_global_paths(expr_body, inference);
 
-        // --- The package's alias environment and interface pre-filter ---
         let pkg_info = file_package(db, file);
         let pkg_id = pkg_info.root;
-        // The per-param bound CONJUNCTIONS (the dispatch view), from hir_ty's
-        // function_generic_bounds - the ONE declaration-bounds road (class
-        // prefix, interface Self env with its Self bound — associated types
-        // are projections, not slots — impl generics, own params). `T extends A & B`
-        // keeps both conjuncts.
         let generic_param_bounds: FxHashMap<ParamTy, Vec<baml_type::Interface>> =
             baml_compiler2_hir_ty::lower::function_generic_bounds(db, func_loc)
                 .into_iter()
@@ -2956,11 +2190,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 })
                 .collect();
 
-        // Class/enum/interface schema + resolved aliases, memoized per package
-        // (was rebuilt — and every class field re-lowered — per function).
         let pkg_data = package_lowering_data(db, pkg_id);
 
-        // --- Determine arity from function signature ---
         let sig = baml_compiler2_hir::signature::function_signature(db, func_loc);
         let arity = sig.params.len();
 
@@ -2973,7 +2204,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self_binding: None,
             loop_context: None,
             catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_function_body
+            exit_block: BlockId(0),
             tables,
             facts: baml_compiler2_hir_ty::facts::Facts::with_bounds(
                 db,
@@ -3010,10 +2241,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Create a lowering context for a top-level let binding.
-    ///
-    /// The let binding has no parameters — arity 0, no `func_loc`.
-    /// Type information is gathered from the `ScopeKind::Let` scope.
     #[expect(clippy::too_many_arguments)]
     fn new_for_let(
         db: &'db dyn crate::Db,
@@ -3034,14 +2261,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .expect("every item-tree let has a recorded scope")
             .file_scope_id(db);
 
-        // --- Inference: the initializer's results ---
-        // Lookups dispatch through the `tir_*` accessors.
         let inference = tables.body();
         let expr_body = with_bare_global_paths(expr_body, inference);
 
-        // --- The package's alias environment and interface pre-filter ---
         let pkg_id = file_package(db, file).root;
-        // Memoized per package (was rebuilt per let binding).
         let pkg_data = package_lowering_data(db, pkg_id);
 
         LoweringContext {
@@ -3053,7 +2276,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self_binding: None,
             loop_context: None,
             catch_rethrow_locals: Vec::new(),
-            exit_block: BlockId(0), // placeholder; overwritten in lower_let_body_inner
+            exit_block: BlockId(0),
             tables,
             facts: baml_compiler2_hir_ty::facts::Facts::new(db, pkg_id),
             lambda_param_tir_types: FxHashMap::default(),
@@ -3136,9 +2359,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         None
     }
 
-    /// Whether a nested closure captures `binding`, per HIR's capture analysis.
-    /// That analysis is complete before MIR runs: a capture through any depth
-    /// of nesting marks the binding in its declaring scope.
     fn binding_is_captured(&self, binding: BindingId) -> bool {
         let index = file_semantic_index(self.db, self.file);
         index
@@ -3147,8 +2367,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .is_some_and(|scope| scope.captured_bindings.contains(&binding))
     }
 
-    /// The place holding a binding's value: the local itself, or the cell
-    /// behind it when a closure captures the binding.
     fn value_place(&self, local: Local) -> Place {
         if self.builder.local_decl(local).is_captured {
             Place::Deref(CellId::Local(local))
@@ -3157,18 +2375,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The local holding the method's `self` parameter, while lowering the
-    /// method's own frame.
-    // BUG: inside a nested lambda `self` is a capture rather than a local, and
-    // capture analysis does not count a `default.<member>` root as a use of
-    // `self`, so `default.<method>` there - called or as a value - is an
-    // internal error.
     fn self_local(&self) -> Option<Local> {
         self.binding_locals.get(&self.self_binding?).copied()
     }
 
-    /// [`Self::binding_is_captured`] for the binding `name` introduces in
-    /// `pattern` at `site`.
     fn pattern_binding_is_captured(
         &self,
         pattern: AstPatId,
@@ -3188,8 +2398,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.binding_id_for_pattern_site_name(pattern, DefinitionSite::Statement(stmt_id), name)
     }
 
-    /// The captured locals among the bindings `stmt` declared (a `let`; any
-    /// other statement declares none). The statement must already be lowered.
     fn captured_locals_of_statement(&self, stmt: AstStmtId) -> Vec<Local> {
         let AstStmt::Let { pattern, .. } = self.body.stmts[stmt] else {
             return Vec::new();
@@ -3209,21 +2417,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Declare the local that holds the binding `name` introduces in `pattern`
-    /// at `site`, creating its cell if a closure captures it.
-    ///
-    /// This is the one way to obtain a local for a user-visible name: it
-    /// resolves the binding's HIR identity, records the local under it so name
-    /// resolution finds it, and — when HIR's capture analysis says a closure
-    /// captures the binding — declares the local captured, which cells it
-    /// right here, where the binding is created (a declaration inside a loop
-    /// thereby hands each iteration's closures their own cell). Emit the
-    /// initializing store after this, never before.
-    ///
-    /// The site is the construct HIR registered the binding under — a `let`,
-    /// `for`, or `while let` statement, a match/if-let/catch-arm pattern, or a
-    /// catch clause's own bindings — and it is part of the binding's identity,
-    /// so a lookup under the wrong site finds nothing.
     fn declare_binding(
         &mut self,
         pattern: AstPatId,
@@ -3248,10 +2441,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(local)
     }
 
-    /// Declare the local for parameter `param_idx` of the function or lambda
-    /// being lowered. A captured parameter is celled by the frame preamble
-    /// rather than here: the caller has already written its value into the
-    /// slot.
     fn declare_parameter(&mut self, param_idx: usize, name: &Name, ty: RuntimeTy) -> Local {
         let binding_id = BindingId::parameter(self.current_scope, param_idx);
         let local = if self.binding_is_captured(binding_id) {
@@ -3263,10 +2452,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         local
     }
 
-    /// Record that the binding `name` introduces in `pattern` at `site` is
-    /// held by `local`, a slot the runtime writes directly (a caught error or
-    /// its stack trace). Only for a binding no closure captures: a captured
-    /// binding owns a celled slot of its own, from `declare_binding`.
     fn bind_existing_local(
         &mut self,
         pattern: AstPatId,
@@ -3304,10 +2489,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn binding_id_for_path(&self, expr_id: AstExprId, name: &Name) -> Option<BindingId> {
-        // A path the checker resolved to a global names no local: TIR records
-        // a global root only where nothing shadows it. Its bare form can still
-        // spell one — `root.ns.name` lowers as `name` (`with_bare_global_paths`)
-        // — so the name lookups below must not see it.
         if self.tir_global_root(expr_id).is_some() {
             return None;
         }
@@ -3319,9 +2500,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Some(tagged_binding);
         };
 
-        // Tagged-template body parameters are synthetic MIR bindings. Prefer a
-        // HIR binding only when it is inside the tagged body scope, where it
-        // represents a real lexical shadow.
         let index = file_semantic_index(self.db, self.file);
         if index
             .ancestor_scopes(hir_binding.scope)
@@ -3338,14 +2516,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.binding_locals.get(&binding_id).copied()
     }
 
-    /// `root`, the place a path's root binding is held in, as the read at
-    /// `expr_id` sees it: `root` itself when its local is declared the type
-    /// the checker decided for this read, else a temp of that type holding a
-    /// copy of it. A read of a narrowed binding (`x` after `x is Foo`, a catch
-    /// binding in an arm) is a read at the narrowed type, which the binding's
-    /// own declaration is not; whatever projects from or calls on the root
-    /// then sees a local of the type it relies on. A root in a capture's cell
-    /// has no declaration here and is returned as it is.
     fn root_at_read_type(&mut self, expr_id: AstExprId, root: Place) -> Place {
         let (Place::Local(local) | Place::Deref(CellId::Local(local))) = root else {
             return root;
@@ -3359,9 +2529,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.value_at(root, read_ty)
     }
 
-    /// The place holding the value of the binding `name` resolves to at
-    /// `expr_id`: a local, or the value behind a cell for a captured binding
-    /// or a capture.
     fn place_for_path(&mut self, expr_id: AstExprId, name: &Name) -> Option<Place> {
         let binding_id = self.binding_id_for_path(expr_id, name)?;
         if let Some(&local) = self.binding_locals.get(&binding_id) {
@@ -3381,15 +2548,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         None
     }
 
-    /// Record that `local` holds `binding`.
     fn record_binding(&mut self, binding: BindingId, local: Local) {
         self.binding_locals.insert(binding, local);
         self.binding_types
             .insert(binding, self.local_decl_ty(local));
     }
 
-    /// Declare the value behind capture `index` of the body being lowered to
-    /// be of `binding`'s declared type.
     fn declare_capture(&mut self, index: usize, binding: BindingId) {
         let ty = self
             .binding_types
@@ -3398,12 +2562,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.builder.declare_capture(index, ty);
     }
 
-    /// Return the current lambda's capture index for `binding_id`, allocating a
-    /// fresh one (and signalling the parent to forward it via
-    /// `transitive_captures_needed`) when it isn't captured yet: a binding
-    /// of an enclosing body that an expression here, or a lambda nested
-    /// here, reads (e.g. a tagged-body param referenced from a nested
-    /// lambda).
     fn ensure_transitive_capture(&mut self, binding_id: BindingId) -> usize {
         if let Some(idx) = self
             .capture_indices
@@ -3423,24 +2581,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         idx
     }
 
-    /// Re-lower the `defer` bodies armed at `[defer_depth..]` of
-    /// `defer_stack`, in reverse declaration order (LIFO) — BEP-042.
-    ///
-    /// Each body is re-lowered INLINE (block-duplication) into a throwaway
-    /// temp so it reads the live enclosing locals at THIS exit point, per the
-    /// BEP's "final value" rule. Called at every non-throwing scope exit
-    /// (fall-through, `return`, `break`, `continue`). It does not truncate the
-    /// stack; the owning `lower_scoped_block` truncates, while divergent
-    /// callers leave it (a dead block follows). If a replayed body diverges
-    /// (e.g. `throw`), the remaining defers are emitted on the resulting dead
-    /// block and eliminated.
-    ///
-    /// A body is lowered unwinding to the handler in force where its defer was
-    /// armed (`ArmedDefer`): the pad of the defer armed before it, or the
-    /// enclosing `catch` — never its own pad, nor those of the defers armed
-    /// after it, which have already run here. So a throw out of a replayed
-    /// body runs the remaining (earlier-armed) defers once each, through
-    /// their pads, and never re-runs the body itself.
     fn replay_defers_to_depth(&mut self, defer_depth: usize) -> Lowered<()> {
         let defers: Vec<ArmedDefer> = self.defer_stack[defer_depth..].to_vec();
         if defers.is_empty() {
@@ -3458,11 +2598,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// Lower one copy of a `defer` body shielded from cancellation: its
-    /// blocks are stamped `shielded`, and the engine does not deliver
-    /// `Cancelled` to a thread executing inside them (or in a callee called
-    /// from them), so cleanup may suspend (BEP-034's shield, implicit for
-    /// `defer`). A throw out of the body simply leaves the shielded blocks.
     fn lower_shielded_defer_body(&mut self, body: AstExprId) -> Lowered<()> {
         self.shielded(|this| {
             let ty = this.expr_ty(body)?;
@@ -3471,10 +2606,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// Lower with `f` shielded from cancellation: the blocks it creates are
-    /// stamped `shielded`, and the shield closes when it returns, so a shield
-    /// is never opened without being closed, and nested ones close innermost
-    /// first.
     fn shielded<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let shield = self.builder.enter_shield();
         let result = f(self);
@@ -3482,12 +2613,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         result
     }
 
-    /// Every binding HIR registered in the scopes this body lowers has a
-    /// local: the tripwire for a declaration site that bypassed
-    /// `declare_binding`. Nested lambda subtrees are skipped — they are
-    /// lowered in their own context, which runs this check when it builds —
-    /// and so are the statements of `unlowered_block`, a desugared block the
-    /// lowering replaced wholesale (a tagged template's static layout).
     fn verify_bindings_recorded(
         &self,
         root_scope: FileScopeId,
@@ -3544,8 +2669,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Get the `baml_type::RuntimeTy` for an expression by looking up in the aggregated map
-    /// and converting from TIR `Ty`. Uses `current_metadata_scope` as the arena namespace.
     fn expr_metadata_key(&self, expr_id: AstExprId) -> ExprMetadataKey {
         ExprMetadataKey::new(self.current_metadata_scope, expr_id)
     }
@@ -3554,17 +2677,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         (self.current_metadata_scope, pat_id)
     }
 
-    // --- Inference views ---
-    //
-    // Point lookups into `hir_ty`'s results for the arena being lowered
-    // (`self.inference`): the body's, or its parameter defaults', borrowed
-    // as recorded. Each result is keyed by the arena's own ids, so an id
-    // names its expression only together with that result.
-
-    /// The checker's type for an expression. It types every expression of a
-    /// body it accepts, so a missing entry is an internal inconsistency: an
-    /// expression the checker was never given, or one read against the
-    /// other arena's results. Never a type to stand in for.
     fn tir_expr_type(&self, expr: AstExprId) -> Lowered<&'db Tir2Ty> {
         self.inference
             .type_of_expr
@@ -3573,8 +2685,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .ok_or_else(|| self.internal_error("no type recorded for expression", expr))
     }
 
-    /// The checker's type for a pattern node. It records one for every
-    /// pattern it lowers, so a missing entry is an internal inconsistency.
     fn tir_pat_type(&self, pat: AstPatId) -> Lowered<&'db Tir2Ty> {
         self.inference
             .type_of_pat
@@ -3597,14 +2707,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference.member_resolutions.get(&expr)
     }
 
-    /// The interface view and field index a recorded member resolution carries
-    /// when it is a virtual-field read — source or mounted interface alike; every
-    /// other resolution kind is `None`. Authoritative, and preferred over
-    /// re-deriving a view from the receiver's type: it is what the type checker
-    /// actually resolved through, which is the only thing that answers a *union*
-    /// receiver, where the serving interface is the one every arm shares and is
-    /// not recoverable from the receiver type alone. The one projection both the
-    /// expression road and the path ladder read the checker's answer through.
     fn virtual_field_view_of(
         resolution: &crate::inference_provider::MemberResolution<'_>,
     ) -> Option<(InterfaceTypeView, u32)> {
@@ -3621,12 +2723,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Some(((tn.clone(), args.clone(), assoc.clone()), *field_index))
     }
 
-    /// The interface view a recorded member resolution dispatches a method
-    /// through, when it is a virtual slot bound to its receiver; every other
-    /// resolution kind is `None`. The method twin of
-    /// [`Self::virtual_field_view_of`]: the view the type checker resolved
-    /// the access through, read rather than derived again from the
-    /// receiver's type.
     fn virtual_method_view_of(
         resolution: &crate::inference_provider::MemberResolution<'_>,
     ) -> Option<InterfaceTypeView> {
@@ -3648,12 +2744,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Self::virtual_field_view_of(self.tir_resolution(expr)?)
     }
 
-    /// The recorded virtual-field view of member segment `seg_idx` of a path
-    /// ladder (1-based within the path: segment 0 is the root). The checker
-    /// records one resolution per member segment and the writeback finalizes
-    /// each, so a ladder's interface field reads resolve exactly like an
-    /// expression's — through the interface the access was CHECKED against,
-    /// never re-derived from the segment's type.
     fn tir_path_segment_virtual_field_view(
         &self,
         expr: AstExprId,
@@ -3667,7 +2757,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference.is_exhaustive_match(expr)
     }
 
-    /// The value-rooted ladder recorded for a path expression.
     fn tir_path(
         &self,
         expr: AstExprId,
@@ -3682,8 +2771,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|segment| segment.ty.as_ty())
     }
 
-    /// The top-level `let` TIR resolved this path expression's leading
-    /// segments to, with how many segments name it.
     fn tir_global_root(
         &self,
         expr: AstExprId,
@@ -3698,8 +2785,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|segment| segment.ty.as_ty())
     }
 
-    /// The resolution of member segment `member_index` (0 = the first member
-    /// after the root) of a fully resolved ladder.
     fn tir_path_member_resolution(
         &self,
         expr: AstExprId,
@@ -3708,8 +2793,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.tir_path(expr)?.member_resolution(member_index)
     }
 
-    /// The final segment's resolution of a fully resolved ladder — what a
-    /// value-rooted path names.
     fn tir_path_final_resolution(
         &self,
         expr: AstExprId,
@@ -3733,26 +2816,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn convert_tir_ty_for_runtime(&self, ty: &Tir2Ty) -> RuntimeTy {
-        // Resolve associated-type projections against the bounds the compiler
-        // knows statically; anything still symbolic — a `TypeVar` or a
-        // projection off one — is kept faithfully so the runtime can resolve it
-        // from the receiver's actual type. We deliberately do *not* erase type
-        // variables: `RuntimeTy` carries them, and erasing to `unknown` would
-        // throw away the information needed to resolve the type at run time.
-        //
-        // An effect parameter with no frame slot is erased first, so the
-        // normal form is of the type MIR declares: a union the erasure gave
-        // an `unknown` member is `unknown`.
         let erased = Self::runtime_ready_ty(ty.clone());
         self.runtime()
             .convert(&self.resolve_ty_projections(&erased))
     }
 
-    /// A checked type's runtime representation: literal freshness is a
-    /// compile-time property and drops, and a slotless effect parameter has
-    /// no frame slot to name. The error sentinel is NOT handled here - a
-    /// checked world carries none (`baml_db::CheckedWorld`'s walker), and
-    /// one that slipped through is refused loudly by the conversion.
     fn runtime_ready_ty(ty: Tir2Ty) -> Tir2Ty {
         match ty {
             Tir2Ty::TypeVar(param) if is_slotless_effect_param(&param) => Tir2Ty::Unknown,
@@ -3805,10 +2873,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 member,
             } => Tir2Ty::AssociatedTypeProjection {
                 base: Box::new(Self::runtime_ready_ty(*base)),
-                // The interface annotation carries component types (generics and
-                // associated-type bindings); erase compiler-only types within them
-                // too, matching the `Tir2Ty::Interface` arm above. (The field is an
-                // `Interface` after the interface-object refactor, not a `Ty`.)
                 interface: Box::new(interface.map_tys(|ty| Self::runtime_ready_ty(ty.clone()))),
                 member,
             },
@@ -3816,19 +2880,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The interface *view* a receiver of this static type dispatches through, for
-    /// the `member` being accessed — its own for an existential, its bound's for a
-    /// type variable, its resolved bound's for a projection. `None` for concrete
-    /// receivers: their providing interface is resolved by
-    /// [`Self::dispatch_target_for_concrete`].
-    ///
-    /// `member` is not optional: a dispatch view exists only to key a member access,
-    /// and which view is correct depends on the member. A bound list is a
-    /// *conjunction*, so under `T extends A & B` a member may be declared by either
-    /// conjunct while the emitted `virtual_call` names just one interface. Choosing
-    /// without the member — as this did while a bound could only be a single
-    /// interface — keys the call on an interface that need not declare it, which the
-    /// VM then cannot resolve.
     fn interface_dispatch_target_for_member(
         &self,
         ty: &Tir2Ty,
@@ -3877,8 +2928,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The interface view an *expression* receiver dispatches through for `member`
-    /// — see [`Self::interface_dispatch_target_for_member`].
     fn interface_dispatch_target_for_expr_member(
         &self,
         expr_id: AstExprId,
@@ -3895,10 +2944,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .or_else(|| self.written_qualifier_interface_view(expr_id, member)))
     }
 
-    /// Member lookup has already chosen fields, inherent methods and the
-    /// method a statically matched impl provides; each of those is called
-    /// directly. Only virtual interface slots (or accesses without a
-    /// resolution record) may use the type-based interface dispatch fallback.
     fn allows_interface_method_dispatch(&self, access: AstExprId) -> bool {
         use crate::inference_provider::MemberResolution;
 
@@ -3921,9 +2966,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             )
     }
 
-    /// The interface view used to lower a member-access expression. Optional
-    /// member access has already guarded the null branch before the member is
-    /// evaluated, so dispatch must use the non-null receiver type.
     fn dispatch_target_for_member_access(
         &self,
         access: AstExprId,
@@ -4046,30 +3088,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// An interface-item call, keyed off the TIR record rather than the
-    /// spelling: any callee that resolves UNBOUND to an interface slot —
-    /// `(Base as I).m(..)`, `I.m(..)`, `C.m(..)`, or a type-rooted member
-    /// access such as `K.extends` (a contextual-keyword member is not
-    /// accepted as a path segment) — or to a statically matched impl's
-    /// method through a type (`Widget.make(..)`, a served package's
-    /// `app.Widget.describe(w)`), and so carries its receiver (if any) as
-    /// the written first argument. A bound access carries its receiver in
-    /// the base and is routed by the member roads; `default.m(..)` binds
-    /// `default` as its receiver and has its own discipline. Both lanes
-    /// alike: a served interface or impl resolves exactly as a source one.
-    ///
-    /// Two dispatch forms, split by whether the method takes `self`:
-    /// - WITH a `Self`-typed argument, `Self` is DERIVED from it: the same
-    ///   open-world `VirtualCall` the member spelling emits, dispatching on
-    ///   that argument (`self` at 0, or the one required bare-`Self`
-    ///   parameter wherever it is declared).
-    /// - WITHOUT one, `Self` is PASSED: the resolved `Self` type becomes
-    ///   the type operand of a [`Rvalue::MakeVirtualFunction`], and the
-    ///   call proceeds as an ordinary indirect call of the resolved
-    ///   callable (every frame type arg is curried into the closure, so
-    ///   the call itself carries none). A virtual slot's `Self` is the
-    ///   recorded instantiation's slot 0; a matched impl's is its
-    ///   for-target realized at the carried frame.
     fn try_lower_interface_item_call(
         &mut self,
         expr_id: AstExprId,
@@ -4086,13 +3104,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(false);
         };
         match item {
-            // The checker resolved this call to a virtual slot, so it lowers
-            // through the slot or not at all. Declining here would hand it to
-            // the ordinary call road, which names the interface's own
-            // DECLARATION of the method: a required method has no body to
-            // call, and a default body would run in place of the
-            // implementor's own method. A frame the checker's plan and the
-            // interface's shape disagree about is an internal inconsistency.
             MethodCallee::Virtual {
                 interface, method, ..
             } => {
@@ -4106,11 +3117,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     ));
                 };
                 if let Some(self_arg) = shape.dispatch_param {
-                    // The dispatched road derives `Self` from the value of
-                    // argument `self_arg`, so it needs only the interface VIEW
-                    // (the static frame prefix); the method's own type args
-                    // — scoped `let type T = …` slots included — are lowered by
-                    // the virtual-call machinery itself.
                     let Some(plan) = self.tir_call_plan(expr_id).cloned() else {
                         return Err(self.internal_error(
                             &format!(
@@ -4156,10 +3162,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.emit_item_call_type_keyed(expr_id, callee, args, dest, rvalue)?;
                 Ok(true)
             }
-            // A statically matched impl's method, or the default it adopts:
-            // called directly over the owner frame the checker carried, then
-            // the method's own type arguments. The written arguments are the
-            // callee's, `self` among them when it takes one.
             MethodCallee::Concrete {
                 func,
                 frame_type_args,
@@ -4174,12 +3176,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The dispatched form of an interface-item call: the written argument
-    /// at `self_arg` — the method's one required `Self`-typed parameter,
-    /// `self` at `0` when the method takes a receiver — is the value the VM
-    /// derives `Self` from. The call plan covers every written argument in
-    /// declared order, `self` included, so the list is lowered ONCE and
-    /// passed whole.
     #[expect(clippy::too_many_arguments)]
     fn emit_item_call_dispatched(
         &mut self,
@@ -4193,13 +3189,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<bool> {
         let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
         if self_arg >= arg_operands.len() {
-            // Every other bail-out on this road returns before any lowering;
-            // this one cannot. The arguments are already emitted into the
-            // block, so falling through would re-lower them on the ordinary
-            // call road and evaluate a side-effecting argument twice. The
-            // dispatch parameter is a required one the call plan always
-            // binds, so a list too short to hold it is an internal
-            // inconsistency — fail at the origin.
             return Err(self.internal_error(
                 &format!(
                     "interface item call dispatches on argument {self_arg} but lowered only {} \
@@ -4221,9 +3210,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         )
     }
 
-    /// The type-keyed form of an interface-item call: the resolved callable
-    /// (a [`Rvalue::MakeVirtualFunction`]) called indirectly. `callee` is the
-    /// call's callee path, whose checked type the callable has.
     fn emit_item_call_type_keyed(
         &mut self,
         expr_id: AstExprId,
@@ -4270,9 +3256,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// Assign the type-keyed resolution of an UNBOUND interface-item
-    /// reference — a virtual slot's, from its recorded frame; a matched
-    /// impl method's, from its carried frame — to `dest`.
     fn lower_type_keyed_item_reference(
         &mut self,
         expr_id: AstExprId,
@@ -4286,8 +3269,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 let (interface, method) = (*interface, method.clone());
                 self.virtual_function_rvalue(expr_id, interface, &method)
             }
-            // A matched impl's method is the function itself, over the owner
-            // frame the checker carried and the reference's own type arguments.
             MethodCallee::Concrete {
                 func,
                 frame_type_args,
@@ -4304,8 +3285,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 unreachable!("an inherent method is not an interface item")
             }
         };
-        // TIR admitted it, so an unresolvable frame is an internal
-        // inconsistency — never the generic null placeholder.
         let rvalue = rvalue.ok_or_else(|| {
             self.internal_error(
                 "interface method reference has no resolvable frame",
@@ -4316,7 +3295,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The head an interface is, wherever it is declared.
     fn interface_type_name(&self, interface: InterfaceRef<'db>) -> DeclName {
         match interface {
             DeclRef::Source(iface_loc) => qualify_def(
@@ -4328,14 +3306,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The interface a head names, wherever it is declared; `None` when the
-    /// head names no interface.
     fn interface_ref_of_type_name(&self, name: &DeclName) -> Option<InterfaceRef<'db>> {
         layout::interface_ref_of(self.db, name)
     }
 
-    /// Whether a method callee takes a `self` receiver, wherever it is
-    /// declared.
     fn callee_takes_self(&self, callee: &MethodCallee<'db>) -> Lowered<bool> {
         match callee {
             MethodCallee::Inherent(func) | MethodCallee::Concrete { func, .. } => {
@@ -4354,10 +3328,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Whether a resolution names a METHOD for the call roads' receiver
-    /// handling. A source method counts by its mode; a served package's
-    /// callee by whether its row takes `self` (its statics take the
-    /// interface-item road before this predicate is asked).
     fn resolution_is_method_call(
         &self,
         resolution: &crate::inference_provider::MemberResolution<'db>,
@@ -4388,22 +3358,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Whether the method a virtual slot names takes a `self` receiver,
-    /// wherever the interface is declared. `None` when the slot cannot be
-    /// read at all.
     fn virtual_slot_takes_self(&self, interface: InterfaceRef<'db>, method: &Name) -> Option<bool> {
         self.interface_method_shape(interface, method)
             .map(|shape| shape.takes_self)
     }
 
-    /// The recorded instantiation frame of an interface-item reference,
-    /// split per the interface's shape: the STATIC prefix `[Self] ++
-    /// interface generics` (associated types are not slots; no surface
-    /// syntax can make the prefix runtime — turbofish binds the method's
-    /// OWN generics only), and the method's own type arguments as
-    /// templates, read in the running frame — written static args and
-    /// scoped runtime slots (`m<T>(…)` under `let type T = t`) alike, so
-    /// neither shape can fall off this road.
     fn interface_item_slots(
         &self,
         expr_id: AstExprId,
@@ -4414,8 +3373,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return None;
         }
         let prefix = plain_tys(&plan.type_args[..shape.own_start]);
-        // Written turbofish (static or runtime) reads the plan's slots, as
-        // every call does; an inferred suffix is static by construction.
         let generic_params = self.enclosing_generic_params();
         let own = if plan.slots.is_empty() {
             plan.type_args[shape.own_start..]
@@ -4431,10 +3388,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Some((prefix, own))
     }
 
-    /// Build the [`Rvalue::MakeVirtualFunction`] for an interface-item
-    /// reference from its recorded frame: the type-keyed resolution of the
-    /// `(Self, interface, item)` triple as a first-class callable. Shared by
-    /// the `self`-less call road and the value-position roads.
     fn virtual_function_rvalue(
         &mut self,
         expr_id: AstExprId,
@@ -4445,8 +3398,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let iface_tn = self.interface_type_name(interface);
         let (prefix, own) = self.interface_item_slots(expr_id, &shape)?;
         let generic_params = self.enclosing_generic_params();
-        // A `Self` that decides the method names it, over its owner frame
-        // and the reference's own type arguments.
         if let crate::dispatch::Decision::Direct(resolved) = crate::dispatch::decide(
             self.db,
             &generic_params,
@@ -4493,9 +3444,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .iter()
                 .map(|ty| to_template(self, ty))
                 .collect(),
-            // Associated types are OUTPUTS of the impl match, never frame
-            // slots (`own_start == 1 + interface_generics`) — dispatch keys
-            // on head + args alone.
             associated_types: Box::new([]),
         };
         let self_ty = to_template(self, &prefix[0]);
@@ -4509,9 +3457,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// The value slots a checked call pushes. The plan describes the written
-    /// arguments; an unbound method call (`Class.method(obj, x)`) and a virtual
-    /// call also pass the receiver as one leading value slot.
     fn call_argument_layout(
         &self,
         expr_id: AstExprId,
@@ -4525,11 +3470,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         match value_count.checked_sub(layout.len()) {
             Some(0) => {}
             Some(1) => layout.0.insert(0, None),
-            // The layout has one slot per declared parameter while `value_count`
-            // is what the call site pushes, so they can only disagree when the
-            // call is arity-wrong — which a CHECKED program cannot contain.
-            // Carrying on with no layout would emit a call whose slots nothing
-            // describes.
             _ => {
                 return Err(self.internal_error(
                     &format!(
@@ -4544,10 +3484,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(Some(layout))
     }
 
-    /// Emit an ordinary indirect call of an already-resolved callable value:
-    /// no type args (the callable curries its complete frame). Mirrors the
-    /// shared call tail's destination normalization — a projection
-    /// destination calls into a temp and assigns through in the resume block.
     fn emit_resolved_indirect_call(
         &mut self,
         callee_op: Operand,
@@ -4573,10 +3509,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The interface view a WRITTEN qualifier names, for either spelling that
-    /// carries one: `expr.upcast<I>()` and `(Base as I).item`. Both pin which
-    /// interface the member dispatches through; only where the receiver comes
-    /// from differs, and that is the caller's concern.
     fn written_qualifier_interface_view(
         &self,
         expr_id: AstExprId,
@@ -4619,48 +3551,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 if &resolved != ty {
                     return self.class_dispatch_target_for_tir_ty(&resolved);
                 }
-                // An unreduced projection's bounds are interface constraints, and
-                // an interface is never a class, so only the reduction above can
-                // name one.
                 None
             }
-            // A type variable has no class dispatch target: its bounds are
-            // interface constraints, and an interface is never a class.
             Tir2Ty::TypeVar(..) => None,
             _ => None,
         }
     }
 
-    /// BEP-044 wf3 #G7: for a *concrete* receiver whose
-    /// method is provided by a blanket / out-of-body `implements … for …` rule
-    /// (not an in-body block), find the single interface that provides `method`
-    /// so a direct `recv.method()` dispatches through the normal interface
-    /// switch. Returns the interface view. TIR has already rejected the
-    /// ambiguous (>1 interface) case with E0121, so the first declaring match
-    /// is unambiguous for a compiling program.
-    /// Every impl block applying to `recv` — a concrete-headed receiver, possibly
-    /// carrying the enclosing function's rigid type variables — enumerated through
-    /// the canonical L1 substrate, with each impl's generic bounds discharged by
-    /// the canonical algebra against this scope's bounds. Structural roots
-    /// are kept only when their `requires` closure reaches `target_tn`.
     fn l1_impl_views_for_recv(
         &self,
         recv: &Tir2Ty,
         target_tn: &DeclName,
     ) -> Vec<InterfaceTypeView> {
-        // hir_ty's substrate: alias transparency and impl-bound discharge
-        // are internal to it (its own facts). Dispatch is by BASE type
-        // (hir_ty's operand-dispatch discipline) - a literal-typed
-        // receiver probes as its base primitive; realized view members
-        // reduce through the oracle before becoming dispatch types (the
-        // requires-closure rule).
         let recv = widen_literal_bases(recv);
         baml_compiler2_hir_ty::impls::impl_views_for_type(
             self.db,
             baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
             &recv,
-            // Structural roots are bare names; keep those whose closure
-            // reaches the target.
             |name| {
                 self.interface_closure_type_name_views(name, &[], &[])
                     .is_some_and(|views| views.iter().any(|(tn, _, _)| tn == target_tn))
@@ -4683,20 +3590,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         .collect()
     }
 
-    /// The interface a *concrete* receiver provides `method` through — the realized
-    /// view of the impl whose interface (or its `requires` closure) declares it.
-    /// `None` for non-concrete receivers (interfaces/type-vars take their view from
-    /// the type itself) and for methods no impl provides.
     fn dispatch_target_for_concrete(
         &self,
         recv_ty: &Tir2Ty,
         method: &Name,
     ) -> Option<InterfaceTypeView> {
-        // A literal-typed receiver is concrete and dispatches as its base
-        // primitive — the same widening `l1_impl_views_for_recv` applies below,
-        // hoisted so the kind test admits `(3.0).cmp(x)` rather than dropping it
-        // to the direct-call path, which would name an interface-keyed global
-        // that a required method has no body for.
         let recv_ty = &widen_literal_bases(recv_ty);
         if let Tir2Ty::Tuple(_) = recv_ty {
             let compare = self.baml_decl("ops", "Compare");
@@ -4705,12 +3603,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .and_then(|interface| self.interface_method_shape(interface, method))
                 .map(|_| (compare, Box::default(), Box::default()));
         }
-        // Only concrete receivers — interfaces/type-vars dispatch via the
-        // arms above. Containers are concrete too (`implements<T> I for T[]`),
-        // and so is a reflected type value (`reflect.Type` is its canonical
-        // class: `implement baml.ToString for reflect.Type` provides its
-        // `to_string`, and a runtime compile — with no stdlib source to
-        // devirtualize against — can reach that body only by dispatching).
         if !matches!(
             recv_ty,
             Tir2Ty::Class(..)
@@ -4736,25 +3628,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         ) {
             return None;
         }
-        // Fast pre-filter: a member name no in-scope interface declares can
-        // never dispatch through an impl, so skip the per-call impl enumeration
-        // entirely. `l1_impl_views_for_recv` probes every impl block's pattern
-        // against the receiver (each probe running alias normalization / subtype
-        // checks via the canonical algebra), so this hash lookup collapses the
-        // dominant "plain method / field access" case — where the accessed
-        // member is not an interface method — to O(1). Correctness: the set is
-        // the union of every method declared by any reachable interface, so any
-        // name that COULD dispatch is still present and falls through to the
-        // full enumeration + `mir_interface_declares_method` check below.
         if !self.interface_method_names.contains(method) {
             return None;
         }
         self.canonical_dispatch_view(recv_ty, method)
     }
 
-    /// Whether `iface_qtn` or any interface in its `requires` closure declares a
-    /// method named `method`. Mirrors the TIR-side check; used by
-    /// `dispatch_target_for_concrete`.
     fn mir_interface_declares_method(&self, iface_qtn: &DeclName, method: &Name) -> bool {
         let Some(root) = layout::interface_ref_of(self.db, iface_qtn) else {
             return false;
@@ -4766,27 +3645,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             })
     }
 
-    /// Whether `tn` names an interface declaration, wherever it is declared.
-    ///
-    /// A direct question about the name, not a lookup in a set of known
-    /// implementors: an interface with no implementors in this compilation is still
-    /// an interface, and one with implementors elsewhere is not more of one.
     fn is_interface_type_name(&self, tn: &DeclName) -> bool {
         self.interface_ref_of_type_name(tn).is_some()
     }
 
-    /// What the interface named by `iface_tn` says `member` is, DIRECTLY — in
-    /// its own declaration, not via its `requires` closure — wherever the
-    /// interface is declared (`hir_ty::layout::interface_member`). `None` means
-    /// the name is not an interface this compilation can read at all — which
-    /// is not the same as "the member is absent" (see
-    /// [`InterfaceMember::Undeclared`]).
     fn interface_declares(&self, iface_tn: &DeclName, member: &Name) -> Option<DeclaredMember> {
         self.decl_interface_declares(iface_tn, member)
     }
 
-    /// [`Self::interface_declares`] keyed on a resolved declaration name — the
-    /// form the `requires` walk already holds.
     fn decl_interface_declares(
         &self,
         iface_decl: &DeclName,
@@ -4796,20 +3662,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         layout::interface_member(self.db, interface, member)
     }
 
-    /// THE interface member resolution: what `member` means in `view`, and
-    /// which interface of `view`'s `requires` closure says so.
-    ///
-    /// One walk answers every road's question ([`InterfaceMember`] is the full
-    /// state space), so the call roads, the field roads, and the bound-method
-    /// road cannot disagree about what a name is.
-    ///
-    /// `view`'s own interface is consulted first (BEP-044 member
-    /// disambiguation: the receiver's interface picks its own version), then
-    /// the nearest required ancestor. `requires` is a bound, not inheritance,
-    /// so an ancestor-declared member is served by the implementor's separate
-    /// impl of that ancestor — at the ancestor's own field index, and keyed on
-    /// the ancestor for dispatch — which is why the answer carries the
-    /// DECLARING view rather than the one asked about.
     fn resolve_interface_member(&self, view: &InterfaceTypeView, member: &Name) -> InterfaceMember {
         let found = |declaring: InterfaceTypeView, declared| match declared {
             DeclaredMember::Method => InterfaceMember::Method { declaring },
@@ -4818,9 +3670,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if let Some(declared) = self.interface_declares(&view.0, member) {
             return found(view.clone(), declared);
         }
-        // The closure walk repeats the root view at index 0; it was just
-        // checked, and re-checking it is harmless (same answer, one extra
-        // lookup) — so the walk is consumed whole rather than sliced.
         self.interface_closure_type_name_views(&view.0, &view.1, &view.2)
             .and_then(|views| {
                 views.into_iter().find_map(|v| {
@@ -4831,21 +3680,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .unwrap_or(InterfaceMember::Undeclared)
     }
 
-    /// The interface view an interface-mediated CALL of `member` keys on, or
-    /// `None` when the call must not dispatch at all.
-    ///
-    /// The call-road reading of [`Self::resolve_interface_member`], stated
-    /// once for every road that lowers a call: a METHOD dispatches on its
-    /// declaring interface (a `requires` ancestor's impl is where the method
-    /// lives, so keying on the receiver's own interface would miss it); a
-    /// FIELD is not dispatchable, whatever its type, and the caller must fall
-    /// through to the value road (read through the virtual-field view, then
-    /// call the value indirectly); an UNDECLARED name declines too. Every
-    /// interface's declaration is readable by identity, on either lane, so
-    /// "undeclared" is a fact about the closure, not a gap in what this
-    /// compilation can see. Dispatching an undeclared method on the view as
-    /// given would emit a `VirtualCall` the VM refuses at run time
-    /// ("interface `I` declares no method `m`").
     fn dispatch_view_for_call(
         &self,
         view: &InterfaceTypeView,
@@ -4864,25 +3698,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> InterfaceTypeView {
         match self.resolve_interface_member(view, method) {
             InterfaceMember::Method { declaring } => declaring,
-            // A FIELD is not dispatchable and an UNDECLARED member has no
-            // declaring interface on either lane; the call roads decline both
-            // before reaching here (`dispatch_view_for_call`). Neither can
-            // name a better view than the one asked about, so dispatch stays
-            // keyed on it — never a silent re-targeting.
             InterfaceMember::Field { .. } | InterfaceMember::Undeclared => view.clone(),
         }
     }
 
-    /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
         self.tir_expr_type(expr_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// Compute the `TyTemplate` slice for the class-level type args of a class
-    /// construction expression.
-    ///
-    /// Empty for a non-generic class.
     fn class_type_arg_templates(&self, expr_id: AstExprId) -> Lowered<Vec<TyTemplate>> {
         let generic_params = self.enclosing_generic_params();
         Ok(match self.tir_expr_type(expr_id)? {
@@ -4894,10 +3718,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         })
     }
 
-    /// The element-type template for an array-literal expression — the `T` of
-    /// its `T[]` static type — for [`Rvalue::Array`]. A generic element maps to
-    /// a `TypeArgRef` so it resolves against the frame's type args at runtime.
-    /// The checker types every array literal as a list.
     fn array_element_template(&self, expr_id: AstExprId) -> Lowered<TyTemplate> {
         let generic_params = self.enclosing_generic_params();
         match self.tir_expr_type(expr_id)? {
@@ -4924,9 +3744,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The key/value type templates for a map-literal expression — the `K`/`V`
-    /// of its `map<K, V>` static type — for [`Rvalue::Map`]. The checker
-    /// types every map literal as a map.
     fn map_kv_templates(&self, expr_id: AstExprId) -> Lowered<(TyTemplate, TyTemplate)> {
         let generic_params = self.enclosing_generic_params();
         match self.tir_expr_type(expr_id)? {
@@ -4938,12 +3755,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The type-argument templates of an object literal: its written type
-    /// args as TIR resolved them (the call plan keyed at the expression), or,
-    /// for `Box { … }`, the class type TIR inferred for it. Never re-lowered
-    /// from syntax (TIR binds each `T` at its lexical position so `defer`
-    /// bodies replayed under shadowing `let type` bindings keep their
-    /// original `ParamTy`).
     fn object_class_type_arg_templates(&mut self, expr_id: AstExprId) -> Lowered<Vec<TyTemplate>> {
         if let Some(plan) = self.tir_call_plan(expr_id).cloned()
             && !plan.slots.is_empty()
@@ -4958,23 +3769,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.class_type_arg_templates(expr_id)
     }
 
-    /// [`Self::tir_pat_type`] as a runtime type.
     fn pat_ty(&self, pat_id: AstPatId) -> Lowered<RuntimeTy> {
         self.tir_pat_type(pat_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// Get the TIR-inferred root segment type for a multi-segment Path expression.
-    /// Returns `None` if no root type was recorded (e.g. single-segment paths).
     fn path_root_ty(&self, expr_id: AstExprId) -> Option<RuntimeTy> {
         self.tir_path_root_type(expr_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// The global variable this path expression's root names, if any. The checker records every
-    /// such root (`InferenceResult::global_roots`), qualified (`root.ns.x`,
-    /// lowered here as the bare `x` it names — see `with_bare_global_paths`)
-    /// or bare.
     fn top_level_let_at(
         &self,
         expr_id: AstExprId,
@@ -4982,27 +3786,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.tir_global_root(expr_id).map(|root| root.binding)
     }
 
-    /// Whether a path expression's root names a top-level `let` — i.e. whether
-    /// it denotes a runtime **value** even though it is not a lexical binding.
     fn path_root_is_top_level_let(&self, expr_id: AstExprId) -> bool {
         self.top_level_let_at(expr_id).is_some()
     }
 
-    /// Materialize a **top-level `let`**'s current value into a temp, when
-    /// `name` resolves to one at this expression's position.
-    ///
-    /// A top-level binding is an initialized global, not a lexical local, so
-    /// such a name has no binding id and no `Place` of its own —
-    /// `place_for_path` correctly reports nothing. Every road that wants to
-    /// *use* the value (project a field off it, dispatch a method on it) has
-    /// to load it first; reporting "no place" as a null operand made a method
-    /// call on such a binding a VM type error naming `any`: `Type::of` reads a
-    /// null value as the top of the object lattice.
-    ///
-    /// The temp takes TIR's recorded root type when there is one. A method
-    /// call's callee path is typed by the callee road, which does not record a
-    /// root; there it takes the type TIR records for the path's segments that
-    /// name the binding.
     fn load_top_level_let_root(&mut self, expr_id: AstExprId) -> Lowered<Option<Local>> {
         let Some(global) = self.top_level_let_at(expr_id) else {
             return Ok(None);
@@ -5019,16 +3806,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let root_local = self.checked_temp(root_ty.clone());
         let global_id = self.interner.intern_global(global);
         self.assign_constant(Place::local(root_local), Constant::GlobalItem(global_id));
-        // Hand out a *materialized* copy rather than the global-read local.
-        // The first temp is defined as `Use(Constant::GlobalItem)`,
-        // which emit's analysis classifies as a pure constant and virtualizes —
-        // it is re-emitted at each use instead of being stored. Every consumer
-        // that takes an `Operand` is fine with that, which is why `v.join(…)`,
-        // `m.keys()` and every other container method work off the first temp.
-        // `Rvalue::Len` is the one consumer that takes a `Place`, and a
-        // virtualized place does not survive that road — `v.length()` read a
-        // slot nothing had written and the VM reported the null as `any`. The
-        // copy is an ordinary defined local, so the place is real.
         let materialized = self.checked_temp(root_ty);
         self.assign_operand(
             Place::local(materialized),
@@ -5037,30 +3814,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(Some(materialized))
     }
 
-    /// Get the TIR-inferred type of `segments[..=seg_idx]` for a multi-segment
-    /// local-rooted Path expression. Returns `None` if not recorded.
     #[allow(dead_code)]
     fn path_segment_ty(&self, expr_id: AstExprId, seg_idx: usize) -> Option<RuntimeTy> {
         self.tir_path_segment_type(expr_id, seg_idx)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// Build a `Span` from an expression's source range.
-    /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
         let sm = self.source_map.as_ref()?;
         let range = sm.expr_span(expr_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
-    /// Build a `Span` from a pattern's source range.
     fn span_for_pat(&self, pat_id: AstPatId) -> Option<baml_base::Span> {
         let sm = self.source_map.as_ref()?;
         let range = sm.pattern_span(pat_id);
         Some(baml_base::Span::new(self.file.file_id(self.db), range))
     }
 
-    /// Build a `Span` from a statement's source range.
     fn span_for_stmt(&self, stmt_id: AstStmtId) -> Option<baml_base::Span> {
         let sm = self.source_map.as_ref()?;
         let range = sm.stmt_span(stmt_id);
@@ -5068,25 +3839,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 }
 
-// ─── 3.1: lower_function_body ────────────────────────────────────────────────
-
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a, 'db> LoweringContext<'a, 'db> {
     fn lower_function_body(&mut self) -> Lowered<MirFunction> {
         let func_loc = self
             .func_loc
             .expect("lower_function_body called on non-function LoweringContext");
-        // The checker's signature is the one lowering of every written
-        // parameter, return and `self` type; MIR declares its locals from it.
         let signature = baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc);
 
-        // Return place _0
         let ret_ty = self.convert_tir_ty_for_runtime(&signature.ret);
         let ret = self.declare_local(Some(Name::new("_0")), ret_ty);
 
         let func_data = baml_compiler2_hir::item_data::function_data(self.db, func_loc);
         let func_span = baml_compiler2_hir::item_data::function_source_map(self.db, func_loc).span;
-        // Set the function-level span on the builder so MirFunction::span is populated.
         if let Some(bcu_span) = self
             .interner
             .intern_span(baml_base::Span::new(self.file.file_id(self.db), func_span))
@@ -5097,14 +3862,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let parameter_defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
 
-        // Parameter locals _1..=_n
         let mut takes_never = false;
         for (param_idx, param) in signature.params.iter().enumerate() {
             let param_ty = self.convert_tir_ty_for_runtime(&param.ty);
             takes_never |= matches!(param_ty, RuntimeTy::Never);
             if parameter_defaults.param_default(param_idx).is_some() {
-                // The caller may pass nothing here: the prologue binds the
-                // parameter's name to a local of its own.
                 let local = self.declare_maybe_omitted(param_ty);
                 self.binding_locals
                     .insert(BindingId::parameter(self.current_scope, param_idx), local);
@@ -5159,7 +3921,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.lower_trace_hook_prologue(func_loc)?;
         self.lower_cleanup_guard_prologue(func_loc, ret);
 
-        // Lower root expression into return place
         let root_expr = self.body.root_expr;
         if let Some(root) = root_expr {
             self.lower_expr(root, Place::local(ret))?;
@@ -5174,24 +3935,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
         optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
 
-        // Drain any lambda functions lowered during this function's body into the
-        // MirFunction's lambdas list.  The lambda_idx values in MakeClosure rvalues
-        // index into this vec.
         mir.lambdas = std::mem::take(&mut self.pending_lambdas);
 
         Ok(mir)
     }
 
-    /// Open a body's entry and exit blocks and continue in the entry.
     fn open_body(&mut self) {
         let entry = self.builder.create_block();
         self.exit_block = self.builder.create_block();
         self.builder.set_current_block(entry);
     }
 
-    /// Close the body [`Self::open_body`] opened: fall through to its exit
-    /// block, which returns. `scope`'s bindings must all have been recorded
-    /// (except under `skipped`).
     fn close_body(&mut self, scope: FileScopeId, skipped: Option<AstExprId>) {
         if !self.builder.is_current_terminated() {
             self.builder.goto(self.exit_block);
@@ -5203,36 +3957,21 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Take the finished body's builder, leaving an empty one in its place.
     fn take_builder(&mut self) -> MirBuilder {
         let empty = MirBuilder::new(self.builder.callee().clone(), 0);
         std::mem::replace(&mut self.builder, empty)
     }
 
-    /// End the current block as unreachable (as the entry of a function with
-    /// a parameter declared `never`, which no call passes) and lower what
-    /// follows into a block nothing enters.
     fn never_entered(&mut self) {
         self.builder.unreachable();
         self.enter_dead_block();
     }
 
-    /// Lower what follows into a block nothing enters (the code after a
-    /// `return`, `throw`, `break` or `continue`).
     fn enter_dead_block(&mut self) {
         let dead = self.builder.create_block();
         self.builder.set_current_block(dead);
     }
 
-    /// BEP-042 / BEP-093: emit the run-once guard prologue for a class's
-    /// in-body `implements baml.Cleanup { function cleanup(self) ... }` method:
-    ///
-    /// ```ignore
-    /// if (!baml._cleanup_begin(self)) { return null; }
-    /// ```
-    ///
-    /// Emitted in MIR lowering (after name resolution) so bare inherent
-    /// `cleanup` methods and methods of unrelated interfaces are never guarded.
     fn lower_cleanup_guard_prologue(&mut self, function: FunctionLoc<'db>, ret: Local) {
         if !baml_compiler2_hir_ty::layout::is_cleanup_finalizer(self.db, function) {
             return;
@@ -5285,8 +4024,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             );
             return Ok(());
         }
-        // The hook's settings when it takes them, `true` when it does not,
-        // and `null` when no hook runs.
         let with_settings = plan.arguments.contains(&HookArgument::Settings);
         let settings_ty = if with_settings {
             let trace = self
@@ -5405,7 +4142,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 )
             }
         };
-        // Declaration identity protects user hooks with the same spelling.
         if !self.lang().is(baml_base::LangPackage::Trace, root) || !namespace_is_empty {
             return None;
         }
@@ -5418,9 +4154,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// For each defaulted parameter, in order: the local the body reads the
-    /// parameter's name as, holding what the caller passed or else the
-    /// default, evaluated here. A default may read the parameters before it.
     fn lower_default_parameter_prologue(
         &mut self,
         func_data: &baml_compiler2_hir::item_data::FunctionData,
@@ -5436,8 +4169,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 unreachable!("every parameter is declared before the prologue")
             };
             let ty = self.local_decl_ty(param_local);
-            // A closure capturing the parameter captures this local, which is
-            // celled here, before either arm writes it.
             let value = if self.binding_is_captured(binding) {
                 self.declare_captured_local(Some(param.name.clone()), ty)
             } else {
@@ -5506,11 +4237,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// Lower a top-level let binding's initializer into a zero-arg `MirFunctionBody`.
-    ///
-    /// The resulting body has arity 0, a single `_0` return place declared
-    /// the global's value type (what every reader of the global is told),
-    /// and evaluates the initializer expression, leaving the result in `_0`.
     fn lower_let_body_inner(&mut self) -> Lowered<MirFunctionBody> {
         let value_ty = self
             .let_loc
@@ -5538,10 +4264,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(body)
     }
 
-    /// Lower a lambda expression into a nested `MirFunction` and emit a
-    /// `Rvalue::MakeClosure` assignment into `dest`. The completed
-    /// `MirFunction` is pushed into `self.pending_lambdas`; its index becomes
-    /// the `lambda_idx` in the emitted `MakeClosure` rvalue.
     fn lower_lambda(
         &mut self,
         func_def: &baml_compiler2_ast::LambdaDef,
@@ -5556,39 +4278,23 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let lambda_definition_span = self.span_for_expr(expr_id);
         let lambda_scope_id = self.closure_scope(expr_id).unwrap_or(self.current_scope);
 
-        // The body is an expression in the arena already installed — a lambda
-        // owns no `ExprBody`, so there is nothing to swap in.
         let Some(lambda_root) = func_def.body else {
             return Err(self.internal_error("lambda without body", expr_id));
         };
 
-        // BEP-042: a lambda body is its own cleanup region, so it never
-        // replays the parent's defers.
         let closure =
             self.enter_closure(lambda_callee, lambda_scope_id, func_def.params.len(), true);
-        // The lambda's definition span is its expression, so its metadata
-        // names the file its body's line table points into.
         if let Some(span) = lambda_definition_span
             && let Some(bcu_span) = self.interner.intern_span(span)
         {
             self.builder.set_span(bcu_span);
         }
 
-        // Keep the checked parameter types for interface dispatch inside the
-        // lambda, including inferred parameters and enclosing generic bounds.
         let saved_lambda_param_tir_types = self.lambda_param_tir_types.clone();
-        // BEP-062: the runtime signature (`reflect.signature`,
-        // `reflect.call_any`) is templated over the *enclosing* frame's slots:
-        // `MakeClosure` captures that frame's type args onto the closure, and
-        // the body's own `TypeArgRef`s index the same list, so substituting a
-        // closure value's captured args reconstructs its signature exactly.
         let sig_frame_params = self.enclosing_generic_params();
         let sig_template = |this: &Self, tir_ty: &Tir2Ty| {
             tir2_to_template(tir_ty, &this.runtime(), &sig_frame_params)
         };
-        // Inference owns every signature slot, whether written or omitted.
-        // Re-lowering annotations here loses solved `_` holes. Use the same
-        // checked types for locals, interface dispatch, and runtime reflection.
         let (param_types, return_type, throws_type) = match self.tir_expr_type(expr_id)?.clone() {
             Tir2Ty::Function {
                 params,
@@ -5616,7 +4322,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let sig_display_return_type = return_type.render_with(&self.display_viewpoint());
         let ret_local_ty = self.convert_tir_ty_for_runtime(&return_type);
 
-        // Declare return place _0, then parameter locals _1..=_n.
         let ret = self.declare_local(Some(Name::new("_0")), ret_local_ty);
 
         let mut sig_param_types = Vec::with_capacity(func_def.params.len());
@@ -5648,10 +4353,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let return_type = this.interner.intern_template(&sig_return_type);
             let throws_type = this.interner.intern_template(&sig_throws_type);
             lambda_mir.signature = Some(crate::ir::RuntimeSignature {
-                // A lambda carries neither a docstring nor generic parameters.
                 docstring: None,
                 display_type_params: Vec::new(),
-                // Its frame is the enclosing one, captured by `MakeClosure`.
                 type_param_names: frame_type_param_names(&sig_frame_params),
                 generic_param_bounds: Vec::new(),
                 display_param_types: sig_display_param_types,
@@ -5672,16 +4375,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The HIR lambda scope registered at `expr_id`'s span: the current
-    /// scope when the body has no source map, `None` when no scope is
-    /// registered there.
-    ///
-    /// Two functions can carry a closure at the *same* source span — an LLM
-    /// function and its synthesized companions (e.g. the `@spec` companion's
-    /// prompt closure) share the parent's ranges. A bare range match would
-    /// pick whichever lambda scope appears first in the file, binding the
-    /// closure to the *other* function's captures, so a scope nested within
-    /// the function being lowered is preferred.
     fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
         let Some(sm) = &self.source_map else {
             return Some(self.current_scope);
@@ -5693,10 +4386,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .or_else(|| index.lambda_scope_for(span))
     }
 
-    /// Start lowering a closure body of `arity` parameters in HIR scope
-    /// `scope`: the parent body's state is set aside, and the closure's HIR
-    /// captures become `Place::Capture` slots. `own_defers` gives the body a
-    /// cleanup region of its own.
     fn enter_closure(
         &mut self,
         callee: InlineCallee,
@@ -5704,15 +4393,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         arity: usize,
         own_defers: bool,
     ) -> ClosureBody {
-        // `captures` lists the exact binding identities the closure reads
-        // from enclosing scopes, so shadows are never collapsed by name.
         let captures: Vec<(Name, BindingId)> = file_semantic_index(self.db, self.file)
             .scope_bindings
             .get(scope.index() as usize)
             .map(|sb| sb.captures.clone())
             .unwrap_or_default();
-        // Always `Some`, even for no HIR captures, so that
-        // `ensure_transitive_capture` can extend it.
         let capture_indices = captures
             .iter()
             .enumerate()
@@ -5730,8 +4415,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 &mut self.current_metadata_scope,
                 MetadataScope::Body(scope),
             ),
-            // Each closure collects only its own direct children; the
-            // synthetic ordinals keep counting across the whole function.
             pending_lambdas: std::mem::take(&mut self.pending_lambdas),
             capture_indices: self.capture_indices.replace(capture_indices),
             transitive_captures_needed: std::mem::take(&mut self.transitive_captures_needed),
@@ -5748,10 +4431,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Finish the closure body `closure` (its body lowered into the current
-    /// block), restore the parent body, and return the `MakeClosure` that
-    /// builds it there. `finish` completes the built function before the
-    /// parent is restored.
     fn exit_closure(
         &mut self,
         closure: ClosureBody,
@@ -5768,7 +4447,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         } = closure;
         self.close_body(scope, skipped);
         let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
-        // A lambda cannot declare a default.
         let mut lambda_mir = self
             .take_builder()
             .build(baml_type::CallLayout::positional(arity));
@@ -5777,8 +4455,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         lambda_mir.lambdas = nested_lambdas;
         finish(self, &mut lambda_mir);
 
-        // Bindings inner closures needed that are not among this closure's
-        // HIR captures (an inner lambda reading a grandparent's variable).
         let newly_needed_transitive = std::mem::take(&mut self.transitive_captures_needed);
 
         self.builder = parent.builder;
@@ -5805,16 +4481,9 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             }
         }
 
-        // Each capture operand is the cell pointer itself, read in the
-        // restored parent: its local, its own capture, or — when the parent
-        // has neither — a new transitive capture of the parent, which its own
-        // parent passes through.
         let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_captures.len());
         for (_, binding_id) in &extended_captures {
             if let Some(&local) = self.binding_locals.get(binding_id) {
-                // The local holds the cell pointer only because HIR's capture
-                // analysis marked the binding when it was declared. A miss
-                // here is a HIR/MIR disagreement.
                 if !self.builder.local_decl(local).is_captured {
                     return Err(self.internal_error(
                         &format!("closure captures {local}, which was not declared captured"),
@@ -5838,8 +4507,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let lambda_idx = self.pending_lambdas.len();
         self.pending_lambdas.push(lambda_mir);
 
-        // The enclosing frame's type parameters, materialised by the closure
-        // at runtime; they resolve in the **outer** frame.
         let type_arg_templates = self
             .enclosing_runtime_type_arg_templates()
             .iter()
@@ -5853,11 +4520,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 }
 
-// ─── 3.1b: Tagged-template lowering (BEP-049 §10 / M4e.1) ─────────────────────
-
 impl<'db> LoweringContext<'_, 'db> {
-    /// The exported row a callee expression names, following the same
-    /// flat-vs-path-member precedence as the source-location helpers.
     fn external_callee(&self, callee: AstExprId) -> Option<ExternFunctionLoc<'db>> {
         match &self.body.exprs[callee] {
             AstExpr::Path(segments) if segments.len() >= 2 => self
@@ -5874,11 +4537,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// The exported row a callee names, ONLY when its package is
-    /// compiler-built (the precompiled stdlib): the one gate on trusting a
-    /// row's `builtin_kind` for compiler-owned lowering. Trust follows the
-    /// package the row's ADDRESS lives in — a blob cannot borrow another
-    /// package's trust by spelling its `target`.
     fn trusted_external_callee(
         &self,
         callee: AstExprId,
@@ -5890,17 +4548,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Some((function, extern_function_row(self.db, function)))
     }
 
-    /// Lower a tagged template (a `TAGGED_TEMPLATE_EXPR`) to a
-    /// `tag(body = <closure>)` call, where the closure builds a
-    /// `baml.TaggedString { parts, values }` from the template segments.
-    ///
-    /// The closure is hand-rolled (there is no AST `Expr::Lambda`): HIR
-    /// registered a `ScopeKind::Lambda` spanning the tagged-template expr so
-    /// captures are computed; we replicate `lower_lambda`'s skeleton but supply
-    /// the body params (from the tag's `body: (...) -> baml.TaggedString`
-    /// signature) and the array-builder body ourselves. The interpolation
-    /// expressions live in the *current* `ExprBody`, so unlike `lower_lambda`
-    /// we do NOT swap `self.body`/`self.source_map`.
     fn lower_tagged_template(
         &mut self,
         expr_id: AstExprId,
@@ -5909,20 +4556,11 @@ impl<'db> LoweringContext<'_, 'db> {
         segments: &[baml_compiler2_ast::TemplateSegment],
         dest: Place,
     ) -> Lowered<()> {
-        // ── Resolve the tag function. TIR (M4d.3) already validated it is a
-        //    //baml:tagged_string fn whose first param is
-        //    `body: (...) -> baml.TaggedString`; resolve again for its callee
-        //    + signature (the body-lambda param names/types). ──
         let tag_span_start = self
             .source_map
             .as_ref()
             .map(|sm| sm.expr_span(tag).start())
             .unwrap_or_default();
-        // Prefer the resolution TIR recorded for the tag expression. A qualified
-        // tag like `ai.prompt` is a multi-segment path whose `func_loc`
-        // lives in `resolutions` (`infer_multi_segment_path`); resolving only
-        // the bare last segment (`prompt`) in the user's scope would miss it.
-        // Fall back to bare-name resolution for unqualified, in-file tags.
         let tag_func_loc = self
             .tir_resolution(tag)
             .and_then(|r| resolution_func_loc(r))
@@ -5948,15 +4586,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 }
             });
         let Some(tag_func_loc) = tag_func_loc else {
-            // Unreachable in well-typed programs (TIR rejects non-function
-            // tags); guard so codegen never proceeds on a malformed tag.
             return Err(
                 self.internal_error("tagged-template tag did not resolve to a function", expr_id)
             );
         };
         let tag_callee = DeclRef::Source(tag_func_loc);
 
-        // ── Body-lambda params + closure type from the tag's `body` param. ──
         let tag_sig = baml_compiler2_hir::signature::function_signature(self.db, tag_func_loc);
         let tag_pkg_info = file_package(self.db, tag_func_loc.file(self.db));
         let tag_pkg_items = package_items(self.db, tag_pkg_info.root);
@@ -5998,21 +4633,11 @@ impl<'db> LoweringContext<'_, 'db> {
             _ => RuntimeTy::Null,
         };
 
-        // ── Static segment layout (text + interp only) → fixed-array fast path
-        //    (M4e.1a). `None` ⇒ a `${for}`/`${if}` block is present, so the
-        //    closure body lowers the desugared `body` flatten block instead
-        //    (M4e.1b). ──
         let static_layout = Self::collect_static_tagged_segments(segments);
 
-        // ── Hand-roll the body closure → an Operand. ──
         let closure_op =
             self.build_tagged_body_closure(expr_id, body, &body_params, closure_ty, static_layout)?;
 
-        // ── Emit `tag(closure)` → dest. The result is the template's value. ──
-        // The checker accepts only a tag whose frame is the effect of its
-        // `body` parameter (a tag with type parameters of its own needs
-        // explicit arguments, which a template cannot write); that effect is
-        // the body closure's.
         let frame = callable_generic_frame(self.db, tag_callee).params;
         let body_throws =
             match baml_compiler2_hir_ty::callable::callable_signature(self.db, tag_callee)
@@ -6054,10 +4679,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Flatten text/interpolation segments into `(parts, value_exprs)` honoring
-    /// `parts.len() == value_exprs.len() + 1`. Returns `None` if any
-    /// `${for}`/`${if}` block or value-less `${…}` is present (the flatten
-    /// body runs those).
     fn collect_static_tagged_segments(
         segments: &[baml_compiler2_ast::TemplateSegment],
     ) -> Option<(Vec<String>, Vec<AstExprId>)> {
@@ -6069,26 +4690,19 @@ impl<'db> LoweringContext<'_, 'db> {
             match seg {
                 TemplateSegment::Text(s) => cur.push_str(s),
                 TemplateSegment::Interp(e) => {
-                    // Close the current literal part, then record the value.
                     parts.push(std::mem::take(&mut cur));
                     values.push(*e);
                 }
-                // Statements, loops and branches run in the flatten body.
                 TemplateSegment::Effect { .. }
                 | TemplateSegment::For { .. }
                 | TemplateSegment::CStyleFor { .. }
                 | TemplateSegment::If { .. } => return None,
             }
         }
-        parts.push(cur); // trailing part (possibly empty) → parts.len()==values.len()+1
+        parts.push(cur);
         Some((parts, values))
     }
 
-    /// Hand-roll the tagged-template body closure, returning the closure value.
-    /// Replicates `lower_lambda`'s state-save / param-decl / build / capture /
-    /// `MakeClosure` skeleton, replacing the AST-body lowering with the
-    /// array-builder (`static_layout`). `self.body`/`self.source_map` are NOT
-    /// swapped — the interpolation exprs live in the current `ExprBody`.
     #[allow(clippy::cast_possible_truncation)]
     fn build_tagged_body_closure(
         &mut self,
@@ -6104,8 +4718,6 @@ impl<'db> LoweringContext<'_, 'db> {
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Tagged),
         };
 
-        // The HIR Lambda scope registered for this tagged template (its span
-        // == the tagged-template expr span; see HIR walk_tagged_template_body).
         let lambda_scope_id = self.closure_scope(expr_id).ok_or_else(|| {
             let span = self
                 .source_map
@@ -6118,23 +4730,15 @@ impl<'db> LoweringContext<'_, 'db> {
             )
         })?;
 
-        // NOTE: body/source_map are not swapped — the interpolation exprs live
-        // in the current (enclosing) ExprBody.
         let closure = self.enter_closure(lambda_callee, lambda_scope_id, body_params.len(), false);
         let saved_metadata_scope = closure.parent.metadata_scope;
         let saved_tagged_body_params = std::mem::take(&mut self.tagged_body_param_bindings);
-        // Body params have no HIR binding — record each
-        // name with the synthetic `BindingId::parameter` it is given below (same
-        // `self.current_scope` and index order as the declare loop), so
-        // `lower_path_expr` resolves `${param}` interps to the locals and a nested
-        // lambda referencing one can capture it transitively by that BindingId.
         self.tagged_body_param_bindings = body_params
             .iter()
             .enumerate()
             .map(|(idx, (n, _))| (n.clone(), BindingId::parameter(self.current_scope, idx)))
             .collect();
 
-        // Return place _0: the body builds a `baml.TaggedString`.
         let tagged_string = RuntimeTy::Class(
             layout::class_head(
                 self.db,
@@ -6144,10 +4748,6 @@ impl<'db> LoweringContext<'_, 'db> {
         );
         let ret = self.declare_local(Some(Name::new("_0")), tagged_string);
 
-        // Body params _1..=_n (the tag supplies their values when it calls body).
-        // Declared captured unconditionally: HIR has no binding for them to
-        // consult, and a nested lambda in an interpolation may capture one
-        // (one cell per param per template evaluation, a cold path).
         for (param_idx, (name, ty)) in body_params.iter().enumerate() {
             let local = self.declare_captured_local(Some(name.clone()), ty.clone());
             self.record_binding(BindingId::parameter(self.current_scope, param_idx), local);
@@ -6155,9 +4755,6 @@ impl<'db> LoweringContext<'_, 'db> {
 
         self.open_body();
 
-        // ── Body: construct `baml.TaggedString { parts, values }`. ──
-        // The static layout stands in for the desugared `body` block, whose
-        // own statements are then never lowered.
         let skipped_desugar = static_layout.is_some().then_some(body);
         match static_layout {
             Some((parts, value_exprs)) => {
@@ -6171,22 +4768,12 @@ impl<'db> LoweringContext<'_, 'db> {
                 );
                 self.builder.assign(
                     Place::local(parts_local),
-                    // Tagged-template literal parts are always strings.
                     Rvalue::Array(
                         crate::TyTemplate::from(crate::RealizedTy::string()),
                         parts_ops,
                     ),
                 );
 
-                // Interps lower in the closure scope (body-param refs →
-                // Place::Local, enclosing-local refs → Place::Capture), but
-                // their TIR types/resolutions were inferred INLINE in the
-                // enclosing body — keyed under the enclosing `MetadataScope`,
-                // not this synthetic lambda scope. Restore it so member/method
-                // resolution lookups hit the recorded entries (otherwise a
-                // method call `${ctx.m()}` misses its resolution and falls back
-                // to a map-element access → runtime `expected Map, got Instance`).
-                // Mirrors the `None` (dynamic-layout) arm below.
                 let prev_metadata_scope = self.current_metadata_scope;
                 self.current_metadata_scope = saved_metadata_scope;
                 let value_ops: Vec<Operand> = value_exprs
@@ -6200,7 +4787,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 );
                 self.builder.assign(
                     Place::local(values_local),
-                    // Tagged-template interpolated values are heterogeneous.
                     Rvalue::Array(
                         crate::TyTemplate::from(crate::RealizedTy::unknown()),
                         value_ops,
@@ -6223,21 +4809,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 );
             }
             None => {
-                // M4e.1b: a `${for}`/`${if}` block is present, so lengths are
-                // data-dependent. Lower the desugared `body` flatten block
-                // (built at AST lowering, type-checked by TIR): it builds
-                // `baml.TaggedString { parts, values }` via empty lists + `push`
-                // in real loops/branches. Body-param and capture references
-                // inside resolve through the closure scope / capture indices
-                // set up above (those don't use the metadata scope).
-                //
-                // The flatten block's exprs were inferred INLINE in the
-                // enclosing function (the tag isn't a real `Expr::Lambda`), so
-                // their TIR types/resolutions are keyed under the enclosing
-                // body's `MetadataScope` — not this synthetic lambda scope.
-                // Temporarily restore it so `expr_ty`/resolution lookups (e.g.
-                // resolving `parts.push(...)` to `Array.push` rather than a
-                // map-element access) hit the recorded entries.
                 let prev_metadata_scope = self.current_metadata_scope;
                 self.current_metadata_scope = saved_metadata_scope;
                 self.lower_expr(body, Place::local(ret))?;
@@ -6255,8 +4826,6 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 }
 
-// ─── 3.2: Core lower_expr dispatch ───────────────────────────────────────────
-
 impl LoweringContext<'_, '_> {
     fn lower_scoped_block(
         &mut self,
@@ -6269,23 +4838,8 @@ impl LoweringContext<'_, '_> {
         let defer_depth = self.defer_stack.len();
         let incoming_unwind = self.builder.unwind();
 
-        // BEP-042 Stage 2: a defer must also run when an exception propagates
-        // out of a *call* inside the block. Each defer makes the rest of the
-        // block unwind to a landing pad that replays that defer, then
-        // cascades to the next-outer pad / enclosing handler; a throw thus
-        // runs exactly the defers armed before it. The non-throwing exits —
-        // fall-through, return, break/continue — run the defers inline via
-        // `replay_defers_to_depth`, each unwinding to the handler in force
-        // where it was armed, so those copies never reach their own pad.
-        // (landing-pad block, the defer)
         let mut defer_pads: Vec<(BlockId, ArmedDefer)> = Vec::new();
         let mut shared_error: Option<Local> = None;
-        // BEP-042 cause chain: a throw inside a defer pad — a sibling defer that
-        // throws while the scope is already unwinding — is "during handling of"
-        // the in-flight error. All pads in this block share one baml.errors.Context
-        // slot; the throw funnel materializes the in-flight error into it when
-        // an error reaches a pad, and the next sibling defer's throw chains onto
-        // it. Lazily declared alongside `shared_error`.
         let mut shared_ctx: Option<Local> = None;
 
         for &stmt_id in stmts {
@@ -6295,21 +4849,11 @@ impl LoweringContext<'_, '_> {
             };
             match defer_body {
                 Some(body) => {
-                    // The error local stays `unknown`: it receives whatever
-                    // reaches the pad, and the checker records no throws
-                    // type for the region a defer protects. Only `rethrow`
-                    // reads it, which the verifier's rule for compiler
-                    // temporaries declared `unknown` allows.
                     let error_local = *shared_error
                         .get_or_insert_with(|| self.declare_local(None, RuntimeTy::Unknown));
                     let context_ty = self.error_context_ty();
                     let ctx_local =
                         *shared_ctx.get_or_insert_with(|| self.declare_local(None, context_ty));
-                    // The pad unwinds to the handler in force here — the
-                    // previous pad or the enclosing catch — never to itself.
-                    // `ctx_local` receives the in-flight error's
-                    // baml.errors.Context so a sibling defer that throws while
-                    // unwinding chains onto it (BEP-042 cause chain).
                     let pad = self.builder.create_handler_block(Landing {
                         error_local,
                         context_local: ctx_local,
@@ -6318,10 +4862,7 @@ impl LoweringContext<'_, '_> {
                         body,
                         unwind: self.builder.unwind(),
                     };
-                    // Only the code AFTER this defer unwinds to its pad: a
-                    // throw before it must not run it.
                     self.builder.transition_unwind(Some(pad));
-                    // Registered for inline replay on the non-throwing exits.
                     self.defer_stack.push(armed);
                     defer_pads.push((pad, armed));
                 }
@@ -6334,17 +4875,10 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        // Tail expr is still inside the innermost defer region, so a throw here
-        // runs the block's defers via the pad path.
         let mut defers_replayed = false;
         if !self.builder.is_current_terminated() {
             match tail_expr {
                 Some(tail) => self.lower_expr(tail, dest)?,
-                // A block the checker typed `never` (it ends in a loop that
-                // does not exit) has no value to fall through with.
-                // One of its defers may be why: a defer that always throws
-                // makes the block `never`, and it runs when the block's
-                // statements end, so the defers come first.
                 None if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) => {
                     self.replay_defers_to_depth(defer_depth)?;
                     if !self.builder.is_current_terminated() {
@@ -6357,33 +4891,15 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        // Normal (non-throwing) fall-through: replay defers inline.
         if !defers_replayed && !self.builder.is_current_terminated() {
             self.replay_defers_to_depth(defer_depth)?;
         }
 
-        // What follows the block unwinds past its defers again.
         self.builder.transition_unwind(incoming_unwind);
 
-        // Emit the landing pads out of line (reached via the exception table).
-        // Reverse order so the innermost (last-armed) pad is laid out first.
         for &(pad, armed) in defer_pads.iter().rev() {
-            // The pad body unwinds to the handler in force where its defer
-            // was armed (see `replay_defers_to_depth`) and is its own handler
-            // body: a throw inside it is "during handling of" the in-flight
-            // error.
             let out_of_line = self.builder.begin_out_of_line(pad, armed.unwind, Some(pad));
             self.lower_shielded_defer_body(armed.body)?;
-            // A body that completes normally re-raises the in-flight error.
-            // This block unwinds to the handler in force where the defer was
-            // armed — an enclosing pad or `catch` in this function, or the
-            // caller — and landing there fills that handler's error AND
-            // context slots, as any throw does. Jumping to an enclosing
-            // handler directly would have to write both by hand; leaving the
-            // context unwritten made a same-function `catch (e, ctx)` read an
-            // uninitialized `ctx`, and an enclosing pad lose the error's cause
-            // chain. A rethrow, not a fresh throw, so the cause pre-walk does
-            // not chain the error onto its own context (a self-link).
             if !self.builder.is_current_terminated() {
                 let error = shared_error.expect("a defer pad implies a shared error local exists");
                 let context =
@@ -6405,13 +4921,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `expr_id` into `dest`. The value moves into `dest` at the
-    /// expression's own type: when `dest` is declared another (wider) type,
-    /// the expression is lowered into a temporary of its own type, which is
-    /// then moved into `dest` ([`Self::assign_value`]). A literal, and a
-    /// value of a literal type (or an enum variant's) going where its
-    /// primitive (or enum) is declared, is written straight into `dest`:
-    /// what writes it (a constant, an operator, a read) states its type.
     fn lower_expr(&mut self, expr_id: AstExprId, dest: Place) -> Lowered<()> {
         if let Some(&value) = self.evaluated.get(&self.expr_metadata_key(expr_id)) {
             self.assign_operand(dest, Operand::Copy(Place::local(value)));
@@ -6449,17 +4958,10 @@ impl LoweringContext<'_, '_> {
         self.lower_expr_exact(expr_id, dest)
     }
 
-    /// The move of `operand`, a value of type `from`, into a place declared
-    /// `to` ([`contract::type_change`]), with the bounds of the type
-    /// parameters in scope here.
     fn retype(&self, operand: Operand, from: &RuntimeTy, to: &RuntimeTy) -> Rvalue {
         contract::type_change(self.interner, self.hir_facts(), operand, from, to)
     }
 
-    /// `dest = operand`, where `operand` is a value of type `from` (for a
-    /// constant, the constant's own): [`Self::retype`] into `dest`'s declared
-    /// type. A constant of `dest`'s own operand kind, and any value into a
-    /// destination whose type MIR does not state, moves as it is.
     fn assign_value(&mut self, dest: Place, operand: Operand, from: &RuntimeTy) {
         let operand = match operand {
             Operand::Constant(constant) => return self.assign_constant(dest, constant),
@@ -6472,9 +4974,6 @@ impl LoweringContext<'_, '_> {
         self.builder.assign(dest, value);
     }
 
-    /// `dest = constant`: as it is into a destination of the constant's own
-    /// type ([`contract::constant_fits`]) or one whose type MIR does not
-    /// state, else a `widen`.
     fn assign_constant(&mut self, dest: Place, constant: Constant) {
         let operand = Operand::Constant(constant);
         let value = match crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest) {
@@ -6484,21 +4983,7 @@ impl LoweringContext<'_, '_> {
         self.builder.assign(dest, value);
     }
 
-    /// The value at `source` at type `ty`: `source` itself when it is
-    /// declared `ty` (or MIR states no type for it), else a new local of
-    /// `ty` the value moves into ([`Self::retype`]; a narrowing, when a
-    /// test or the checker's flow typing has shown the value is of `ty`). A
-    /// local in is a local out. Every construct that tests a value and
-    /// carries on with it at the tested type goes through here: a `match`
-    /// arm's binding, an `is` test, a catch arm, `?.`, `??`, a call on a
-    /// union member, and a read of a binding the checker narrowed. When
-    /// neither type is the other's subtype, the value goes through
-    /// [`contract::meet`] of the two first.
     fn value_at(&mut self, source: Place, ty: RuntimeTy) -> Place {
-        // A value the checker typed `never` does not exist: control cannot
-        // be here (a catch arm no error reaches, a match arm no value
-        // takes). The code that follows is lowered into a block nothing
-        // enters, reading the value at the type it is declared.
         if matches!(ty, RuntimeTy::Never)
             && crate::dispatch::place_ty(self.interner, self.builder.declared(), &source)
                 .is_some_and(|declared| !matches!(declared, RuntimeTy::Never))
@@ -6508,8 +4993,6 @@ impl LoweringContext<'_, '_> {
         }
         match crate::dispatch::place_ty(self.interner, self.builder.declared(), &source) {
             Some(declared) if !self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()) => {
-                // Neither type the other's subtype: through the members of
-                // `declared` that are values of `ty`.
                 if let Some(meet) = contract::meet(self.hir_facts(), &declared, &ty) {
                     let narrowed = self.value_at(source, meet);
                     return self.value_at(narrowed, ty);
@@ -6523,8 +5006,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// `dest = ` the value at `source`: [`Self::value_at`] into a given
-    /// local, such as a pattern's binding.
     fn assign_place(&mut self, dest: Place, source: Place) {
         let value = match (
             crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest),
@@ -6542,9 +5023,6 @@ impl LoweringContext<'_, '_> {
         self.builder.assign(dest, value);
     }
 
-    /// `dest = operand`, at the operand's declared type: a constant through
-    /// [`Self::assign_constant`], a place through [`Self::assign_place`]
-    /// (lowering reads places by copy).
     fn assign_operand(&mut self, dest: Place, operand: Operand) {
         match operand {
             Operand::Constant(constant) => self.assign_constant(dest, constant),
@@ -6552,17 +5030,12 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// `dest = ` the value at `place`, as the expression `expr_id` reads it:
-    /// at the checker's type for this read when `place` is declared another
-    /// (a binding after `is`, in a catch arm, a field the path tested), then
-    /// moved into `dest` ([`Self::assign_value`]).
     fn read_into(&mut self, expr_id: AstExprId, place: Place, dest: Place) -> Lowered<()> {
         let read_ty = self.expr_ty(expr_id)?;
         self.read_at(place, &read_ty, dest);
         Ok(())
     }
 
-    /// [`Self::read_into`] at the read type `read_ty`.
     fn read_at(&mut self, place: Place, read_ty: &RuntimeTy, dest: Place) {
         if matches!(read_ty, RuntimeTy::Unknown) {
             let declared =
@@ -6575,12 +5048,6 @@ impl LoweringContext<'_, '_> {
             let declared =
                 crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
                     .unwrap_or(RuntimeTy::Unknown);
-            // A `catch_all` binding over a non-throwing body is typed `never`
-            // by TIR while its MIR landing local holds `baml.panics.Panic`.
-            // Copy at `declared` only when `dest` is compatible (equal,
-            // supertype, or subtype) so `contract::type_change` never emits an
-            // illegal `Narrow` between unrelated types in an unreachable
-            // `never`-typed branch.
             if !matches!(declared, RuntimeTy::Never) {
                 let compatible = match crate::dispatch::place_ty(
                     self.interner,
@@ -6607,8 +5074,6 @@ impl LoweringContext<'_, '_> {
         self.assign_value(dest, Operand::Copy(value), read_ty);
     }
 
-    /// Branch to `on_null` when `local` holds `null`, else to `on_present`:
-    /// the test a `match` arm `null` makes, and the one `?.` and `??` make.
     fn emit_null_test(&mut self, local: Local, on_null: BlockId, on_present: BlockId) {
         let test_local = self.temp(RuntimeTy::Bool);
         self.assign_null_test(
@@ -6620,8 +5085,6 @@ impl LoweringContext<'_, '_> {
             .branch(Operand::Copy(Place::Local(test_local)), on_null, on_present);
     }
 
-    /// The type the checker recorded for the value a null test at `expr_id`
-    /// (an optional link or `??`) leaves.
     fn present_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
         self.inference
             .present_types
@@ -6654,7 +5117,6 @@ impl LoweringContext<'_, '_> {
             self.builder.current_source_span = Some(bcu_span);
         }
 
-        // Clone expr to avoid borrow issues
         let expr = self.body.exprs[expr_id].clone();
         match expr {
             AstExpr::Literal(lit) => {
@@ -6704,9 +5166,6 @@ impl LoweringContext<'_, '_> {
             AstExpr::Call { callee, args, .. } => {
                 let arg_exprs: Vec<_> = args.iter().map(|arg| arg.expr).collect();
                 if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) {
-                    // A call that cannot return writes a temporary of its own
-                    // type, which nothing reads, and control stops after it.
-                    // What follows in the source lands in a dead block.
                     let result = self.temp(RuntimeTy::Never);
                     self.lower_call(expr_id, callee, &arg_exprs, Place::local(result))?;
                     self.never_entered();
@@ -6716,9 +5175,6 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Array { elements } => {
-                // The elements before the first spread initialize the list.
-                // With no spread that is every element, and the literal is
-                // the one `Rvalue::Array` it has always been.
                 let leading = elements
                     .iter()
                     .take_while(|element| matches!(element, AstArrayElement::Item(_)))
@@ -6772,11 +5228,6 @@ impl LoweringContext<'_, '_> {
                     map.clone(),
                     Rvalue::Map(bcu_key_ty, bcu_value_ty, Vec::new()),
                 );
-                // Members run strictly in source order, each one landing in
-                // the map before the next is evaluated: an entry is one
-                // `set`, a spread one `set` per entry of its operand. A
-                // later member therefore overrides an earlier one with an
-                // equal key, and `set` keeps that key's first position.
                 for member in members {
                     match member {
                         AstMapMember::Entry(entry) => {
@@ -6810,19 +5261,12 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Upcast { base, .. } => {
-                // `.upcast<I>()` is a static type projection. Runtime representation
-                // is the original value.
                 self.lower_expr(base, dest)?;
             }
 
             AstExpr::QualifiedPath { .. } => {
                 use crate::inference_provider::MemberResolution;
 
-                // `(Base as I).m` as a VALUE: an unbound callable resolved
-                // from the recorded frame — the same type-keyed road every
-                // other spelling takes (the frame realizes associated types
-                // the written qualifier omits). `self`, if the method takes
-                // one, stays an ordinary first parameter.
                 if let Some(MemberResolution::Method {
                     callee: callee @ (MethodCallee::Virtual { .. } | MethodCallee::Concrete { .. }),
                     ..
@@ -6830,10 +5274,6 @@ impl LoweringContext<'_, '_> {
                 {
                     self.lower_type_keyed_item_reference(expr_id, &callee, dest)?;
                 } else {
-                    // TIR admitted this reference, so a frame that fails to
-                    // resolve here is an internal inconsistency, not a user
-                    // error — surface it at the origin rather than as a
-                    // `null` callable that fails somewhere downstream.
                     return Err(self.internal_error(
                         "qualified item reference has no resolvable frame",
                         expr_id,
@@ -6874,11 +5314,6 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::Is { scrutinee, pattern } => {
-                // `<scrutinee> is <pattern>` — runtime pattern test that
-                // yields `true` if the pattern matches, `false` otherwise.
-                // We reuse `lower_pattern_test`, the same engine match-arm
-                // dispatch uses, with two terminal blocks that write the
-                // boolean constant into `dest` and jump to a join.
                 let scrutinee_local = self.scrutinee_local(scrutinee)?;
 
                 let bb_true = self.builder.create_block();
@@ -6904,40 +5339,18 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::Throw { value } => {
                 let val_op = self.lower_throw_operand(value)?;
-                // Route every throw through the exception funnel (like
-                // `AstStmt::Throw`) rather than a static jump to the block's
-                // handler. The funnel computes the BEP-042 cause chain
-                // (`find_cause_context`) and materializes the destination
-                // handler's `baml.errors.Context`; a static goto bypasses
-                // both, so a `throw` in expression position under a `defer`
-                // (or in a `catch` arm/base) would drop its cause and leave a
-                // bound `ctx` unmaterialized (B-611). The exception table
-                // routes the throw to the same handler the static jump would
-                // target — the block's `unwind` — so control flow is unchanged.
                 self.emit_throw(val_op);
-                // Start a dead block for any code after this (unreachable)
                 self.enter_dead_block();
             }
 
             AstExpr::Return { value } => {
-                // A `return` expression (e.g. a braceless `catch`/`match` arm
-                // value, `_ => return 0`) transfers control to the enclosing
-                // function's exit. Unlike `throw`, it does NOT unwind to the
-                // block's handler — it returns from the function rather than
-                // being handled by the surrounding `catch`. This mirrors
-                // `AstStmt::Return`); `dest` is never written because we diverge.
-                let ret = Local(0); // _0 is always the return place
+                let ret = Local(0);
                 match value {
                     Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    // A bare `return` in a void function returns null. Write
-                    // it: the return place is defined by the IR, never by the
-                    // frame's zeroed slots.
                     None => self.assign_constant(Place::local(ret), Constant::Null),
                 }
-                // Run pending defers (LIFO) before jumping to the exit.
                 self.replay_defers_to_depth(0)?;
                 self.builder.goto(self.exit_block);
-                // Subsequent code is unreachable; lower it into a dead block.
                 self.enter_dead_block();
             }
 
@@ -6957,9 +5370,6 @@ impl LoweringContext<'_, '_> {
                 baml_compiler2_ast::TemplateTag::Custom { tag, body } => {
                     self.lower_tagged_template(expr_id, tag, body, &segments, dest)?;
                 }
-                // Untagged (BEP §11): the value is the desugared `elaborated`
-                // concat (built at AST lowering and type-checked by TIR). Lower
-                // it directly — the structured `segments` were diagnostics-only.
                 baml_compiler2_ast::TemplateTag::Default { elaborated } => {
                     self.lower_expr(elaborated, dest)?;
                 }
@@ -6974,9 +5384,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Throw `value`: a rethrow carrying its landing's context when it reads
-    /// a caught error's local (see `catch_rethrow_locals`), a new throw
-    /// otherwise.
     fn emit_throw(&mut self, value: Operand) {
         match self.caught_error_context(&value) {
             Some(context) => self.builder.rethrow(value, context),
@@ -6984,8 +5391,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The landing context local of the caught error `operand` reads, if it
-    /// reads one.
     fn caught_error_context(&self, operand: &Operand) -> Option<Local> {
         let local = match operand {
             Operand::Copy(place) | Operand::Move(place) => match place {
@@ -7001,15 +5406,12 @@ impl LoweringContext<'_, '_> {
             .map(|&(_, context)| context)
     }
 
-    /// Lower `await expr` into a `Terminator::Await` whose destination is
-    /// the awaited value.
     fn lower_await(&mut self, expr_id: AstExprId, future: AstExprId, dest: Place) -> Lowered<()> {
         let future_ty = self.expr_ty(future)?;
         let future_local = self.checked_temp(future_ty);
         let future_place = Place::Local(future_local);
         self.lower_expr(future, future_place.clone())?;
 
-        // `Terminator::Await` requires its destination to be `Place::Local`.
         let (await_dest, projection) =
             self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
         let resume = self.builder.create_block();
@@ -7021,27 +5423,7 @@ impl LoweringContext<'_, '_> {
     }
 }
 
-// ─── Literal helper ───────────────────────────────────────────────────────────
-
 impl<'db> LoweringContext<'_, 'db> {
-    /// The delegation target of `default.<member>` at `expr_id` inside an
-    /// `implements I { .. }` block: `I`'s default body named `member`, with
-    /// the frame it runs in - `[Self ++ interface generics]`, exactly as the
-    /// runtime seeds an adopted default (the frame law on `MethodImpl` in
-    /// `bex_vm_types`; also `enclosing_generic_params`), expressed over the
-    /// enclosing impl's generic params. `Self` is the enclosing
-    /// implements-block's subject, statically known here. Associated types
-    /// are not frame slots: the default body's `Self.X` projection templates
-    /// reduce through the impl's rule bindings at realization, so a short or
-    /// shifted frame would only misresolve `Self` and the interface params.
-    ///
-    /// `None` when `member` names no DEFAULT-BODIED method of a source
-    /// interface target, mirroring TIR's `default_member`: a declared FIELD
-    /// (possibly function-typed) and a bodyless required method have no
-    /// default body to reference, so the caller falls through to the view
-    /// road, which reads `default.<member>` as `self` viewed at the declaring
-    /// interface, instead of dropping the expression with its destination
-    /// unassigned.
     fn default_delegation(
         &mut self,
         expr_id: AstExprId,
@@ -7080,17 +5462,12 @@ impl<'db> LoweringContext<'_, 'db> {
         };
         let generic_params = self.enclosing_generic_params();
         let generic_param_bounds = self.enclosing_generic_param_bounds();
-        // `implements_block_iface_target` gated entry, and a recorded target
-        // pairs with a Class / Impl owner by construction (both are written
-        // by the same HIR builder call).
         let self_subject = self.implements_subject_tir_ty().ok_or_else(|| {
             self.internal_error(
                 "`default.<member>` outside an implements-block method",
                 expr_id,
             )
         })?;
-        // The target lowered whole (as the constraint head it is - written
-        // pins only): its generic args.
         let iface_args = match lower_ref_in_scope_at(
             self.db,
             &target.type_refs,
@@ -7103,8 +5480,6 @@ impl<'db> LoweringContext<'_, 'db> {
             baml_compiler2_hir_ty::lower::TypePosition::ConstraintHead,
         ) {
             Tir2Ty::Interface(_, args, _) => args.into_vec(),
-            // A target that names no interface is refused by the check, so a
-            // checked world never lowers one.
             _ => {
                 return Err(self.internal_error(
                     "an implements block's target lowered to no interface",
@@ -7118,9 +5493,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Some((default_loc, frame)))
     }
 
-    /// Whether `segments` is rooted at the BEP-044 `default` receiver keyword
-    /// and that keyword is not shadowed by a local of the same name. See
-    /// [`baml_compiler2_ast::DEFAULT_RECEIVER_KEYWORD`].
     fn is_default_receiver_root(&self, expr_id: AstExprId, segments: &[Name]) -> bool {
         segments
             .first()
@@ -7129,18 +5501,8 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 }
 
-// ─── 3.3: Path expression lowering ───────────────────────────────────────────
-
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a, 'db> LoweringContext<'a, 'db> {
-    /// Lower the multi-segment path `expr_id` into `dest` as the value its
-    /// member `resolution` names; `false` when the resolution leaves the path
-    /// to the roads after it. The final member's resolution decides the
-    /// shape: a method or free item makes the path a callee reference, a
-    /// field a pure field chain (for `user.profile.items.slice` the ladder is
-    /// `[Field{profile}, Field{items}, Method{slice}]`). A resolution from
-    /// the value-rooted `ladder` also refuses a `self`-less method reached
-    /// through a value, which TIR rejects.
     fn lower_resolved_path_value(
         &mut self,
         expr_id: AstExprId,
@@ -7155,11 +5517,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 callee: callee @ (MethodCallee::Inherent(_) | MethodCallee::Concrete { .. }),
                 receiver: Receiver::Bound,
             } => {
-                // A `self`-less method referenced through a receiver
-                // (`let m = f.make`) has nothing to bind — currying the
-                // receiver would smuggle it into the first REAL parameter —
-                // and a bare function constant would run a generic class's
-                // method with an EMPTY frame.
                 let takes_self = ladder.then(|| self.callee_takes_self(callee)).transpose()?;
                 if resolution.callable(self.db).is_none() {
                     return Ok(false);
@@ -7170,21 +5527,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         expr_id,
                     ));
                 }
-                // Bound method reference: lower the receiver and emit
-                // MakeBoundMethod.
                 let receiver_op =
                     self.path_receiver_operand(expr_id, &segments[..segments.len() - 1])?;
                 self.assign_bound_method_value(expr_id, dest.clone(), callee, receiver_op)?;
                 Ok(true)
             }
-            // A *value-rooted* interface-method reference (`let f = x.eq`)
-            // captures the receiver and binds its impl at runtime — the
-            // virtual-bound road after this, keyed on the RECORDED receiver
-            // (a local, a capture, or a top-level `let` root alike); a bare
-            // function constant would name an interface-keyed global that
-            // (for a required method) does not exist. A `self`-LESS member
-            // has no receiver to bind: it resolves type-keyed on the
-            // receiver's static type instead.
             MemberResolution::Method {
                 callee: callee @ MethodCallee::Virtual { .. },
                 receiver: Receiver::Bound,
@@ -7197,13 +5544,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 }
                 Ok(false)
             }
-            // A TYPE-rooted interface-item reference (`let f = Widget.make`,
-            // `sort_by(Comparable.compare)`, a served package's
-            // `app.Widget.describe`): the type-keyed resolution of the
-            // `(Self, interface, item)` triple as a value — the same road the
-            // qualified spelling and the call form take. An interface item
-            // has no global function symbol, so the bare-constant road can
-            // never serve it.
             MemberResolution::Method {
                 callee: callee @ (MethodCallee::Virtual { .. } | MethodCallee::Concrete { .. }),
                 receiver: Receiver::Unbound,
@@ -7211,9 +5551,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.lower_type_keyed_item_reference(expr_id, callee, dest.clone())?;
                 Ok(true)
             }
-            // Unbound inherent method or free function reference — the
-            // function value, carrying the instantiation the reference
-            // infers.
             MemberResolution::Method {
                 callee: MethodCallee::Inherent(_),
                 receiver: Receiver::Unbound,
@@ -7226,14 +5563,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.builder.assign(dest.clone(), value);
                 Ok(true)
             }
-            // Local-rooted field access — chain field projections.
             MemberResolution::Field { .. } => {
                 self.lower_multi_segment_path_as_field_chain(expr_id, segments, dest.clone())?;
                 Ok(true)
             }
-            // Read by the roads after this (a virtual field read on an
-            // existential falls through to the general member-access
-            // lowering).
             MemberResolution::Variant { .. } | MemberResolution::InterfaceVirtualField { .. } => {
                 Ok(false)
             }
@@ -7246,12 +5579,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         segments: &[Name],
         dest: Place,
     ) -> Lowered<()> {
-        // Multi-segment paths (e.g. baml.http.fetch, self.field, obj.method) — check TIR resolution first
         if segments.len() > 1 {
-            // A value-rooted ladder takes priority over the flat resolution
-            // map: the checker records a local-rooted path's members in the
-            // ladder and only package-rooted paths in the flat map (set by
-            // `infer_multi_segment_path` for paths like `baml.fs.open`).
             if let Some(resolution) = self.tir_path_final_resolution(expr_id).cloned()
                 && self.lower_resolved_path_value(expr_id, segments, &resolution, true, &dest)?
             {
@@ -7262,19 +5590,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             {
                 return Ok(());
             }
-            // An interface method referenced as a *value* on a generic- or
-            // interface-typed receiver (`let f = x.eq`): no single concrete method
-            // exists statically, so bind the receiver's impl method by its runtime
-            // type at bind time — the value analogue of `lower_call`'s virtual
-            // dispatch. The declaring interface is resolved *before* lowering the
-            // receiver so a field access (no such method) falls through without
-            // lowering the prefix twice.
-            //
-            // Unlike the direct-call path this does not strip a trailing
-            // type-qualifier segment (`x.Iface.method`): a qualified method
-            // *reference* resolves through TIR's `member_resolutions` / flat
-            // `resolutions` above and returns before reaching here, so the
-            // receiver is always `segments[..len-1]`.
             if segments.len() >= 2
                 && self.allows_interface_method_dispatch(expr_id)
                 && let Some(recv_root) = self.path_receiver_root(expr_id, &segments[0])?
@@ -7308,9 +5623,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     return Ok(());
                 }
             }
-            // BEP-044: `default.<method>` as a value - the interface's default
-            // body bound to `self`, over the frame an adopted default runs in
-            // (what `default.<method>(..)` calls with), never the override.
             if segments.len() == 2
                 && self.is_default_receiver_root(expr_id, segments)
                 && let Some((default_loc, frame_tys)) =
@@ -7327,8 +5639,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     .iter()
                     .map(|ty| self.ty_to_template(ty, &generic_params))
                     .collect();
-                // A generic default method's own arguments follow the frame,
-                // as a bound inherent method's follow the receiver's.
                 type_arg_templates.extend(
                     self.inferred_value_type_arg_templates(expr_id, DeclRef::Source(default_loc))?
                         .unwrap_or_default(),
@@ -7351,22 +5661,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             if self
                 .binding_id_for_path(expr_id, &segments[0])
                 .is_some()
-                // BEP-044 wf3 #4: `default.<field>` as a value — the field-chain
-                // lowerer maps the `default` root to `self`-viewed-as-interface.
-                // (The `default.method(...)` call form is intercepted earlier in
-                // `lower_call`, and the method VALUE form just above, so this
-                // only catches the field form.)
                 || self.is_default_receiver_root(expr_id, segments)
             {
                 self.lower_multi_segment_path_as_field_chain(expr_id, segments, dest)?;
                 return Ok(());
             }
-            // Check for enum variant (e.g. Status.Active lowered to Path(["Status","Active"]))
             if let Some(variant) = self.enum_variant_constant(expr_id)? {
                 self.assign_constant(dest, variant);
                 return Ok(());
             }
-            // Namespace intermediate or unresolved — emit null placeholder.
             self.assign_constant(dest, Constant::Null);
             return Ok(());
         }
@@ -7379,8 +5682,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if self.binding_id_for_path(expr_id, name).is_some() {
             return Err(self.internal_error(&format!("unresolved local: {name}"), expr_id));
         }
-        // A global the checker resolved — bare, or qualified and rewritten
-        // to its bare name, in this package or a served one — reads its slot.
         if let Some(root) = self.tir_global_root(expr_id) {
             let global_id = self.interner.intern_global(root.binding);
             self.assign_constant(dest, Constant::GlobalItem(global_id));
@@ -7408,9 +5709,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.lower_item_ref(expr_id, def, dest)?;
             }
             ResolvedName::Local { .. } | ResolvedName::Unknown => {
-                // A name the checker typed that is no item and no local is a
-                // package path intermediate (`baml` in `baml.HttpMethod.Get`).
-                // It has no value: the outer access produces the real one.
                 self.tir_expr_type(expr_id)?;
                 self.assign_constant(dest, Constant::Null);
             }
@@ -7418,9 +5716,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The type of the receiver `receiver_segments` names, the leading
-    /// segments of the path `path` whose last segment is a method: the
-    /// checker records one type per path segment.
     fn path_receiver_ty(&self, path: AstExprId, receiver_segments: &[Name]) -> Lowered<RuntimeTy> {
         debug_assert!(receiver_segments.len() > 1);
         self.tir_path_segment_type(path, receiver_segments.len() - 1)
@@ -7430,10 +5725,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             })
     }
 
-    /// The root of a multi-segment path read as a field chain, and its type:
-    /// a local or captured binding read at the type of this access, a
-    /// global's loaded value, or `self` for a `default.<field>` root; `None`
-    /// when the root is none of these.
     fn path_chain_root(
         &mut self,
         expr_id: AstExprId,
@@ -7444,8 +5735,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|root| self.root_at_read_type(expr_id, root))
         {
             let ty = match place {
-                // The local itself, or the value in its cell, at the type of
-                // this read.
                 Place::Local(root_local) | Place::Deref(CellId::Local(root_local)) => {
                     self.local_decl_ty(root_local)
                 }
@@ -7463,21 +5752,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             };
             Ok(Some((place, ty)))
         } else if let Some(root_local) = self.load_top_level_let_root(expr_id)? {
-            // `g.f = v` on a global: the binding is immutable (the checker
-            // refuses `g = v`), but what it holds is an ordinary heap object,
-            // so a store through the loaded value lands in the shared object
-            // every reader sees.
             let ty = self.local_decl_ty(root_local);
             Ok(Some((Place::Local(root_local), ty)))
         } else if self.is_default_receiver_root(expr_id, segments)
             && let Some(self_local) = self.self_local()
         {
-            // BEP-044 wf3 #4: `default.<field>` denotes the enclosing `self`
-            // viewed at the declaring interface. TIR typed the root as
-            // `RuntimeTy::Interface`, so reuse that and let the
-            // interface-prefix routing resolve the field view (same path as
-            // `self.upcast<I>().field`). Without this the `default` root is
-            // not a local -> null -> `string + null` VM crash.
             let place = self.value_place(self_local);
             let ty = self
                 .path_root_ty(expr_id)
@@ -7488,11 +5767,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Lower a multi-segment `Path` expression (`a.b.c`) as chained field projections.
-    ///
-    /// The first segment is resolved as a local variable; subsequent segments are
-    /// projected as class slots (the declaration's layout, by identity) or map
-    /// keys (fallback).
     fn lower_multi_segment_path_as_field_chain(
         &mut self,
         expr_id: AstExprId,
@@ -7501,7 +5775,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<()> {
         let Some((mut current_place, mut current_ty)) = self.path_chain_root(expr_id, segments)?
         else {
-            // Root not found as a local or capture; emit null.
             self.assign_constant(dest, Constant::Null);
             return Ok(());
         };
@@ -7520,13 +5793,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.class_receiver_for_path_prefix(expr_id, seg_idx - 1, &current_ty)
             {
                 let class = self.class_ref_of(&tn)?;
-                // The slot carries the receiver's class type-args substituted
-                // into the declared field type, so chained access through
-                // generic positions (`b.value.name` where `b: Box<User>`)
-                // produces `RuntimeTy::Class(User, ...)` rather than the erased
-                // runtime metadata. Without this, the next iteration falls
-                // through to the dynamic map-key path below and the VM hits
-                // `expected Map, got Instance`.
                 if let Some(slot) = self.class_field_slot(class, seg, &class_type_args) {
                     if is_last {
                         current_place = Place::Field {
@@ -7583,8 +5849,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 continue;
             }
             if let RuntimeTy::Interface(tn, _, _) = &current_ty {
-                // An interface-typed prefix with no recorded or derived view:
-                // an access TIR rejected. Loud, like the expression road.
                 return Err(self.internal_error(
                     &format!(
                         "MIR failed to resolve field access \
@@ -7595,7 +5859,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     expr_id,
                 ));
             }
-            // Dynamic map key fallback
             let key_local = self.temp(RuntimeTy::String);
             self.assign_constant(Place::local(key_local), Constant::String(seg.to_string()));
             self.emit_map_call(
@@ -7610,8 +5873,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             current_ty = target_ty;
         }
 
-        // The chain's last segment read at the checker's type for it (the
-        // segments may be a method call's receiver, a prefix of the path).
         let read_ty = match segments.len() {
             1 => self.path_root_ty(expr_id),
             len => self.path_segment_ty(expr_id, len - 1),
@@ -7623,7 +5884,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
-    /// The enum variant value TIR typed `expr_id` as, if it typed it as one.
     fn enum_variant_constant(&mut self, expr_id: AstExprId) -> Lowered<Option<Constant>> {
         let Tir2Ty::EnumVariant(qtn, variant) = self.tir_expr_type(expr_id)? else {
             return Ok(None);
@@ -7642,14 +5902,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         def: Definition<'db>,
         dest: Place,
     ) -> Lowered<()> {
-        // An item TIR typed as an enum variant is that variant's value.
         if let Some(variant) = self.enum_variant_constant(expr_id)? {
             self.assign_constant(dest, variant);
             return Ok(());
         }
-        // A function reference becomes a pooled function-value wrapper at
-        // emit; a global is a plain read of the
-        // global slot `$init` filled.
         let constant = match def {
             Definition::Function(func) => {
                 let value = self.function_item_value(expr_id, DeclRef::Source(func))?;
@@ -7664,8 +5920,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             | Definition::Enum(_)
             | Definition::Interface(_)
             | Definition::TypeAlias(_) => {
-                // A type declaration is not a value; the checker rejects the
-                // reference, so a compiling program never reaches here.
                 return Err(
                     self.internal_error("a type declaration referenced as a value", expr_id)
                 );
@@ -7675,8 +5929,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 }
-
-// ─── 3.4: Operator mapping and binary/unary lowering ─────────────────────────
 
 impl LoweringContext<'_, '_> {
     fn convert_binop(op: AstBinaryOp) -> Option<BinOp> {
@@ -7697,16 +5949,11 @@ impl LoweringContext<'_, '_> {
             AstBinaryOp::BitXor => Some(BinOp::BitXor),
             AstBinaryOp::Shl => Some(BinOp::Shl),
             AstBinaryOp::Shr => Some(BinOp::Shr),
-            // Short-circuit operators handled separately
             AstBinaryOp::And | AstBinaryOp::Or => None,
-            // Null coalescing desugars to control flow, not a binary op
             AstBinaryOp::NullCoalesce => None,
         }
     }
 
-    /// An operator's operands are evaluated and it is applied to them. Where
-    /// the checker computed the result (`1 + 2`, of type `3`), the value is
-    /// that one, whatever MIR could show of what was applied.
     fn lower_operator(&mut self, expr_id: AstExprId, expr: &AstExpr, dest: Place) -> Lowered<()> {
         let result_ty = self.expr_ty(expr_id)?;
         let computed = match &result_ty {
@@ -7750,8 +5997,6 @@ impl LoweringContext<'_, '_> {
             _ => {}
         }
 
-        // A chain of string `+` (`a + "/" + b`, and every template) joins its
-        // parts in one step rather than one `+` at a time.
         if matches!(op, AstBinaryOp::Add)
             && let Some(parts) = self.string_concat_parts(expr_id)?
         {
@@ -7769,8 +6014,6 @@ impl LoweringContext<'_, '_> {
         let lhs_ty = self.expr_ty(lhs)?;
         let rhs_ty = self.expr_ty(rhs)?;
 
-        // `x == null` is a type test of `x`: `null` is the one value of its
-        // type and equals itself alone, never running a custom `Equals`.
         if matches!(mir_op, BinOp::Eq | BinOp::Ne)
             && (matches!(lhs_ty, RuntimeTy::Null) || matches!(rhs_ty, RuntimeTy::Null))
         {
@@ -7792,24 +6035,12 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        // Every other operator is a call. `==`/`!=` go through the
-        // `baml.ops.equals_equals` driver, which compares the operands'
-        // concrete runtime types and dispatches a custom `Equals`.
         if matches!(mir_op, BinOp::Eq | BinOp::Ne) {
             return self.lower_equality_via_driver(op, lhs, rhs, dest);
         }
-        // Ordering dispatches `baml.ops.Compare` on the receiver (`bool`, an
-        // enum or class implementing `Compare`, or a type variable / `Self` /
-        // projection that realizes to one): `Compare` is *single* dispatch
-        // (`other: Self`), so the receiver alone picks the impl.
         if let Some(method) = Self::ordering_method(op) {
             return self.lower_ordering_via_virtual_call(method, lhs, rhs, dest);
         }
-        // Arithmetic and bitwise operators on anything else (a user type, or
-        // a union / interface-existential / type variable involving one)
-        // dispatch through `baml.ops.<Iface><Rhs>` via `VirtualCall` (with
-        // `IsType` dispatch for union `rhs`, and `baml.ops.__dispatch_binary`
-        // only when `rhs` has an open member).
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
         let result_ty = self.expr_ty(expr_id)?;
@@ -7818,15 +6049,6 @@ impl LoweringContext<'_, '_> {
         )
     }
 
-    /// The kind of the typed instruction `left op right` is, from the
-    /// checker's types of its operands: both are of a primitive kind
-    /// ([`contract::operand_kind`]: a literal, or a union of one primitive's
-    /// literals, counts as the primitive), and the table has the pair
-    /// ([`BinOp::typed_name`]). A mixed `int`/`float` or `int`/`bigint`
-    /// arithmetic or bitwise operator is the instruction of the wider kind,
-    /// its `int` side converted first. `None` for any other operator: the
-    /// checker resolved it to an implementation that is not one of the
-    /// primitive ones, and it is a call.
     fn typed_operator(op: BinOp, left: &RuntimeTy, right: &RuntimeTy) -> Option<OperandKind> {
         use OperandKind::{Bigint, Float, Int};
         let (left, right) = (
@@ -7843,10 +6065,6 @@ impl LoweringContext<'_, '_> {
         op.typed_name(kind).map(|_| kind)
     }
 
-    /// `dest = left op right` as the typed instruction of `kind`
-    /// ([`Self::typed_operator`]), each operand given with the checker's
-    /// type of it: an operand of another kind (an `int`) is converted to
-    /// `kind` first.
     fn assign_typed_operator(
         &mut self,
         dest: Place,
@@ -7882,17 +6100,11 @@ impl LoweringContext<'_, '_> {
         );
     }
 
-    /// Whether a value of type `ty` is written into `dest` as it is: `dest`
-    /// is declared `ty`, or MIR states no type for it. Otherwise the value
-    /// goes into a temporary of `ty` that [`Self::assign_value`] moves into
-    /// `dest`, which narrows or widens it to `dest`'s type.
     fn holds_as_is(&self, dest: &Place, ty: &RuntimeTy) -> bool {
         crate::dispatch::place_ty(self.interner, self.builder.declared(), dest)
             .is_none_or(|declared| self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()))
     }
 
-    /// `dest = value`, where `value` is what an operator computes, a value of
-    /// type `ty`, placed as [`Self::holds_as_is`] decides.
     fn assign_typed(&mut self, dest: Place, value: Rvalue, ty: &RuntimeTy) {
         if self.holds_as_is(&dest, ty) {
             self.builder.assign(dest, value);
@@ -7903,8 +6115,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// `dest = tested == null`, or `!=` when `negate`: the type test of
-    /// `tested` against `null`, negated with `bool_not`.
     fn assign_null_test(&mut self, dest: Place, tested: Operand, negate: bool) {
         let test = Rvalue::IsType {
             operand: tested,
@@ -7923,12 +6133,6 @@ impl LoweringContext<'_, '_> {
         self.assign_typed(dest, value, &RuntimeTy::Bool);
     }
 
-    /// The `baml.ops` interface name, method name, and `__dispatch_binary`
-    /// `op_tag` for an arithmetic or bitwise binary operator, or `None` for a
-    /// comparison.
-    ///
-    /// The `op_tag` values (`0..=9`) must stay in sync with
-    /// `baml.ops.__dispatch_binary` in `bex_vm/src/package_baml/ops.rs`.
     fn binary_op_interface(op: BinOp) -> Option<(&'static str, &'static str, i64)> {
         Some(match op {
             BinOp::Add => ("Add", "add", 0),
@@ -7945,9 +6149,6 @@ impl LoweringContext<'_, '_> {
         })
     }
 
-    /// Whether a normalized (literal/variant/primitive-class widened) `rhs`
-    /// member type can be named statically as the `Rhs` type argument of
-    /// `baml.ops.<Iface><Rhs>` and tested with `IsType` when needed.
     fn is_statically_dispatchable_rhs_member(ty: &Tir2Ty, generic_params: &[ParamTy]) -> bool {
         let concrete_head = matches!(
             ty,
@@ -7978,8 +6179,6 @@ impl LoweringContext<'_, '_> {
         })
     }
 
-    /// Unfold aliases and unions on `rhs_expr`'s TIR type, returning
-    /// `(dispatchable_members, has_open)`.
     fn collect_rhs_dispatch_members(
         &self,
         rhs_expr: AstExprId,
@@ -8091,17 +6290,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Lower a binary arithmetic/bitwise operator (or compound assignment)
-    /// through `Terminator::VirtualCall` on `baml.ops.<Iface><Rhs>`.
-    ///
-    /// - Single dispatchable `rhs` member (not open): emits `VirtualCall`
-    ///   directly; `dispatch/rewrite.rs` devirtualizes concrete/union `lhs`
-    ///   into direct calls automatically.
-    /// - Closed union of dispatchable `rhs` members: emits `IsType` checks on
-    ///   `rhs` with a `VirtualCall` per member.
-    /// - Open `rhs` (or union containing an open member): emits `IsType`
-    ///   fast-path arms for any concrete members, falling back to
-    ///   `baml.ops.__dispatch_binary(op_tag, lhs, rhs)` in the `else` arm.
     #[expect(clippy::too_many_arguments)]
     fn lower_binary_via_interface(
         &mut self,
@@ -8120,7 +6308,6 @@ impl LoweringContext<'_, '_> {
         let generic_params = self.enclosing_generic_params();
         let (members, has_open) = self.collect_rhs_dispatch_members(rhs_expr, &generic_params)?;
 
-        // Case 1: single dispatchable `Rhs` member, closed.
         if !has_open && let [member] = members.as_slice() {
             let iface = tir2_interface_to_template(
                 &self.baml_decl("ops", iface_name),
@@ -8139,7 +6326,6 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        // Case 3a: purely open `Rhs` (no concrete members to fast-path).
         if members.is_empty() {
             self.lower_via_ops_driver(
                 "__dispatch_binary",
@@ -8150,10 +6336,6 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        // Case 2 (closed union `Rhs`) & Case 3b (mixed union `Rhs` with open fallback):
-        // dispatch on `rhs`'s runtime type with `IsType` branches, emitting a
-        // `VirtualCall` on `baml.ops.<Iface><member>` in each concrete arm and
-        // falling back to `__dispatch_binary` when `has_open`.
         let rhs_local = self.operand_to_local(rhs_op, rhs_ty.clone());
         let call_dest = self.call_destination(&dest, result_ty);
         let bb_join = self.builder.create_block();
@@ -8231,18 +6413,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `==`/`!=` through the `baml.ops.equals_equals` driver — the general
-    /// case (concrete-type comparison + custom `Equals` dispatch). The driver may
-    /// yield (it can call a user `eq`), so the call splits the block. `!=` negates
-    /// the `==` result.
-    //
-    // BUG: `!=` never dispatches `Equals.neq`, so a type that overrides `neq`
-    // inconsistently with `eq` sees the override ignored by the operator (it is
-    // only reachable as `a.neq(b)`). Unlike ordering — which is gated on a single
-    // concrete `Compare` type and so can dispatch the interface method directly —
-    // `==`/`!=` accept arbitrary operand pairs, which have no shared `Equals` to
-    // dispatch through. Fixing it therefore means deciding what `!=` should mean
-    // across type boundaries, not just changing the lowering.
     fn lower_equality_via_driver(
         &mut self,
         op: AstBinaryOp,
@@ -8252,11 +6422,6 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let lhs_ty = self.tir_expr_type(lhs)?;
         let rhs_ty = self.tir_expr_type(rhs)?;
-        // Two operands of one closed builtin type call its structural default
-        // directly: no package can give such a type an `Equals` of its own,
-        // and the default answers as the driver does. Any other `==` is a
-        // call to the driver, which answers `true` for one object compared
-        // with itself before any `eq` runs.
         let resolved = Some(lhs_ty)
             .filter(|lhs_ty| *lhs_ty == rhs_ty && has_closed_implementations(lhs_ty))
             .and_then(|ty| {
@@ -8270,10 +6435,6 @@ impl LoweringContext<'_, '_> {
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
         let bool_ty = RuntimeTy::Bool;
-        // The checker types `a != b` (`a == b`) as the literal `true`
-        // (`false`) when the operand types can never be equal, so `dest` may
-        // be declared a literal: the call's `bool` then goes to a temporary
-        // nothing reads (`!=` negates a temporary too).
         let result = if matches!(op, AstBinaryOp::Eq) {
             self.call_destination(&dest, &bool_ty)
         } else {
@@ -8311,11 +6472,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Emit `dest = baml.ops.<driver>(args)` — the shared shape of the runtime
-    /// operator dispatch drivers (`equals_equals`, `__dispatch_binary`). A
-    /// driver may yield (it can call user bytecode), so the call splits the block
-    /// and lowering resumes in a fresh one. The call writes where
-    /// [`Self::call_destination`] says.
     fn lower_via_ops_driver(
         &mut self,
         driver: &str,
@@ -8335,11 +6491,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Where a call whose result is of type `ty` writes, for a value that
-    /// goes to `dest`: `dest` itself when it is a local that
-    /// [`Self::holds_as_is`] accepts (a call terminator stores only into a
-    /// local), else a new temporary of `ty`, which the caller moves into
-    /// `dest`.
     fn call_destination(&mut self, dest: &Place, ty: &RuntimeTy) -> Place {
         if matches!(dest, Place::Local(_)) && self.holds_as_is(dest, ty) {
             dest.clone()
@@ -8348,13 +6499,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The parts of the chain of string `+` that `expr_id` ends, left to
-    /// right, or `None` when it joins fewer than three. The chain follows the
-    /// left operand, which is how `a + b + c` and a template nest. A link that
-    /// TIR folded to a constant is one part.
-    ///
-    /// Joining all parts at once is the same as one `+` at a time: every part
-    /// is still evaluated left to right, and joining strings cannot fail.
     fn string_concat_parts(&self, expr_id: AstExprId) -> Lowered<Option<Vec<AstExprId>>> {
         let mut parts = Vec::new();
         let mut node = expr_id;
@@ -8381,8 +6525,6 @@ impl LoweringContext<'_, '_> {
         Ok(Some(parts))
     }
 
-    /// Whether `lhs + rhs` at `expr_id` concatenates two strings at run time.
-    /// Below the root of a chain, a link TIR folded to a constant does not.
     fn is_string_add(
         &self,
         expr_id: AstExprId,
@@ -8397,8 +6539,6 @@ impl LoweringContext<'_, '_> {
             && Self::is_string_ty(self.lang(), &self.expr_ty(rhs)?))
     }
 
-    /// Whether every value of `ty` is a string: a string, a string literal, the
-    /// builtin `baml.String` class (`self` in its methods), or a union of them.
     fn is_string_ty(lang: baml_base::LangRoots, ty: &RuntimeTy) -> bool {
         match ty {
             RuntimeTy::String | RuntimeTy::Literal(baml_base::Literal::String(_), _) => true,
@@ -8415,10 +6555,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The `baml.ops.Compare` method an ordering operator dispatches, or `None`
-    /// for any other operator. Single source for both the route test in
-    /// [`Self::lower_binary`] and the dispatched method name, so the two cannot
-    /// disagree about which operators are orderings.
     fn ordering_method(op: AstBinaryOp) -> Option<&'static str> {
         match op {
             AstBinaryOp::Lt => Some("lt"),
@@ -8429,23 +6565,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Lower `a OP b` for `<`/`<=`/`>`/`>=` through `baml.ops.Compare`, resolving
-    /// the impl at runtime from the receiver's concrete type.
-    ///
-    /// A driver earns its keep only when the compiler cannot statically name the
-    /// interface to dispatch on: `equals_equals` because `==` spans operand pairs
-    /// that share no interface at all, and `__dispatch_binary` when a binary
-    /// operator's `Rhs` is statically open. `Compare` is single dispatch
-    /// (`other: Self`), non-generic, and returns `bool`, so the receiver alone
-    /// picks the impl.
-    ///
-    /// Each operator dispatches its *own* method rather than deriving the other
-    /// three from `lt` (or from `cmp`): rewriting `a > b` as `b.lt(a)` would
-    /// ignore a user's `gt` override, and an impl overrides `gt` precisely to
-    /// avoid paying for `cmp`. Where an impl declares only the required `cmp`,
-    /// the interface's `lt`/`le`/`gt`/`ge` defaults supply the rest — they are
-    /// merged into the impl's method table when the program is baked, so this
-    /// dispatch finds a method either way.
     fn lower_ordering_via_virtual_call(
         &mut self,
         method: &str,
@@ -8455,10 +6574,6 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
-        // `Compare` is non-generic and declares no associated types, so the
-        // template carries neither; the receiver supplies `Self` at runtime.
-        // With no args or associated types to map onto frame slots, the
-        // enclosing generic params would never be consulted — pass none.
         let iface = tir2_interface_to_template(
             &self.baml_decl("ops", "Compare"),
             &[],
@@ -8466,17 +6581,11 @@ impl LoweringContext<'_, '_> {
             &self.runtime(),
             &[],
         );
-        // Ordering always produces `bool`: TIR's ordering arm types it that way,
-        // and the literal pairs `try_fold_binary` would fold instead are all
-        // opcode-orderable, so they never reach here. Name it directly rather
-        // than reading it back out of `expr_ty`.
         let bool_ty = RuntimeTy::Bool;
         self.emit_operator_call_into(iface, method, vec![lhs_op, rhs_op], &bool_ty, dest)?;
         Ok(())
     }
 
-    /// Lower `-a` through `baml.ops.Negate.neg` (single dispatch on `a`'s
-    /// runtime type via `Terminator::VirtualCall`).
     fn lower_negate_via_virtual_call(
         &mut self,
         expr_id: AstExprId,
@@ -8496,10 +6605,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// `a && b` or `a || b` as a value: a branch on `a` (made `bool` by
-    /// `truthy` when it is not one), the right side evaluated on one edge
-    /// (made `bool` the same way) and the constant the left side decided on
-    /// the other. The result is a `bool` whatever the operands are.
     fn lower_short_circuit(
         &mut self,
         _expr_id: AstExprId,
@@ -8508,8 +6613,6 @@ impl LoweringContext<'_, '_> {
         dest: Place,
         is_and: bool,
     ) -> Lowered<()> {
-        // The expression has one value at its join, even when its eventual
-        // destination has unrelated definitions (mutable locals/projections).
         let result = Place::Local(self.temp(RuntimeTy::Bool));
         let lhs_op = self.lower_condition_operand(lhs)?;
         let bb_rhs = self.builder.create_block();
@@ -8537,9 +6640,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// `a ?? b` as the two-arm match it is: a null test of `a`; when it is
-    /// not `null`, `a` narrowed to the type the checker recorded for it
-    /// without `null`, and otherwise `b`, each moved into the result.
     fn lower_null_coalesce(
         &mut self,
         expr_id: AstExprId,
@@ -8578,7 +6678,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `OptionalChain { expr }` — set up shared null exit for the entire chain.
     fn lower_optional_chain(
         &mut self,
         _expr_id: AstExprId,
@@ -8588,20 +6687,16 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        // Push shared null exit
         self.chain_null_exits.push(bb_null);
 
-        // Lower inner expression — Optional* nodes will jump to bb_null on null
         self.lower_expr(inner, dest.clone())?;
 
         self.chain_null_exits.pop();
 
-        // Non-null path: goto join
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
 
-        // Null path: assign null, goto join
         self.builder.set_current_block(bb_null);
         self.assign_constant(dest, Constant::Null);
         self.builder.goto(bb_join);
@@ -8610,8 +6705,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower an assignment whose target is wrapped in `OptionalChain`.
-    /// Sets up null guards, then emits the assignment only on the non-null path.
     fn lower_assign_optional_chain(
         &mut self,
         inner_target: AstExprId,
@@ -8620,23 +6713,18 @@ impl LoweringContext<'_, '_> {
         let bb_null = self.builder.create_block();
         let bb_join = self.builder.create_block();
 
-        // Push shared null exit — Optional* nodes inside will jump here on null
         self.chain_null_exits.push(bb_null);
 
-        // Lower target as lvalue (this will trigger null checks at each ?. node)
         let place = self.lower_lvalue(inner_target)?;
 
-        // Lower value and assign.
         self.lower_expr(value, place)?;
 
         self.chain_null_exits.pop();
 
-        // Non-null path: goto join
         if !self.builder.is_current_terminated() {
             self.builder.goto(bb_join);
         }
 
-        // Null path: skip assignment, goto join
         self.builder.set_current_block(bb_null);
         self.builder.goto(bb_join);
 
@@ -8644,7 +6732,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower a compound assignment (+=, etc.) whose target is wrapped in `OptionalChain`.
     fn lower_assign_op_optional_chain(
         &mut self,
         inner_target: AstExprId,
@@ -8672,12 +6759,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Emit `place = place OP value` — the shared body of both `AssignOp`
-    /// lowerings (plain and `?.`-chain targets), exactly like the
-    /// binary-expression form (`v += w` and `v = v + w` must agree): the
-    /// typed instruction when the operands are primitives
-    /// ([`Self::typed_operator`]), else interface dispatch via
-    /// [`Self::lower_binary_via_interface`].
     fn emit_assign_op(
         &mut self,
         place: Place,
@@ -8704,8 +6785,6 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
         let mir_op = Self::convert_assign_op(op);
-        // The target is read before the right side runs, as in `v = v + w`,
-        // and a variable at the type the checker's flow gives it there.
         let present_ty = match &self.body.exprs[target] {
             AstExpr::Path(_) => self
                 .inference
@@ -8740,7 +6819,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Lower `obj?.member` — null-check obj, then access member or produce null.
     fn lower_optional_member_access(
         &mut self,
         expr_id: AstExprId,
@@ -8763,10 +6841,6 @@ impl LoweringContext<'_, '_> {
         })
     }
 
-    /// `base_local?.<access>` into `dest`: when `base_local` is null, `dest`
-    /// is null — at the enclosing `OptionalChain`'s shared null exit, or here
-    /// when there is none; else `access` lowers into `dest` from the value
-    /// at `present_ty`, given the null exit.
     fn lower_null_guarded(
         &mut self,
         base_local: Local,
@@ -8776,7 +6850,6 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let bb_access = self.builder.create_block();
         let (bb_null, bb_join) = match self.chain_null_exits.last() {
-            // The OptionalChain handler joins.
             Some(&bb_null) => (bb_null, None),
             None => {
                 let bb_null = self.builder.create_block();
@@ -8799,7 +6872,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `obj?.[index]` — null-check obj, then index or produce null.
     fn lower_optional_index(
         &mut self,
         expr_id: AstExprId,
@@ -8821,11 +6893,6 @@ impl LoweringContext<'_, '_> {
         )
     }
 
-    /// Lower the access half of `base?.[index]`, with the base already known
-    /// non-null. `?.[]` is the null-safe index operator, so a null *subscript*
-    /// must short-circuit the whole expression to null (via `bb_null`) rather
-    /// than abort the VM — mirroring the base guard. Only a nullable-typed index
-    /// needs the extra check; a non-null index lowers straight to the access.
     fn lower_optional_index_access(
         &mut self,
         base: Place,
@@ -8836,8 +6903,6 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         let base_op = Operand::Copy(base);
         let index_ty = self.expr_ty(index)?;
-        // Lower the index once and reuse it for both the null check and the
-        // access, so a side-effectful subscript isn't evaluated twice.
         let index_op = self.lower_index_operand(index)?;
         if index_ty != index_ty.strip_null() {
             let test_local = self.temp(RuntimeTy::Bool);
@@ -8851,7 +6916,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Lower `func?.(args)` — null-check callee, then call or produce null.
     fn lower_optional_call(
         &mut self,
         expr_id: AstExprId,
@@ -8860,7 +6924,6 @@ impl LoweringContext<'_, '_> {
         dest: Place,
     ) -> Lowered<()> {
         use baml_type::normalize::TypeContext;
-        // A callee that is never null, a method say, is simply called.
         let callee_ty = Tir2Ty::from(&self.expr_ty(callee)?);
         if !self.hir_facts().is_subtype(&Tir2Ty::null(), &callee_ty) {
             return self.lower_call(expr_id, callee, args, dest);
@@ -8879,7 +6942,6 @@ impl LoweringContext<'_, '_> {
         dest: Place,
     ) -> Lowered<()> {
         match op {
-            // `!a` negates a `bool`: `a` itself, or its truthiness.
             AstUnaryOp::Not => {
                 let operand = self.lower_condition_operand(expr)?;
                 let value = Rvalue::UnaryOp {
@@ -8898,10 +6960,6 @@ impl LoweringContext<'_, '_> {
                     let kind_ty = self.interner.resolve_runtime_ty(&kind.ty());
                     self.assign_typed(dest, value, &kind_ty);
                 }
-                // Negation of a non-primitive operand (a user type, or a
-                // union / existential / type variable involving one)
-                // dispatches through `baml.ops.Negate`, resolved at runtime
-                // from the operand's concrete type.
                 _ => self.lower_negate_via_virtual_call(expr_id, expr, dest)?,
             },
         }
@@ -8909,8 +6967,6 @@ impl LoweringContext<'_, '_> {
     }
 }
 
-/// The 6 call-site-lowered builtins that have no function slot and synthesize
-/// a MIR thunk when captured as a first-class value.
 #[derive(Clone, Copy)]
 enum CallSiteBuiltinThunk {
     Log(LogLevel),
@@ -8918,17 +6974,10 @@ enum CallSiteBuiltinThunk {
     Spawn,
 }
 
-/// Callee resolved inside `lower_call_with_callee` before interning into
-/// `ModuleInterner`: keeps call-site-lowered intrinsics and intercepted stdlib
-/// methods (`length`, primitive `string.from`, `reflect.Package.current`) from
-/// polluting the module's function import table or trying to intern no-slot
-/// local intrinsics.
 enum LoweredCallee<'db> {
     Direct(FunctionRef<'db>),
     Value(Operand),
 }
-
-// ─── 3.5: Call lowering with builtin detection ────────────────────────────────
 
 impl<'db> LoweringContext<'_, 'db> {
     fn call_trace_arg(&self, expr_id: AstExprId) -> Option<AstExprId> {
@@ -8951,17 +7000,12 @@ impl<'db> LoweringContext<'_, 'db> {
         args: &[AstExprId],
     ) -> Lowered<Vec<Operand>> {
         let Some(plan) = self.tir_call_plan(expr_id).cloned() else {
-            // No call plan: lower each arg in order (the type checker would
-            // have already flagged any mismatch).
             return args
                 .iter()
                 .map(|&a| self.lower_to_operand(a))
                 .collect::<Lowered<Vec<_>>>();
         };
 
-        // Pre-lower each provided arg in source order (the order `args` appear
-        // in the call expression). This preserves the original evaluation
-        // order, which matters for side effects.
         let provided_args: Vec<_> = plan.provided_args().collect();
         let trace_arg = self.call_trace_arg(expr_id);
         let mut lowered_args: FxHashMap<AstExprId, Operand> = FxHashMap::default();
@@ -8983,8 +7027,6 @@ impl<'db> LoweringContext<'_, 'db> {
                         )
                     })
                 }
-                // The callee computes the default: a function written in
-                // Rust declares none.
                 crate::inference_provider::ParamBinding::OmittedDefault { .. } => {
                     Ok(Operand::Constant(Constant::OmittedArg))
                 }
@@ -9000,10 +7042,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(operands)
     }
 
-    /// Lower a call expression. `x?.m(...)` enters through
-    /// [`Self::lower_optional_method_call`], which emits the null guard and
-    /// then re-enters here with the `x.m(...)` shape: `?.` decides *whether*
-    /// the call happens, never *how* it is made.
     fn lower_call(
         &mut self,
         expr_id: AstExprId,
@@ -9011,15 +7049,6 @@ impl<'db> LoweringContext<'_, 'db> {
         args: &[AstExprId],
         dest: Place,
     ) -> Lowered<()> {
-        // `x?.m(...)` is a guarded *method call*, not a call of a bound-method
-        // value. Dispatching it on its own `OptionalMemberAccess` shape sent it
-        // down the "callee is an opaque callable" branch below, which builds a
-        // `MakeBoundMethod` and calls it indirectly — and `CallIndirect` carries
-        // no type-arg count, so the call's `LoadType` operands were stranded on
-        // the operand stack and the callee frame arrived with zero type args
-        // (`x?.m<T>()` died at runtime on any `T` use, while the equivalent
-        // `if let` / let-else spelling worked). Guard on null first, then lower
-        // the call itself exactly as `x.m(...)`.
         if let AstExpr::OptionalMemberAccess { base, member } = self.body.exprs[callee].clone() {
             let member_call = AstExpr::MemberAccess { base, member };
             self.lower_optional_method_call(expr_id, callee, base, &member_call, args, dest)?;
@@ -9030,13 +7059,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Lower `x?.m(...)`: null-test the receiver, then lower the call as
-    /// `x.m(...)` on the non-null path ([`Self::lower_unless_null`]).
-    ///
-    /// `member_call` is `callee` viewed as a plain [`AstExpr::MemberAccess`];
-    /// `callee` itself stays the original expression id, so every TIR lookup
-    /// (resolution, call plan, receiver type) keys on the node the type checker
-    /// recorded.
     fn lower_optional_method_call(
         &mut self,
         expr_id: AstExprId,
@@ -9051,11 +7073,6 @@ impl<'db> LoweringContext<'_, 'db> {
         })
     }
 
-    /// Evaluate `tested` once, then `present` into `dest` when its value is
-    /// not null. `present` lowers the access from its expressions, `tested`
-    /// among them, and reads the tested value there ([`Self::evaluated`]).
-    /// When it is null, `dest` is null: at the enclosing `OptionalChain`'s
-    /// shared exit, or here when there is none.
     fn lower_unless_null(
         &mut self,
         tested: AstExprId,
@@ -9093,10 +7110,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Lower the callee as a *value* when the direct-call paths decline it.
-    /// For `x?.m(...)` the null guard has already run and `callee_expr` is the
-    /// normalized `x.m` view, so lowering the arena node (`x?.m`) here would
-    /// emit a second null test. Lower the member access itself instead.
     fn lower_normalized_callee_operand(
         &mut self,
         call: AstExprId,
@@ -9118,10 +7131,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.lower_callee_operand(call, callee)
     }
 
-    /// The callee of `call`: the direct function when the checker resolved
-    /// the callee expression to a declared function that the call may name
-    /// directly ([`crate::signature::may_call_directly`]), else the callee
-    /// lowered as a value.
     fn lower_callee_operand(
         &mut self,
         call: AstExprId,
@@ -9150,8 +7159,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(LoweredCallee::Value(self.lower_to_operand(callee)?))
     }
 
-    /// The callee a call names: `resolution`'s callable as a function
-    /// constant, else what `operand` lowers.
     fn callable_or(
         &mut self,
         resolution: Option<&crate::inference_provider::MemberResolution<'db>>,
@@ -9173,8 +7180,6 @@ impl<'db> LoweringContext<'_, 'db> {
     ) -> Lowered<()> {
         use crate::inference_provider::MemberResolution;
 
-        // A UFCS interface-item call, whatever its spelling — the resolution
-        // record, not the syntax, routes it.
         if self.try_lower_interface_item_call(expr_id, callee, args, &dest)? {
             return Ok(());
         }
@@ -9183,9 +7188,6 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             let member_name = member.clone();
             let base_id = *base;
-            // BEP-044: interface-typed receiver — dispatch by type tag over
-            // the registered implementor set. Each arm emits a static call
-            // to that implementor's method.
             if self.try_lower_interface_dispatch(
                 expr_id,
                 callee,
@@ -9197,10 +7199,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 return Ok(());
             }
         }
-        // BEP-044: `default.<method>(...)` inside an `implements I { ... }`
-        // block emits a static call to `I`'s default function, with the
-        // class's `self` forwarded as the receiver. No type-tag switch —
-        // the override is being deliberately bypassed.
         if let AstExpr::Path(segments) = callee_expr
             && segments.len() == 2
             && self.is_default_receiver_root(callee, segments)
@@ -9215,9 +7213,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     expr_id,
                 ));
             };
-            // The frame is the adopted default's `[Self ++ interface args]`
-            // followed by a generic default method's own arguments, written
-            // or inferred, as at any call.
             let mut all_args = self.emit_frame_type_arg_ops(&frame_tys);
             all_args.extend(self.lower_call_type_args(expr_id, None));
             let ntypeargs = all_args.len();
@@ -9237,31 +7232,7 @@ impl<'db> LoweringContext<'_, 'db> {
             self.builder.set_current_block(target);
             return Ok(());
         }
-        // BEP-044: intercept Path forms whose final segment is a method
-        // call on an interface-typed receiver.
-        //
-        //   `<value>.<method>()` (2 segments) - receiver inferred interface
-        //   `<value>.<field>.<method>()` (3+ segments) - field chain whose
-        //   prefix is interface-typed
         if let AstExpr::Path(segments) = callee_expr {
-            // Any path of length ≥ 2 may end in a method call whose
-            // receiver is interface-typed. The receiver type is recorded
-            // by TIR at the segment just before the method name (or, for
-            // a 2-segment path, is the root binding's declared type).
-            //
-            // The segment just before the method name may be a real field
-            // access (`r.a.b.c.d.e.speak()`) whose static type is an interface.
-            // A top-level `let` is a global, so it has no local of its own;
-            // load it into one. Container and interface dispatch both start
-            // here, which is why `v.length()` on such a binding never reached
-            // a receiver at all while `v[0]` and `v.field` did.
-            //
-            // When this block declines the call, the load it emitted is a dead
-            // store and the road below loads the global again. Both reads are
-            // pure and cheap (a constant global fetch into a temp), so this is
-            // left alone rather than memoized: caching the local per
-            // (expr, name) would have to prove the first load dominates the
-            // second use, and these can land in different blocks.
             if segments.len() >= 2
                 && self.allows_interface_method_dispatch(callee)
                 && let Some(recv_root) = self.path_receiver_root(callee, &segments[0])?
@@ -9286,9 +7257,6 @@ impl<'db> LoweringContext<'_, 'db> {
                             None
                         }
                     })
-                    // A lambda-parameter receiver (`(a: T) -> a.compare(b)`) has
-                    // no `path_segment_types` entry; recover its declared type so
-                    // a method on its (bounded) type variable dispatches.
                     .or_else(|| {
                         if segments.len() == 2 {
                             self.lambda_param_tir_types.get(&segments[0]).cloned()
@@ -9296,10 +7264,6 @@ impl<'db> LoweringContext<'_, 'db> {
                             None
                         }
                     })
-                    // A bounded-type-var function parameter receiver (`a.lt(b)`
-                    // with `a: T extends Compare`) likewise has no recorded
-                    // segment type; its declared type keeps `T` as a `TypeVar`,
-                    // so the dispatch below routes it to a virtual call.
                     .or_else(|| {
                         if segments.len() == 2 {
                             self.binding_id_for_path(callee, &segments[0])
@@ -9327,30 +7291,19 @@ impl<'db> LoweringContext<'_, 'db> {
                         .as_ref()
                         .and_then(|ty| self.interface_dispatch_target_for_member(ty, &method_name))
                 }
-                // Concrete receiver whose method comes from an impl (blanket,
-                // out-of-body, or in-body) — the providing interface, resolved
-                // through the canonical L1 substrate.
                 .or_else(|| {
                     recv_tir_ty
                         .as_ref()
                         .and_then(|ty| self.dispatch_target_for_concrete(ty, &method_name))
                 });
                 if let Some(view) = iface_dispatch_opt
-                    // A `self`-less method has no receiver to dispatch on —
-                    // fall through to the static roads.
                     && self
                         .interface_ref_of_type_name(&view.0)
                         .and_then(|interface| self.interface_method_shape(interface, &method_name))
                         .is_none_or(|shape| shape.takes_self)
-                    // The interface to key on, or a decline — a declared FIELD
-                    // is not dispatchable, and `self.<field>(..)` inside a
-                    // default body spells a PATH, so it lands here rather than
-                    // on the member-access road.
                     && let Some((decl_tn, decl_args, decl_assoc)) =
                         self.dispatch_view_for_call(&view, &method_name)
                 {
-                    // Decide how many leading segments form the receiver
-                    // value (the rest are type qualifiers).
                     let prefix_is_qualifier = segments.len() >= 3
                         && segments[prefix_idx].as_str() == view.0.name().as_str();
                     let receiver_segments_end = if prefix_is_qualifier {
@@ -9361,11 +7314,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     let receiver_segments = &segments[..receiver_segments_end];
                     let recv_local =
                         self.lower_path_receiver_to_local(callee, receiver_segments, recv_root)?;
-                    // Every interface-mediated call dispatches open-world via a
-                    // virtual call — same routing as the member-access dispatch
-                    // site (`try_lower_interface_dispatch`); the VM resolves the
-                    // impl from the receiver's runtime concrete type (containers
-                    // included). The declaring view came from the gate above.
                     if self.emit_virtual_call(
                         recv_local,
                         &decl_tn,
@@ -9382,8 +7330,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        // Call-site-lowered builtins (`log.*`, `__spawn`, `reflect.Package.current`)
-        // must be intercepted before lowering/interning `callee`.
         if let Some(op) = self.check_intrinsic(callee) {
             let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
             let target = self.builder.create_block();
@@ -9418,9 +7364,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // Check if callee is a method call (MemberAccess or multi-segment Path with a
-        // MemberResolution::Method/Free). Field and Variant resolutions are not callable.
-        // If the base is a real value (not a package namespace), prepend it as self.
         let (callee_val, receiver_op): (LoweredCallee<'db>, Option<Operand>) =
             if let AstExpr::MemberAccess { base, .. } = callee_expr {
                 let normalized = |this: &mut Self| {
@@ -9432,40 +7375,16 @@ impl<'db> LoweringContext<'_, 'db> {
                         MemberResolution::Method { .. } | MemberResolution::Free { .. }
                     )
                 }) {
-                    // Check if base is a value receiver or a bare type/package path.
-                    // Type-name bases like `Label<int>.method` can have concrete
-                    // TIR types (`Interface`, `Class`) but are not runtime values.
                     let base_is_value = match &self.body.exprs[*base] {
-                        // A top-level `let` is a value like any other,
-                        // it just lives in a global rather than a local — without
-                        // this it read as a bare type/package path and the receiver
-                        // was dropped from the call entirely.
                         AstExpr::Path(segments) if !segments.is_empty() => {
                             self.binding_id_for_path(*base, &segments[0]).is_some()
                                 || self.path_root_is_top_level_let(*base)
                         }
                         _ => true,
                     };
-                    // Check if the resolved method expects a `self` receiver.
-                    // Static methods (e.g. _ParseCache._new) have no `self` param
-                    // and must not get the class reference prepended as an argument.
                     let method_takes_self = self
                         .tir_resolution(callee)
                         .is_some_and(|r| self.resolution_takes_self(r, true));
-                    // Instance method call: arr.length() — prepend receiver as self.
-                    // For immediate calls, emit the callee as a plain function constant
-                    // (not MakeBoundMethod) since the receiver is passed explicitly as self.
-                    //
-                    // Otherwise a non-self method or package function reference:
-                    // e.g. Factory<int>.create(42), baml.Array.length(array),
-                    // resolved as a plain function constant using
-                    // `MemberResolution::callable` to avoid lower_member_access_with_base emitting
-                    // MakeBoundMethod (which would try to load the base type as a
-                    // runtime value). A CLASS-road `self`-less method through a
-                    // VALUE receiver (`b.build(9)` on `Box<int>`): the receiver
-                    // expression is skipped; the call plan still carries the
-                    // class arguments its static type pins, and the shared
-                    // prepend below emits them.
                     let receiver_op = if base_is_value && method_takes_self {
                         let receiver_op = self.lower_to_operand(*base)?;
                         Some(self.null_free_receiver(callee, *base, receiver_op)?)
@@ -9478,10 +7397,6 @@ impl<'db> LoweringContext<'_, 'db> {
                         receiver_op,
                     )
                 } else {
-                    // A callable field arrives here with its `Field` resolution and
-                    // is called as the value it holds. With NO resolution, TIR
-                    // never decided what `.member` is, and calling whatever a
-                    // fallback read produces drops the receiver (B-1788).
                     if self.tir_resolution(callee).is_none() {
                         return Err(self.internal_error(
                             "MIR found a method call TIR recorded no member resolution for",
@@ -9502,13 +7417,6 @@ impl<'db> LoweringContext<'_, 'db> {
                             .map(|r| (r.clone(), false))
                     })
             {
-                // A method call spelled as a path: the value-rooted ladder
-                // first (local-rooted paths like `self.method()` or
-                // `obj.field.method()`; for `user.profile.items.slice` the
-                // ladder is [Field{profile}, Field{items}, Method{slice}]),
-                // then the flat resolutions (package-path method calls). The
-                // callee is a plain function constant (not MakeBoundMethod)
-                // since the receiver is passed explicitly as self.
                 let callee_op = self.callable_or(Some(&resolution), |this| {
                     this.lower_callee_operand(expr_id, callee)
                 })?;
@@ -9516,12 +7424,8 @@ impl<'db> LoweringContext<'_, 'db> {
                     self.path_receiver_root(callee, &segments[0])?
                         .map(Operand::Copy)
                 } else if self.resolution_takes_self(&resolution, false) {
-                    // The last segment is the method; segments[0..n-1] form
-                    // the receiver.
                     Some(self.path_receiver_operand(callee, &segments[..segments.len() - 1])?)
                 } else {
-                    // Same class-frame rule as the MemberAccess spelling: the
-                    // call plan carries the receiver's class arguments.
                     None
                 };
                 (callee_op, receiver_op)
@@ -9533,10 +7437,6 @@ impl<'db> LoweringContext<'_, 'db> {
 
         let target = self.builder.create_block();
 
-        // `Package.current()` is lexical, like `reflect.Type.of`: the
-        // enclosing package is this unit's own, which whoever lays the unit
-        // into an executable identifies there — no callable reference to the
-        // compiler-owned declaration, and no name baked at the call site.
         if self.is_current_package_intrinsic(callee, &callee_val) {
             self.builder.assign(dest, Rvalue::CurrentPackage);
             self.builder.goto(target);
@@ -9544,20 +7444,13 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // Check if callee is `.length()` on a container — emit Rvalue::Len instead of Call.
         if let LoweredCallee::Direct(func) = &callee_val {
-            // `length` of the language's containers lowers to `Len`. (A
-            // `string.length` arm was once spelled here with a lowercase class
-            // name that no declaration renders, so it never fired; it is not
-            // carried over — enabling it would be a lowering change.)
             if ["Array", "Map", "Uint8Array"].iter().any(|owner| {
                 self.is_lang_method(*func, baml_base::LangPackage::Baml, owner, "length")
             }) {
                 if let Some(receiver_operand) = arg_operands.first() {
                     let place = match receiver_operand {
                         Operand::Copy(p) | Operand::Move(p) => p.clone(),
-                        // A container value is never a constant: lowering
-                        // materializes every receiver it can name.
                         Operand::Constant(_) => {
                             return Err(self.internal_error(
                                 "a container's `length` has a constant receiver",
@@ -9573,11 +7466,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        // `string.from(x)`, which every template hole lowers to, when `x` is a
-        // primitive: no package can override how a primitive renders (E0139),
-        // so the generic `baml.ToString` dispatch has nothing to find. A
-        // string renders as itself; an `int`, `float`, `bool` or `null` goes
-        // through the one non-generic formatter.
         if let LoweredCallee::Direct(func) = &callee_val
             && let [arg] = args
             && arg_operands.len() == 1
@@ -9598,8 +7486,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // Every call-site-lowered intrinsic and special method has returned
-        // above; now intern a direct callee into the module's function table.
         let callee_operand = match callee_val {
             LoweredCallee::Direct(func) => {
                 let func_id = self.interner.intern_func(func);
@@ -9608,31 +7494,12 @@ impl<'db> LoweringContext<'_, 'db> {
             LoweredCallee::Value(op) => op,
         };
 
-        // ── Emit LoadType temps for call type arguments ──────────────────────
-        // When the call carries type args, either explicit (`describe<User>()`)
-        // or inferred by TIR, materialise each as a `type` value on the stack
-        // before the regular value args.
-        // The VM pops these `ntypeargs` Object::Type values into the new frame's
-        // `type_args` vec so that inner `reflect.Type.of<T>()` calls can
-        // substitute them at runtime.
-        // Check if callee resolves to a builtin IO function (sys-op). Sys-op
-        // glue reads only its declared value args plus any synthetic trailing
-        // `type` operands needed for generic params that are not already
-        // represented by ordinary `type` value params.
         let io_type_arg_count = self
             .io_callee(callee)
             .map(|fl| self.io_trailing_type_arg_count(fl));
         let is_io_call = io_type_arg_count.is_some();
         let call_type_arg_operands = self.lower_call_type_args(expr_id, io_type_arg_count);
 
-        // ── Prepend the callee's owner frame ─────────────────────────────────
-        // For `b.describe()` where `b: Box<int>`, the method `describe` is compiled
-        // as a direct call `describe(b)` (not via MakeBoundMethod). The VM's
-        // BoundMethod path for seeding frame.type_args is bypassed, so we instead
-        // emit LoadType for each owner-level type arg and prepend them before
-        // the method's own type args. This preserves De Bruijn ordering:
-        //   frame.type_args = [class_T, class_U, ..., fn_A, fn_B, ...]
-        // matching `enclosing_generic_params()` = class_params ++ fn_params.
         let owner_prefix_tys = self.call_plan_owner_prefix(expr_id, callee, &callee_operand)?;
         let receiver_class_type_arg_operands: Vec<Operand> = if !owner_prefix_tys.is_empty() {
             let generic_params = self.enclosing_generic_params();
@@ -9653,8 +7520,6 @@ impl<'db> LoweringContext<'_, 'db> {
         };
 
         let argument_layout = self.call_argument_layout(expr_id, arg_operands.len())?;
-        // Type-arg operands lead the value-arg operands, so the callee's frame
-        // can pop them into `frame.type_args` before reading value args.
         let (call_operands, call_ntypeargs) = crate::signature::direct_call_operands(
             self.interner,
             &callee_operand,
@@ -9662,17 +7527,8 @@ impl<'db> LoweringContext<'_, 'db> {
             arg_operands,
         );
 
-        // A traced call of an I/O function is lowered through its value
-        // (`may_call_directly`).
-        // A call binds a local; any other destination (a field, an element,
-        // the value behind a cell) is written from a temp once it returned.
         let (call_dest, projection) = self.call_result_place(dest, |this| this.expr_ty(expr_id))?;
         if is_io_call && matches!(callee_operand, Operand::Constant(Constant::Function(_))) {
-            // A call to an I/O function is an ordinary call whose operands
-            // are the function's own layout: no checked layout, defaults
-            // already materialized, and type arguments trailing
-            // (`direct_call_operands`). The emitter chooses the instruction
-            // from the callee.
             self.builder.call_with_type_args(
                 callee_operand,
                 call_operands,
@@ -9697,10 +7553,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The source function a path callee names: a one-segment name as it
-    /// resolves in scope; a longer path by the value-rooted ladder's final
-    /// resolution (local-rooted paths like `file.read_string`), else by the
-    /// flat resolution (package paths).
     fn path_callee_func_loc(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
         let AstExpr::Path(segments) = &self.body.exprs[callee] else {
             return None;
@@ -9733,21 +7585,14 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// The source function a member-access callee resolves to.
     fn member_callee_func_loc(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
         self.tir_resolution(callee)
             .and_then(|res| resolution_func_loc(res))
     }
 
-    /// The I/O function (IO `rust function`) `callee` names, if it names one.
     fn io_callee(&self, callee: AstExprId) -> Option<FunctionLoc<'db>> {
         match &self.body.exprs[callee] {
             AstExpr::Path(_) => self.path_callee_func_loc(callee),
-            // `f?.read` resolves to the same member — `?.` only decides
-            // *whether* the call happens — so an optional-chained sys-op must
-            // be recognized too. Missing it left `f?.read()` as a plain `call`
-            // of a body-less builtin, with any omitted defaulted arg still an
-            // `OmittedArg` sentinel by the time it reached the engine.
             AstExpr::MemberAccess { .. } | AstExpr::OptionalMemberAccess { .. } => {
                 self.member_callee_func_loc(callee)
             }
@@ -9778,9 +7623,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// How many type arguments a call to the I/O function `func_loc` passes
-    /// after its value arguments: one per generic parameter not already passed
-    /// as a declared `type` value parameter.
     fn io_trailing_type_arg_count(
         &self,
         func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
@@ -9801,9 +7643,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .saturating_sub(declared_type_value_params)
     }
 
-    /// Check if the callee resolves to a `builtin function` function and return the
-    /// corresponding `IntrinsicOp`. Follows the same resolution pattern as
-    /// `io_callee`.
     fn check_intrinsic(&self, callee: AstExprId) -> Option<IntrinsicOp> {
         use baml_compiler2_ast::BuiltinKind;
 
@@ -9842,13 +7681,7 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 }
 
-// ─── 3.6: reflect.Type.of intrinsic ─────────────────────────────────────────
-
 impl<'db> LoweringContext<'_, 'db> {
-    /// Whether a call's callee is `reflect.Package.current`, whichever lane
-    /// serves the stdlib: a source declaration reaches here as the callee
-    /// operand's function, a precompiled row through the callee expression's
-    /// external resolution (as `reflect.Type.of` is recognized).
     fn is_current_package_intrinsic(
         &self,
         callee: AstExprId,
@@ -9880,32 +7713,10 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// Recursively convert a `Tir2Ty` to a `TyTemplate`.
-    ///
-    /// `Tir2Ty::TypeVar("T")` whose name appears at position `N` in
-    /// `generic_params` maps to `TyTemplate::TypeArgRef(N)`.  All other types
-    /// recurse structurally and bottom out at fully-realized leaves.
     fn ty_to_template(&self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> TyTemplate {
-        // Delegate to the free `tir2_to_template` so the two routines can never
-        // drift apart again (C1). They were previously byte-for-byte twins; a
-        // missing `Tir2Ty::Interface` arm in both voided generic interface args
-        // to `Box<void>` (BEP-044 wf3 #6/#7).
         tir2_to_template(ty, &self.runtime(), generic_params)
     }
 
-    /// Return the list of generic parameter names in scope for the
-    /// **enclosing** function being lowered.  Empty for top-level expressions
-    /// that have no enclosing generic function.
-    ///
-    /// When the enclosing function is a method on a generic class, the
-    /// class-level params come first, followed by the function-level params
-    /// — matching TIR's `enclosing_class_generic_params ++ generic_params`
-    /// convention (see `baml_compiler2_hir_ty::callable`).  This keeps MIR's
-    /// view of in-scope generics consistent with how TIR types the body.
-    ///
-    /// Runtime lowering is responsible for seeding this frame layout: direct
-    /// method calls prepend receiver class args, and interface dispatch seeds
-    /// either static guard args or the matched receiver instance's class args.
     fn enclosing_generic_params(&self) -> Vec<ParamTy> {
         let mut params = self
             .func_loc
@@ -9915,7 +7726,6 @@ impl<'db> LoweringContext<'_, 'db> {
         params
     }
 
-    /// See [`MirFunction::scoped_type_params`].
     fn scoped_type_params(&self) -> Vec<u32> {
         self.scoped_type_binding_params
             .iter()
@@ -9930,19 +7740,10 @@ impl<'db> LoweringContext<'_, 'db> {
             .collect()
     }
 
-    /// The interface bounds of the type variables in scope for this function body, keyed by
-    /// name — the bounds analog of [`Self::enclosing_generic_params`]. Combines the function's
-    /// own + enclosing class/interface bounds (`function_in_scope_generic_param_bounds`) with
-    /// the enclosing out-of-body impl's generics' bounds (which that query does not cover), so a
-    /// `T.member` projection in a method body resolves through `T`'s declared bound instead of
-    /// erasing to `unknown`.
     fn enclosing_generic_param_bounds(&self) -> FxHashMap<ParamTy, Vec<baml_type::Interface>> {
         let Some(fl) = self.func_loc else {
             return FxHashMap::default();
         };
-        // hir_ty's one declaration-bounds road: class prefix, interface
-        // Self env, free-impl generics, own params; plus the bounds of the
-        // `let type` bindings lowered so far.
         let mut bounds = baml_compiler2_hir_ty::lower::function_generic_bounds(self.db, fl);
         bounds.extend(
             self.facts
@@ -9954,12 +7755,6 @@ impl<'db> LoweringContext<'_, 'db> {
         bounds
     }
 
-    /// Emit `LoadType` temps for a list of type args seeding a callee frame,
-    /// returning one `Operand` per arg (in order). Used by the static
-    /// `default.<method>()` bypass and by inferred-type-arg call lowering.
-    /// `TypeVar`s are lowered against the *caller's* `enclosing_generic_params`
-    /// so they substitute against the caller's `frame.type_args` at runtime
-    /// (mirroring the receiver-class-type-args path for direct method calls).
     fn emit_frame_type_arg_ops(&mut self, tys: &[Tir2Ty]) -> Vec<Operand> {
         if tys.is_empty() {
             return Vec::new();
@@ -9971,13 +7766,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .collect()
     }
 
-    /// `let type T extends … = operand else { … };`: evaluate the operand and
-    /// store it in the frame slot reserved for `T`'s rigid parameter, then
-    /// check each declared bound against the type now bound to `T`, in written
-    /// order. A bound is a constraint, not a type: it travels as its interface,
-    /// type arguments and the associated types it pins, and the VM asks of it
-    /// exactly what a generic parameter's bound asks. A miss runs the `else`
-    /// block, which TIR requires on a bounded statement and made diverge.
     fn emit_scoped_type_binding(
         &mut self,
         binding: &crate::inference_provider::ScopedTypeBinding,
@@ -10038,7 +7826,6 @@ impl<'db> LoweringContext<'_, 'db> {
         let else_ty = self.expr_ty(else_expr)?;
         let else_dest = self.checked_temp(else_ty);
         self.lower_expr(else_expr, Place::local(else_dest))?;
-        // As for `let … else`: a recovery state could leave a fall-through.
         if !self.builder.is_current_terminated() {
             self.builder.unreachable();
         }
@@ -10046,13 +7833,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Whether a `let type` operand of static type `ty` needs its own
-    /// `as_type()` before it is bound: every operand that is not statically
-    /// a `type` value does. The checker admits only `reflect.Type |
-    /// reflect.TypeView`, so such an operand holds a `reflect.TypeView`
-    /// (a kind view such as `reflect.Class`, a class of the user's own, the
-    /// interface, a type parameter bounded by it, or a union with one of
-    /// those) whatever its value.
     fn type_operand_needs_as_type(ty: &Tir2Ty) -> bool {
         let is_type = |member: &Tir2Ty| matches!(member, Tir2Ty::Type | Tir2Ty::Never);
         match ty {
@@ -10061,11 +7841,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// The `let type` operand `value` as a `type` value: an operand that is
-    /// not statically one goes through its `as_type()`
-    /// ([`Self::type_operand_needs_as_type`]). The call is a dispatch on
-    /// `reflect.TypeView`; the dispatch rewrite makes it a direct call on a
-    /// class and one call per member on a union.
     fn type_operand_as_type(&mut self, operand: AstExprId, value: Operand) -> Lowered<Operand> {
         if !Self::type_operand_needs_as_type(self.tir_expr_type(operand)?) {
             return Ok(value);
@@ -10079,7 +7854,6 @@ impl<'db> LoweringContext<'_, 'db> {
                         operand,
                     )
                 })?;
-        // `TypeView` is non-generic and declares no associated types.
         let iface = tir2_interface_to_template(&type_view, &[], &[], &self.runtime(), &[]);
         let converted = self.temp(RuntimeTy::type_type());
         self.emit_operator_call(
@@ -10092,7 +7866,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Operand::Copy(Place::local(converted)))
     }
 
-    /// A `reflect.Type` value for `ty`, realized in the enclosing frame.
     fn load_type_value(&mut self, ty: &Tir2Ty, generic_params: &[ParamTy]) -> Operand {
         let template = self.ty_to_template(ty, generic_params);
         let scoped_ty = (!template.is_fully_concrete()
@@ -10120,27 +7893,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Operand::Copy(Place::local(temp))
     }
 
-    /// The owner frame a statically resolved callee expects ahead of its own
-    /// type arguments: the call plan's owner prefix. The checker records the
-    /// whole frame of every statically resolved call on its plan, so this
-    /// reads that answer instead of re-deriving any part of it:
-    ///
-    /// - a method reached through a value: the receiver's class arguments,
-    ///   seen through whatever spelling the receiver's static type has (an
-    ///   alias, `type Key = string[]`, then `k.join(".")`; a `Future<V, E>`);
-    /// - a static reached through no value: what its qualifier pins (`type
-    ///   IntBox = Box<int>`, then `IntBox.of(7)`), empty when the qualifier
-    ///   pins nothing and the whole frame rides as the call's own arguments;
-    /// - a matched impl's method: the impl's generic bindings, or `[Self,
-    ///   iface args..]` for an adopted default — an impl body's frame is not
-    ///   its receiver class's.
-    ///
-    /// A virtual call takes no prefix: its dispatcher supplies the frame of
-    /// the impl it selects at run time.
-    ///
-    /// A plan whose frame is narrower or wider than the callee's declared one
-    /// is an internal inconsistency, reported here rather than left for the
-    /// VM to discover as an unrealizable template inside the callee.
     fn call_plan_owner_prefix(
         &self,
         call: AstExprId,
@@ -10191,11 +7943,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Vec::new();
         };
 
-        // The inference plan is authoritative for every written slot. In
-        // particular, extraction-contract types must never be re-lowered
-        // from AST syntax under MIR's ordinary type position. The callee's
-        // synthetic effect parameters follow its written ones in the frame
-        // and are never written: they pass what the checker inferred.
         if !plan.slots.is_empty() {
             let limit = max_count.unwrap_or(usize::MAX);
             let effects = plan
@@ -10216,12 +7963,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return Vec::new();
         }
 
-        // Inferred calls thread only the callable-owned suffix. The receiver
-        // or interface dispatcher supplies the owner prefix separately.
-        // Every slot is solved in the caller's frame (an unsolved one is a
-        // compile error a checked world does not carry), so a type variable
-        // here names a frame slot; template lowering refuses one that does
-        // not.
         let mut inferred_type_args: Vec<_> = plan.type_args[plan.own_offset..]
             .iter()
             .map(|ty| ty.as_ty().clone().widen_fresh())
@@ -10229,42 +7970,20 @@ impl<'db> LoweringContext<'_, 'db> {
         if let Some(max_count) = max_count {
             inferred_type_args.truncate(max_count);
         }
-        // Seed every inferred arg — including an all-`unknown` list. It is a
-        // system invariant that a callee frame supplies every slot its
-        // templates reference (`TyTemplate::substitute` reports an
-        // out-of-range ref as a frame-layout error), so a generic callee's
-        // frame is always seeded at full declared width; a `T` inferred to the
-        // top type is an explicit `unknown` slot, which is how
-        // `reflect.Type.of<T>()` under an unknown-typed call still reflects
-        // the honest top type.
         self.emit_frame_type_arg_ops(&inferred_type_args)
     }
 
-    /// Lower `foo<int>` (a `GenericApply` value). If the base resolves to a
-    /// function and all type args are fully concrete, emit a pooled,
-    /// interned `Constant::GenericFunction` (pointer-stable; seeds
-    /// `frame.type_args` when called). Runtime callable values (bound methods,
-    /// closures) and parameter-dependent arguments are specialized at runtime
-    /// while preserving their existing bindings.
     fn lower_generic_apply(
         &mut self,
         expr_id: AstExprId,
         base: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
-        // An interface item — a virtual slot, or a matched impl's method —
-        // has no global of its own to pool: its turbofish value is the
-        // type-keyed callable the bare reference is, with the written
-        // arguments in the plan keyed at this expression.
         if let Some(callee) = self.unbound_interface_item_callee(base) {
             self.lower_type_keyed_item_reference(expr_id, &callee, dest)?;
             return Ok(());
         }
         let Some(item) = self.try_resolve_generic_apply_base(base) else {
-            // A value base (a local/captured generic function value):
-            // there is no function global to pool, so specialize the *runtime
-            // value* — evaluate it and wrap it in a closure carrying the
-            // (frame-resolved) type args — instead of silently erasing them.
             let value = self.lower_to_operand(base)?;
             let type_arg_templates = self
                 .planned_generic_apply_type_arg_templates(expr_id)
@@ -10294,21 +8013,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The own type arguments TIR inferred for a generic function referenced
-    /// as a VALUE at `expr_id` (`let f: (int) -> int[] = wrap`, `xs.map(wrap)`,
-    /// `C.make`, `x.make`), as the templates the value carries. A value has
-    /// no call site to seed its frame, so a reference that leaves them off
-    /// runs the function with an empty frame. `None` when the reference
-    /// instantiates nothing of its own; written arguments (`wrap<int>`) ride
-    /// the generic-apply road instead.
-    ///
-    /// The carried arguments are the trailing run of `callee`'s frame: the
-    /// callee's own generics, whose owner prefix the receiver supplies (a
-    /// bound receiver's impl may be a different callable than `callee`, with
-    /// a different prefix but the same own generics). A synthetic effect
-    /// parameter has no frame slot (by ABI), and the written spelling cannot
-    /// name one: dropping it keeps the inferred value the very object
-    /// `wrap<int>` pools.
     fn inferred_value_type_arg_templates(
         &mut self,
         expr_id: AstExprId,
@@ -10341,11 +8045,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok((!templates.is_empty()).then_some(templates))
     }
 
-    /// The value of a function item referenced at `expr_id`: the pooled
-    /// function constant, specialized at the reference's inferred own type
-    /// arguments when it has any, or a synthesized MIR thunk for the 6
-    /// call-site-lowered builtins (`log.*`, `reflect.Package.current`,
-    /// `baml.spawn.__spawn`).
     fn function_item_value(
         &mut self,
         expr_id: AstExprId,
@@ -10363,10 +8062,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(resolved_function_value(self.interner, item, templates))
     }
 
-    /// Identify whether `item` is one of the 6 call-site-lowered builtins
-    /// (`log.{info,debug,warn,error}`, `reflect.Package.current`,
-    /// `baml.spawn.__spawn`) that has no function slot and needs a synthesized
-    /// MIR thunk when captured as a first-class value.
     fn call_site_builtin_thunk_kind(&self, item: FunctionRef<'db>) -> Option<CallSiteBuiltinThunk> {
         use baml_base::LangPackage;
         use baml_compiler2_ast::BuiltinKind;
@@ -10441,9 +8136,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Synthesize a child lambda thunk for a first-class reference to a
-    /// call-site-lowered builtin (`log.*`, `reflect.Package.current`,
-    /// `baml.spawn.__spawn`). Returns `None` for ordinary functions.
     fn synthesize_call_site_builtin_thunk(
         &mut self,
         expr_id: AstExprId,
@@ -10673,13 +8365,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }))
     }
 
-    /// `dest = receiver.m` as a bound method value, for a class-inherent
-    /// method or the method a statically matched impl runs. An inherent
-    /// method's owner frame is the receiver's class arguments, which it
-    /// supplies at bind time; a matched impl's is the frame the checker
-    /// carried, which a receiver's class arguments do not express, so it is
-    /// written out. The reference's inferred own type arguments, when it has
-    /// any, follow the owner frame.
     fn assign_bound_method_value(
         &mut self,
         expr_id: AstExprId,
@@ -10715,9 +8400,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// The whole frame of `func` referenced at `expr_id` over the owner frame
-    /// `frame` the checker resolved: `frame`, then the reference's inferred
-    /// own type arguments.
     fn resolved_frame_templates(
         &mut self,
         expr_id: AstExprId,
@@ -10735,9 +8417,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .collect())
     }
 
-    /// `dest = func(type_args.., args..)`, the call at `expr_id` resolved to
-    /// `func`: `type_args` is `func`'s whole frame, and the written arguments
-    /// are `func`'s own (`self` among them when it takes one).
     fn emit_resolved_call(
         &mut self,
         expr_id: AstExprId,
@@ -10761,8 +8440,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// `dest = receiver.m` where `m` resolved to `func`, a method an impl
-    /// provides or the default it adopts, over the owner frame `frame`.
     fn assign_resolved_bound_method(
         &mut self,
         expr_id: AstExprId,
@@ -10795,11 +8472,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// `dest = bound`, a callable value already bound to its receiver (an
-    /// inherent method, an interface method resolved at bind time), with the
-    /// reference's inferred own type arguments, when it has any, appended
-    /// to the frame the receiver supplies. `callee` is the callable the
-    /// reference names, which sizes the own generics it carries.
     fn assign_specialized_bound_value(
         &mut self,
         expr_id: AstExprId,
@@ -10829,9 +8501,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The callee of `base` when it is an UNBOUND interface item — the
-    /// type-rooted spellings `I.m`, `C.m`, `(C as I).m` — wherever the
-    /// interface is declared.
     fn unbound_interface_item_callee(&self, base: AstExprId) -> Option<MethodCallee<'db>> {
         use crate::inference_provider::MemberResolution;
         let resolution = self
@@ -10850,10 +8519,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Resolve a `GenericApply` base to the underlying function with a
-    /// global of its own (a free function or a class-inherent static),
-    /// wherever it is declared. `None` for bound methods, lambdas, interface
-    /// items, or anything that is not a function path.
     fn try_resolve_generic_apply_base(&self, base: AstExprId) -> Option<FunctionRef<'db>> {
         use crate::inference_provider::MemberResolution;
         let is_fn = |r: &MemberResolution<'_>| {
@@ -10866,7 +8531,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     }
             )
         };
-        // Multi-segment paths: static methods, qualified free fns (e.g. baml.json.decode).
         if let Some(item) = self
             .tir_path_final_resolution(base)
             .filter(|r| is_fn(r))
@@ -10874,7 +8538,6 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             return Some(item);
         }
-        // Flat / package resolutions.
         if let Some(item) = self
             .tir_resolution(base)
             .filter(|r| is_fn(r))
@@ -10882,7 +8545,6 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             return Some(item);
         }
-        // Single-name free function / builtin.
         if let AstExpr::Path(segments) = &self.body.exprs[base]
             && segments.len() == 1
         {
@@ -10908,10 +8570,6 @@ impl<'db> LoweringContext<'_, 'db> {
         None
     }
 
-    /// The `TyTemplate`s of a `GenericApply`'s written type args, as TIR
-    /// resolved them (its call plan keyed at the apply expression). A
-    /// template is `is_fully_concrete()` unless the arg names an enclosing
-    /// type variable — then it carries a `TypeArgRef`, resolved at runtime.
     fn planned_generic_apply_type_arg_templates(&mut self, expr_id: AstExprId) -> Vec<TyTemplate> {
         let plan = self.tir_call_plan(expr_id).cloned().unwrap_or_else(|| {
             unreachable!("TIR records a call plan for a generic apply's written type arguments")
@@ -10924,16 +8582,9 @@ impl<'db> LoweringContext<'_, 'db> {
     }
 }
 
-// ─── 3.7: Helper methods ─────────────────────────────────────────────────────
-
 impl<'db> LoweringContext<'_, 'db> {
     fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
         let mut ty = self.expr_ty(expr_id)?;
-        // A `catch_all` binding over a non-throwing body is typed `never` by
-        // TIR, while its MIR landing local holds `baml.panics.Panic` (the
-        // runtime panics the clause traps). Keep the local's MIR type instead
-        // of materializing a `never`-typed temporary that `Rule::NeverRead`
-        // forbids reading.
         if matches!(ty, RuntimeTy::Never)
             && let Some(name) = match &self.body.exprs[expr_id] {
                 AstExpr::Path(path) => match path.segments() {
@@ -10949,8 +8600,6 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             ty = local_ty;
         }
-        // The negation of a literal is typed by its value; the temporary
-        // holding it is declared the value's primitive.
         if let AstExpr::Unary {
             op: AstUnaryOp::Neg,
             expr,
@@ -10967,9 +8616,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Operand::Copy(Place::Local(temp)))
     }
 
-    /// An index operand: a literal index (`xs[0]`) in a temporary declared
-    /// its primitive, as an index is read; any other expression through
-    /// [`Self::lower_to_operand`].
     fn lower_index_operand(&mut self, index: AstExprId) -> Lowered<Operand> {
         if let AstExpr::Literal(_) = &self.body.exprs[index]
             && let RuntimeTy::Literal(value, _) = self.expr_ty(index)?
@@ -10983,10 +8629,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.lower_to_operand(index)
     }
 
-    /// The operand a `throw` reads. A binding is read in place, a captured one
-    /// through its cell, never through a temp: a thrown catch binding must
-    /// still read the caught error's local, or it would not be a rethrow (see
-    /// `caught_error_context`).
     fn lower_throw_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
         if let AstExpr::Path(segments) = &self.body.exprs[expr_id]
             && let [name] = segments.segments()
@@ -10997,10 +8639,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.lower_to_operand(expr_id)
     }
 
-    /// An internal inconsistency: lowering cannot produce code here, for a
-    /// program the checker accepted. The caller returns it, which abandons the
-    /// unit — [`lower_function`] / [`lower_global_initializer`] answer with the error
-    /// instead of MIR, and the compile fails.
     fn internal_error(&self, message: &str, expr_id: AstExprId) -> MirInternalError {
         MirInternalError {
             message: message.to_string(),
@@ -11012,8 +8650,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// [`Self::internal_error`] for a site with no expression of its own —
-    /// located at whatever the builder is currently lowering.
     fn internal_error_here(&self, message: &str) -> MirInternalError {
         MirInternalError {
             message: message.to_string(),
@@ -11024,15 +8660,8 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Lowers a condition/logical-operand expression to an operand,
-    /// applying the checker-recorded truthiness coercion (B-1563,
-    /// `Adjust::Truthy`). A `bool`-typed condition records nothing and
-    /// lowers exactly as before; the branch terminators stay strict-bool.
     fn lower_condition_operand(&mut self, condition: AstExprId) -> Lowered<Operand> {
         let op = self.lower_to_operand(condition)?;
-        // `!value` performs truthiness itself, so its operand need not have a
-        // TIR adjustment. Predicate lowering can remove that Not; the branch
-        // must still receive an exact bool, including on this path.
         let is_bool = matches!(
             self.expr_ty(condition)?,
             RuntimeTy::Bool | RuntimeTy::Literal(baml_type::Literal::Bool(_), ..)
@@ -11051,7 +8680,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Operand::Copy(Place::Local(coerced)))
     }
 
-    /// A predicate needs control flow, not a materialized logical value.
     fn lower_condition(
         &mut self,
         condition: AstExprId,
@@ -11110,8 +8738,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// The arms of an `if`: `test` branches to the then- or the else-block,
-    /// `bind` runs first in the then-block, and a missing else is `null`.
     fn lower_if_arms(
         &mut self,
         test: impl FnOnce(&mut Self, BlockId, BlockId) -> Lowered<()>,
@@ -11147,12 +8773,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// MIR lowering for `if let PATTERN = SCRUTINEE { THEN } else { ELSE }`.
-    ///
-    /// Same shape as a two-arm match (`PATTERN => then, _ => else`), but we
-    /// emit it inline rather than synthesizing a match. The pattern test
-    /// jumps to the then-block on success (where we bind names from the
-    /// pattern before lowering the body) and to the else-block on failure.
     fn lower_if_let(
         &mut self,
         _expr_id: AstExprId,
@@ -11163,8 +8783,6 @@ impl<'db> LoweringContext<'_, 'db> {
         dest: Place,
     ) -> Lowered<()> {
         let scrutinee_local = self.scrutinee_local(scrutinee)?;
-        // The then-branch binds the pattern's names; the else-branch has
-        // none of them.
         self.lower_if_arms(
             |this, bb_then, bb_else| {
                 this.lower_pattern_test(scrutinee_local, pattern, bb_then, bb_else)
@@ -11190,12 +8808,6 @@ impl<'db> LoweringContext<'_, 'db> {
         dest: Place,
     ) -> Lowered<()> {
         let type_arg_templates = self.object_class_type_arg_templates(expr_id)?;
-        // The literal constructs the declaration TIR resolved its type to,
-        // whichever lane declares it; the class's LAYOUT (slot order, slot
-        // count) and its wire spelling both come from that declaration. TIR
-        // types every object literal — user-written or synthesized by the AST
-        // lowering — so a literal with no class behind its type is a compiler
-        // bug, never a source-order guess.
         let ty = self.expr_ty(expr_id)?;
         let RuntimeTy::Class(head, _) = &ty else {
             return Err(self.internal_error_here(&format!(
@@ -11204,9 +8816,6 @@ impl<'db> LoweringContext<'_, 'db> {
             )));
         };
         let class = self.class_ref_of(head)?;
-        // TIR admitted every written field against this declaration, so a
-        // field the layout does not know is a compiler bug, never a value
-        // silently dropped on the floor.
         let slot_of = |this: &Self, class: ClassRef<'db>, field: &Name| -> Lowered<usize> {
             layout::class_field_index(this.db, class, field)
                 .map(|index| usize::try_from(index).expect("u32 fits usize"))
@@ -11219,12 +8828,6 @@ impl<'db> LoweringContext<'_, 'db> {
         };
 
         if spreads.is_empty() {
-            // Lower fields in class-definition order, filling unspecified slots
-            // with Null. Source order in the literal does not match definition
-            // order, so a partial literal like `ScanOptions { absolute: true }`
-            // would otherwise put `absolute` into whichever slot happens to be
-            // first. TIR resolves every user-written class literal to its
-            // declaration, so the layout is always known here.
             let mut field_operands: Vec<Operand> = (0..layout::class_field_count(self.db, class))
                 .map(|_| Operand::Constant(Constant::Null))
                 .collect();
@@ -11241,9 +8844,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 },
             );
         } else {
-            // Lower spread base(s) and explicit fields eagerly (in source
-            // order), then assemble the aggregate respecting override semantics:
-            // later source entries override earlier ones for the same class field.
 
             enum Entry {
                 Spread(Local),
@@ -11252,7 +8852,6 @@ impl<'db> LoweringContext<'_, 'db> {
 
             let field_count = layout::class_field_count(self.db, class);
 
-            // Lower all spread expressions into locals.
             let spread_locals: Vec<(usize, Local)> = spreads
                 .iter()
                 .map(|s| {
@@ -11262,10 +8861,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 })
                 .collect::<Lowered<Vec<_>>>()?;
 
-            // Lower all explicit field expressions into operands.
-            // Named fields occupy source positions 0.. excluding spread positions.
-            // Assign each named field its source position by counting up and
-            // skipping positions occupied by spreads.
             let spread_positions: HashSet<usize> = spreads.iter().map(|s| s.position).collect();
             let explicit_with_pos: Vec<(usize, Name, Operand)> = {
                 let mut pos = 0usize;
@@ -11282,9 +8877,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     .collect::<Lowered<Vec<_>>>()?
             };
 
-            // Build per-class-field operand array. Process all entries in source
-            // position order; later entries overwrite earlier ones.
-            // Merge all entries into a single sorted list by source position.
             let mut entries: Vec<(usize, Entry)> = Vec::new();
             for (pos, local) in &spread_locals {
                 entries.push((*pos, Entry::Spread(*local)));
@@ -11294,7 +8886,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }
             entries.sort_by_key(|(pos, _)| *pos);
 
-            // Initialize all fields to null, then apply entries in order.
             let mut result: Vec<Operand> = (0..field_count)
                 .map(|_| Operand::Constant(Constant::Null))
                 .collect();
@@ -11302,7 +8893,6 @@ impl<'db> LoweringContext<'_, 'db> {
             for (_, entry) in &entries {
                 match entry {
                     Entry::Spread(local) => {
-                        // A spread fills every field from the base object.
                         for (idx, slot) in result.iter_mut().enumerate().take(field_count) {
                             *slot = Operand::Copy(Place::Field {
                                 base: Box::new(Place::Local(*local)),
@@ -11329,7 +8919,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// `base`'s operand: `cached`, when the caller already lowered it.
     fn cached_or_lowered(&mut self, base: AstExprId, cached: Option<&Operand>) -> Lowered<Operand> {
         match cached {
             Some(base) => Ok(base.clone()),
@@ -11348,7 +8937,6 @@ impl<'db> LoweringContext<'_, 'db> {
         if let Ok(slot) = field.as_str().parse::<usize>() {
             let base_ty = self.receiver_ty(expr_id, base)?;
             let base = self.cached_or_lowered(base, cached_base)?;
-            // A recursive alias is read through the tuple it names.
             let tuple = self
                 .unfold_index_receiver(&base_ty, &mut Vec::new())
                 .strip_null();
@@ -11363,9 +8951,6 @@ impl<'db> LoweringContext<'_, 'db> {
             );
             return Ok(());
         }
-        // Check if TIR resolved this to a method or free function — if so, emit a function constant
-        // (unbound) or MakeBoundMethod (bound). Field and Variant resolutions fall through to the
-        // existing lowering paths below.
         if let Some(resolution) = self.tir_resolution(expr_id).cloned() {
             use crate::inference_provider::MemberResolution;
             match &resolution {
@@ -11374,8 +8959,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     receiver: Receiver::Unbound,
                 }
                 | MemberResolution::Free { .. } => {
-                    // Unbound method or free function reference: the function
-                    // value, carrying the instantiation the reference infers.
                     let item = resolution.callable(self.db);
                     if let Some(item) = item {
                         let value = self.function_item_value(expr_id, item)?;
@@ -11384,19 +8967,12 @@ impl<'db> LoweringContext<'_, 'db> {
                     }
                 }
                 MemberResolution::Method { callee, receiver } => {
-                    // A member-access base is a *value*: a `self`-less method
-                    // has no receiver to bind, which TIR rejects, so this is
-                    // unreachable in a compiling program.
                     if !self.callee_takes_self(callee)? {
                         return Err(self.internal_error(
                             "static method reached through a value receiver",
                             expr_id,
                         ));
                     }
-                    // Bound method reference: lower receiver and emit
-                    // MakeBoundMethod. An interface method captures the
-                    // receiver and binds its impl at runtime (the
-                    // virtual-bound path below).
                     if matches!(receiver, Receiver::Bound)
                         && matches!(
                             callee,
@@ -11412,19 +8988,10 @@ impl<'db> LoweringContext<'_, 'db> {
                 MemberResolution::Field { .. }
                 | MemberResolution::Variant { .. }
                 | MemberResolution::InterfaceVirtualField { .. } => {
-                    // Fall through — handled by the existing field / enum-variant / interface
-                    // virtual-field lowering below (a virtual field read on an existential).
                 }
             }
         }
 
-        // An interface method referenced as a *value* on a generic- or
-        // interface-typed receiver (`let f = x.eq`): there is no single concrete
-        // method to bind statically, so bind the receiver's impl method by its
-        // runtime type at bind time — the value analogue of the virtual call. The
-        // declaring interface is resolved *before* lowering the receiver so a
-        // field access (no such method) falls through to the field path below
-        // without evaluating the receiver expression twice.
         if let Some(view) = self.dispatch_target_for_member_access(expr_id, base, field)?
             && self.mir_interface_declares_method(&view.0, field)
         {
@@ -11435,22 +9002,16 @@ impl<'db> LoweringContext<'_, 'db> {
             return Ok(());
         }
 
-        // Check if TIR resolved this to an enum variant (e.g. baml.HttpMethod.Get via package path)
         if let Some(variant) = self.enum_variant_constant(expr_id)? {
             self.assign_constant(dest, variant);
             return Ok(());
         }
 
-        // Regular field access. Under `x?.f` the base was narrowed past its
-        // null test, to the type the checker recorded for it there.
         let base_ty = self.receiver_ty(expr_id, base)?;
         let base_op = self.cached_or_lowered(base, cached_base)?;
         let field_str = field.to_string();
         let class_ty = base_ty.clone();
 
-        // The field's slot in the receiver class's layout, if the receiver is a
-        // class that declares it (an interface-typed receiver takes the
-        // virtual road below).
         let field_idx = match &class_ty {
             RuntimeTy::Class(tn, _) => {
                 layout::class_field_index(self.db, self.class_ref_of(tn)?, field)
@@ -11470,17 +9031,11 @@ impl<'db> LoweringContext<'_, 'db> {
                 }),
             );
         } else {
-            // TIR's own resolution first — it names the interface the access was
-            // *checked* through, including the shared interface of a union receiver,
-            // which no inspection of the receiver's type can recover.
             let handled_interface_field = if let Some(((tn, args, assoc), _index)) =
                 self.tir_virtual_field_view(expr_id)
             {
                 self.try_lower_interface_field_access(base_local, &tn, &args, &assoc, field, &dest)
             } else {
-                // Fallback for receivers TIR recorded no virtual-field resolution
-                // for. `field` selects among a bounded type variable's bound
-                // conjunction, where the field may come from any conjunct.
                 self.interface_receiver_for_field_access(base, field)?
                     .is_some_and(|(iface_tn, iface_type_args, iface_assoc)| {
                         self.try_lower_interface_field_access(
@@ -11507,10 +9062,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 ));
             }
             if let RuntimeTy::Interface(tn, _, _) = &class_ty {
-                // TIR resolves every accepted interface field access and
-                // records the view; reaching here means the access was
-                // rejected upstream. Fail as loudly as the class arm rather
-                // than emit a dynamic map read on an instance.
                 return Err(self.internal_error(
                     &format!(
                         "MIR failed to resolve field access \
@@ -11521,10 +9072,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     expr_id,
                 ));
             }
-            // TIR rejects `.member` on every other base (maps and `unknown`
-            // included - those index with `[...]`), so reaching here means
-            // TIR left the access unresolved without a diagnostic (B-1788).
-            // A dynamic map read on such a base would compile and misbehave.
             return Err(self.internal_error(
                 &format!(
                     "MIR failed to resolve member access .{field_str} on `{class_ty:?}`: \
@@ -11536,15 +9083,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The interface view a field access on `base` dispatches through when
-    /// TIR recorded no virtual-field resolution for the access itself:
-    /// the receiver-typed derivation (`interface_dispatch_target_for_expr_member`
-    /// — a written qualifier, a `Self`/bound-conjunction receiver, a
-    /// `default.<field>` root). There is no third rung: guessing a view from
-    /// the receiver's ERASED runtime type was never faithful (it dropped the
-    /// arguments the type carries) and, for a generic interface, fabricated
-    /// the arity-0 reference `interface_instantiation` rejects. A receiver
-    /// with no view here is an access TIR rejected; the caller fails loud.
     fn interface_receiver_for_field_access(
         &self,
         base: AstExprId,
@@ -11553,13 +9091,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.interface_dispatch_target_for_expr_member(base, field)
     }
 
-    /// The interface view the ladder segment after `prefix_idx` reads
-    /// `member` through. TIR's RECORDED resolution for that segment comes
-    /// first — it names the interface the access was checked against,
-    /// including a union prefix's shared interface, which no derivation from
-    /// the prefix's type can recover — then the receiver-typed derivation
-    /// off the prefix segment's (or root's) type. No erased-`RuntimeTy`
-    /// guess: see [`Self::interface_receiver_for_field_access`].
     fn interface_receiver_for_path_prefix(
         &self,
         expr_id: AstExprId,
@@ -11583,18 +9114,6 @@ impl<'db> LoweringContext<'_, 'db> {
         None
     }
 
-    /// The class the path prefix ending at `prefix_idx` denotes, with its
-    /// class arguments: the receiver the next segment's field slot is looked
-    /// up on.
-    ///
-    /// The prefix's type has two sources, the ladder TIR recorded and the
-    /// type the previous slot produced (`current_ty`). Both can name the
-    /// class through an alias. A declared field type reaches them without the
-    /// root unfold that [`Self::convert_tir_ty_for_runtime`] gives an
-    /// expression's type, and the runtime type keeps an alias by name when
-    /// its expansion reaches a recursive alias (`type JsonBox = Box<json>`,
-    /// `type Tree = Box<Tree[]>`). The alias rungs come last, so a prefix
-    /// that already names its class keeps the arguments it carries.
     fn class_receiver_for_path_prefix(
         &self,
         expr_id: AstExprId,
@@ -11635,11 +9154,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .find_map(|alias| self.class_dispatch_target_behind_alias(alias))
     }
 
-    /// The class `alias` names, or `None` when it names anything else.
-    ///
-    /// Normalization unfolds an alias once at the root, which exposes the
-    /// class head of a recursive alias too (`type Tree = Box<Tree[]>` unfolds
-    /// to `Box<Tree[]>`), so resolving it never visits an alias twice.
     fn class_dispatch_target_behind_alias(
         &self,
         alias: &DeclName,
@@ -11657,9 +9171,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Emit the element read for `base[index]` from already-lowered operands.
-    /// Shared by `lower_index` and `lower_optional_index_access` so a
-    /// side-effectful index expression is evaluated exactly once.
     fn emit_index_access(
         &mut self,
         base_op: Operand,
@@ -11724,20 +9235,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// `m[k]` read into a place or `m[k] = value` ([`IndexAccess`]), for a
-    /// receiver `m` the checker accepted as a map or as anything else that is
-    /// not a list, tuple or `uint8array`: a union, or a class implementing
-    /// `baml.ops.Index`. Each member gets what a receiver of that member's
-    /// type gets: a map, `baml.Map.index` / `baml.Map.set` over its `K` and
-    /// `V`; a list or `uint8array`, its element place; a union, one arm per
-    /// member, under the test a `match` arm on that member makes (the full
-    /// type, since maps share a tag); anything else, a read is the dispatch
-    /// of `baml.ops.Index.index` the checker resolved, which the dispatch
-    /// rewrite names. Assignment has no interface (there is no `IndexMut`):
-    /// on such a member it stays the parent's map store, `baml.Map.set` over
-    /// the key's and the value's types, which fails at run time on a value
-    /// that is not a map, as it did before. A store's result, the value it
-    /// replaced, is dropped.
     fn emit_map_call(
         &mut self,
         receiver: Operand,
@@ -11757,8 +9254,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.emit_index_on(receiver, &receiver_ty, key, access)
     }
 
-    /// [`Self::emit_map_call`] on `receiver`, declared `receiver_ty` (aliases
-    /// unfolded, `null` excluded).
     fn emit_index_on(
         &mut self,
         receiver: Operand,
@@ -11829,7 +9324,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 Ok(())
             }
             _ => {
-                // A literal key or value is passed as its primitive.
                 let widened = |ty: Option<RuntimeTy>| match ty.map(Tir2Ty::from) {
                     Some(Tir2Ty::Literal(literal, _)) => {
                         Tir2Ty::from_primitive(baml_type::PrimitiveType::from_literal(&literal))
@@ -11838,7 +9332,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     None => Tir2Ty::Unknown,
                 };
                 match access {
-                    // No interface writes through an index.
                     IndexAccess::Store(value) => {
                         let key_ty = widened(crate::dispatch::operand_ty(
                             self.interner,
@@ -11860,19 +9353,12 @@ impl<'db> LoweringContext<'_, 'db> {
                         );
                     }
                     IndexAccess::Read(dest) => {
-                        // The checker accepts the read when each of the
-                        // key's members, widened as operator dispatch
-                        // widens it, has its own `Index<member>` impl: one
-                        // instantiation per distinct widened member, chosen
-                        // by the key's run-time member.
                         let declared_key = crate::dispatch::operand_ty(
                             self.interner,
                             self.builder.declared(),
                             &key,
                         )
                         .unwrap_or(RuntimeTy::Unknown);
-                        // A `never` receiver or key selects no impl (the
-                        // checker types the read `never`): it is not reached.
                         if matches!(receiver_ty, RuntimeTy::Never)
                             || matches!(declared_key, RuntimeTy::Never)
                         {
@@ -11904,14 +9390,6 @@ impl<'db> LoweringContext<'_, 'db> {
                             }
                             _ => {}
                         }
-                        // Each arm tests and binds the key as a `match` arm
-                        // `let k: <member>` does: a snapshot narrowed in place.
-                        // The last arm is tested too, and its failure is
-                        // unreachable (every key member widens to one of the
-                        // instantiations): an untested last arm reads the key
-                        // unnarrowed, and the optimizer then copies a constant
-                        // key into a dead arm whose callee declares another
-                        // type, which its operand-type check rejects.
                         let key = self.operand_to_local(key, declared_key.clone());
                         let join = self.builder.create_block();
                         for idx in instantiations {
@@ -11953,8 +9431,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// `dest = receiver[key]` as the dispatch of `baml.ops.Index<idx>.index`,
-    /// which the dispatch rewrite names.
     fn emit_index_dispatch(
         &mut self,
         receiver: Operand,
@@ -11985,11 +9461,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// `baml.Map.index(args..)` read into its place, or
-    /// `baml.Map.set(args.., value)` for a store; `args` start with `K` and
-    /// `V`, and `value_ty` is that `V`. A read into a place that is not a
-    /// local goes through a temporary declared `V`; a store's result, the
-    /// value it replaced, is dropped into a temporary declared `V?`.
     fn emit_map_method_call(
         &mut self,
         access: IndexAccess,
@@ -12021,8 +9492,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// `baml.Array.<method>(args)` on `list`: a native list operation as an
-    /// ordinary call over the list's element type, its result in `dest`.
     fn emit_array_call(
         &mut self,
         method: &str,
@@ -12049,23 +9518,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// A list literal from its first spread on: `[a, b, ...xs, c, ...ys]`
-    /// with `leading` holding the already-lowered `a, b`.
-    ///
-    /// The literal is one fresh list, created with the literal's own element
-    /// type before the first spread operand is evaluated, and every later
-    /// element is appended to it in source order as soon as it has been
-    /// evaluated: a plain element with `push`, a spread with one in-place
-    /// `splice` at the end, which reads the operand once and copies its
-    /// element references. So the operand is evaluated exactly once, its
-    /// contents are read at the spread's own position (an element evaluated
-    /// later cannot change what was copied), it is never written, and the
-    /// result never aliases it. Both are ordinary calls of the stdlib's
-    /// native list methods, so every MIR consumer already handles them.
-    ///
-    /// The operand's static type is not inspected here: the checker
-    /// accepted it as a list (aliases included), and `splice` takes the
-    /// value as it is.
     fn lower_array_spread_tail(
         &mut self,
         expr_id: AstExprId,
@@ -12089,10 +9541,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     let operand_ty = self.expr_ty(operand)?;
                     let source = self.temp(operand_ty);
                     self.lower_expr(operand, Place::local(source))?;
-                    // `list.splice(list.length(), 0, source)`: insert at the
-                    // end, remove nothing. `start == length()` is always in
-                    // range, so the call's declared `InvalidArgument` cannot
-                    // be raised.
                     let end = self.array_len_local(list);
                     let none = self.const_int_local(0);
                     let ignored = self.temp(RuntimeTy::Null);
@@ -12114,32 +9562,12 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Copies every entry of the map in `source` into `map`, a map literal
-    /// under construction: one `set` per entry, in `source`'s iteration
-    /// order.
-    ///
-    /// `source` is read exactly once, by one native call that takes the
-    /// map's lock and returns all of its keys and all of its values together,
-    /// as `(K[], V[])` (`baml.Map._entries`). The copy is therefore one state
-    /// of `source`: every key is paired with the value it had in that state,
-    /// whatever another task does to `source` before,
-    /// between or after the `set`s. Two reads (`keys()`, then `values()`)
-    /// would not give that: the VM can switch tasks when a native call
-    /// returns, and a map changed between them would pair a key with
-    /// another key's value. The loop indexes the snapshot only, never
-    /// `source`, so a `set` that runs user code (a key's `hash`/`equals`)
-    /// and yields changes nothing that is copied. `source` is never written.
-    ///
-    /// Both lists have the operand's own key and value types, which the
-    /// checker already proved fit the literal's.
     fn emit_map_spread(&mut self, map: &Place, source: Local) -> Lowered<()> {
-        // `_entries` is called over the operand's own `K` and `V`.
         let source_ty = self
             .unfold_index_receiver(&self.local_decl_ty(source), &mut Vec::new())
             .strip_null();
         let (key, value) = match source_ty {
             RuntimeTy::Map { key, value } => (key, value),
-            // An operand that never produces a value: nothing follows it.
             RuntimeTy::Never => return Ok(()),
             _ => {
                 return Err(self.internal_error_here("a map spread whose operand is not a map"));
@@ -12169,8 +9597,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 })),
             );
         }
-        // The entry count. It is the snapshot's own length, which nothing
-        // else can reach, never `source`'s.
         let length = self.array_len_local(keys);
         let index = self.const_int_local(0);
         let one = self.const_int_local(1);
@@ -12229,16 +9655,11 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// If the expression is a simple local variable reference (single-segment path
-    /// resolving to a known local), return its Local directly without allocating
-    /// a temp or emitting a copy.
     fn try_resolve_to_local(&self, expr_id: AstExprId) -> Option<Local> {
         let expr = &self.body.exprs[expr_id];
         if let AstExpr::Path(segments) = expr {
             if segments.len() == 1 {
                 if let Some(local) = self.local_for_path(expr_id, &segments[0])
-                    // A captured local holds a cell pointer, not the value;
-                    // the caller copies the value through the cell instead.
                     && !self.builder.local_decl(local).is_captured
                 {
                     return Some(local);
@@ -12248,8 +9669,6 @@ impl<'db> LoweringContext<'_, 'db> {
         None
     }
 
-    /// The local that holds the value `scrutinee` is: its own, where it
-    /// names one.
     fn scrutinee_local(&mut self, scrutinee: AstExprId) -> Lowered<Local> {
         if let Some(local) = self.try_resolve_to_local(scrutinee) {
             return Ok(local);
@@ -12259,17 +9678,12 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(self.operand_to_local(value, ty))
     }
 
-    /// What `place` holds now, in a local nothing else writes. The object an
-    /// assignment stores in is the one its target names before the right side
-    /// runs, which may assign the variable or field that held it.
     fn copied_out(&mut self, place: Place, ty: RuntimeTy) -> Local {
         let local = self.checked_temp(ty);
         self.assign_operand(Place::local(local), Operand::Copy(place));
         local
     }
 
-    /// `dest = baml._to_string_primitive(args)`, continuing at `target`: how
-    /// an `int`, `float`, `bool` or `null` renders (see `PrimitiveRendering`).
     fn call_primitive_formatter(&mut self, args: Vec<Operand>, dest: Place, target: BlockId) {
         let formatter =
             self.lang_function(baml_base::LangPackage::Baml, &[], "_to_string_primitive");
@@ -12284,10 +9698,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.store_call_result(call_dest, projection);
     }
 
-    /// Where a terminator that must write a local writes `dest`: `dest`
-    /// itself when it is a local, else a temp declared `ty`, returned with
-    /// `dest` for [`Self::store_call_result`] to copy into once control
-    /// resumes.
     fn call_result_place(
         &mut self,
         dest: Place,
@@ -12302,15 +9712,12 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Copy what a terminator wrote into `call_dest` into the destination
-    /// [`Self::call_result_place`] set aside for it, if any.
     fn store_call_result(&mut self, call_dest: Place, projection: Option<Place>) {
         if let Some(projection) = projection {
             self.assign_operand(projection, Operand::Copy(call_dest));
         }
     }
 
-    /// [`Self::store_call_result`], then continue in a block of its own.
     fn store_call_result_in_new_block(&mut self, call_dest: Place, projection: Option<Place>) {
         if let Some(projection) = projection {
             let after = self.builder.create_block();
@@ -12320,7 +9727,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Convert an operand to a local, materializing a temp if necessary.
     fn operand_to_local(&mut self, op: Operand, ty: RuntimeTy) -> Local {
         match op {
             Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => l,
@@ -12332,13 +9738,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// BEP-044: emit a type-tag switch over the implementor set when calling
-    /// a method on an interface-typed receiver. Each arm invokes the
-    /// concrete implementor's `<class>.<method>` as a static call.
-    ///
-    /// Returns `true` when dispatch was emitted. Returns `false` (without
-    /// touching the builder) when the receiver isn't interface-typed or no
-    /// implementors are registered — the regular call lowering then runs.
     fn try_lower_interface_dispatch(
         &mut self,
         expr_id: AstExprId,
@@ -12348,18 +9747,9 @@ impl<'db> LoweringContext<'_, 'db> {
         args: &[AstExprId],
         dest: &Place,
     ) -> Lowered<bool> {
-        // Same view the field form uses, so `x?.m()` dispatches on the non-null
-        // receiver instead of declining on the `T | null` union and falling
-        // through to a bound-method value.
         let Some(view) = self.dispatch_target_for_member_access(callee, base, method)? else {
             return Ok(false);
         };
-        // A `self`-less interface method cannot dispatch on a receiver — the
-        // callee has no slot for it. An in-body impl's static resolves through
-        // the class road instead (receiver evaluated and discarded, matching
-        // inherent statics); TIR rejects the shapes with no static road. Asked
-        // of the RECEIVER's interface, before the closure walk below narrows to
-        // the declaring one.
         if self
             .interface_ref_of_type_name(&view.0)
             .and_then(|interface| self.interface_method_shape(interface, method))
@@ -12367,10 +9757,6 @@ impl<'db> LoweringContext<'_, 'db> {
         {
             return Ok(false);
         }
-        // The shared call funnel devirtualizes a closed structural witness.
-        // Otherwise the VM resolves the impl from the runtime concrete type.
-        // `dispatch_view_for_call` supplies the declaring interface, or
-        // declines this road for a field.
         let Some((decl_tn, decl_args, decl_assoc)) = self.dispatch_view_for_call(&view, method)
         else {
             return Ok(false);
@@ -12391,10 +9777,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// `dest = func(args)`, a direct call with `ntypeargs` leading type
-    /// arguments, and a trailing trace attachment when `has_trace`. `layout`
-    /// describes the value arguments; `None` when they are already `func`'s
-    /// own.
     #[expect(clippy::too_many_arguments)]
     fn emit_direct_call(
         &mut self,
@@ -12423,15 +9805,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The call terminator for `call_dest = callee(args)`, continuing at
-    /// `target`. `args` are `ntypeargs` type arguments, the value arguments
-    /// in `layout` (the slots the site was checked against; `None` when the
-    /// compiler made the call in the callee's own slots), then the trace
-    /// attachment when `has_trace`. A function constant is called directly,
-    /// its value arguments padded to its own layout; anything else, a
-    /// function with its type arguments baked in included, is a call through
-    /// a value, which needs the site's layout (the optimizer makes a known
-    /// one direct, `call_known_functions`).
     #[expect(clippy::too_many_arguments)]
     fn emit_call(
         &mut self,
@@ -12465,8 +9838,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 .call_with_type_args(callee, operands, ntypeargs, has_trace, call_dest, target);
             return Ok(());
         }
-        // A value carries its complete frame: a type argument here could only
-        // be stranded.
         let Some(layout) = layout.filter(|_| ntypeargs == 0) else {
             return Err(self.internal_error_here(
                 "MIR lowered a call through a value that TIR recorded no call plan for, or that \
@@ -12478,10 +9849,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// The type of the receiver `base` of the member access `access`, as the
-    /// method sees it. Under `x?.m`, the null case left before the member was
-    /// reached, so it is the type the checker recorded for `x` past its null
-    /// test; otherwise `base`'s checked type.
     fn receiver_ty(&self, access: AstExprId, base: AstExprId) -> Lowered<RuntimeTy> {
         match &self.body.exprs[access] {
             AstExpr::OptionalMemberAccess { .. } => self.present_ty(access),
@@ -12489,9 +9856,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// The receiver of the member access `access` on `base`, as the method
-    /// sees it ([`Self::receiver_ty`]): under `x?.m`, `operand` narrowed into a
-    /// local of that type; any other receiver is `operand` itself.
     fn null_free_receiver(
         &mut self,
         access: AstExprId,
@@ -12513,11 +9877,6 @@ impl<'db> LoweringContext<'_, 'db> {
         })
     }
 
-    /// Emit an interface call through [`Terminator::VirtualCall`]; the dispatch
-    /// rewrite (`crate::dispatch`) names the function wherever the receiver's
-    /// type decides it. The receiver is the first value argument. Always
-    /// returns `true`: the type checker has proved the receiver implements the
-    /// interface.
     #[expect(clippy::too_many_arguments)]
     fn emit_virtual_call(
         &mut self,
@@ -12544,11 +9903,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// Emit an open-world [`Terminator::VirtualCall`] over lowered value
-    /// operands: `value_ops` in the method's declared parameter order, of
-    /// which `value_ops[self_arg]` is the one the VM derives `Self` from.
-    /// The method's own type arguments are lowered here, off the interface
-    /// that DECLARES the method.
     #[expect(clippy::too_many_arguments)]
     fn emit_virtual_call_with_value_operands(
         &mut self,
@@ -12561,10 +9915,6 @@ impl<'db> LoweringContext<'_, 'db> {
         expr_id: AstExprId,
         dest: &Place,
     ) -> Lowered<bool> {
-        // `x.to_string()` on a primitive, like `string.from(x)` (see
-        // `PrimitiveRendering`): no package can override how a primitive
-        // renders (E0139), so there is nothing to dispatch on. A string is
-        // itself; anything else is formatted.
         if iface_type_args.is_empty()
             && iface_assoc.is_empty()
             && value_ops.len() == 1
@@ -12587,12 +9937,6 @@ impl<'db> LoweringContext<'_, 'db> {
             }
             return Ok(true);
         }
-        // The method's OWN generic count, read off the interface that DECLARES
-        // it: the view may be a sub-interface whose `requires` ancestor
-        // declares the method (that is what `dispatch_target_for_concrete`
-        // returns), so the closure is walked. A view that declares the method
-        // nowhere is an internal inconsistency — the dispatch was resolved
-        // through this very interface.
         let interface = self.interface_ref_of_type_name(iface_tn).ok_or_else(|| {
             self.internal_error(
                 &format!(
@@ -12627,13 +9971,6 @@ impl<'db> LoweringContext<'_, 'db> {
         let mut all_args = Vec::with_capacity(ntypeargs + value_ops.len());
         all_args.extend(method_type_arg_ops);
         all_args.extend(value_ops);
-        // Non-generic interfaces (`Equals`/`Compare`) carry empty args/assoc; a
-        // parameterized interface bakes its arguments into the template. The
-        // template reaches the VM through `LoadType` — which substitutes the
-        // caller's frame type args — so an interface arg that is an enclosing
-        // generic (`Lorem<T>` inside a generic fn) lowers to its `TypeArgRef`
-        // slot and arrives at the resolver realized, disambiguating a type
-        // implementing the same interface at several instantiations.
         let generic_params = self.enclosing_generic_params();
         let iface_template = tir2_interface_to_template(
             iface_tn,
@@ -12658,9 +9995,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(true)
     }
 
-    /// `dest = iface.method(args)` for an operator or conversion: a virtual
-    /// call on the first argument, with no type arguments, checked layout or
-    /// trace.
     fn emit_operator_call(
         &mut self,
         iface: TyTemplateInterface,
@@ -12674,8 +10008,6 @@ impl<'db> LoweringContext<'_, 'db> {
         )
     }
 
-    /// [`Self::emit_operator_call`] into `dest`, through a temp of
-    /// `result_ty` when `dest` does not hold that as it is.
     fn emit_operator_call_into(
         &mut self,
         iface: TyTemplateInterface,
@@ -12692,29 +10024,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Emit the `VirtualCall` terminator itself, given operands that are already
-    /// lowered. Shared by the method-call funnel ([`Self::emit_virtual_call`],
-    /// which builds its operands from an AST call) and by operator lowering,
-    /// which has no call expression to read arguments from.
-    ///
-    /// `args` must be laid out as `[method_type_args… ++ value_args…]` with
-    /// exactly `ntypeargs` leading type args, mirroring `Call`, the value args
-    /// in the method's declared parameter order, and `argument_layout`
-    /// describes the value part when the site was checked against a signature
-    /// (`None` for operator lowering, whose operands are the interface's own
-    /// slots). **The dispatch argument is `args[ntypeargs + self_arg]`** — the
-    /// VM reads its runtime concrete type as `Self` and resolves the impl off
-    /// that, so passing the operands in the wrong order silently dispatches on
-    /// the wrong value. `Self` is taken from the value, not the operand form,
-    /// so the dispatch argument may be any `Operand` (`emit_virtual_call`
-    /// always passes a local; operator lowering may pass a constant, as in
-    /// `true < false`).
-    ///
-    /// The call splits the block — the resolved impl may be user bytecode — so
-    /// lowering resumes in a fresh one. `VirtualCall`'s destination must be a
-    /// `Place::Local`; a projection (field/index) or capture is dispatched into
-    /// a `result_ty`-typed temp and assigned through in the resume block,
-    /// mirroring how `lower_call`/`lower_await` normalize their destinations.
     #[expect(clippy::too_many_arguments, clippy::needless_pass_by_value)]
     fn emit_virtual_call_with_operands(
         &mut self,
@@ -12756,15 +10065,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(())
     }
 
-    /// Emit an [`Rvalue::MakeVirtualBoundMethod`] binding `method` of the interface
-    /// `view` on `recv_local` — the value analogue of [`Self::emit_virtual_call`].
-    /// The declaring-interface narrowing and the runtime-converted interface
-    /// template mirror the call form; the VM resolves the receiver's impl at bind
-    /// time and produces a `BoundMethod` carrying the impl's realized frame.
-    ///
-    /// The method's own generics the reference infers (`let f: (int) -> int
-    /// = x.pick`) append to that frame exactly as the written `x.pick<int>`
-    /// does.
     fn emit_virtual_bound_method(
         &mut self,
         expr_id: AstExprId,
@@ -12774,9 +10074,6 @@ impl<'db> LoweringContext<'_, 'db> {
         dest: Place,
     ) -> Lowered<()> {
         let (decl_tn, decl_args, decl_assoc) = self.interface_view_declaring_method(view, method);
-        // Route through `tir2_to_template` like the call form: an interface arg
-        // that is an enclosing generic lowers to its `TypeArgRef` frame slot and
-        // arrives at the bind-time resolver realized.
         let generic_params = self.enclosing_generic_params();
         let iface_template = tir2_interface_to_template(
             &decl_tn,
@@ -12790,13 +10087,8 @@ impl<'db> LoweringContext<'_, 'db> {
             iface: bcu_iface,
             method: method.to_string(),
             receiver: Operand::Copy(Place::Local(recv_local)),
-            // A written specialization (`x.map<int>`) reaches MIR as a
-            // generic-apply over the produced value, and an inferred one is
-            // appended below the same way, so the bind itself carries none.
             type_args: Vec::new(),
         };
-        // The callable the reference names only sizes the own generics it
-        // carries; the impl is resolved from the receiver at bind time.
         let callee = self
             .tir_path_final_resolution(expr_id)
             .or_else(|| self.tir_resolution(expr_id))
@@ -12823,9 +10115,6 @@ impl<'db> LoweringContext<'_, 'db> {
         })
     }
 
-    /// The receiver `receiver_segments` of a path method spell: its root's
-    /// place (`null` when it has none), or, through fields, the field chain
-    /// read into a temp of the receiver's own type.
     fn path_receiver_operand(
         &mut self,
         expr_id: AstExprId,
@@ -12846,10 +10135,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(Operand::copy_local(recv_local))
     }
 
-    /// Whether the callable `resolution` names takes a `self` receiver; a
-    /// free function counts only when `free_by_callable` asks for its own
-    /// answer. A virtual call on a source interface is always on a
-    /// receiver, so it takes `self`; a served interface's row says.
     fn resolution_takes_self(
         &self,
         resolution: &crate::inference_provider::MemberResolution<'db>,
@@ -12883,8 +10168,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Lower a receiver path, excluding its method or field, to a local.
-    /// Locals are reused; captures and field chains are materialized into temps.
     fn lower_path_receiver_to_local(
         &mut self,
         callee: AstExprId,
@@ -12911,11 +10194,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Ok(local)
     }
 
-    /// The frame shape of an interface's method, wherever the interface is
-    /// declared: whether it takes a `self` receiver, and how its generic
-    /// frame `[Self] ++ interface generics ++ own generics` divides
-    /// (associated types are not slots). `None` when the interface declares
-    /// no such method.
     fn interface_method_shape(
         &self,
         interface: InterfaceRef<'db>,
@@ -12931,12 +10209,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     .copied()
                     .find(|&fn_loc| function_data(self.db, fn_loc).name == *method)?;
                 let signature = baml_compiler2_hir::signature::function_signature(self.db, fn_loc);
-                // The frame is `[Self] ++ interface generics ++ own generics`;
-                // only the last group is the function's own declaration, the
-                // rest is the interface's shape. Associated types are not
-                // frame slots — body and signature references to them are
-                // `Self.X` projection templates over slot 0, reduced through
-                // the receiver's impl rule at realization.
                 let interface_generics = data.generic_params.len();
                 let own_start = 1 + interface_generics;
                 let frame_len = own_start + function_data(self.db, fn_loc).generic_params.len();
@@ -12979,13 +10251,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Read `field` through an interface view whose receiver's concrete type is not
-    /// known statically, as an open-world [`Rvalue::VirtualFieldAccess`].
-    ///
-    /// Returns `false` only when no interface in the view's `requires` closure
-    /// declares `field` — a resolution failure the caller falls through on. It never
-    /// enumerates implementors: an interface's implementor set is open, and with
-    /// generic impls unbounded, so no compile-time candidate list could be complete.
     fn try_lower_interface_field_access(
         &mut self,
         recv_local: Local,
@@ -13003,14 +10268,6 @@ impl<'db> LoweringContext<'_, 'db> {
         true
     }
 
-    /// What a virtual access to `field` through `view` puts on the wire: `view` narrowed
-    /// to the interface that *declares* `field`, lowered to the constraint template the
-    /// instruction carries, paired with the field's index in that interface.
-    ///
-    /// `None` when no interface in the view's `requires` closure declares `field`. This
-    /// is the only fallible step in a virtual field access, which is why both the read
-    /// and the write path funnel through it — the write path calls it before lowering
-    /// any operand so its fall-through stays side-effect-free.
     fn virtual_field_wire_target(
         &mut self,
         view: &InterfaceTypeView,
@@ -13036,7 +10293,6 @@ impl<'db> LoweringContext<'_, 'db> {
         ))
     }
 
-    /// Emit the open-world read of `field` off `recv_local` through `iface`.
     #[expect(clippy::needless_pass_by_value)]
     fn emit_virtual_field_access(
         &mut self,
@@ -13058,15 +10314,6 @@ impl<'db> LoweringContext<'_, 'db> {
         );
     }
 
-    /// The interface view an assignment *target* `recv.field` resolves through, when
-    /// the field is served by an interface rather than a slot on the receiver's own
-    /// class.
-    ///
-    /// TIR records a resolution for field *reads*; an assignment target does not go
-    /// through that path, so this falls back to deriving the view from the
-    /// receiver's type — the same derivation the read path uses when TIR has nothing
-    /// recorded. `None` means the target is an ordinary place and the caller should
-    /// lower it as one.
     fn virtual_field_assign_view(
         &mut self,
         target: AstExprId,
@@ -13079,16 +10326,6 @@ impl<'db> LoweringContext<'_, 'db> {
         self.interface_receiver_for_field_access(base, field)
     }
 
-    /// The [`VirtualFieldTarget`] an assignment target denotes when it is an
-    /// interface-field access, for either spelling: `a.b` reaches MIR as a
-    /// multi-segment `Path` when its root is a local, and as a `MemberAccess` when the
-    /// base is a general expression. `None` for an ordinary place.
-    ///
-    /// Every fallible step runs *before* any operand is lowered, so a `None` leaves no
-    /// emitted code behind. That ordering is load-bearing: the caller falls through to
-    /// `lower_lvalue` + `lower_expr`, which re-lower the target and the value from the
-    /// AST, so a receiver materialized here would be a side-effecting expression
-    /// evaluated twice plus a block of dead statements.
     fn virtual_field_assign_target(
         &mut self,
         target: AstExprId,
@@ -13146,14 +10383,6 @@ impl<'db> LoweringContext<'_, 'db> {
         }
     }
 
-    /// Lower `recv.field = value` where `recv.field` is an interface field, as a
-    /// [`StatementKind::VirtualFieldStore`]. Returns `false` when the target is not
-    /// a virtual interface-field access, leaving the ordinary `Place` path to it.
-    ///
-    /// This has to bypass `lower_lvalue` entirely: the destination slot depends on
-    /// the receiver's impl, so there is no `Place` to build. Before this existed the
-    /// target fell through to a dynamic map-key store and the VM rejected it with
-    /// `expected Map, got Instance`.
     fn try_lower_virtual_field_assign(
         &mut self,
         target: AstExprId,
@@ -13162,19 +10391,11 @@ impl<'db> LoweringContext<'_, 'db> {
         let Some(field_target) = self.virtual_field_assign_target(target)? else {
             return Ok(false);
         };
-        // Take the value as an operand rather than parking it in a temp: a temp
-        // defined here is a single-use local the emitter may classify as inlinable
-        // and drop the store for, while this statement still emits a plain load of
-        // it — reading an uninitialized slot.
         let value_op = self.lower_to_operand(value)?;
         self.emit_interface_field_store(&field_target, value_op);
         Ok(true)
     }
 
-    /// `recv.field op= value` on an interface field: read through the virtual
-    /// access, apply the operator, then write back through the virtual store.
-    /// A `Place`-based read-modify-write is unavailable for the same reason as
-    /// [`Self::try_lower_virtual_field_assign`].
     fn try_lower_virtual_field_assign_op(
         &mut self,
         target: AstExprId,
@@ -13192,21 +10413,11 @@ impl<'db> LoweringContext<'_, 'db> {
             &field_target.field,
             &Place::local(current),
         );
-        // Apply the operator to the temp through the ordinary path, so union
-        // operator drivers and overload dispatch behave exactly as they do for a
-        // class field; only the read and the write-back are virtual.
         self.emit_assign_op(Place::local(current), target, op, value)?;
         self.emit_interface_field_store(&field_target, Operand::Copy(Place::Local(current)));
         Ok(true)
     }
 
-    /// Write `value` to `field` through an interface view — the store counterpart of
-    /// [`Self::emit_virtual_field_access`].
-    ///
-    /// Infallible, like `emit_virtual_call`: the wire interface and field index were
-    /// resolved by [`Self::virtual_field_assign_target`] before any operand was
-    /// lowered, so nothing is left to fail on and there is no fall-through to leave
-    /// half-emitted.
     fn emit_interface_field_store(&mut self, target: &VirtualFieldTarget, value: Operand) {
         let bcu_iface = self.intern_iface_template(&target.iface);
         self.builder.virtual_field_store(
@@ -13218,24 +10429,14 @@ impl<'db> LoweringContext<'_, 'db> {
         );
     }
 
-    /// Reduce every determinable associated-type projection in `ty` to a fixpoint, via the
-    /// canonical `normalize` (the checker's own reduction — no parallel resolver).
     fn resolve_ty_projections(&self, ty: &Tir2Ty) -> Tir2Ty {
         baml_type::normalize::normalize(ty, self.hir_facts())
     }
 
-    /// The `hir_ty` facts oracle over this context's carried bounds - the
-    /// ONE alias/projection/subtype authority (aliases resolve through
-    /// definitions directly; no precomputed map).
     fn hir_facts(&self) -> &baml_compiler2_hir_ty::facts::Facts<'db> {
         &self.facts
     }
 
-    /// The declared bounds of an *unreduced* (symbolic-base) projection
-    /// `(base as I).member` — interface `I`'s `type member extends J & K`, realized.
-    ///
-    /// A conjunction, like a generic parameter's: empty for a non-projection, an
-    /// unqualified projection, or an unbounded associated type.
     fn resolve_projection_bounds(&self, ty: &Tir2Ty) -> Vec<Tir2Ty> {
         use baml_type::normalize::TypeContext;
         let Tir2Ty::AssociatedTypeProjection {
@@ -13263,10 +10464,6 @@ impl<'db> LoweringContext<'_, 'db> {
             return None;
         }
         let iface_decl = iface_tn.clone();
-        // The root view is the request itself, verbatim; only the
-        // `requires` EXPANSION goes through hir_ty's realized closure (its
-        // plain entry — interning and the closed exit live at that
-        // boundary).
         let root = baml_type::Interface::new(
             iface_decl,
             iface_type_args.to_vec().into_boxed_slice(),
@@ -13284,11 +10481,6 @@ impl<'db> LoweringContext<'_, 'db> {
             )
             .into_iter()
             .map(|reference| {
-                // A required interface's pins realize as PROJECTIONS on
-                // the subject (`(subject as Iterator).Error`); the
-                // oracle reduces them here - runtime dispatch types
-                // carry the reduced members, exactly as TIR's eager
-                // substitution emitted them.
                 (
                     reference.name.clone(),
                     reference
@@ -13317,9 +10509,6 @@ impl<'db> LoweringContext<'_, 'db> {
         let class_file = class_loc.file(self.db);
         let class_pkg = baml_compiler2_hir::file_package::file_package(self.db, class_file);
         let class_pkg_items = package_items(self.db, class_pkg.root);
-        // `target` and the block's `associated_type_bindings` index the impl
-        // block's own arena (`target_store`); the interface's associated-type
-        // defaults index the interface's.
         let target_loc = resolve_ref_to_interface_loc(
             self.db,
             target_store,
@@ -13363,10 +10552,6 @@ impl<'db> LoweringContext<'_, 'db> {
                     .find(|binding| binding.name == assoc.name)
                     && let Some(type_ref) = binding.type_ref
                 {
-                    // Associated types are not frame params: a sibling
-                    // reference in a binding value or default is a `Self.X`
-                    // projection, left symbolic here and reduced through the
-                    // impl's rule bindings at realization.
                     let ty = lower_ref_with_bindings(
                         self.db,
                         target_store,
@@ -13395,10 +10580,6 @@ impl<'db> LoweringContext<'_, 'db> {
         Some((target_qtn, target_args.into(), associated_bindings))
     }
 
-    /// BEP-044: when the enclosing function is the override declared
-    /// inside an `implements I { ... }` block, return `I`'s target type
-    /// expression. `None` for free functions, top-level class methods,
-    /// and interface default-method bodies.
     fn implements_block_iface_target(
         &self,
     ) -> Option<&'db baml_compiler2_hir::item_data::MethodInterfaceTarget> {
@@ -13406,11 +10587,6 @@ impl<'db> LoweringContext<'_, 'db> {
         baml_compiler2_hir::item_data::method_interface_target(self.db, func_loc).as_ref()
     }
 
-    /// The enclosing implements-block's subject type — what `Self` denotes in
-    /// this impl method's body, off the uniform
-    /// [`impl_self_ty`](baml_compiler2_hir_ty::lower::impl_self_ty) surface
-    /// (the in-body-vs-free distinction is HIR's business, not MIR's).
-    /// `None` when the enclosing function is not an impl method.
     fn implements_subject_tir_ty(&self) -> Option<Tir2Ty> {
         use baml_compiler2_hir::item_data::{MethodOwner, method_owner};
         let fl = self.func_loc?;
@@ -13418,16 +10594,10 @@ impl<'db> LoweringContext<'_, 'db> {
             MethodOwner::Impl(impl_loc) => Some(baml_compiler2_hir_ty::lower::impl_self_ty(
                 self.db, impl_loc,
             )),
-            // A class-owned method has no enclosing implements block —
-            // impl-block methods are Impl-owned — and interface default
-            // methods have no implements-block target either
-            // (`method_interface_target` is `None` for them).
             MethodOwner::Class(_) | MethodOwner::Interface(_) => None,
         }
     }
 }
-
-// ─── Statement lowering ───────────────────────────────────────────────────────
 
 impl LoweringContext<'_, '_> {
     fn lower_stmt(&mut self, stmt_id: AstStmtId) -> Lowered<()> {
@@ -13460,16 +10630,8 @@ impl LoweringContext<'_, '_> {
                         binding.name
                     )));
                 }
-                // The slot is reserved before the operand is lowered: the
-                // layout must already contain this binding for `T` to be
-                // addressable by the bound checks and right after the
-                // statement.
                 self.scoped_type_binding_params
                     .push(binding.parameter.clone());
-                // A bounded binding's members dispatch through its bounds as a
-                // declared generic parameter's do. The parameter is unique to
-                // this statement, so its entry outlives the block harmlessly
-                // (a lambda written in the block is lowered after it closes).
                 if !binding.bounds.is_empty() {
                     self.facts
                         .add_bounds(binding.parameter.clone(), binding.bounds.clone());
@@ -13477,23 +10639,12 @@ impl LoweringContext<'_, '_> {
                 self.emit_scoped_type_binding(&binding, else_branch)?;
             }
 
-            // `let PATTERN = init else { … };` — refutable binding lowered
-            // as a two-way pattern test. On match: bind into the current
-            // scope (locals survive past the statement); on miss: lower the
-            // else expression (guaranteed `RuntimeTy::Never` by TIR, so no
-            // successor edge is needed). Handled before the structural
-            // arms below because a refutable destructure ends up here too.
             AstStmt::Let {
                 pattern,
                 initializer,
                 else_branch: Some(else_expr),
                 ..
             } => {
-                // Materialize the scrutinee into a local once. The
-                // scrutinee carries the BROAD initializer type (e.g.
-                // `int | string`), not the pattern's narrowed match type —
-                // narrowing only kicks in on the match arm, after the
-                // refutable test.
                 let scrutinee_ty = match initializer {
                     Some(init) => self.expr_ty(init)?,
                     None => self.pat_ty(pattern)?,
@@ -13509,25 +10660,14 @@ impl LoweringContext<'_, '_> {
                 let bb_fail = self.builder.create_block();
                 self.lower_pattern_test(scrutinee, pattern, bb_match, bb_fail)?;
 
-                // Fail path: lower the else expression. TIR enforced that
-                // the else has type `!`, so this block has no successor and
-                // we don't emit a join edge. Use a throwaway temp as dest
-                // because diverging expressions don't write through it.
                 self.builder.set_current_block(bb_fail);
                 let else_ty = self.expr_ty(else_expr)?;
                 let else_dest = self.checked_temp(else_ty);
                 self.lower_expr(else_expr, Place::local(else_dest))?;
-                // The checker requires the `else` to diverge, but a diverging
-                // expression need not end its block with a terminator (a
-                // call typed `never` returns to a successor), so terminate
-                // it with an unreachable to keep the CFG valid.
                 if !self.builder.is_current_terminated() {
                     self.builder.unreachable();
                 }
 
-                // Match path: bind pattern names into the enclosing scope.
-                // No saved/restored locals — these flow forward like a
-                // plain `let`.
                 self.builder.set_current_block(bb_match);
                 self.bind_pattern(scrutinee, pattern, DefinitionSite::Statement(stmt_id))?;
             }
@@ -13554,10 +10694,6 @@ impl LoweringContext<'_, '_> {
                 initializer,
                 ..
             } => {
-                // Extract binding names from pattern. A simple `let x` has
-                // one name; a chain `let x: let y: let z` has three. The
-                // first name owns the declared slot (the init writes into
-                // it directly); remaining names alias via copy-assignment.
                 let pat = self.body.patterns[pattern].clone();
                 let names: Vec<Name> = pat
                     .bound_names(&self.body.patterns)
@@ -13570,8 +10706,6 @@ impl LoweringContext<'_, '_> {
                 let site = DefinitionSite::Statement(stmt_id);
                 let local = match &first_name {
                     Some(name) => self.declare_binding(pattern, site, name, local_ty.clone())?,
-                    // A nameless pattern still evaluates its initializer,
-                    // into a temporary of the initializer's type.
                     None => {
                         let ty = match initializer {
                             Some(init) => self.expr_ty(init)?,
@@ -13588,8 +10722,6 @@ impl LoweringContext<'_, '_> {
                     self.assign_constant(value, Constant::Null);
                 }
 
-                // Additional chain-link bindings get their own locals that
-                // copy from the first. `let x: let y` ⇒ y = x at runtime.
                 for extra in names.iter().skip(1) {
                     let alias = self.declare_binding(pattern, site, extra, local_ty.clone())?;
                     let (alias_value, value) = (self.value_place(alias), self.value_place(local));
@@ -13612,13 +10744,6 @@ impl LoweringContext<'_, '_> {
                 };
                 let bb_exit = self.builder.create_block();
 
-                // A C-style header binding is per-iteration: the closures one
-                // iteration makes keep that iteration's value while the step
-                // advances the next one's (JS/Go). The header `let` ran once,
-                // before the loop; each captured binding it declared is
-                // re-celled, carrying its value, at the top of the step — the
-                // `continue` target too, so a skipped tail still gets its own
-                // cell.
                 let per_iteration_cells = match origin {
                     LoopOrigin::For { init } => self.captured_locals_of_statement(init),
                     LoopOrigin::While => Vec::new(),
@@ -13637,8 +10762,6 @@ impl LoweringContext<'_, '_> {
 
                 self.builder.set_current_block(bb_cond);
                 if after.is_none() {
-                    // No step block: re-cell ahead of the test instead, at the
-                    // cost of one unused cell before the first test.
                     self.recell_per_iteration(&per_iteration_cells);
                 }
                 self.lower_condition(condition, bb_body, bb_exit)?;
@@ -13666,12 +10789,6 @@ impl LoweringContext<'_, '_> {
                 self.builder.set_current_block(bb_exit);
             }
 
-            // `while let PATTERN = SCRUTINEE { BODY }` — a loop header that
-            // re-evaluates the scrutinee and re-tests the refutable pattern each
-            // iteration. A structural cross of `AstStmt::While` (loop scaffold +
-            // LoopContext + back-edge) and `lower_if_let` (refutable
-            // `lower_pattern_test` + scoped fresh-cell binding). On match: bind
-            // + run body + jump back to the header. On miss: exit the loop.
             AstStmt::WhileLet {
                 pattern,
                 scrutinee,
@@ -13681,9 +10798,6 @@ impl LoweringContext<'_, '_> {
                 let bb_body = self.builder.create_block();
                 let bb_exit = self.builder.create_block();
 
-                // `continue` re-enters the header (re-evaluates scrutinee +
-                // re-tests the pattern); `break` jumps to the exit. Save/swap/
-                // restore loop_context so nested loops work — mirrors While.
                 let prev_loop = self.loop_context.take();
                 self.loop_context = Some(LoopContext {
                     break_target: bb_exit,
@@ -13695,20 +10809,10 @@ impl LoweringContext<'_, '_> {
                     self.builder.goto(bb_header);
                 }
 
-                // Header: resolve the scrutinee to a local, then run the
-                // refutable test (match -> body, miss -> exit). For a bare-path
-                // scrutinee this resolves to its OWN local, so a body that
-                // mutates that local is observed when the header re-tests it on
-                // the next pass (re-evaluation without a copy); other expressions
-                // are re-lowered into a fresh local each pass. Mirrors
-                // `lower_if_let`'s scrutinee handling exactly.
                 self.builder.set_current_block(bb_header);
                 let scrutinee_local = self.scrutinee_local(scrutinee)?;
                 self.lower_pattern_test(scrutinee_local, pattern, bb_body, bb_exit)?;
 
-                // Body: bind pattern locals (declared per pass, so a captured
-                // binding gives each pass's closures their own cell), lower
-                // the body (result discarded), then jump back to the header.
                 self.builder.set_current_block(bb_body);
                 self.bind_pattern(scrutinee_local, pattern, DefinitionSite::Statement(stmt_id))?;
                 let body_temp = self.checked_temp(self.expr_ty(body)?);
@@ -13717,13 +10821,10 @@ impl LoweringContext<'_, '_> {
                     self.builder.goto(bb_header);
                 }
 
-                // Exit.
                 self.loop_context = prev_loop;
                 self.builder.set_current_block(bb_exit);
             }
 
-            // For loops use the Iterable interface: evaluate the collection,
-            // call iter(), then repeatedly call next() until Done.
             AstStmt::For {
                 binding,
                 collection,
@@ -13751,30 +10852,18 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Return(expr) => {
-                let ret = Local(0); // _0 is always the return place
+                let ret = Local(0);
                 match expr {
                     Some(e) => self.lower_expr(e, Place::local(ret))?,
-                    // A bare `return` in a void function returns null; see
-                    // `AstExpr::Return`.
                     None => self.assign_constant(Place::local(ret), Constant::Null),
                 }
-                // Run all pending defers (LIFO).
                 self.replay_defers_to_depth(0)?;
                 self.builder.goto(self.exit_block);
-                // Create a dead successor block for the builder cursor
-                // (subsequent statements in the same block-list are dead code)
                 self.enter_dead_block();
-                // Dead block is unterminated — subsequent stmts are lowered as
-                // dead code (matching AstStmt::Throw behavior at lower.rs:1653-1658).
-                // Phase 1 eliminates unreachable blocks.
             }
 
             AstStmt::Throw { value } => {
                 let val_op = self.lower_throw_operand(value)?;
-                // Defers run via the block's unwind landing pads: the throw's PC is inside the
-                // enclosing defer region(s), so the exception table routes it to
-                // the innermost defer pad (BEP-042 Stage 2). We do NOT inline-
-                // replay here — that would double-run the defers.
                 self.emit_throw(val_op);
                 self.enter_dead_block();
             }
@@ -13787,7 +10876,6 @@ impl LoweringContext<'_, '_> {
                         loop_ctx.continue_target
                     };
                     let defer_depth = loop_ctx.defer_depth;
-                    // Run defers declared in the loop body.
                     self.replay_defers_to_depth(defer_depth)?;
                     self.builder.goto(target);
                 }
@@ -13795,10 +10883,6 @@ impl LoweringContext<'_, '_> {
             }
 
             AstStmt::Defer { .. } => {
-                // A defer is armed by `lower_scoped_block`, which intercepts
-                // it before this dispatch to open its landing-pad region; the
-                // only other statement lowered here is a C-style `for` step,
-                // which the parser never produces as a `defer`.
                 unreachable!(
                     "a `defer` statement is armed by `lower_scoped_block`, not lowered here"
                 )
@@ -13810,9 +10894,6 @@ impl LoweringContext<'_, '_> {
                     let inner = *inner;
                     self.lower_assign_optional_chain(inner, value)?;
                 } else if self.try_lower_virtual_field_assign(target, value)? {
-                    // Handled: the destination slot is only known once the
-                    // receiver's impl is resolved, so there is no `Place` to
-                    // assign through.
                 } else {
                     let place = self.lower_lvalue(target)?;
                     self.lower_expr(value, place)?;
@@ -13825,7 +10906,6 @@ impl LoweringContext<'_, '_> {
                     let inner = *inner;
                     self.lower_assign_op_optional_chain(inner, op, value)?;
                 } else if self.try_lower_virtual_field_assign_op(target, op, value)? {
-                    // Handled — see `AstStmt::Assign`.
                 } else {
                     let place = self.lower_lvalue(target)?;
                     self.emit_assign_op(place, target, op, value)?;
@@ -13867,10 +10947,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The base of the optional access `expr_id` in assignment position,
-    /// evaluated once and narrowed past its null test, which exits to the
-    /// enclosing optional chain's null exit; with its narrowed type.
-    /// `outside_chain` is the internal error when there is no chain.
     fn lvalue_present_base(
         &mut self,
         expr_id: AstExprId,
@@ -13908,10 +10984,6 @@ impl LoweringContext<'_, '_> {
                 })
             }
             AstExpr::Path(segments) if segments.len() >= 2 => {
-                // Multi-segment path lvalue: `a.b` or `a.b.c`.
-                // Chain field projections from the root local or capture.
-                // The root is read, not written: a store lands in the object
-                // it holds, read at the type of this access.
                 let Some((mut current_place, mut current_ty)) =
                     self.path_chain_root(expr_id, segments)?
                 else {
@@ -13941,7 +11013,6 @@ impl LoweringContext<'_, '_> {
                                 };
                                 current_ty = slot.ty;
                             } else {
-                                // A prefix of the target is read, not written.
                                 let read_ty = self.path_segment_ty(expr_id, seg_idx);
                                 (current_place, current_ty) =
                                     self.project_field_slot(current_place, &slot, read_ty);
@@ -13957,11 +11028,6 @@ impl LoweringContext<'_, '_> {
                             expr_id,
                         ));
                     }
-                    // A non-final prefix segment of an assignment target is read, not
-                    // written (e.g. `self.output.x = 5` inside an interface default
-                    // method where `self` is `TypeVar(Self)` bounded by an interface
-                    // declaring field `output`). Project through virtual field access
-                    // into a temporary local, matching `lower_multi_segment_path_as_field_chain`.
                     if !is_last
                         && let Some((iface_tn, iface_type_args, iface_assoc)) =
                             self.interface_receiver_for_path_prefix(expr_id, seg_idx - 1, seg)
@@ -13991,8 +11057,6 @@ impl LoweringContext<'_, '_> {
                             continue;
                         }
                     }
-                    // TIR rejects `.seg` assignment on every non-class base;
-                    // see `lower_member_access_with_base`.
                     return Err(self.internal_error(
                         &format!(
                             "MIR failed to resolve assignment target .{seg} on \
@@ -14027,8 +11091,6 @@ impl LoweringContext<'_, '_> {
                         base_id,
                     ));
                 }
-                // TIR rejects `.member` assignment on every other base; see
-                // `lower_member_access_with_base`.
                 Err(self.internal_error(
                     &format!(
                         "MIR failed to resolve member assignment target .{member_name} on \
@@ -14056,8 +11118,6 @@ impl LoweringContext<'_, '_> {
                 let base_id = *base;
                 let member_name = member.clone();
 
-                // Project the member from the base narrowed past its null
-                // test — no second evaluation.
                 let (base_place, present_ty) = self.lvalue_present_base(
                     expr_id,
                     base_id,
@@ -14082,7 +11142,6 @@ impl LoweringContext<'_, '_> {
                         base_id,
                     ));
                 }
-                // Dynamic map access
                 let key_local = self.temp(RuntimeTy::String);
                 self.assign_constant(
                     Place::local(key_local),
@@ -14098,7 +11157,6 @@ impl LoweringContext<'_, '_> {
                 let base_id = *base;
                 let index_id = *index;
 
-                // Project the index from the base narrowed past its null test.
                 let (present, present_ty) = self.lvalue_present_base(
                     expr_id,
                     base_id,
@@ -14116,17 +11174,12 @@ impl LoweringContext<'_, '_> {
             _ => {
                 let ty = self.expr_ty(expr_id)?;
                 let temp = self.checked_temp(ty);
-                // A projection assignment may use an arbitrary expression as
-                // its base (`store.require().info.title = ...`). Materialize
-                // that base exactly once before projecting through it.
                 self.lower_expr(expr_id, Place::Local(temp))?;
                 Ok(Place::Local(temp))
             }
         }
     }
 }
-
-// ─── Match lowering ───────────────────────────────────────────────────────────
 
 impl LoweringContext<'_, '_> {
     fn lower_match(
@@ -14139,8 +11192,6 @@ impl LoweringContext<'_, '_> {
         let is_exhaustive = self.tir_is_exhaustive_match(expr_id);
 
         let mut scrutinee_local = self.scrutinee_local(scrutinee)?;
-        // Every arm asks about the value the match began with, which a guard
-        // can replace in the variable it was read from.
         if arm_ids
             .iter()
             .any(|arm| self.body.match_arms[*arm].guard.is_some())
@@ -14155,22 +11206,16 @@ impl LoweringContext<'_, '_> {
 
         let bb_join = self.builder.create_block();
 
-        // Collect arms from arena
         let arms: Vec<baml_compiler2_ast::MatchArm> = arm_ids
             .iter()
             .map(|&id| self.body.match_arms[id].clone())
             .collect();
 
-        // Try switch optimization: if all non-wildcard arms have compatible patterns
-        // (int literal, enum variant, or type tag) with no guards, emit a Switch.
         let switch_arms: Vec<(AstPatId, AstExprId, Option<AstExprId>)> = arms
             .iter()
             .map(|arm| (arm.pattern, arm.body, arm.guard))
             .collect();
 
-        // Expose the scrutinee's static type to each arm's container type test so
-        // it can decide whether a coarse `LIST`/`MAP` tag suffices; restore the
-        // enclosing match's scrutinee (if any) once the arms are lowered.
         let scrutinee_ty = self.expr_ty(scrutinee)?;
         let saved_scrutinee = self
             .match_scrutinee
@@ -14184,16 +11229,6 @@ impl LoweringContext<'_, '_> {
             SwitchOtherwise::Match { is_exhaustive },
         )?;
         if !switched {
-            // Whether any non-final arm's emitted test can reject a value the
-            // static exhaustiveness proof counted as matched (a typevar
-            // template test meeting a callable with no reconstructible type —
-            // see `pattern_test_can_reject_covered_values`). If so, the final
-            // arm's test must be emitted (with a throw on fall-through)
-            // instead of skipped: a wrongly-rejected value falling into an
-            // untested final arm would silently bind at the wrong type,
-            // while the throw fails loud. The same goes for an arm that tests
-            // a part: `[_, ..]` and `[]` together take every list, but neither
-            // test failing shows the value is not a list.
             let mut backstop_last_arm = false;
             if let Some((_, covered)) = arms.split_last() {
                 for arm in covered {
@@ -14220,12 +11255,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Attempt to lower a match or catch as a Switch terminator.
-    /// Returns true if successful, false if the arms aren't switch-eligible.
-    ///
-    /// Unified entry point for both match and catch switch dispatch.
-    /// - `arms`: `(pattern, body_expr, optional_guard)` tuples
-    /// - `otherwise`: controls what happens for unmatched values
     fn try_lower_as_switch(
         &mut self,
         scrutinee: Local,
@@ -14247,38 +11276,25 @@ impl LoweringContext<'_, '_> {
             }
         );
 
-        // The enclosing match scrutinee's static type, for the tag-sufficiency
-        // gate in `classify_pattern_type_tag`. Guarded on the local so the
-        // catch path — whose error local is never the registered match
-        // scrutinee — stays conservative (`None`).
         let scrutinee_static_ty: Option<RuntimeTy> = self
             .match_scrutinee
             .as_ref()
             .and_then(|match_scrutinee| match_scrutinee.ty_held_by(scrutinee))
             .cloned();
 
-        // Classify arms: collect (key, arm_index) for int literal, enum
-        // variant, or type patterns, and check for a trailing wildcard/binding.
         let mut switch_kind: Option<SwitchKind> = None;
         let mut int_arms: Vec<(SwitchKey, usize)> = Vec::new();
         let mut otherwise_idx: Option<usize> = None;
-        // Deduplicate keys so union patterns don't produce duplicate switch arms.
         let mut seen_values: HashSet<SwitchKey> = HashSet::new();
 
         for (i, &(pattern, _body, guard)) in arms.iter().enumerate() {
-            // Guards disqualify switch optimization
             if guard.is_some() {
                 return Ok(false);
             }
-            // Narrowed bindings require NarrowBind's atomic test-and-bind
-            // semantics, which Switch cannot preserve.
             if self.pattern_narrow_type(pattern).is_some() {
                 return Ok(false);
             }
 
-            // Helpers that classify a pattern (the arm pattern itself, or a
-            // sub-pattern of an `Or`) into a switch kind. Mutate `switch_kind`
-            // and `int_arms`. Return `false` if the pattern disqualifies.
             let pat = self.body.patterns[pattern].clone();
             let classify_atom = |this: &mut Self,
                                  atom_id: AstPatId,
@@ -14288,7 +11304,6 @@ impl LoweringContext<'_, '_> {
                                  seen_values: &mut HashSet<SwitchKey>|
              -> Lowered<bool> {
                 match atom {
-                    // OLD `Literal(Int(val))`: integer switch
                     AstPattern::Type(AstTypeExpr {
                         kind:
                             AstTypeExprKind::Literal {
@@ -14308,9 +11323,6 @@ impl LoweringContext<'_, '_> {
                         }
                         Ok(true)
                     }
-                    // OLD `EnumVariant { ... }`: integer switch with discriminant.
-                    // The new repr puts enum variants inside `Pattern::Type`;
-                    // detect via TIR.
                     AstPattern::Type(AstTypeExpr {
                         kind: AstTypeExprKind::Path { .. },
                         ..
@@ -14337,7 +11349,6 @@ impl LoweringContext<'_, '_> {
                         }
                         Ok(true)
                     }
-                    // OLD `Type(_)` / `Bind { .. }` (with TIR type): TypeTag.
                     AstPattern::Type(_) | AstPattern::Bind { .. } => {
                         match switch_kind.as_ref() {
                             None => *switch_kind = Some(SwitchKind::TypeTag),
@@ -14378,10 +11389,6 @@ impl LoweringContext<'_, '_> {
                         }
                     }
                 }
-                // Plain `let x` without a narrow always acts as the
-                // catch-all arm, enabling jump-table dispatch. (Narrowed
-                // bindings — e.g. `let n: int` — are encoded as `Chain` and
-                // were handled by the `pattern_narrow_type` branch above.)
                 AstPattern::Wildcard | AstPattern::Bind { .. } => {
                     if i != arms.len() - 1 {
                         return Ok(false);
@@ -14403,46 +11410,26 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        // Need at least one int arm to justify a switch.
         if int_arms.is_empty() {
             return Ok(false);
         }
 
-        // Reading a discriminant is only valid when every possible scrutinee
-        // value belongs to this enum. Fall back for optionals and mixed unions.
         if let Some(SwitchKind::EnumDiscriminant(enum_name)) = &switch_kind
             && !runtime_ty_is_enum_only(&self.local_decl_ty(scrutinee), enum_name)
         {
             return Ok(false);
         }
 
-        // TypeTag switches only pay off at 4+ arms (JumpTable). For fewer arms
-        // the sequential `is_type` chain is more compact because the if-else
-        // chain adds copy/pop stack management overhead per arm.
         if matches!(switch_kind, Some(SwitchKind::TypeTag)) && int_arms.len() < 4 {
             return Ok(false);
         }
 
-        // Exhaustiveness: for **match** TypeTag switches without a wildcard arm,
-        // all typed arms together cover the union — the otherwise block is dead.
-        // TIR's `required_match_cases` returns None for class types, so class
-        // unions are never marked exhaustive by TIR even when all arms are
-        // covered. For match + TypeTag, if there's no wildcard, treat as
-        // exhaustive so the last arm skips its comparison and the otherwise
-        // block becomes Unreachable.
-        //
-        // For **catch** expressions, we never mark the switch as exhaustive
-        // even when all declared thrown types are covered, because panics can
-        // always occur at runtime and must be rethrown via the otherwise block.
         let is_match = matches!(&otherwise, SwitchOtherwise::Match { .. });
         let is_switch_exhaustive = otherwise_idx.is_none()
             && (is_exhaustive || (is_match && matches!(switch_kind, Some(SwitchKind::TypeTag))));
 
-        // Save the entry block — this is where the switch terminator goes
         let bb_entry = self.builder.current_block();
 
-        // Emit discriminant/type-tag extraction before building arm blocks.
-        // We must do this before create_block() calls so the assignment goes into bb_entry.
         let read: Option<fn(Place) -> Rvalue> = match &switch_kind {
             Some(SwitchKind::EnumDiscriminant(_)) => Some(Rvalue::Discriminant),
             Some(SwitchKind::TypeTag) => Some(Rvalue::TypeTag),
@@ -14462,8 +11449,6 @@ impl LoweringContext<'_, '_> {
             this.lower_taken_arm(otherwise, scrutinee, pattern, body, dest, join)
         };
 
-        // Build body blocks for each arm. Union sub-patterns sharing the same
-        // arm_idx reuse a single block (e.g. Active | Pending → same bb).
         let bb_otherwise = self.builder.create_block();
         let mut switch_arms: Vec<(SwitchKey, BlockId)> = Vec::new();
         let mut arm_blocks: std::collections::HashMap<usize, BlockId> =
@@ -14471,7 +11456,6 @@ impl LoweringContext<'_, '_> {
 
         for &(val, arm_idx) in &int_arms {
             if let Some(&existing_bb) = arm_blocks.get(&arm_idx) {
-                // Union sub-pattern: reuse the same body block
                 switch_arms.push((val, existing_bb));
             } else {
                 let bb_body = self.builder.create_block();
@@ -14483,7 +11467,6 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        // Build arm_names: symbolic labels for the switch arms (debug metadata).
         let arm_names: Vec<(SwitchKey, String)> = match &switch_kind {
             Some(SwitchKind::EnumDiscriminant(enum_name)) => {
                 let variants = layout::enum_ref_of(self.db, enum_name)
@@ -14521,10 +11504,8 @@ impl LoweringContext<'_, '_> {
                 .collect(),
         };
 
-        // Lower the otherwise block
         self.builder.set_current_block(bb_otherwise);
         if let Some(idx) = otherwise_idx {
-            // Wildcard arm present
             if let SwitchOtherwise::Catch {
                 error_local,
                 context_local,
@@ -14532,8 +11513,6 @@ impl LoweringContext<'_, '_> {
                 ..
             } = otherwise
             {
-                // The wildcard is the switch's last resort, so a panic that
-                // passes over it has no arm left: it rethrows.
                 let bb_panic = self.builder.create_block();
                 self.emit_catch_wildcard_entry(error_local, true, bb_panic);
                 let bb_wildcard_body = self.builder.current_block();
@@ -14544,12 +11523,6 @@ impl LoweringContext<'_, '_> {
             }
             lower_arm(self, idx, dest)?;
         } else {
-            // No wildcard — decide what the otherwise block does. Use
-            // `is_switch_exhaustive` (which may be inferred for TypeTag)
-            // rather than the caller's original `is_exhaustive`, so the
-            // otherwise block stays consistent with the switch terminator
-            // flag. A catch rethrows even when exhaustive (the error might
-            // not match any arm at runtime).
             match &otherwise {
                 SwitchOtherwise::Match { .. } if is_switch_exhaustive => {
                     self.builder.unreachable();
@@ -14566,15 +11539,7 @@ impl LoweringContext<'_, '_> {
             }
         }
 
-        // Emit the switch terminator in the entry block
         self.builder.set_current_block(bb_entry);
-        // An integer switch reads the scrutinee as a raw `int`. When the
-        // static type admits anything else — `int | float`, a union with a
-        // class — a non-int value reaching the switch is a *match failure*,
-        // not a broken invariant: it belongs to no arm, so it belongs to
-        // `otherwise`. Without the guard the VM raises a type error and the
-        // match aborts instead of falling through (B-1073). Provably int-only
-        // scrutinees, the overwhelmingly common case, keep the bare switch.
         if matches!(switch_kind, Some(SwitchKind::Integer))
             && !runtime_ty_is_int_only(&self.local_decl_ty(scrutinee))
         {
@@ -14598,10 +11563,6 @@ impl LoweringContext<'_, '_> {
         Ok(true)
     }
 
-    /// The body of `arm` once `pattern` (the arm's pattern or one of its
-    /// alternatives) took `scrutinee`: bind its names, test the guard (on
-    /// failure, on to `bb_next`), and lower the body into `dest`, then on to
-    /// `join`.
     fn lower_arm_body(
         &mut self,
         scrutinee: Local,
@@ -14639,9 +11600,6 @@ impl LoweringContext<'_, '_> {
         backstop_last_arm: bool,
     ) -> Lowered<()> {
         if arms.is_empty() {
-            // No more arms to test. An exhaustive match must not reach the
-            // join, where `dest` is read without having been written. A
-            // non-exhaustive match can, and execution continues at the join.
             if exhaustive {
                 self.throw_no_arm_matched();
             } else {
@@ -14653,31 +11611,15 @@ impl LoweringContext<'_, '_> {
         let arm = &arms[0];
         let rest = &arms[1..];
 
-        // Exhaustive last arm: skip the pattern test — it must match. Do not
-        // take this shortcut for Or-patterns because bindings must come from
-        // the specific alternative that matched.
         if exhaustive
             && rest.is_empty()
             && arm.guard.is_none()
             && !matches!(self.body.patterns[arm.pattern], AstPattern::Or(_))
         {
-            // When a preceding arm's test can reject a value the static
-            // coverage proof counted as matched (`backstop_last_arm` — a
-            // typevar template test meeting a callable with no
-            // reconstructible type), "it must match" no longer follows from
-            // exhaustiveness: the wrongly-rejected value falls through to
-            // this arm. Emit the final refutable arm's test anyway and panic
-            // on fall-through instead of silently binding the value to a
-            // pattern it does not match. Irrefutable last arms
-            // (wildcard, bare bind) match everything, so they keep the plain
-            // skip.
             let last_is_refutable = !matches!(
                 self.body.patterns[arm.pattern],
                 AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. }
             );
-            // A pattern that takes the value apart is tested too. That it must
-            // match can follow from several parts at once (`(A, B)` after
-            // `(A, A)` and `(B, _)`), which no test of one part shows.
             if (backstop_last_arm || self.tests_a_part(arm.pattern)) && last_is_refutable {
                 let bb_body = self.builder.create_block();
                 let bb_unmatched = self.builder.create_block();
@@ -14736,10 +11678,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// Throw `baml.panics.Unreachable`: every arm of an exhaustive `match`
-    /// was tested and none took the value. A field or element one arm found
-    /// to be another type can be changed, by a guard or another task, before
-    /// the arm for that type reads it.
     fn throw_no_arm_matched(&mut self) {
         let class = self.lang_class(baml_base::LangPackage::Baml, &["panics"], "Unreachable");
         let ty = RuntimeTy::Class(layout::class_head(self.db, class), Box::new([]));
@@ -14756,7 +11694,6 @@ impl LoweringContext<'_, '_> {
         self.builder.throw(Operand::Copy(panic));
     }
 
-    /// Whether `pat_id` takes the value apart and asks something of a part.
     fn tests_a_part(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
             AstPattern::Bind { subpat, .. } => subpat.is_some_and(|sub| self.tests_a_part(sub)),
@@ -14772,20 +11709,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Whether lowering `pat`'s runtime test can *reject a value the static
-    /// coverage proof counted as matched*. TIR's coverage relation is the
-    /// same canonical invariant subtype the emitted tests evaluate, so for
-    /// values with a concrete runtime type the two always agree — with one
-    /// exception: a value whose concrete type the VM cannot reconstruct
-    /// (`value_concrete_ty` is `None` — a compile-time definition object) fails every
-    /// structural test, including one whose realized binding IS that value's
-    /// static type. A non-final `let v: T` arm can therefore wrongly reject
-    /// such a value, so an exhaustive match containing one cannot safely skip
-    /// its final arm's test (see `lower_match_chain`'s backstop).
-    ///
-    /// Over-approximation is safe — it costs one extra final test plus a dead
-    /// block that throws; under-approximation would silently bind a value to a
-    /// pattern it does not match.
     fn pattern_test_can_reject_covered_values(&self, pat_id: AstPatId) -> Lowered<bool> {
         match &self.body.patterns[pat_id] {
             AstPattern::Or(parts) | AstPattern::Tuple(parts) => {
@@ -14799,20 +11722,13 @@ impl LoweringContext<'_, '_> {
             AstPattern::Bind {
                 subpat: Some(sp), ..
             } => self.pattern_test_can_reject_covered_values(*sp),
-            // Irrefutable patterns emit no test.
             AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. } => Ok(false),
-            // Typevar-carrying patterns route through the dispatch-guard
-            // template (see `lower_pattern_test`); only their realized
-            // bindings can name a function type a closure would need to
-            // match.
             AstPattern::Type(_) | AstPattern::Class { .. } | AstPattern::Array { .. } => Ok(
                 baml_type_runtime::contains_typevar(self.tir_pat_type(pat_id)?),
             ),
         }
     }
 
-    /// Emit an `IsType` check that handles union types by expanding them
-    /// into a chain: try each member, branch to `success` if any matches.
     fn emit_is_type_branch(
         &mut self,
         scrutinee: Local,
@@ -14820,21 +11736,6 @@ impl LoweringContext<'_, '_> {
         success: BlockId,
         failure: BlockId,
     ) -> Lowered<()> {
-        // BEP-044/BEP-057: testing a value against an *interface* type means "is
-        // its concrete runtime type an implementor" — emitted as a single `IsType` on the
-        // interface existential itself, which the VM resolves through the canonical
-        // membership check against the impl registry (`type_implements`, at the
-        // requested instantiation: type args and associated bindings validated
-        // exactly). The bytecode never enumerates implementors: a compile-time list
-        // is closed-world (an implementor loaded from a later package would silently
-        // fail the test).
-        //
-        // Interfaces reach here already tagged `RuntimeTy::Interface`: TIR resolves
-        // an interface reference to `Ty::Interface` (never `Ty::Class`), and
-        // `lower_to_runtime` preserves the tag and its instantiation. So no
-        // name-based re-tag is needed — matching a `RuntimeTy::Class` against
-        // `interface_implementors` would both miss declaration-only interfaces and
-        // drop the instantiation.
         if let RuntimeTy::Interface(tn, args, assoc) = &ty
             && args.is_empty()
             && assoc.is_empty()
@@ -14847,8 +11748,6 @@ impl LoweringContext<'_, '_> {
             self.builder.goto(success);
             return Ok(());
         }
-        // Of a union, the members that implement the interface, when it names
-        // them: a failed test then leaves exactly the others.
         let declared = self.local_decl_ty(scrutinee);
         let ty = match &ty {
             RuntimeTy::Interface(..) => {
@@ -14857,16 +11756,11 @@ impl LoweringContext<'_, '_> {
             _ => ty,
         };
         if let RuntimeTy::Union(members) = ty {
-            // For union A | B | C: check A → success, else check B → success,
-            // else check C → success, else failure.
             let mut remaining = members.into_iter().peekable();
             while let Some(member) = remaining.next() {
                 if remaining.peek().is_none() {
-                    // Last member: branch directly to success/failure.
                     self.emit_is_type_branch(scrutinee, member, success, failure)?;
                 } else {
-                    // Not last: if this member matches, jump to success;
-                    // otherwise try the next member.
                     let next_check = self.builder.create_block();
                     self.emit_is_type_branch(scrutinee, member, success, next_check)?;
                     self.builder.set_current_block(next_check);
@@ -14874,12 +11768,6 @@ impl LoweringContext<'_, '_> {
             }
             Ok(())
         } else {
-            // If this is a parametric arm whose type arguments the emitter would
-            // otherwise check structurally, but the enclosing match's scrutinee
-            // statically proves a coarse `LIST`/`MAP`/`FUTURE` tag suffices,
-            // emit the tag test directly. Guarded on the tested local holding
-            // the scrutinee (itself, or a narrowing arm's snapshot of it) so an
-            // `is` / nested test against a different value stays arg-precise.
             if self
                 .match_scrutinee
                 .as_ref()
@@ -14890,8 +11778,6 @@ impl LoweringContext<'_, '_> {
                     RuntimeTy::List(..) => baml_type::typetag::LIST,
                     RuntimeTy::Map { .. } => baml_type::typetag::MAP,
                     RuntimeTy::Future(..) => baml_type::typetag::FUTURE,
-                    // `parametric_arm_tag_sufficient` returns false for every
-                    // non-parametric arm.
                     other => {
                         unreachable!("tag-sufficient non-parametric arm: {}", self.spelled(other))
                     }
@@ -14899,18 +11785,11 @@ impl LoweringContext<'_, '_> {
                 self.emit_is_type_tag_branch(scrutinee, tag, success, failure);
                 return Ok(());
             }
-            // Convert RuntimeTy → template so generic class checks (a
-            // `RuntimeTy::Class` with concrete args) become an arg-precise
-            // `Class` test. For non-generic types the template is a realized
-            // leaf — the emitter's tag / class-identity fast path. A residual
-            // symbolic position becomes a guard hole the pattern test refuses.
             let guard = ty_to_pattern_template_from_resolved_ty(&ty);
             self.emit_pattern_template_test(scrutinee, guard, success, failure)
         }
     }
 
-    /// Emit an `IsTypeTag` coarse-tag test + branch (the container arm of a
-    /// match whose scrutinee proves the tag sufficient).
     fn emit_is_type_tag_branch(
         &mut self,
         scrutinee: Local,
@@ -14941,16 +11820,6 @@ impl LoweringContext<'_, '_> {
         self.lower_array_pattern_length_test(scrutinee, false, arity, success, failure);
     }
 
-    /// Emit a `match`/`is` pattern test from a pattern-template build.
-    ///
-    /// A pattern denotes exactly one type per frame; the builders report an
-    /// unresolvable position (an associated projection, a type variable
-    /// without a frame slot) as `None` at construction, and such a pattern
-    /// has no complete test — it is fail-closed: branch straight to `failure`.
-    ///
-    /// FIXME(typevar-templates): the sound fix for the fail-closed cases is
-    /// to resolve them (projection templates over frame refs, the way `Self`
-    /// gained its frame slot) or reject them at TIR — never to match-any.
     fn emit_pattern_template_test(
         &mut self,
         scrutinee: Local,
@@ -14969,12 +11838,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Emit an `IsType` test + branch for an already-built `TyTemplate`.
-    ///
-    /// Used directly (instead of [`Self::emit_is_type_branch`]) when the
-    /// pattern type still contains the enclosing function's `TypeVar`s: the
-    /// caller builds the template via `ty_to_template` so those lower to
-    /// `TypeArgRef` leaves resolved against `frame.type_args` at runtime.
     fn emit_is_type_template_branch(
         &mut self,
         scrutinee: Local,
@@ -15004,9 +11867,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// The switch key for a type: a primitive kind's fixed tag (INT=0,
-    /// STRING=1, etc.), a class by its declaration, or `None` for types that
-    /// have no tag of their own (unions, generics, etc.).
     fn type_tag_for_ty(&mut self, ty: &RuntimeTy) -> Option<SwitchKey> {
         let kind = |tag: i64| Some(SwitchKey::Int(tag));
         match ty {
@@ -15017,21 +11877,12 @@ impl LoweringContext<'_, '_> {
             RuntimeTy::Null => kind(baml_type::typetag::NULL),
             RuntimeTy::Float => kind(baml_type::typetag::FLOAT),
             RuntimeTy::Uint8Array => kind(baml_type::typetag::UINT8ARRAY),
-            // The single shared ENUM tag conflates *all* enum types (and all
-            // variants of one enum). That's safe on the switch path only because
-            // `switch_member_tag_sufficient` bails an enum-type arm to the precise
-            // chain whenever a second enum type shares this tag, so `Color |
-            // Status` no longer dedups the second arm away; the chain tests
-            // enum-pointer identity (`is Color`). A single-enum-type switch keeps
-            // the fast tag.
             RuntimeTy::Enum(..) | RuntimeTy::EnumVariant(..) => kind(baml_type::typetag::ENUM),
             RuntimeTy::List(..) => kind(baml_type::typetag::LIST),
             RuntimeTy::Map { .. } => kind(baml_type::typetag::MAP),
             RuntimeTy::Function { .. } => kind(baml_type::typetag::FUNCTION),
             RuntimeTy::Future(..) => kind(baml_type::typetag::FUTURE),
             RuntimeTy::Type => kind(baml_type::typetag::TYPE),
-            // The class arm names its declaration; the tag is whoever lays
-            // that declaration into an image assigns.
             RuntimeTy::Class(tn, _) => layout::class_ref_of(self.db, tn)
                 .map(|class| SwitchKey::Class(self.interner.intern_class(class))),
             RuntimeTy::Tuple(..) => None,
@@ -15064,8 +11915,6 @@ impl LoweringContext<'_, '_> {
         })
     }
 
-    /// The type of `field` in the class a pattern matches, with the pattern's
-    /// class arguments substituted — wherever the class is declared.
     fn class_pattern_field_ty(&self, pat_id: AstPatId, field: &Name) -> Lowered<Option<RuntimeTy>> {
         let Tir2Ty::Class(qtn, type_args) = self.tir_pat_type(pat_id)? else {
             return Ok(None);
@@ -15083,10 +11932,6 @@ impl LoweringContext<'_, '_> {
         }))
     }
 
-    /// The local holding `field` of the value a class pattern matched. TIR
-    /// admitted every field of the pattern against its class or interface, so
-    /// a field that cannot be projected is a compiler bug — never a pattern
-    /// that silently fails, or a binding silently left unset.
     fn project_class_pattern_field(
         &mut self,
         scrutinee: Local,
@@ -15094,9 +11939,6 @@ impl LoweringContext<'_, '_> {
         field_pat_id: AstPatId,
         field: &Name,
     ) -> Lowered<Local> {
-        // BEP-044: an interface head (`Animal { name } => ...`) has no
-        // positional field layout. Branch on the raw TIR type so interface
-        // patterns project through field-view dispatch instead of class slots.
         if matches!(self.tir_pat_type(class_pat_id)?, Tir2Ty::Interface(..)) {
             return self.project_interface_pattern_field(
                 scrutinee,
@@ -15120,8 +11962,6 @@ impl LoweringContext<'_, '_> {
             Some(field_ty) => field_ty,
             None => self.pat_ty(field_pat_id)?,
         };
-        // The pattern's type test passed, so the scrutinee is the matched
-        // class: read the field from a local of that type.
         let matched_ty =
             Some(self.pat_ty(class_pat_id)?).filter(|ty| *ty != self.local_decl_ty(scrutinee));
         let object = match matched_ty {
@@ -15139,10 +11979,6 @@ impl LoweringContext<'_, '_> {
         Ok(field_local)
     }
 
-    /// The type `view`'s interface declares `field`, with the view's type
-    /// arguments in place of the interface's parameters. `None` when the
-    /// declaration depends on the implementing type (`Self`, an associated
-    /// type).
     fn interface_field_runtime_ty(
         &self,
         view: &InterfaceTypeView,
@@ -15174,12 +12010,6 @@ impl LoweringContext<'_, '_> {
         )
     }
 
-    /// BEP-044: project a field bound by an *interface* destructure pattern
-    /// (`Animal { name } => …`). The scrutinee's concrete runtime class is not
-    /// known statically, so we can't index a fixed field slot. Instead we reuse
-    /// the interface field-view dispatch (`try_lower_interface_field_access`) —
-    /// the same code that lowers `iface_value.name` — to read the linked field
-    /// off whichever implementor the value actually is.
     fn project_interface_pattern_field(
         &mut self,
         scrutinee: Local,
@@ -15290,8 +12120,6 @@ impl LoweringContext<'_, '_> {
         self.project_array_pattern_element(scrutinee, elem_pat, index_local)
     }
 
-    /// What `part` reads of each member a value declared `ty` may be, or
-    /// `None` when `ty` admits a container whose parts it does not spell.
     fn parts_of_members<T>(
         &self,
         ty: &RuntimeTy,
@@ -15315,7 +12143,6 @@ impl LoweringContext<'_, '_> {
         (!members.iter().any(opaque)).then(|| members.iter().filter_map(part).collect())
     }
 
-    /// The union of `types`, or `None` of none.
     fn union_of_parts(&self, mut types: Vec<RuntimeTy>) -> Option<RuntimeTy> {
         match types.len() {
             0 | 1 => types.pop(),
@@ -15323,8 +12150,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The element type of the lists a value declared `ty` may be, or `None`
-    /// when `ty` admits a list whose element it does not spell.
     fn list_element(&self, ty: &RuntimeTy) -> Option<RuntimeTy> {
         let elements = self.parts_of_members(ty, |member| match member {
             RuntimeTy::List(element) => Some((**element).clone()),
@@ -15392,10 +12217,6 @@ impl LoweringContext<'_, '_> {
         Ok(rest_local)
     }
 
-    /// Makes `into` a new list of elements `start..end` of `from`, which can
-    /// be a list of more than one type. The rest of an `int[] | string[]` is
-    /// an `(int | string)[]`, which neither of the two is, so no slice of
-    /// `from` will do.
     fn copy_elements(&mut self, from: Local, start: Local, end: Local, into: Local) -> Lowered<()> {
         let into_ty = self.local_decl_ty(into);
         let RuntimeTy::List(element_ty) = &into_ty else {
@@ -15456,16 +12277,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// The run-time test that a value is of type `pat_tir_ty`, as a `match`
-    /// arm `let v: T`, an `is T` test, a class pattern and a list pattern
-    /// test it. A type carrying the enclosing function's type variables is
-    /// tested whole against [`arm_test_template`], which reads each variable
-    /// in the frame (a silent arm miss otherwise: a variable carried by name
-    /// has no slot to resolve against). Any other type is tested in its
-    /// run-time form ([`Self::emit_is_type_branch`]): a union member by
-    /// member, a parametric arm by its tag when the match proves that
-    /// enough, and otherwise against the template [`arm_test_template`]
-    /// builds for it.
     fn emit_type_pattern_test(
         &mut self,
         scrutinee: Local,
@@ -15496,10 +12307,6 @@ impl LoweringContext<'_, '_> {
         tested
     }
 
-    /// For `let x: T` over `scrutinee`: `T` and the test for it, when that
-    /// one test decides the pattern and `T` is a subtype of what `scrutinee`
-    /// is declared. `None` for a `T` tested in steps (a union, member by
-    /// member), by a tag alone, or not at all.
     fn one_test_binding(
         &mut self,
         scrutinee: Local,
@@ -15538,9 +12345,6 @@ impl LoweringContext<'_, '_> {
         Ok(template.map(|template| (ty, template)))
     }
 
-    /// Whether `scrutinee`'s declared type already says it is a `ty`, which
-    /// leaves nothing to test: the checker's own subtype relation, where an
-    /// error type, compatible with everything, proves nothing.
     fn declared_proves(&self, scrutinee: Local, ty: &RuntimeTy) -> bool {
         use baml_type::normalize::TypeContext;
         let declared = self.local_decl_ty(scrutinee);
@@ -15553,10 +12357,6 @@ impl LoweringContext<'_, '_> {
             && self.hir_facts().is_subtype(&declared, &ty)
     }
 
-    /// [`Self::lower_pattern_test`] of a part of the value under test, read
-    /// into `part`. Binding the pattern's names reads it there again
-    /// ([`Self::tested_part`]): the field or element itself may be another
-    /// value by then.
     fn lower_part_test(
         &mut self,
         part: Local,
@@ -15569,8 +12369,6 @@ impl LoweringContext<'_, '_> {
         self.lower_pattern_test(part, pat_id, success, failure)
     }
 
-    /// The part of the value `pat_id` matches: what its test read, or, when
-    /// it needed none, what `read` reads now.
     fn tested_part(
         &mut self,
         pat_id: AstPatId,
@@ -15585,10 +12383,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Catch wildcard filtering follows alternatives and binding wrappers of
-    /// the caught value, but not patterns on its projected fields/elements.
-    /// In particular, `PanicType | _` must still test its named alternative
-    /// when the wildcard rejects a panic.
     fn lower_pattern_test_with_catch_policy(
         &mut self,
         scrutinee: Local,
@@ -15614,15 +12408,10 @@ impl LoweringContext<'_, '_> {
         };
         let pat = self.body.patterns[pat_id].clone();
 
-        // Bind sub-pattern: `let x: <pattern>` defers to the sub-
-        // pattern's runtime test (recursively). The bind itself doesn't
-        // emit a runtime check; the sub-pattern does.
         if let AstPattern::Bind {
             subpat: Some(sp), ..
         } = &pat
         {
-            // One test decides it: `narrow_bind` reads the value once, and on
-            // success writes it into a local of the type the test proved.
             if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp)? {
                 let test = self.type_test(template)?;
                 let bound = self.checked_temp(ty);
@@ -15649,8 +12438,6 @@ impl LoweringContext<'_, '_> {
             self.atomic_pattern_test = saved;
             return Ok(());
         }
-        // Array `: T` ascription emits an `is_type` test before the
-        // structural shape test below.
         if let AstPattern::Array {
             ascription: Some(_),
             ..
@@ -15660,45 +12447,15 @@ impl LoweringContext<'_, '_> {
             let tir_ty = self.tir_pat_type(pat_id)?.clone();
             self.emit_type_pattern_test(scrutinee, &tir_ty, after_ascription, failure)?;
             self.builder.set_current_block(after_ascription);
-            // Fall through to the array shape test below.
         }
 
         match &pat {
             AstPattern::Wildcard | AstPattern::Bind { .. } => {
-                // A wildcard takes what reaches it. A bare `let e` (no
-                // annotation — annotated binds carry the annotation as a
-                // subpattern and recursed above) is likewise
-                // IRREFUTABLE: arm dispatch is sequential, so the bind takes
-                // whatever reaches it; its `pat_types` entry is exhaustiveness
-                // bookkeeping, not a runtime dispatch condition. Emitting a
-                // type test here is at best a tautology and at worst a
-                // miscompile: a rigid generic (e.g. the `E` of a combinator's
-                // `catch (e) { let e => … }`) is carried by name in
-                // `convert_tir_ty_for_runtime`'s output, which a test cannot
-                // resolve against the frame, so the catch arm could silently
-                // rethrow. (Panic fall-through for catch arms is handled
-                // separately by `emit_catch_wildcard_entry`.)
                 self.emit_catch_wildcard_entry(scrutinee, wildcard_skips_panics, failure);
                 self.builder.goto(success);
             }
-            // OLD's Pattern::Type covered structural shape tests; OLD's
-            // Pattern::Literal / Pattern::Null / Pattern::EnumVariant were
-            // separate variants. The new flat enum collapses all of those
-            // into `Pattern::Type(TypeExpr)`, so we dispatch on the inner
-            // TypeExpr to recover OLD's per-kind codegen.
             AstPattern::Type(ty_expr) => match &ty_expr.kind {
                 AstTypeExprKind::Literal { value: lit, .. } => {
-                    // A literal pattern is a membership test against a
-                    // singleton type, not an arithmetic equality: it asks
-                    // whether the value inhabits `{1}`, and `1`, `1.0` and `1n`
-                    // are disjoint types (TYPE_SYSTEM.md "Concrete Types").
-                    // Lowering it to
-                    // `BinOp::Eq` answered a different question — the `==`
-                    // operator widens across the numeric tower on purpose, so
-                    // the arm fired for `1.0` and every opcode downstream of the
-                    // narrowing then trusted an `int` it did not have (B-1073).
-                    // Routing through the same `IsType` relation every other
-                    // pattern kind uses keeps one definition of "matches".
                     self.emit_is_type_branch(
                         scrutinee,
                         RuntimeTy::Literal(lit.clone(), baml_type::Freshness::Regular),
@@ -15710,8 +12467,6 @@ impl LoweringContext<'_, '_> {
                 AstTypeExprKind::Path { .. }
                     if matches!(self.tir_pat_type(pat_id)?, Tir2Ty::EnumVariant(_, _)) =>
                 {
-                    // Like a literal: a test of membership in the variant's
-                    // singleton type.
                     let variant = self.pat_ty(pat_id)?;
                     self.emit_is_type_branch(scrutinee, variant, success, failure)?;
                 }
@@ -15824,13 +12579,6 @@ impl LoweringContext<'_, '_> {
             } => {
                 let array_success = self.builder.create_block();
 
-                // The checker records the list members the pattern claims.
-                // Where each is a list type, the elements are typed by them,
-                // so the test is membership; where one may hold lists of any
-                // element (`unknown`, a type parameter, an interface
-                // existential), the pattern accepts any list and the test is
-                // the list head alone - never membership in `unknown[]`,
-                // which no `int[]` has.
                 let claimed = self.tir_pat_type(pat_id)?;
                 let claimed_lists = is_union_of_list_types(claimed).then(|| claimed.clone());
                 if let Some(claimed) = &claimed_lists {
@@ -15845,9 +12593,6 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.builder.set_current_block(array_success);
-                // `[let a: string, let b]` on an `int[] | string[]` claims the
-                // `string[]`. A list's element type never changes, so past
-                // the test every element is read as a `string`.
                 let scrutinee = match &claimed_lists {
                     Some(claimed) => {
                         let claimed = self.runtime().convert(claimed);
@@ -15861,11 +12606,6 @@ impl LoweringContext<'_, '_> {
                     }
                     None => scrutinee,
                 };
-                // A rest sub-pattern needs a test-phase slice projection only
-                // when it is refutable (e.g. a `: T` ascription link). Plain
-                // bindings and `.._` match unconditionally; bindings get
-                // their slice in the arm-binding phase instead, so testing
-                // here would just copy the middle twice.
                 let rest_test_pat = rest
                     .as_ref()
                     .and_then(|r| r.pat)
@@ -15878,7 +12618,6 @@ impl LoweringContext<'_, '_> {
                 } else {
                     success
                 };
-                // `[..]` takes a list of any length.
                 if rest.is_some() && element_count == 0 {
                     self.builder.goto(after_len);
                 } else {
@@ -15954,8 +12693,6 @@ impl LoweringContext<'_, '_> {
     fn is_irrefutable_catch_all(&self, pat_id: AstPatId) -> bool {
         match &self.body.patterns[pat_id] {
             AstPattern::Wildcard => true,
-            // `let x` is irrefutable; `let x: <pat>` is refutable iff
-            // the inner sub-pattern is.
             AstPattern::Bind { subpat, .. } => match subpat {
                 None => true,
                 Some(sp) => self.is_irrefutable_catch_all(*sp),
@@ -15970,10 +12707,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Type ascription on the pattern, if any. For `let x: T` (where the
-    /// sub-pattern is a `Type`), returns `T`. For `[…]: T` (Array with
-    /// ascription), returns `T`. Returns `None` for everything else
-    /// (including `let x: <non-type-pattern>`).
     fn pattern_narrow_type(&self, pat_id: AstPatId) -> Option<AstTypeExpr> {
         match &self.body.patterns[pat_id] {
             AstPattern::Bind {
@@ -15990,19 +12723,12 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Bind the names `pat_id` introduces, registered under `site` — the
-    /// construct HIR registered them for.
     fn bind_pattern(
         &mut self,
         scrutinee: Local,
         pat_id: AstPatId,
         site: DefinitionSite,
     ) -> Lowered<()> {
-        // Pass the root pat_id through recursion: HIR registers bindings
-        // keyed by the OUTER pattern PatId (the let-stmt's pattern, the
-        // match-arm's pattern, etc.), never by the inner Bind. To wire up
-        // closure capture lookups correctly, we register the local against
-        // that root.
         self.bind_pattern_inner(scrutinee, pat_id, pat_id, site)
     }
 
@@ -16021,9 +12747,6 @@ impl LoweringContext<'_, '_> {
         self.bind_pattern_parts(scrutinee, pat_id, root, site, PatternBindMode::Declare)
     }
 
-    /// Bind the names `pat_id` introduces from `scrutinee`. `Declare`
-    /// declares each name's local as it is reached; `Assign` writes locals
-    /// an enclosing or-pattern declared ahead of its alternatives.
     fn bind_pattern_parts(
         &mut self,
         scrutinee: Local,
@@ -16048,20 +12771,10 @@ impl LoweringContext<'_, '_> {
                                 .copied()
                         })
                         .unwrap_or(scrutinee);
-                    // For Or-patterns we look up `pat_types` against the
-                    // inner bind's `pat_id`, not the outer `root`. That's safe
-                    // because TIR rejects Or-branches whose shared bindings
-                    // disagree on type (`OrPatternBindingTypeMismatch`), so by
-                    // the time we reach MIR every alternative's bind for
-                    // `name` carries the same type. If you ever loosen that
-                    // TIR invariant, switch this lookup to `root` so we don't
-                    // over-narrow.
                     let ty = self.pat_ty(pat_id)?;
                     let local = self.declare_binding(root, site, &name, ty)?;
                     let value = self.value_place(local);
                     self.assign_place(value, Place::Local(bound_scrutinee));
-                    // Recurse into the sub-pattern so inner bindings (e.g.
-                    // `let x: let y` or `let x: Class { f }`) get emitted too.
                     if let Some(sp) = subpat {
                         self.bind_pattern_inner(bound_scrutinee, sp, root, site)?;
                     }
@@ -16124,8 +12837,6 @@ impl LoweringContext<'_, '_> {
                 }
                 if let Some(rest) = rest
                     && let Some(rest_pat) = rest.pat
-                    // Wildcard rests bind nothing; declaring skips the slice
-                    // copy.
                     && !(mode == PatternBindMode::Declare
                         && matches!(self.body.patterns[rest_pat], AstPattern::Wildcard))
                 {
@@ -16207,11 +12918,6 @@ impl LoweringContext<'_, '_> {
         !bindings.is_empty()
     }
 
-    /// The type of the element `elem_pat` matches, read out of a container
-    /// whose declared type says it holds `held`. Where it does not say, a
-    /// pattern that takes any value has the element's own type, and one that
-    /// tests it says only what the value is once the test passed: until then
-    /// the element is `unknown`.
     fn pattern_element_ty(
         &self,
         held: Option<RuntimeTy>,
@@ -16224,9 +12930,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// The slot types of the tuples of `arity` a value declared `ty` may be,
-    /// joined slot by slot, or `None` when `ty` admits a tuple whose slots
-    /// it does not spell.
     fn tuple_slots(&self, ty: &RuntimeTy, arity: usize) -> Option<Vec<RuntimeTy>> {
         let tuples = self.parts_of_members(ty, |member| match member {
             RuntimeTy::Tuple(slots) if slots.len() == arity => Some(slots.clone()),
@@ -16239,8 +12942,6 @@ impl LoweringContext<'_, '_> {
             .collect()
     }
 
-    /// Slot `index` of the tuple of `arity` the scrutinee was tested to be,
-    /// read from a local declared that tuple.
     fn project_tuple_pattern_element(
         &mut self,
         scrutinee: Local,
@@ -16268,8 +12969,6 @@ impl LoweringContext<'_, '_> {
         Ok(elem_local)
     }
 
-    /// Declare every name an or-pattern binds, once, ahead of the
-    /// alternatives that each assign it.
     fn declare_or_pattern_bindings(
         &mut self,
         pat_id: AstPatId,
@@ -16327,12 +13026,7 @@ impl LoweringContext<'_, '_> {
     }
 }
 
-// ─── Type tag classification (shared by match/catch switch dispatch) ──────────
-
 impl LoweringContext<'_, '_> {
-    /// Whether `ty` is (or contains, inside a union/optional) an interface view
-    /// whose runtime test must respect type arguments or associated bindings,
-    /// which a type-tag switch cannot tell apart.
     fn tir_ty_needs_interface_shape_test(ty: &Tir2Ty) -> bool {
         match ty {
             Tir2Ty::Interface(_, args, associated_bindings) => {
@@ -16343,19 +13037,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Classify a pattern into type tag value(s) for switch dispatch.
-    /// Classify a pattern as type-tag-eligible and return its tag(s).
-    ///
-    /// Shared by match and catch lowering. `scrutinee_static_ty` is the
-    /// enclosing match scrutinee's resolved static type when known (`None` on
-    /// the catch path, whose error value has no useful static type); the
-    /// tag-sufficiency gate uses it to disqualify arms whose coarse tag would
-    /// conflate values the scrutinee admits (see
-    /// [`Self::ty_to_type_tags_for_switch`]).
-    ///
-    /// Returns `Some(tags)` for `TypedBinding` and Binding-with-TIR-type patterns
-    /// that resolve to primitive or class types. Returns `None` for literals,
-    /// wildcards, enum variants, and types without tag mappings.
     fn classify_pattern_type_tag(
         &mut self,
         pat_id: AstPatId,
@@ -16365,18 +13046,9 @@ impl LoweringContext<'_, '_> {
             return Ok(None);
         }
         let tir_ty = self.tir_pat_type(pat_id)?;
-        // A generic-interface pattern (`Slot<int>`, or one nested in a union /
-        // optional like `Slot<int> | Slot<string>`) cannot be discriminated by a
-        // flat type-tag switch: every instantiation shares the bare interface's
-        // implementor tags, so arms would collide and the first would wrongly
-        // capture all of them. Disqualify the switch (recursively) so the
-        // match-chain runtime test — which filters implementors by the specific
-        // instantiation — is used instead.
         if Self::tir_ty_needs_interface_shape_test(tir_ty) {
             return Ok(None);
         }
-        // A binding, a type, and an array with a `: T` ascription are keyed
-        // by the type the checker recorded for them.
         let keyed = match &self.body.patterns[pat_id] {
             AstPattern::Bind { .. } | AstPattern::Type(_) => true,
             AstPattern::Array { ascription, .. } => ascription.is_some(),
@@ -16389,15 +13061,6 @@ impl LoweringContext<'_, '_> {
         Ok(self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty))
     }
 
-    /// [`Self::ty_to_type_tags`], additionally requiring every flattened member
-    /// of `ty` to be *tag-sufficient* for a switch keyed on those tags (see
-    /// [`switch_member_tag_sufficient`]): a coarse tag may only key a jump-table
-    /// arm when it cannot conflate values the scrutinee admits onto the wrong
-    /// arm — `int[]` and `string[]` share the LIST tag, `Foo<int>` and
-    /// `Foo<string>` share `Foo`'s tag, and the tag dedup would silently drop
-    /// the second arm. An insufficient member disqualifies the pattern
-    /// (→ `None`), which makes `try_lower_as_switch` fall back to the precise
-    /// sequential chain.
     fn ty_to_type_tags_for_switch(
         &mut self,
         ty: &RuntimeTy,
@@ -16411,12 +13074,6 @@ impl LoweringContext<'_, '_> {
             .then_some(tags)
     }
 
-    /// Convert a `RuntimeTy` to the list of switch keys it corresponds to.
-    /// Returns `None` if the type has no simple tag representation.
-    ///
-    /// Supports primitives (globally-stable tags) and class types (keyed by
-    /// their declaration). Union types are flattened — all members must
-    /// be tag-eligible.
     fn ty_to_type_tags(&mut self, ty: &RuntimeTy) -> Option<Vec<SwitchKey>> {
         match ty {
             RuntimeTy::Union(members) => {
@@ -16432,7 +13089,6 @@ impl LoweringContext<'_, '_> {
     }
 }
 
-/// Format a type tag integer as a human-readable name for switch arm debug metadata.
 fn format_type_tag_name(tag: i64) -> String {
     match tag {
         baml_type::typetag::INT => "int".to_string(),
@@ -16456,8 +13112,6 @@ fn format_type_tag_name(tag: i64) -> String {
     }
 }
 
-// ─── Catch lowering ───────────────────────────────────────────────────────────
-
 impl LoweringContext<'_, '_> {
     fn lower_catch(
         &mut self,
@@ -16478,16 +13132,6 @@ impl LoweringContext<'_, '_> {
                     name,
                 )
             });
-        // What lands is what the base can throw, and the type of each arm
-        // that what it throws does not already cover: an arm's binding is a
-        // narrowing of the landing only when the landing's declared type
-        // includes the arm's, and the checker lets an arm name types the
-        // base cannot throw (`let s: string` over a base that throws only
-        // `int`). The thrown type covers an arm when either is the other's
-        // subtype or some member of the thrown union is the arm's subtype.
-        // An added type may name values that never arrive (or can, through
-        // a class implementing two interfaces); a wider landing is still
-        // true of every value that does.
         let thrown = self.catch_landing_ty(clause.binding)?;
         let facts = self.hir_facts();
         let mut landing_members = vec![thrown.clone()];
@@ -16506,18 +13150,11 @@ impl LoweringContext<'_, '_> {
         }
         let landing_ty = crate::ir::union_of(self.hir_facts(), landing_members);
         let error_local = self.declare_local(binding_name, landing_ty);
-        // A base that throws `unknown` lands `unknown`: the program's type.
         self.builder.record_checked_unknown(error_local);
 
-        // Every landing receives the caught error's context, bound or not: a
-        // rethrow from an arm carries it, and a throw during an arm takes it
-        // as its cause.
         let ctx_ty = self.error_context_ty();
         let context_local = self.declare_local(None, ctx_ty);
 
-        // The handler block: the VM lands in it with the error and context
-        // locals. Created under the outer handler, like `bb_join`, so neither
-        // is protected by this catch.
         let bb_handler = self.builder.create_handler_block(Landing {
             error_local,
             context_local,
@@ -16544,10 +13181,6 @@ impl LoweringContext<'_, '_> {
             })
             .collect();
 
-        // A chained catch is a nested base. Its own landing and arm blocks
-        // are protected by this handler; its base uses its own handler.
-        // The try body unwinds to `bb_handler`; what follows the catch
-        // expression unwinds to the outer handler again.
         let outer_unwind = self.builder.unwind();
         self.builder.transition_unwind(Some(bb_handler));
         self.lower_expr(base, dest.clone())?;
@@ -16556,16 +13189,10 @@ impl LoweringContext<'_, '_> {
         }
         self.builder.transition_unwind(outer_unwind);
 
-        // Attempt switch-style dispatch on type tags.
-        // If all non-wildcard arms have pure type-test patterns, emit a single
-        // Switch on Rvalue::TypeTag instead of a sequential is_type chain.
         let switch_arms: Vec<(AstPatId, AstExprId, Option<AstExprId>)> = arms
             .iter()
             .map(|(arm, _)| (arm.pattern, arm.body, None))
             .collect();
-        // The arms are lowered out of line in `bb_handler`, unwinding to the
-        // outer handler, as this catch's handler body: a throw in an arm is
-        // "during handling of" the caught error (the cause chain).
         let arms_out_of_line =
             self.builder
                 .begin_out_of_line(bb_handler, outer_unwind, Some(bb_handler));
@@ -16583,17 +13210,12 @@ impl LoweringContext<'_, '_> {
             return Ok(());
         }
 
-        // Fallback: sequential pattern-test chain.
-        // Create body blocks now (not created earlier so the switch path
-        // doesn't leave orphaned unterminated blocks).
         let arms_with_blocks: Vec<_> = arms
             .iter()
             .map(|(arm, skips_panics)| (arm.clone(), self.builder.create_block(), *skips_panics))
             .collect();
 
         for &(ref arm, body_block, skips_panics) in &arms_with_blocks {
-            // Try remaining arms in this handler. An unmatched value rethrows
-            // through this clause's own exception region to an outer catch.
             let bb_arm_next = self.builder.create_block();
             let saved = std::mem::replace(&mut self.testing_caught_error, true);
             let tested = self.lower_pattern_test_with_catch_policy(
@@ -16608,13 +13230,11 @@ impl LoweringContext<'_, '_> {
             self.builder.set_current_block(bb_arm_next);
         }
 
-        // Rethrow if nothing matched.
         if !self.builder.is_current_terminated() {
             self.builder
                 .rethrow(Operand::Copy(Place::Local(error_local)), context_local);
         }
 
-        // Lower each arm body.
         for &(ref arm, body_block, _) in &arms_with_blocks {
             self.builder.set_current_block(body_block);
             self.lower_taken_arm(
@@ -16632,10 +13252,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// The type a catch's landing local is declared: every error the checker
-    /// says reaches the handler (the type it gives the clause binding), and
-    /// every panic, which reaches a handler at run time whatever the `throws`
-    /// contracts say.
     fn catch_landing_ty(&self, binding: AstPatId) -> Lowered<RuntimeTy> {
         let mut members = vec![self.pat_ty(binding)?];
         if let Some(panic) = DeclName::of_lang_item(self.lang(), baml_base::PANIC_INTERFACE) {
@@ -16644,17 +13260,6 @@ impl LoweringContext<'_, '_> {
         Ok(crate::ir::union_of(self.hir_facts(), members))
     }
 
-    /// Create a catch clause's bindings on entry to the arm `pattern` heads,
-    /// and register the locals a `throw` of the caught error rethrows from.
-    /// Returns the mark to truncate [`Self::catch_rethrow_locals`] to after
-    /// the arm.
-    ///
-    /// The runtime wrote the caught error into `error_local` and its context
-    /// into `context_local`. In the arm, `e` is the caught error at the type
-    /// the arm's pattern matched, so it is a local of that type copied from
-    /// the landing, unless the landing is declared that type already and
-    /// nothing captures `e`; a captured binding always gets a celled local of
-    /// its own.
     fn enter_catch_arm(
         &mut self,
         error_local: Local,
@@ -16677,9 +13282,6 @@ impl LoweringContext<'_, '_> {
         Ok(mark)
     }
 
-    /// A match or catch arm's body once its pattern took `scrutinee`: a
-    /// catch's clause bindings, the pattern's names, then `body` into
-    /// `dest`, on to `join`.
     fn lower_taken_arm(
         &mut self,
         otherwise: SwitchOtherwise,
@@ -16699,9 +13301,6 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
-    /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
-    /// its clause's bindings; a match's has none. The mark is the current one
-    /// for a match.
     fn enter_switch_arm(
         &mut self,
         otherwise: SwitchOtherwise,
@@ -16718,9 +13317,6 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// Create one clause binding on entry to a catch arm, holding the value
-    /// the runtime wrote into `source`, at `ty` when the arm narrows it.
-    /// Returns the binding's own local when it has one.
     fn install_catch_binding(
         &mut self,
         pattern: Option<AstPatId>,
@@ -16749,13 +13345,6 @@ impl LoweringContext<'_, '_> {
         Ok(Some(local))
     }
 
-    /// Enter a catch arm that may not receive panics: when `skips_panics`, a
-    /// caught panic branches to `panic_target` and the current block becomes
-    /// the arm's (non-panic) entry. A wildcard arm of a clause that does not
-    /// trap panics is the only arm needing this test — every other arm's
-    /// pattern test already decides panics by type — so one coarse tag
-    /// test is all an error pays for, and the same dispatch serves `catch`,
-    /// `catch_all`, and `catch_all_panics`.
     fn emit_catch_wildcard_entry(
         &mut self,
         error_local: Local,
@@ -16776,8 +13365,6 @@ impl LoweringContext<'_, '_> {
     }
 }
 
-/// Whether `ty` is a list type or a union of list types: a list pattern's
-/// claim that one membership test decides.
 fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
     match ty {
         Tir2Ty::List(_) => true,
@@ -16788,33 +13375,17 @@ fn is_union_of_list_types(ty: &Tir2Ty) -> bool {
     }
 }
 
-// ─── 3.7: Entry points ────────────────────────────────────────────────────────
-
-/// The run-time type of global `binding`: its value type
-/// ([`global_value_type`](baml_compiler2_hir_ty::globals::global_value_type))
-/// converted as lowering converts every type, aliases expanded. What its
-/// initializer's `_0` is declared, what `$init` stores, and what the
-/// verifier's `initializer-type` rule compares against. `null` for a global
-/// without an initializer; `None` when the checker recorded no type, an
-/// internal error.
 pub fn global_runtime_type<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> Option<RuntimeTy> {
     if matches!(let_body(db, binding).as_ref(), LetBody::Missing) {
         return Some(RuntimeTy::Null);
     }
     let value = baml_compiler2_hir_ty::globals::global_value_type(db, binding)?;
-    // A global's type is written outside any generic scope: no bounds.
     let root = file_package(db, binding.file(db)).root;
     let facts = baml_compiler2_hir_ty::facts::Facts::new(db, root);
     let normalized = baml_type::normalize::normalize(&value, &facts);
     Some(RuntimeLowering::of(db, root).convert(&LoweringContext::runtime_ready_ty(normalized)))
 }
 
-/// A global's initializer lowered directly into `interner`: no parameters,
-/// `_0` declared the global's value type, its lambdas as children. A global
-/// without an initializer returns `null`.
-///
-/// An initializer is never inlined into anything, and scalar replacement
-/// does not run on it.
 pub(crate) fn lower_global_initializer_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
@@ -16843,11 +13414,6 @@ pub(crate) fn lower_global_initializer_direct<'db>(
     Ok(function)
 }
 
-/// A package's `$init` lowered directly into `interner`: calls each global's
-/// initializer in the checker's order and stores its result into the global.
-///
-/// The only body that stores a global, and it reads none; it is built as it
-/// stands, never optimized or inlined.
 pub(crate) fn lower_package_init_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
@@ -16855,8 +13421,6 @@ pub(crate) fn lower_package_init_direct<'db>(
     root: baml_base::SourceRoot,
 ) -> Result<MirFunction, MirInternalError> {
     let order = &baml_compiler2_hir_ty::globals::package_global_init_plan(db, root).order;
-    // Each value local is declared its global's type, in its one spelling,
-    // so an `unknown` one is the program's.
     let make_local = |interner: &mut ModuleInterner<'db>, ty: RuntimeTy| {
         let checked_unknown = matches!(ty, RuntimeTy::Unknown);
         let bcu_ty = interner.intern_runtime_ty(&ty);
@@ -16876,7 +13440,6 @@ pub(crate) fn lower_package_init_direct<'db>(
     let mut never_returned = false;
     for (index, &binding) in order.iter().enumerate() {
         let value = Local(index + 1);
-        // What the initializer's `_0` is declared.
         let Some(value_ty) = global_runtime_type(db, binding) else {
             return Err(MirInternalError {
                 message: format!(
@@ -16902,8 +13465,6 @@ pub(crate) fn lower_package_init_direct<'db>(
         });
         blocks.push(std::mem::replace(&mut block, BasicBlock::new(next)));
         if returns_never {
-            // The initializer never returns: nothing is stored, and no
-            // global after this one is reached.
             never_returned = true;
             break;
         }
@@ -16950,24 +13511,12 @@ pub(crate) fn lower_package_init_direct<'db>(
     Ok(function)
 }
 
-/// `body` with every qualified global path (`root.ns.x.rest`) rewritten to
-/// the bare form `[x, rest…]`.
-///
-/// The checker resolved those paths (`InferenceResult::global_roots`) and
-/// recorded their ladders root-first, exactly as for a bare global; with the
-/// qualifiers dropped, every lowering road — field chains, method receivers,
-/// bound methods, calls, stores — handles the path as the bare global it
-/// names, reading the checker's tables by the same keys. Expression ids,
-/// spans, and every other node are unchanged.
-/// What an index on a map (or a union with one) does: read `m[k]` into a
-/// place, or store a value into `m[k]`.
 #[derive(Clone)]
 enum IndexAccess {
     Read(Place),
     Store(Operand),
 }
 
-/// The checker's types as the plain vocabulary its algebra reads.
 fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
     tys.iter().map(|ty| ty.as_ty().clone()).collect()
 }
@@ -17004,7 +13553,6 @@ fn lower_let_body_impl<'db>(
     let expr_body = match body.as_ref() {
         LetBody::Expr(expr_body) => expr_body.clone(),
         LetBody::Missing => {
-            // No initializer: `_0 = const null`, declared `null`.
             let mut block = BasicBlock::new(BlockId(0));
             block.statements.push(Statement {
                 kind: StatementKind::Assign {
@@ -17040,8 +13588,6 @@ fn lower_let_body_impl<'db>(
     Ok((mir_body, lambdas))
 }
 
-/// An `ai.Client.invoke` implementation, or `ai.stream.TurnStream._settle`:
-/// the functions whose returned turn telemetry charges as model usage.
 pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) -> bool {
     use baml_compiler2_hir_ty::callable::{callable_display_name, callable_owner_type};
     let function = DeclRef::Source(func_loc);
@@ -17057,25 +13603,11 @@ pub fn is_model_invoke<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) 
         owner.name().as_str(),
         callable_display_name(db, function).as_str(),
     ) {
-        // The interface's own `invoke` is abstract, so only implementations
-        // reach codegen.
         ([], "Client", "invoke") | (["stream"], "TurnStream", "_settle") => true,
         _ => false,
     }
 }
 
-/// The synthetic trailing value slots a call to the I/O function
-/// `func_loc` passes after its declared parameters, one per generic type
-/// parameter the call threads; 0 for any other function. That is the
-/// function's own generics *plus*, for a method on a generic class, the
-/// enclosing class's: the call path prepends the receiver's class type args
-/// (see `receiver_class_type_arg_operands`), so they occupy real operand
-/// slots and count in its arity, or `ScheduleFuture` drains the wrong window
-/// off the stack.
-///
-/// Must stay in lockstep with `baml_builtins2_codegen`'s
-/// `fn_only_generic_count`, which decides how many type-arg slots the
-/// generated glue reads back.
 pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'db>) -> usize {
     if !is_io_function(db, DeclRef::Source(func_loc)) {
         return 0;
@@ -17086,8 +13618,6 @@ pub(crate) fn io_type_slots<'db>(db: &'db dyn crate::Db, func_loc: FunctionLoc<'
         + baml_compiler2_hir::item_data::enclosing_type_generic_param_count(db, func_loc)
 }
 
-/// Lower one declared function directly into `interner`, producing a
-/// lifetime-free [`MirFunction`] for [`crate::lower_package_local`].
 pub(crate) fn lower_function_direct<'db>(
     db: &'db dyn crate::Db,
     interner: &mut ModuleInterner<'db>,
@@ -17126,8 +13656,6 @@ pub(crate) fn lower_function_direct<'db>(
                 },
                 crate::function_layout(db, DeclRef::Source(func_loc)),
             );
-            // A declaration written in Rust is never optimized, which is where
-            // a body is verified; this is where its declaration is.
             let callee = InlineCallee::Func(func_id);
             optimize::verify_compiled(
                 interner,
@@ -17158,9 +13686,6 @@ pub(crate) fn lower_function_direct<'db>(
                     }],
                     entry: BlockId(0),
                     captures: Vec::new(),
-                    // The body is a lone `Unreachable`: control never enters it,
-                    // so no slot of its frame ever holds a value. `never` says
-                    // exactly that of each of them.
                     locals: (0..=arity)
                         .map(|index| LocalDecl {
                             name: None,

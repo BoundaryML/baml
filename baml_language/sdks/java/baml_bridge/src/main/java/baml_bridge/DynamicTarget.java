@@ -1,6 +1,5 @@
 package baml_bridge;
 
-/** Closed runtime lowering: a name or an owning returned closure. */
 public final class DynamicTarget {
     final String name;
     final BamlHandle handle;

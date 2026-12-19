@@ -1,6 +1,3 @@
-//! Native BEP-092 implementation for `baml.random` (`SystemRandom`,
-//! `Xoshiro256PlusPlus`, and `ChaCha20`).
-
 #![allow(
     non_snake_case,
     non_camel_case_types,
@@ -18,7 +15,6 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -34,7 +30,6 @@ mod test_backing {
 
 pub struct Natives;
 
-/// Minimum seed length, in bytes, for the seedable PRNGs.
 const SEED_LEN: usize = 32;
 
 fn seed_array(seed: &[u8]) -> Result<[u8; SEED_LEN], String> {
@@ -173,8 +168,6 @@ mod os {
     }
 }
 
-/// On wasm, entropy comes from the host's `random_fill` import
-/// (`crypto.getRandomValues`), which cannot fail.
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web {
@@ -194,9 +187,6 @@ mod web {
 
 impl crate::bindings::random::SystemRandom::Rust for Natives {
     async fn _random(_this: crate::bindings::random::SystemRandom::Owned, bytes: i64) -> Vec<u8> {
-        // The binding has no error channel; `defer_panic` / `defer_alloc_failure`
-        // raise the same panic classes as `ChaCha20` and `Xoshiro256PlusPlus`,
-        // without unwinding across wasm32.
         let n = match byte_count(bytes) {
             Ok(n) => n,
             Err(msg) => {
@@ -327,7 +317,6 @@ mod tests {
                 "Rng.random: byte count must be non-negative, got -1".to_string()
             ))
         );
-        // Oversized allocation raises `AllocFailure` (consistent with ChaCha20/Xoshiro).
         let _ = block_on_ready(Natives::_random(Owned {}, i64::MAX));
         assert_eq!(
             baml_native_rt::take_deferred_panic(),

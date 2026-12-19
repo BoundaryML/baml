@@ -1,26 +1,3 @@
-// `baml pack` — compile one or more BAML functions into a single
-// self-contained executable.
-//
-// Target resolution mirrors `baml run`'s shape minus two things:
-//   - `-e` is not packageable (no persistent target to bake in).
-//   - `[scripts]` are not packageable — scripts are a dev-time dispatch
-//     mechanism, not an entry-point concept.
-//
-// Targets are picked via repeatable `-f/--function` flags. With multiple
-// `-f` the packed binary becomes a multi-subcommand CLI (`./cli foo …`,
-// `./cli bar …`); with a single `-f` it's the same shape with one
-// subcommand. A bare positional `<TARGET>` runs a single function as the
-// binary's only entry point (no subcommand layer).
-//
-// Standalone single-file sources are loaded via `--file <PATH>`, which
-// is mutually exclusive with `--project-dir <DIR>`. Without either, the project
-// at the current directory is loaded.
-//
-// The output is the host binary (baml-pack-host) with a `PackEnvelope`
-// (borsh-serialized) appended in an OS-native section. At runtime the
-// host extracts the envelope, initializes the engine, and invokes the
-// baked-in target with an auto-CLI parser driven by its signature.
-
 #![allow(clippy::print_stderr)]
 
 use std::{
@@ -49,28 +26,19 @@ use crate::{
     rust::RustOptions,
 };
 
-/// Shared `--native` build/linking flags flattened into `pack`, `run`, and `test`.
-///
-/// `--native` stays on each command struct so each command preserves its own
-/// help wording and `Build options` ordering.
 #[derive(Args, Clone, Debug, Default)]
 pub struct NativeBuildFlags {
     #[command(flatten)]
     pub rust: RustOptions,
 
-    /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
-    /// `--native` linking.
     #[arg(long, value_name = "PATH", hide = true)]
     pub runtime_lib: Option<PathBuf>,
 
-    /// Directory containing prebuilt native stdlib static archives
-    /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
     #[arg(long, value_name = "DIR", hide = true)]
     pub std_lib_dir: Option<PathBuf>,
 }
 
 impl NativeBuildFlags {
-    /// Reject native/wasm build flags when none of `--native`, `--wasm`, or `--recipe` is enabled.
     pub(crate) fn validate(&self, enabled: bool) -> Result<()> {
         self.rust
             .require("`--native`, `--wasm`, or `--recipe`", enabled)?;
@@ -106,14 +74,11 @@ impl NativeBuildFlags {
     }
 }
 
-/// A freshly compiled temporary native executable cleaned up on drop.
 pub(crate) struct TempNativeExe {
     _temp_dir: tempfile::TempDir,
     pub(crate) path: PathBuf,
 }
 
-/// Load either a standalone `--file` or a project at `project_dir`, exclude
-/// tests, run diagnostic checks, and invoke `compile` with the checked world.
 pub(crate) fn load_checked_world<T>(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -145,7 +110,6 @@ pub(crate) fn load_checked_world<T>(
     Ok((db, package, output, needs_format_hint))
 }
 
-/// Load and lower a standalone `--file` or project to [`LinkedMirProgram`].
 pub(crate) fn load_linked_mir(
     file: Option<&Path>,
     project_dir: Option<&Path>,
@@ -158,8 +122,6 @@ pub(crate) fn load_linked_mir(
     })
 }
 
-/// Compile a temporary host-native executable (`Dev` profile) for `run --native`
-/// or `test --native`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_native_exe(
     prefix: &str,
@@ -200,14 +162,6 @@ pub(crate) fn compile_temp_native_exe(
     })
 }
 
-/// Build one or more BAML targets as a standalone executable, WebAssembly
-/// module, or deployment recipe bundle.
-///
-/// A positional target produces a single-entry artifact. One or more
-/// `--function` flags produce an artifact whose generated CLI has one
-/// subcommand per function. Pass `--recipe cloudflare-workers` to emit a
-/// Cloudflare Workers bundle (`<stem>.wasm`, `index.mjs`, `worker.mjs`,
-/// `wrangler.jsonc`).
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -237,17 +191,9 @@ pub struct PackArgs {
     #[command(flatten)]
     pub package: crate::project_load::PackageArg,
 
-    /// Function to package as the executable's only entry point.
-    ///
-    /// Defaults to `main` when the project or file has one. Mutually exclusive
-    /// with `--function`.
     #[arg(value_name = "FUNCTION")]
     pub target: Option<String>,
 
-    /// Add a function as a generated executable subcommand. Repeatable.
-    ///
-    /// Even one `--function` creates a subcommand. Use a positional `<TARGET>`
-    /// to produce an executable with no subcommand layer.
     #[arg(
         short = 'f',
         long = "function",
@@ -256,52 +202,30 @@ pub struct PackArgs {
     )]
     pub functions: Vec<String>,
 
-    /// Load one standalone source file instead of discovering a project.
-    ///
-    /// Mutually exclusive with `--project-dir`.
     #[arg(long, value_name = "PATH", help_heading = "Project options")]
     pub file: Option<PathBuf>,
 
-    /// Path for the packaged executable.
-    ///
-    /// Defaults to `[package].name`, the project directory name, or the source
-    /// file stem, depending on the project mode.
     #[arg(short, long, help_heading = "Build options")]
     pub output: Option<PathBuf>,
 
-    /// Target triple for the packaged executable.
-    ///
-    /// Defaults to the host platform. Cross-compilation downloads the matching
-    /// pack host from the BAML release artifacts.
     #[arg(long = "target", value_name = "TRIPLE", help_heading = "Build options")]
     pub target_triple: Option<String>,
 
-    /// Use this explicitly built pack host instead of downloading one. The
-    /// caller must supply a host built from the same source for `--target`.
     #[arg(long, value_name = "PATH", help_heading = "Build options")]
     pub host_binary: Option<PathBuf>,
 
-    /// Compile directly to a standalone native executable via Cranelift (AOT).
-    /// This is the default backend when neither `--vm`, `--wasm`, nor `--recipe` is passed.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
-    /// Embed the BAML VM pack host instead of compiling natively via Cranelift.
     #[arg(long, help_heading = "Build options")]
     pub vm: bool,
 
-    /// Compile directly to WebAssembly (`.wasm` + `.mjs` + `.d.mts`) via
-    /// `baml_wasm` and `baml-lld`.
     #[arg(long, help_heading = "Build options")]
     pub wasm: bool,
 
-    /// Embed gzip-compressed `.wasm` inside a single self-contained `.mjs`
-    /// bundle (requires `--wasm`).
     #[arg(long, help_heading = "Build options")]
     pub wasm_embed: bool,
 
-    /// Build using a named deployment recipe (implies `--wasm` for WebAssembly
-    /// recipes such as `cloudflare-workers`).
     #[arg(
         long,
         value_enum,
@@ -312,20 +236,15 @@ pub struct PackArgs {
     )]
     pub recipe: Option<crate::recipe::Recipe>,
 
-    /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`
-    /// or a WebAssembly `--recipe`).
     #[arg(long, help_heading = "Build options")]
     pub wasm_opt: bool,
 
-    /// Build a shared library (`.so`, `.dylib`, or `.dll`) instead of an
-    /// executable (requires `--native`, needs no `main` entrypoint).
     #[arg(long, help_heading = "Build options")]
     pub shared: bool,
 
     #[command(flatten)]
     pub native_flags: NativeBuildFlags,
 
-    /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
 
@@ -333,10 +252,6 @@ pub struct PackArgs {
     pub expression: Option<String>,
 }
 
-/// Structured output emitted by `baml pack` under `--output-format json`.
-///
-/// In `text` mode, `pack` reports status solely via `stderr` (`Reporter`), so
-/// [`Report::text`] is a no-op.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(crate) enum PackReport {
@@ -360,18 +275,13 @@ impl Report for PackReport {
     }
 }
 
-/// One resolved entry point baked into a packed binary.
 #[derive(Debug, Clone)]
 struct ResolvedPackTarget {
     qualified_name: String,
-    /// Display name (qualified, `user.` prefix stripped).
     display_name: String,
-    /// CLI subcommand name (last `.`-segment of `display_name`).
     subcommand_name: String,
 }
 
-/// One resolved entry point for `baml pack --native` / `baml run --native`,
-/// resolved directly from [`LinkedMirProgram`] without instantiating [`BexEngine`].
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedNativeTarget {
     pub(crate) func_id: FuncId,
@@ -399,14 +309,11 @@ impl Command for PackArgs {
     }
 }
 
-/// Resolved compilation backend for `baml build`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuildBackend {
     Native,
     Vm,
     Wasm,
-    /// Raw `.wasm` binary only (`baml build --target wasm32-unknown-unknown`),
-    /// without JS loader or `.d.mts` companions.
     WasmRaw,
     Recipe(crate::recipe::Recipe),
 }
@@ -558,8 +465,6 @@ impl PackArgs {
                     .map_err(|e| anyhow!("compilation failed: {e}"))
             },
         )?;
-        // The build registers before the artifact is written, so the
-        // artifact carries the build to every process that runs it.
         crate::build_record::register(
             &db,
             root,
@@ -568,18 +473,10 @@ impl PackArgs {
             &telemetry,
             db.root_directory(root),
         );
-        // Mirror `baml run`'s format advisory: if any source file
-        // round-trips through `baml fmt` differently, surface a
-        // non-fatal warning so users learn to keep packaged
-        // projects formatted. Pack is a release-shaped operation,
-        // so a clean tree matters at least as much as for run.
         if needs_format_hint {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
 
-        // Signature info for target resolution / reserved `help` check. This
-        // engine never runs a target, so the packer's own `BAML_GC_*` must
-        // neither fail the pack nor matter: it uses the default policy.
         let engine = BexEngine::new_with_config(
             program.clone(),
             Arc::new(sys_native::SysOps::native()),
@@ -640,11 +537,6 @@ impl PackArgs {
                 })?;
         }
 
-        // Cargo's `Finished` is `<artifact-or-profile> [metadata]
-        // in <elapsed>`. Mirror that: the artifact location is the
-        // primary fact, with target name + triple in brackets so
-        // the user can see what was packed and for which platform
-        // without parsing an ambiguous arrow.
         reporter.finish(
             "Finished",
             format!("{} [{label}, {}]", output_path.display(), target_triple),
@@ -661,9 +553,6 @@ impl PackArgs {
         }))
     }
 
-    /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
-    /// link `.o` + the Rust of its packages + `libbex2_runtime.a` ->
-    /// standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let (db, package, linked, needs_format_hint) = load_linked_mir(
             self.file.as_deref(),
@@ -762,9 +651,6 @@ impl PackArgs {
         }))
     }
 
-    /// WebAssembly packaging pipeline: `LinkedMirProgram` -> `baml_wasm` `.o`
-    /// -> `baml-lld -flavor wasm --gc-sections` (+ optional BEP-092 user crate
-    /// umbrella on `wasm32-unknown-unknown`) -> `.wasm` + `.mjs` + `.d.mts`.
     fn run_wasm(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let (db, package, linked, needs_format_hint) = load_linked_mir(
             self.file.as_deref(),
@@ -853,8 +739,6 @@ impl PackArgs {
         }))
     }
 
-    /// Raw WebAssembly binary pipeline (`baml build --target wasm32-unknown-unknown`):
-    /// emits only the linked `.wasm` binary with no JS loader or `.d.mts`.
     fn run_wasm_raw(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         let (db, package, linked, needs_format_hint) = load_linked_mir(
             self.file.as_deref(),
@@ -907,7 +791,6 @@ impl PackArgs {
         }))
     }
 
-    /// Recipe build pipeline (e.g. `baml build --recipe cloudflare-workers`).
     fn run_recipe(
         &self,
         recipe: crate::recipe::Recipe,
@@ -1051,7 +934,6 @@ impl PackArgs {
         }
     }
 
-    /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<BuildBackend> {
         if self.expression.is_some() {
             crate::usage_bail!(
@@ -1092,9 +974,6 @@ impl PackArgs {
                 "`--embed-telemetry` is only supported with `--vm` (not `--native`, `--wasm`, or `--recipe`) yet."
             );
         }
-        // `--file` and `--project-dir` both name a source location. Reject the
-        // combination up front instead of silently preferring one. Same rule
-        // as `baml run`.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
         if self.file.is_some() && self.package.package.is_some() {
             crate::usage_bail!("`--file` loads one file and no package; leave out `-p`.");
@@ -1154,8 +1033,6 @@ impl PackArgs {
         }
     }
 
-    /// Resolve native targets directly against [`LinkedMirProgram`], matching
-    /// [`Self::resolve_targets`] without constructing a [`BexEngine`].
     fn resolve_native_targets(
         &self,
         linked: &LinkedMirProgram,
@@ -1168,10 +1045,6 @@ impl PackArgs {
         )
     }
 
-    /// Resolve into `(mode, targets)`. Positional `<TARGET>`, or `main` when
-    /// nothing is named → [`PackMode::Single`] with one entry; one-or-more `-f` →
-    /// [`PackMode::Subcommand`] (a single `-f` still gets the subcommand
-    /// layer per the spec).
     fn resolve_targets(
         &self,
         engine: &BexEngine,
@@ -1193,7 +1066,6 @@ impl PackArgs {
             return Ok((baml_exec::PackMode::Single, vec![resolved]));
         }
 
-        // Subcommand mode. Resolve each `-f` and reject duplicate subcommand names.
         let mut resolved: Vec<ResolvedPackTarget> = Vec::with_capacity(self.functions.len());
         for func in &self.functions {
             resolved.push(resolve_one(engine, func)?);
@@ -1204,19 +1076,8 @@ impl PackArgs {
         Ok((baml_exec::PackMode::Subcommand, resolved))
     }
 
-    /// Pick the default output basename.
-    ///
-    /// - `--file <PATH>` single-file mode: file stem (e.g. `foo.baml` →
-    ///   `foo`). `baml.toml` isn't consulted — single-file packs are
-    ///   intentionally hermetic.
-    /// - Project mode: the package's `name`, else the name of its folder.
     fn resolve_output_basename(&self) -> Result<String> {
         if let Some(file) = self.file.as_deref() {
-            // Keep `--file` hermetic: derive the name from the file path
-            // alone, never from `--project-dir`/project markers. A path with no
-            // usable file-name component (no stem, e.g. `..`, or a non-UTF-8
-            // name) can't be named automatically — bail rather than leak the
-            // cwd's project context into a single-file pack.
             return file
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -1235,8 +1096,6 @@ impl PackArgs {
     }
 }
 
-/// Resolve native targets directly against [`LinkedMirProgram`], matching
-/// [`PackArgs::resolve_targets`] without constructing a [`BexEngine`].
 pub(crate) fn resolve_native_targets(
     linked: &LinkedMirProgram,
     target: Option<&str>,
@@ -1298,7 +1157,6 @@ pub(crate) fn resolve_native_targets_with_options(
     Ok((baml_cranelift::PackMode::Subcommands(specs), resolved))
 }
 
-/// Reject any native target whose parameter list declares the reserved `help` name.
 pub(crate) fn validate_native_help_params(
     linked: &LinkedMirProgram,
     targets: &[ResolvedNativeTarget],
@@ -1351,8 +1209,6 @@ fn function_not_found_error(func: &str, suggestions: &[String]) -> anyhow::Error
     }
 }
 
-/// Resolve a single function-name string against the engine; returns
-/// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
     if !engine.function_exists(func) {
         return Err(function_not_found_error(
@@ -1377,8 +1233,6 @@ fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
     })
 }
 
-/// Label for status output: `display_name` for single targets,
-/// `a,b,c` for subcommand packs.
 fn format_target_label<'a, T>(
     targets: &'a [T],
     names: impl Fn(&'a T) -> (&'a str, &'a str),
@@ -1454,19 +1308,15 @@ pub(crate) fn find_native_callable(
     callables: &[ResolvedNativeTarget],
     query: &str,
 ) -> Result<Option<ResolvedNativeTarget>> {
-    // 1. Exact qualified match (`pkg.foo`, `user.main`, `dep.bar`).
     if let Some(found) = callables.iter().find(|c| c.qualified_name == query) {
         return Ok(Some(found.clone()));
     }
-    // 2. Unqualified root-package display name (`main`, `llm.Summarize`).
     if let Some(found) = callables
         .iter()
         .find(|c| c.is_root_pkg && c.display_name == query)
     {
         return Ok(Some(found.clone()));
     }
-    // 3. Explicit `user.` prefix referring to the root package even when
-    //    `baml.toml` gives the root package a custom `[package].name`.
     if let Some(stripped) = query.strip_prefix("user.")
         && let Some(found) = callables
             .iter()
@@ -1474,7 +1324,6 @@ pub(crate) fn find_native_callable(
     {
         return Ok(Some(found.clone()));
     }
-    // 4. Unambiguous suffix match (`.Summarize` -> `llm.Summarize`).
     let suffix = format!(".{query}");
     let suffix_matches: Vec<&ResolvedNativeTarget> = callables
         .iter()
@@ -1519,9 +1368,6 @@ fn rank_function_suggestions(names: impl Iterator<Item = String>, query: &str) -
     hits
 }
 
-/// Suggest user functions whose name is similar to `query`. Ranked by
-/// substring containment first, then jaro-winkler similarity. Returns up
-/// to 5 display names, sorted.
 fn function_suggestions(engine: &BexEngine, query: &str) -> Vec<String> {
     rank_function_suggestions(
         engine.user_functions().into_iter().map(|f| f.display_name),
@@ -1557,13 +1403,6 @@ fn read_host_binary(
             .with_context(|| format!("failed to read {}", host_path.display()));
     }
 
-    // A workspace-built host sits next to the CLI but we're skipping it
-    // because the requested `--target` isn't this machine's platform, so we
-    // download a release host for that target instead. Surface it: a dev who
-    // expected their local host embedded would otherwise silently get
-    // released bytes — exactly the kind of skip that hides host-side bugs
-    // from local testing. (No local host => nothing skipped; stay quiet, the
-    // "Downloading" line below already explains the fetch.)
     if !is_native && host_path.exists() {
         reporter.warning(format_args!(
             "ignoring local `{}` (built for this machine) — packing for `{target_triple}` \
@@ -1572,10 +1411,6 @@ fn read_host_binary(
         ));
     }
 
-    // Cargo emits `Downloading <crate>` when it has to fetch a missing
-    // dependency from crates.io; same shape here so users see *why*
-    // pack just paused. Routed through `reporter.spin` so the line
-    // persists to scrollback above the still-ticking spinner.
     reporter.spin("Downloading", &host_name);
     download_host_binary_from_release(target_triple, &host_name)
 }
@@ -1608,12 +1443,6 @@ fn validate_release_target_triple(target: &str) -> Result<&str> {
         .map_err(|err| anyhow!("unsupported pack target `{target}`. {err}"))
 }
 
-/// Heuristic: does this positional `<TARGET>` look like a filesystem
-/// path rather than a function name? Triggers when the user typed
-/// something like `baml_src/main.baml` and we want to redirect them to
-/// `--file`. Function names can't contain `/` or `\`, and the `.baml`
-/// suffix is the strong signal — namespaced functions like `llm.Foo`
-/// use `.` but never end in `.baml`.
 fn looks_like_path(target: &str) -> bool {
     target.contains('/') || target.contains('\\') || target.ends_with(".baml")
 }
@@ -1677,8 +1506,6 @@ fn write_executable(
     }
     Ok(())
 }
-// Tests
-// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -1690,9 +1517,6 @@ mod tests {
             .expect("BexEngine::new should succeed")
     }
 
-    /// Build an engine from a multi-file project so we can exercise
-    /// namespaced functions (`<name>/foo.baml` → `<name>.foo`). Single
-    /// `engine_from_source` can't express folder-based namespaces.
     fn engine_from_files(files: &[(&str, &str)]) -> BexEngine {
         let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
         BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
@@ -1723,10 +1547,6 @@ mod tests {
         }
     }
 
-    // ── Target resolution ─────────────────────────────────────────────
-
-    /// Positional `<TARGET>` → single-target pack with the function
-    /// name as both display and subcommand.
     #[test]
     fn test_build_binary_positional_single_target() {
         let engine = engine_from_source("function main() -> int { 42 }");
@@ -1740,7 +1560,6 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "main");
     }
 
-    /// `--file` + `--project-dir` rejected (both name a source).
     #[test]
     fn test_build_binary_rejects_file_plus_explicit_from() {
         let mut args = pack_args();
@@ -1753,7 +1572,6 @@ mod tests {
         assert!(msg.contains("--file"), "got: {msg}");
     }
 
-    /// `-e` is rejected before any other validation runs.
     #[test]
     fn test_build_binary_rejects_expression_mode() {
         let mut args = pack_args();
@@ -1770,7 +1588,6 @@ mod tests {
         );
     }
 
-    /// No positional and no `-f` packs `main` as the only entry point.
     #[test]
     fn test_build_binary_no_target_defaults_to_main() {
         let engine = engine_from_source("function main() -> int { 42 }");
@@ -1782,7 +1599,6 @@ mod tests {
         assert_eq!(targets[0].display_name, "main");
     }
 
-    /// With no `main` to default to, the user gets a clean "no target" error.
     #[test]
     fn test_build_binary_no_target_without_main_errors() {
         let engine = engine_from_source("function other() -> int { 42 }");
@@ -1793,7 +1609,6 @@ mod tests {
         assert!(msg.contains("-f"), "got: {msg}");
     }
 
-    /// Positional + `-f` is rejected.
     #[test]
     fn test_build_binary_positional_plus_function_errors() {
         let mut args = pack_args();
@@ -1803,9 +1618,6 @@ mod tests {
         assert!(format!("{err}").contains("mutually exclusive"));
     }
 
-    /// Path-shaped positional → redirect to `--file`, not the generic
-    /// "mutually exclusive" message. Covers the common confusion of
-    /// `baml pack baml_src/main.baml -f main`.
     #[test]
     fn test_build_binary_path_positional_suggests_file_flag() {
         let mut args = pack_args();
@@ -1820,8 +1632,6 @@ mod tests {
         );
     }
 
-    /// Same redirect when the path-shaped positional appears alone (no `-f`).
-    /// The hint should win over the generic "no target specified" path.
     #[test]
     fn test_build_binary_bare_path_positional_suggests_file_flag() {
         let mut args = pack_args();
@@ -1837,14 +1647,11 @@ mod tests {
         assert!(looks_like_path("hello.baml"));
         assert!(looks_like_path("./x"));
         assert!(looks_like_path(r"C:\foo"));
-        // Function names don't look like paths.
         assert!(!looks_like_path("main"));
         assert!(!looks_like_path("llm.Summarize"));
         assert!(!looks_like_path("user.llm.Summarize"));
     }
 
-    /// Single `-f` → subcommand mode with one entry (subcommand layer
-    /// retained, per the spec).
     #[test]
     fn test_build_binary_single_function_uses_subcommand_mode() {
         let engine = engine_from_source(
@@ -1861,7 +1668,6 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "Summarize");
     }
 
-    /// Multiple `-f` → subcommand mode, one entry per `-f`.
     #[test]
     fn test_build_binary_multi_function_subcommand_mode() {
         let engine = engine_from_source(
@@ -1879,8 +1685,6 @@ mod tests {
         assert_eq!(targets[1].subcommand_name, "Categorize");
     }
 
-    /// Subcommand name canonicalizes to the last `.`-segment of the
-    /// display name regardless of how the user spelled the `-f` flag.
     #[test]
     fn test_build_binary_function_flag_strips_user_prefix() {
         let engine = engine_from_source("function Summarize(text: string) -> string { text }");
@@ -1891,7 +1695,6 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "Summarize");
     }
 
-    /// Unknown function → error.
     #[test]
     fn test_build_binary_function_unknown_errors() {
         let engine = engine_from_source("function main() -> int { 1 }");
@@ -1901,11 +1704,6 @@ mod tests {
         assert!(format!("{err}").contains("not found"));
     }
 
-    // ── Namespaced targets (folder-based, `<name>/`) ──────────────
-
-    /// Positional `<TARGET>` resolves a namespaced function by display
-    /// name. The packed binary's `argv[1]` (identifier / subcommand
-    /// name) is the *last* `.`-segment — `llm.Summarize` → `Summarize`.
     #[test]
     fn test_build_binary_namespaced_positional() {
         let engine = engine_from_files(&[(
@@ -1922,8 +1720,6 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "Summarize");
     }
 
-    /// `-f` with namespaced names produces subcommand-mode targets keyed
-    /// on each function's last `.`-segment.
     #[test]
     fn test_build_binary_namespaced_multi_function() {
         let engine = engine_from_files(&[
@@ -1947,9 +1743,6 @@ mod tests {
         assert_eq!(targets[1].subcommand_name, "Greet");
     }
 
-    /// Two namespaces exporting the same leaf name → subcommand-name
-    /// collision is rejected with a clear message that names both
-    /// fully-qualified targets so the user can rename one.
     #[test]
     fn test_build_binary_namespaced_subcommand_name_collision_errors() {
         let engine = engine_from_files(&[
@@ -1965,9 +1758,6 @@ mod tests {
         assert!(msg.contains("util.Foo"), "got: {msg}");
     }
 
-    /// Bare-name lookup also resolves namespaced targets via the
-    /// shared resolver's suffix scan — `Summarize` finds `llm.Summarize`
-    /// when it's the unique match.
     #[test]
     fn test_build_binary_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
@@ -1981,12 +1771,8 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "Summarize");
     }
 
-    /// Two `-f`s with the same trailing segment → error.
     #[test]
     fn test_build_binary_duplicate_subcommand_names_error() {
-        // Without namespaces in `compile_source` we can only exercise the
-        // duplicate path by repeating the same function. Engine accepts
-        // duplicates in the input list — `resolve_targets` is what rejects.
         let engine = engine_from_source("function Foo() -> int { 1 }");
         let mut args = pack_args();
         args.functions = vec!["Foo".to_string(), "Foo".to_string()];
@@ -1995,9 +1781,6 @@ mod tests {
         assert!(msg.contains("share subcommand name"), "got: {msg}");
     }
 
-    // ── Reserved `help` parameter — BEP-027 §"Auto-CLI conventions" ───
-
-    /// A target whose signature declares `help` is rejected at pack time.
     #[test]
     fn test_validate_help_param_rejects_reserved_name() {
         let engine = engine_from_source(r#"function Entry(help: string) -> string { help }"#);
@@ -2007,7 +1790,6 @@ mod tests {
         assert!(msg.to_lowercase().contains("rename"), "got: {msg}");
     }
 
-    /// A target without a `help` parameter passes the check.
     #[test]
     fn test_validate_help_param_allows_unrelated_names() {
         let engine =
@@ -2015,7 +1797,6 @@ mod tests {
         validate_help_param(&engine, "user.Entry").unwrap();
     }
 
-    /// Parameterless `main()` has no params at all → passes trivially.
     #[test]
     fn test_validate_help_param_parameterless_ok() {
         let engine = engine_from_source("function main() -> int { 1 }");
@@ -2038,8 +1819,6 @@ mod tests {
         );
     }
 
-    /// `-f` / `--function` are repeatable through the clap derive — same
-    /// regression coverage as `RunArgs`.
     #[test]
     fn test_build_binary_dash_f_is_repeatable() {
         use clap::Parser;
@@ -2055,7 +1834,6 @@ mod tests {
         assert!(parsed.args.target.is_none());
     }
 
-    /// `--file` binds to the PathBuf field on `PackArgs`.
     #[test]
     fn test_build_binary_file_flag_parses() {
         use clap::Parser;
@@ -2070,11 +1848,6 @@ mod tests {
         assert_eq!(parsed.args.file.as_deref(), Some(Path::new("x.baml")));
     }
 
-    // ── Output basename resolution ────────────────────────────────────
-
-    /// Project mode (`baml.toml` with `[package].name`) → use that name
-    /// directly. No fallback to function name; manifest validation up
-    /// front guarantees the field is there.
     #[test]
     fn test_build_binary_resolve_basename_uses_package_name() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2089,7 +1862,6 @@ mod tests {
         assert_eq!(args.resolve_output_basename().unwrap(), "my_app");
     }
 
-    /// `--file foo.baml` → file stem.
     #[test]
     fn test_build_binary_file_mode_defaults_to_file_stem() {
         let mut args = pack_args();
@@ -2097,8 +1869,6 @@ mod tests {
         assert_eq!(args.resolve_output_basename().unwrap(), "foo");
     }
 
-    /// `--file` ignores adjacent `baml.toml` — single-file packs are
-    /// hermetic by intent.
     #[test]
     fn test_build_binary_file_mode_ignores_adjacent_baml_toml() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2112,15 +1882,9 @@ mod tests {
 
         let mut args = pack_args();
         args.file = Some(baml_file);
-        // `--project-dir` is omitted, and file mode short-circuits project lookup.
-        // Stem wins.
         assert_eq!(args.resolve_output_basename().unwrap(), "hello");
     }
 
-    /// A `--file` path with no usable file-name component (here `..`, which
-    /// has no `file_stem`) must error rather than fall back to the project
-    /// name — `--file` stays hermetic. Even with a valid `baml.toml` in
-    /// `--project-dir`, the result is an error, not the package name.
     #[test]
     fn test_build_binary_file_mode_nameless_errors_instead_of_consulting_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2132,7 +1896,7 @@ mod tests {
 
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        args.file = Some(PathBuf::from("..")); // no file_stem
+        args.file = Some(PathBuf::from(".."));
 
         let err = args.resolve_output_basename().unwrap_err();
         let msg = format!("{err}");
@@ -2186,11 +1950,6 @@ mod tests {
         );
     }
 
-    // ── Envelope roundtrip ────────────────────────────────────────────
-
-    /// The versioned `PackedProgram` artifact envelope is the wire contract
-    /// between `baml pack` and the pack host. A regression here breaks every
-    /// packaged binary, so it gets its own roundtrip test.
     #[test]
     fn test_build_binary_envelope_roundtrip() {
         let snapshot = baml_tests::engine::compile_source("function main() -> int { 1 }");
@@ -2231,11 +1990,6 @@ mod tests {
         assert_eq!(decoded.log.env_var(), Ok("ACME_LOG"));
     }
 
-    // ── canonicalize_function_name ────────────────────────────────────
-
-    /// Bare name resolves to whatever qualified form the engine stores.
-    /// The engine uses the `user.` prefix for user functions, so lookup
-    /// by either form should produce the same canonical qualified name.
     #[test]
     fn test_canonicalize_function_name_resolves_bare_and_qualified() {
         let engine = engine_from_source("function Greet(x: string) -> string { x }");
@@ -2247,8 +2001,6 @@ mod tests {
         );
     }
 
-    /// Unknown names pass through unchanged; callers surface the error
-    /// elsewhere (`function_exists` check in `resolve_target`).
     #[test]
     fn test_canonicalize_function_name_unknown_passes_through() {
         let engine = engine_from_source("function main() -> int { 1 }");
@@ -2256,15 +2008,9 @@ mod tests {
         assert_eq!(name, "DoesNotExist");
     }
 
-    // ── project / load_standalone error paths ─────────────────────────
-
-    /// An empty directory has no `.baml` files → project loading errors
-    /// before ever reaching compilation.
     #[test]
     fn test_load_project_empty_dir_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        // Write a valid manifest so the project root is recognized, but
-        // no `.baml` files in `baml_src/`.
         std::fs::write(
             tmp.path().join("baml.toml"),
             "[package]\nname = \"empty\"\n",
@@ -2286,8 +2032,6 @@ mod tests {
         );
     }
 
-    /// A nonexistent `.baml` file surfaces the filesystem error rather
-    /// than silently returning an empty project.
     #[test]
     fn test_load_standalone_missing_file_errors() {
         let err = load_linked_mir(
@@ -2296,16 +2040,13 @@ mod tests {
             "cannot pack: compilation errors found",
         )
         .unwrap_err();
-        let msg = format!("{err:?}"); // use debug to capture the full context chain
+        let msg = format!("{err:?}");
         assert!(
             msg.contains("file not found") || msg.contains("nonexistent"),
             "expected file-not-found error; got: {msg}",
         );
     }
 
-    // ── Did-you-mean suggestions for unknown `--function` ────────────
-
-    /// A typo close to an existing function name yields a suggestion.
     #[test]
     fn test_build_binary_resolve_function_flag_unknown_with_suggestion() {
         let engine = engine_from_source(
@@ -2315,7 +2056,7 @@ mod tests {
             "#,
         );
         let mut args = pack_args();
-        args.functions = vec!["Summarise".to_string()]; // British spelling
+        args.functions = vec!["Summarise".to_string()];
         let err = args.resolve_targets(&engine).unwrap_err();
         let msg = format!("{err}");
         assert!(
@@ -2328,8 +2069,6 @@ mod tests {
         );
     }
 
-    /// A truly unrelated name falls back to the no-suggestions message
-    /// (which still points at `baml run --list`).
     #[test]
     fn test_build_binary_resolve_function_flag_unknown_with_no_suggestions() {
         let engine = engine_from_source("function Greet() -> int { 1 }");
@@ -2344,8 +2083,6 @@ mod tests {
         );
     }
 
-    /// `function_suggestions` returns substring-containing candidates
-    /// first, then jaro-winkler matches, deduplicated.
     #[test]
     fn test_build_binary_function_suggestions_matches_substrings_and_similar() {
         let engine = engine_from_source(
@@ -2366,8 +2103,6 @@ mod tests {
         );
     }
 
-    // ── `--native` flag validation & LinkedMirProgram target resolution ──
-
     #[test]
     fn test_build_binary_defaults_to_native_and_rejects_host_binary() {
         let mut args = pack_args();
@@ -2379,7 +2114,6 @@ mod tests {
         assert!(msg.contains("--native"), "got: {msg}");
         assert!(msg.contains("--host-binary"), "got: {msg}");
 
-        // `--vm` accepts `--host-binary`.
         args.vm = true;
         assert_eq!(args.validate_flags().unwrap(), BuildBackend::Vm);
     }
@@ -2467,7 +2201,6 @@ function main() -> int { add(1, 2) }
         )
         .unwrap();
 
-        // Default to `main`.
         let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
         assert!(matches!(
             mode,
@@ -2476,7 +2209,6 @@ function main() -> int { add(1, 2) }
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].display_name, "main");
 
-        // Subcommand mode.
         args.functions = vec!["add".into(), "mul".into()];
         let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
         let baml_cranelift::PackMode::Subcommands(specs) = mode else {
@@ -2489,18 +2221,15 @@ function main() -> int { add(1, 2) }
         assert_eq!(specs[1].subcommand_name, "mul");
         assert_eq!(targets.len(), 2);
 
-        // Duplicate subcommand rejected for executables...
         args.functions = vec!["add".into(), "user.add".into()];
         let err = args.resolve_native_targets(&linked).unwrap_err();
         assert!(format!("{err}").contains("share subcommand name"), "{err}");
 
-        // ...but allowed for `--shared` libraries (no CLI subcommand dispatch).
         args.shared = true;
         let (_, shared_targets) = args.resolve_native_targets(&linked).unwrap();
         assert_eq!(shared_targets.len(), 2);
         args.shared = false;
 
-        // Unknown function suggests similar names.
         args.functions = vec!["mull".into()];
         let err = args.resolve_native_targets(&linked).unwrap_err();
         let msg = format!("{err}");
@@ -2526,7 +2255,6 @@ function main() -> int { add(1, 2) }
         assert!(msg.contains("--shared"), "got: {msg}");
         assert!(msg.contains("--native"), "got: {msg}");
 
-        // Bare `baml build --shared` works because native is the default.
         let mut default_shared = pack_args();
         default_shared.shared = true;
         assert_eq!(
@@ -2577,19 +2305,16 @@ function main() -> int { add(1, 2) }
         raw.target_triple = Some("wasm32-unknown-unknown".into());
         assert_eq!(raw.validate_flags().unwrap(), BuildBackend::WasmRaw);
 
-        // `--target wasm32-unknown-unknown` allows `--wasm-opt`.
         let mut raw_opt = pack_args();
         raw_opt.target_triple = Some("wasm32-unknown-unknown".into());
         raw_opt.wasm_opt = true;
         assert_eq!(raw_opt.validate_flags().unwrap(), BuildBackend::WasmRaw);
 
-        // `--target wasm32-unknown-unknown --wasm` selects the JS+Wasm bundle.
         let mut with_wasm = pack_args();
         with_wasm.target_triple = Some("wasm32-unknown-unknown".into());
         with_wasm.wasm = true;
         assert_eq!(with_wasm.validate_flags().unwrap(), BuildBackend::Wasm);
 
-        // `--target wasm32-unknown-unknown --recipe cloudflare-workers` selects the recipe.
         let mut with_recipe = pack_args();
         with_recipe.target_triple = Some("wasm32-unknown-unknown".into());
         with_recipe.recipe = Some(crate::recipe::Recipe::CloudflareWorkers);
@@ -2598,19 +2323,16 @@ function main() -> int { add(1, 2) }
             BuildBackend::Recipe(crate::recipe::Recipe::CloudflareWorkers)
         );
 
-        // Conflicting `--target wasm32-unknown-unknown --native` fails.
         let mut conflict_native = pack_args();
         conflict_native.target_triple = Some("wasm32-unknown-unknown".into());
         conflict_native.native = true;
         assert!(conflict_native.validate_flags().is_err());
 
-        // Conflicting `--target wasm32-unknown-unknown --vm` fails.
         let mut conflict_vm = pack_args();
         conflict_vm.target_triple = Some("wasm32-unknown-unknown".into());
         conflict_vm.vm = true;
         assert!(conflict_vm.validate_flags().is_err());
 
-        // Conflicting `--target x86_64-unknown-linux-musl --wasm` fails.
         let mut conflict_cross = pack_args();
         conflict_cross.target_triple = Some("x86_64-unknown-linux-musl".into());
         conflict_cross.wasm = true;

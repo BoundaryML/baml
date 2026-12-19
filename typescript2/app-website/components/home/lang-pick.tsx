@@ -11,8 +11,6 @@ import {
   SiTypescript,
 } from 'react-icons/si';
 
-// The languages BAML generates an SDK for. Every language picker on the site uses this list and the
-// same choice.
 export const SDK_LANGS: { name: string }[] = [
   { name: 'Python' },
   { name: 'TypeScript' },
@@ -23,7 +21,6 @@ export const SDK_LANGS: { name: string }[] = [
   { name: 'Swift' },
 ];
 
-// Each language's mark, from Simple Icons like the rest of the homepage. Java's is OpenJDK's.
 const ICONS: Record<string, ComponentType<{ className?: string }>> = {
   'C++': SiCplusplus,
   Go: SiGo,
@@ -34,7 +31,6 @@ const ICONS: Record<string, ComponentType<{ className?: string }>> = {
   TypeScript: SiTypescript,
 };
 
-/** A language's logo, sized to sit next to its name. Nothing for a name it doesn't know. */
 export function LangIcon({
   className = 'size-3.5',
   name,
@@ -49,10 +45,8 @@ export function LangIcon({
 const KEY = 'boundary-sdk-lang';
 const EVENT = 'boundary-sdk-lang';
 
-// The language shown before the visitor picks one.
 const DEFAULT = SDK_LANGS.findIndex((l) => l.name === 'Rust');
 
-// The choice for this page load, for when storage is blocked or full and can't hold it.
 let memory = DEFAULT;
 
 function read() {
@@ -64,7 +58,6 @@ function read() {
   }
 }
 
-/** The visitor's language, pinned: picking it anywhere changes it everywhere, and it's remembered. */
 export function usePinnedLang(): [number, (i: number) => void] {
   const [at, setLocal] = useState(DEFAULT);
   useEffect(() => {
@@ -83,21 +76,18 @@ export function usePinnedLang(): [number, (i: number) => void] {
     try {
       localStorage.setItem(KEY, SDK_LANGS[i].name);
     } catch {
-      // No storage: the choice still holds on this page, through the event below.
     }
     window.dispatchEvent(new Event(EVENT));
   }, []);
   return [at, setAt];
 }
 
-/** One pill per language, with its logo. */
 export function LangPicker({
   at,
   compact = false,
   setAt,
 }: {
   at: number;
-  // Logos only, for a toolbar: the picked language also shows its name.
   compact?: boolean;
   setAt: (i: number) => void;
 }) {

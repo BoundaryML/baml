@@ -1,4 +1,3 @@
-"""Exception fields for the shared bounded host capture adapter."""
 
 import types
 
@@ -11,8 +10,6 @@ def _attributes(error):
         if len(attributes) >= 512:
             break
         attributes[key] = value
-    # Slots and builtin exception fields (e.g. OSError.filename) are stored
-    # descriptors, unlike application properties which must never run here.
     scanned = 0
     for base in type.__dict__["__mro__"].__get__(kind)[:32]:
         for key, descriptor in type.__dict__["__dict__"].__get__(base).items():
@@ -45,10 +42,8 @@ def _exception_capture(error):
     try:
         fields["message"] = str(error)
     except BaseException:
-        # A broken display hook must not discard the other exception fields.
         fields["message"] = {"$opaque": "exception_message"}
     fields["args"] = BaseException.args.__get__(error, kind)
-    # Use builtin descriptors, bypassing subclass properties and attribute hooks.
     for name, descriptor in (
         ("cause", BaseException.__cause__),
         ("context", BaseException.__context__),
@@ -67,7 +62,6 @@ def _exception_capture(error):
     if tb is not None:
         frames.append({"$truncated": "frames"})
     fields["traceback"] = frames
-    # ExceptionGroup is only available on Python 3.11+.
     try:
         group = BaseExceptionGroup
     except NameError:

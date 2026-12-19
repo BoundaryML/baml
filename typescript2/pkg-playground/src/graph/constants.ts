@@ -1,34 +1,12 @@
-/**
- * Shared state colors & visual tokens for the graph.
- *
- * The graph is theme-aware (see ./theme.ts):
- *  - Light is the warm "paper" aesthetic the playground panel ships with
- *    (off-whites, ink text, tan hairlines — the BAML site deck family).
- *  - Dark is an ink surface: cards are elevated zinc panels with light text,
- *    state encoded by accent + a gentle tint, frames visible against #1f1f1f.
- *
- * In both themes:
- *  - Cards sit ON the canvas with a visible hairline.
- *  - State is encoded via the accent (icon chip / left rail) plus a gentle
- *    background tint, not heavy borders.
- *  - Nothing glows unless it is running/terminal.
- */
 import type { GraphTheme } from './theme';
 
 export interface NodeStateStyle {
-  /** Tinted hairline border; the node frame. */
   border: string;
-  /** Top-of-gradient background — the brighter face of the card. */
   bgTop: string;
-  /** Bottom-of-gradient background — the deeper face. */
   bgBottom: string;
-  /** Solid accent color used for icon chips, badges, the left rail. */
   accent: string;
-  /** Soft, transparent halo for the running/active glow. */
   glow: string;
-  /** Foreground used for label text. */
   text: string;
-  /** Muted foreground used for sublabels (e.g. LLM client). */
   textMuted: string;
 }
 
@@ -186,32 +164,22 @@ export function getStateColors(theme: GraphTheme): Record<string, NodeStateStyle
   return theme === 'dark' ? stateColorsDark : stateColorsLight;
 }
 
-/** Convenience: the per-state style for one state, with a safe fallback. */
 export function stateStyle(theme: GraphTheme, state: string): NodeStateStyle {
   const map = getStateColors(theme);
   return map[state] ?? map['not-started']!;
 }
 
-/** A domain accent (LLM violet, loop cyan, branch amber). */
 export interface DomainAccent {
-  /** Solid color for the icon chip background fill. */
   accent: string;
-  /** Card border tint for this domain (overrides state border). */
   border: string;
-  /** Chip/badge background. */
   chipBg: string;
-  /** Chip/badge foreground. */
   chipText: string;
-  /** Chip/badge inset ring. */
   chipRing: string;
-  /** Icon glyph color. */
   icon: string;
 }
 
-/** Non-state chrome: selection ring, group frames, domain accents, canvas. */
 export interface GraphChrome {
   selectionRing: { color: string; glow: string };
-  /** Dashed frame color for an idle (not-yet-run) subgraph. */
   groupBorderIdle: string;
   groupLabelText: string;
   groupLabelBg: string;
@@ -222,12 +190,10 @@ export interface GraphChrome {
   iterationBg: string;
   iterationText: string;
   iterationBorder: string;
-  /** Background dot color for the canvas. */
   backgroundDots: string;
   llm: DomainAccent;
   loop: DomainAccent;
   branch: DomainAccent;
-  /** Layout-direction toggle button. */
   button: {
     bg: string;
     bgHover: string;
@@ -338,10 +304,6 @@ export function getChrome(theme: GraphTheme): GraphChrome {
   return theme === 'dark' ? chromeDark : chromeLight;
 }
 
-/**
- * Build a CSS background string for a node card.
- * A soft sheen on the top edge + a top→bottom paper/ink gradient.
- */
 export function nodeBackground(s: NodeStateStyle, theme: GraphTheme): string {
   const sheen =
     theme === 'dark'
@@ -353,12 +315,6 @@ export function nodeBackground(s: NodeStateStyle, theme: GraphTheme): string {
   ].join(', ');
 }
 
-/**
- * Build a layered box-shadow for a node card.
- *  - Selected: ring + soft halo.
- *  - Glowing state (running/success/error): tinted halo + drop shadow.
- *  - Default: soft floating shadow + bright inset top edge.
- */
 export function nodeShadow(
   s: NodeStateStyle,
   selected: boolean,

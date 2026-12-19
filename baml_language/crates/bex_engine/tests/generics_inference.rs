@@ -1,10 +1,3 @@
-//! Inbound generics *inference* (01a/01b): a bare generic call (empty
-//! `type_args`) has its `TypeVar`s solved from the concrete types of the
-//! argument values once they are on the heap, then handed to the unchanged
-//! explicit downstream. Mirrors the
-//! `call_named` harness of `generics_runtime.rs` but passes EMPTY bindings and
-//! asserts inference filled them. Case labels map to `00b3-labeled-cases.md`.
-
 mod common;
 
 use std::sync::Arc;
@@ -16,14 +9,10 @@ use common::compile_for_engine;
 use indexmap::{IndexMap, indexmap};
 use sys_native::SysOpsExt;
 
-/// Call `function` with the given argument values and NO explicit type bindings
-/// — the engine must infer every `TypeVar` from the values.
 async fn call_infer(source: &str, function: &str, args: Vec<BEV>) -> Result<BEV, EngineError> {
     call_with_bindings(source, function, args, IndexMap::new()).await
 }
 
-/// Like `call_infer` but seeds some explicit bindings (for the partial-binding
-/// and explicit-wins cases).
 async fn call_with_bindings(
     source: &str,
     function: &str,
@@ -55,7 +44,6 @@ fn s(v: &str) -> BEV {
     BEV::String(v.into())
 }
 
-/// A host callable of type `(int) -> int`, its error type left open.
 fn int_callable(arc: Arc<HostValueArc>) -> BEV {
     BEV::HostCallable {
         handle: arc,
@@ -68,18 +56,13 @@ fn int_callable(arc: Arc<HostValueArc>) -> BEV {
     }
 }
 
-/// A free generic function reflecting its single `TypeVar` as a string — the
-/// observable proof of what `T` was bound to.
 const IDENTITY: &str = r#"
     function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
     function main() -> int { 0 }
 "#;
 
-// ── §A: known-type args ────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn infer_identity_int() {
-    // T1: identity(5) ⇒ T=int.
     let out = call_infer(IDENTITY, "identity", vec![BEV::Int(5)])
         .await
         .unwrap();
@@ -88,7 +71,6 @@ async fn infer_identity_int() {
 
 #[tokio::test]
 async fn infer_identity_string_widens() {
-    // T2/T45: identity("hi") ⇒ T=string (widened, never a literal).
     let out = call_infer(IDENTITY, "identity", vec![s("hi")])
         .await
         .unwrap();
@@ -105,19 +87,14 @@ async fn infer_identity_bool() {
 
 #[tokio::test]
 async fn infer_identity_null_binds_null() {
-    // `null` is a value of exactly one concrete type, and a bare `T` takes it:
-    // T = null, as the compile-time unifier binds it.
     let out = call_infer(IDENTITY, "identity", vec![BEV::Null])
         .await
         .unwrap();
     assert_eq!(out, BEV::String("null".into()));
 }
 
-// ── §A: generic instance arg carries wire type_args ────────────────────────
-
 #[tokio::test]
 async fn infer_identity_generic_instance() {
-    // T4-ish: a fully-bound GenericBox[int] instance ⇒ T = GenericBox<int>.
     let source = r#"
         class GenericBox<T> { value T }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -129,8 +106,6 @@ async fn infer_identity_generic_instance() {
         indexmap::IndexMap::from_iter([("value", BEV::Int(5))]),
     );
     let out = call_infer(source, "identity", vec![arg]).await.unwrap();
-    // Exact render of the class type is determined by WireTy Display; assert
-    // it mentions the class and its int arg.
     let BEV::String(rendered) = &out else {
         panic!("expected string, got {out:?}");
     };
@@ -140,14 +115,8 @@ async fn infer_identity_generic_instance() {
     );
 }
 
-// ── §B: structural / container solving ─────────────────────────────────────
-
 #[tokio::test]
 async fn infer_make_triple_structural() {
-    // T6: make_triple(1, ["a","b"], {"k": true}) ⇒ A=int, B=string, C=bool.
-    // Body reflects each var so we can assert all three were solved.
-    // Reflecting the union `A | B | C` proves all three were solved (a single
-    // unbound var would fail Gate A before the body runs). Render mentions each.
     let source = r#"
         function make_triple<A, B, C>(a: A, b: B[], c: map<string, C>) -> string {
             reflect.Type.of<A | B | C>().to_string()
@@ -178,7 +147,6 @@ async fn infer_make_triple_structural() {
 
 #[tokio::test]
 async fn infer_second_of_nested_generic() {
-    // T9: second_of<T>(p: GenericPair<int, T>) with GenericPair<int, string> ⇒ T=string.
     let source = r#"
         class GenericPair<A, B> { first A second B }
         function second_of<T>(p: GenericPair<int, T>) -> string { reflect.Type.of<T>().to_string() }
@@ -193,8 +161,6 @@ async fn infer_second_of_nested_generic() {
     assert_eq!(out, BEV::String("string".into()));
 }
 
-// ── §C: union merge (same var, multiple positions) ─────────────────────────
-
 const CHOOSE: &str = r#"
     function choose<T>(left: T, right: T) -> string { reflect.Type.of<T>().to_string() }
     function main() -> int { 0 }
@@ -202,7 +168,6 @@ const CHOOSE: &str = r#"
 
 #[tokio::test]
 async fn infer_choose_same_type_merges_to_one() {
-    // T14: choose(5, 6) ⇒ T = int (union(int,int) dedups).
     let out = call_infer(CHOOSE, "choose", vec![BEV::Int(5), BEV::Int(6)])
         .await
         .unwrap();
@@ -211,7 +176,6 @@ async fn infer_choose_same_type_merges_to_one() {
 
 #[tokio::test]
 async fn infer_choose_divergent_unions() {
-    // T15: choose(5, "a") ⇒ T = int | string. Assert the render mentions both.
     let out = call_infer(CHOOSE, "choose", vec![BEV::Int(5), s("a")])
         .await
         .unwrap();
@@ -224,17 +188,8 @@ async fn infer_choose_divergent_unions() {
     );
 }
 
-// ── §D: partial binding (explicit seed + inferred) ─────────────────────────
-
 #[tokio::test]
 async fn partial_explicit_seed_then_infer() {
-    // C2/T17: make_triple with A explicitly seeded, B/C inferred. The seed must be
-    // consistent with the actual (post-C4 a contradicting seed rejects — see
-    // `explicit_binding_contradicted_by_scalar_actual_rejects`), so we seed a
-    // WIDER type the value still inhabits: A = `int | float` against an int(1)
-    // actual. `float` appears in the render ONLY because the explicit seed shaped
-    // A — inference alone would bind A=int — proving the partial seed is honored
-    // while B=string and C=bool are still inferred.
     let source = r#"
         function make_triple<A, B, C>(a: A, b: B[], c: map<string, C>) -> string {
             reflect.Type.of<A | B | C>().to_string()
@@ -274,12 +229,6 @@ async fn partial_explicit_seed_then_infer() {
 
 #[tokio::test]
 async fn explicit_binding_widens_inferred_type() {
-    // An explicit binding overrides what inference would pick, but it must still
-    // be inhabited by the actual (post-C4). `identity(5)` with explicit
-    // `T = int | string` renders the wider `int | string` — inference alone would
-    // bind T=int — and the int(5) actual satisfies the wider union. (A
-    // *contradicting* explicit binding, e.g. T=string for an int actual, now
-    // rejects: see `explicit_binding_contradicted_by_scalar_actual_rejects`.)
     let out = call_with_bindings(
         IDENTITY,
         "identity",
@@ -301,8 +250,6 @@ async fn explicit_binding_widens_inferred_type() {
     );
 }
 
-// ── §D2: a bounded parameter takes one concrete implementor ────────────────
-
 #[tokio::test]
 async fn a_bounded_type_parameter_takes_one_concrete_implementor() {
     let source = r#"
@@ -319,15 +266,12 @@ async fn a_bounded_type_parameter_takes_one_concrete_implementor() {
         function same<T extends Named>(a: T, b: T) -> bool { a.label() == b.label() }
         function main() -> int { 0 }
     "#;
-    // Two ints bind `T = int`, which implements `Named`.
     assert_eq!(
         call_infer(source, "same", vec![BEV::Int(1), BEV::Int(1)])
             .await
             .unwrap(),
         BEV::Bool(true)
     );
-    // An int and a string bind `T = int | string`: not one concrete type, so
-    // `a.label()` has no single implementation to dispatch to.
     let err = call_infer(source, "same", vec![BEV::Int(1), s("x")])
         .await
         .expect_err("a union is not a concrete implementor");
@@ -341,7 +285,6 @@ async fn a_bounded_type_parameter_takes_one_concrete_implementor() {
             && message.contains("Named"),
         "{message}"
     );
-    // An explicit concrete type that does not implement the bound.
     let plain = || BEV::Instance {
         class_name: "user.Plain".to_string(),
         type_args: vec![],
@@ -365,9 +308,6 @@ async fn a_bounded_type_parameter_takes_one_concrete_implementor() {
             && message.contains("does not"),
         "{message}"
     );
-    // A literal type is not a concrete type: `"x"` is a subset of `string`
-    // (which implements `Named`), and a bound takes the type, never a value's
-    // exact literal (`TYPE_SYSTEM.md`, "Literal Types").
     let err = call_with_bindings(
         source,
         "same",
@@ -388,9 +328,6 @@ async fn a_bounded_type_parameter_takes_one_concrete_implementor() {
     );
 }
 
-/// A static method's own bounded parameter is checked at its bound's own
-/// arguments even though the class's parameter is phantom to the call, and a
-/// bounded parameter the call leaves unbound is a refusal, never a skip.
 #[tokio::test]
 async fn a_static_methods_bounds_are_checked_under_an_unbound_class_parameter() {
     let source = r#"
@@ -410,15 +347,12 @@ async fn a_static_methods_bounds_are_checked_under_an_unbound_class_parameter() 
         }
         function main() -> int { 0 }
     "#;
-    // `T` is phantom to `Box.both`; `U = int` implements `Named<int>`.
     assert_eq!(
         call_infer(source, "Box.both", vec![BEV::Int(1), BEV::Int(2)])
             .await
             .unwrap(),
         s("intint")
     );
-    // `U = bool` does not implement `Named<bool>`: refused at the boundary,
-    // not an internal error inside `a.label(b)`.
     let err = call_infer(source, "Box.both", vec![BEV::Bool(true), BEV::Bool(false)])
         .await
         .expect_err("`bool` does not implement `Named<bool>`");
@@ -432,8 +366,6 @@ async fn a_static_methods_bounds_are_checked_under_an_unbound_class_parameter() 
             && message.contains("Named<bool>"),
         "{message}"
     );
-    // `Tagged.zero` binds nothing for its class's bounded `T`, so the bound
-    // cannot be checked: the call is refused until the host states `T`.
     let err = call_infer(source, "Tagged.zero", vec![])
         .await
         .expect_err("an unbound bounded parameter is a refusal");
@@ -457,8 +389,6 @@ async fn a_static_methods_bounds_are_checked_under_an_unbound_class_parameter() 
     );
 }
 
-/// A positive control: an explicit interface type argument is accepted. The
-/// refusals around it are what the bound checks pin.
 #[tokio::test]
 async fn a_generic_interface_parameter_takes_an_explicit_type_argument() {
     let source = r#"
@@ -479,8 +409,6 @@ async fn a_generic_interface_parameter_takes_an_explicit_type_argument() {
         type_args: vec![],
         fields: IndexMap::from([("item".to_string(), BEV::Int(7))]),
     };
-    // The explicit `T` reaches inside the interface: the slot is
-    // `Container<int>`, which `IntBox` implements.
     assert_eq!(
         call_with_bindings(
             source,
@@ -492,10 +420,6 @@ async fn a_generic_interface_parameter_takes_an_explicit_type_argument() {
         .unwrap(),
         BEV::Int(7)
     );
-    // BUG: inferred, `IntBox` implements `Container<int>`, so `T = int`. The
-    // shared solver has no rule for an interface formal against a concrete
-    // actual, and `TypeContext` has no query for the instantiation a type
-    // implements, so the call is refused as must-specify today.
     let err = call_infer(source, "unwrap", vec![boxed])
         .await
         .expect_err("inference through an implementation is not supported yet");
@@ -505,11 +429,8 @@ async fn a_generic_interface_parameter_takes_an_explicit_type_argument() {
     assert!(message.contains("could not infer a type"), "{message}");
 }
 
-// ── §E: must-specify still rejects (return/body-only vars) ─────────────────
-
 #[tokio::test]
 async fn body_only_var_still_requires_binding() {
-    // T19: one_type_arg() with no value carrying T ⇒ Gate A rejects.
     let source = r#"
         function one_type_arg<T>() -> string { reflect.Type.of<T>().to_string() }
         function main() -> int { 0 }
@@ -520,10 +441,6 @@ async fn body_only_var_still_requires_binding() {
     let EngineError::TypeMismatch { message } = &err else {
         panic!("expected TypeMismatch, got {err:?}");
     };
-    // The message must read for a non-type-theorist: name the function, the var,
-    // and how to specify it, in BAML's own spelling (the engine speaks to every
-    // host); no `<:`/variance jargon, and no `_types=` (an internal wiring
-    // detail, not a user-facing surface).
     assert!(
         message.contains("one_type_arg")
             && message.contains('T')
@@ -540,7 +457,6 @@ async fn body_only_var_still_requires_binding() {
 
 #[tokio::test]
 async fn return_only_var_still_requires_binding() {
-    // T22: parse_as<T>(source: string) -> T ⇒ T only in return ⇒ Gate A rejects.
     let source = r#"
         function parse_as<T>(source: string) -> T throws string { throw source }
         function main() -> int { 0 }
@@ -554,9 +470,6 @@ async fn return_only_var_still_requires_binding() {
     );
 }
 
-// ── §F: host-only values → baml.host.Value ─────────────────────────────────
-
-/// An opaque host value with no BAML type: a `baml.host.Value`.
 fn host_only() -> BEV {
     BEV::HostValue(HostValueArc::new(
         bex_resource_types::HostKey::new(1).expect("nonzero"),
@@ -566,7 +479,6 @@ fn host_only() -> BEV {
 
 #[tokio::test]
 async fn infer_identity_host_only_binds_host_value() {
-    // T24: identity(host_obj) ⇒ T = baml.host.Value.
     let out = call_infer(IDENTITY, "identity", vec![host_only()])
         .await
         .unwrap();
@@ -578,7 +490,6 @@ async fn infer_identity_host_only_binds_host_value() {
 
 #[tokio::test]
 async fn infer_choose_known_and_host_only() {
-    // T25: choose(5, host_obj) ⇒ T = int | baml.host.Value.
     let out = call_infer(CHOOSE, "choose", vec![BEV::Int(5), host_only()])
         .await
         .unwrap();
@@ -590,16 +501,12 @@ async fn infer_choose_known_and_host_only() {
 
 #[tokio::test]
 async fn f2_wrap_host_only_returns_generic_box_of_host_value() {
-    // §F F2: wrap(host_obj) ⇒ T = baml.host.Value; returns a
-    // `GenericBox<baml.host.Value>` wrapping the host's value.
     let source = r#"
         class GenericBox<T> { value T }
         function wrap<T>(x: T) -> GenericBox<T> { GenericBox<T> { value: x } }
         function main() -> int { 0 }
     "#;
     let out = call_infer(source, "wrap", vec![host_only()]).await.unwrap();
-    // The result is a `GenericBox` instance whose `value` field is the
-    // host's value.
     assert!(
         matches!(&out, BEV::Instance { class_name, .. } if class_name.contains("GenericBox")),
         "expected a GenericBox instance, got {out:?}"
@@ -608,9 +515,6 @@ async fn f2_wrap_host_only_returns_generic_box_of_host_value() {
 
 #[tokio::test]
 async fn nested_generic_instances_state_their_arguments_at_every_level() {
-    // identity(GenericBox<GenericBox<string>>(value=GenericBox<string>(value="hello")))
-    // ⇒ T = GenericBox<GenericBox<string>>: a generic instance arrives with its
-    // arguments at every level, and nothing is reconstructed from its fields.
     let source = r#"
         class GenericBox<T> { value T }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -637,14 +541,8 @@ async fn nested_generic_instances_state_their_arguments_at_every_level() {
     assert_eq!(r.as_str(), "GenericBox<GenericBox<string>>");
 }
 
-// ── §J J13: a closure-typed parameter poisons its TypeVars (must-specify) ────
-
 #[tokio::test]
 async fn j13_closure_typed_param_poisons_typevars_must_specify() {
-    // §J J13: apply<T,R>(f: (T) -> R, x: T) — `f` is a host callable, opaque to
-    // BAML, so `T` and `R` are poisoned and must be specified explicitly EVEN
-    // THOUGH `x` would otherwise pin `T=int`. With no explicit bindings the call
-    // is rejected (must-specify), not silently inferred.
     let source = r#"
         function apply<T, R>(f: (T) -> R, x: T) -> string {
             reflect.Type.of<T>().to_string()
@@ -666,7 +564,6 @@ async fn j13_closure_typed_param_poisons_typevars_must_specify() {
 
 #[tokio::test]
 async fn j13_closure_poisoned_typevars_succeed_when_specified() {
-    // §J J13 (positive): the same call succeeds once `T` and `R` are specified.
     let source = r#"
         function apply<T, R>(f: (T) -> R, x: T) -> string {
             reflect.Type.of<T>().to_string()
@@ -691,12 +588,8 @@ async fn j13_closure_poisoned_typevars_succeed_when_specified() {
     assert_eq!(out, BEV::String("int".into()));
 }
 
-// ── §J: empty collections carry the element type the host states ───────────
-
 #[tokio::test]
 async fn infer_identity_empty_array_binds_its_stated_element_type() {
-    // An empty list is a list of the element type its host states: `[]` sent
-    // as an `int[]` ⇒ T = int[]. Nothing is read off the (absent) items.
     let arg = BEV::Array {
         element_type: WireTy::int(),
         items: vec![],
@@ -707,7 +600,6 @@ async fn infer_identity_empty_array_binds_its_stated_element_type() {
 
 #[tokio::test]
 async fn infer_identity_empty_map_binds_its_stated_value_type() {
-    // An empty map is a map of the key and value types its host states.
     let arg = BEV::Map {
         key_type: WireTy::string(),
         value_type: WireTy::int(),
@@ -717,8 +609,6 @@ async fn infer_identity_empty_map_binds_its_stated_value_type() {
     assert_eq!(out, BEV::String("map<string, int>".into()));
 }
 
-// ── §I: nullable-only TypeVar T? ───────────────────────────────────────────
-
 const MAYBE_ID: &str = r#"
     function maybe_id<T>(x: T?) -> string { reflect.Type.of<T>().to_string() }
     function main() -> int { 0 }
@@ -726,7 +616,6 @@ const MAYBE_ID: &str = r#"
 
 #[tokio::test]
 async fn infer_maybe_id_present_value() {
-    // T32: maybe_id(5) null-strips T? to bare T ⇒ T=int.
     let out = call_infer(MAYBE_ID, "maybe_id", vec![BEV::Int(5)])
         .await
         .unwrap();
@@ -735,26 +624,12 @@ async fn infer_maybe_id_present_value() {
 
 #[tokio::test]
 async fn infer_maybe_id_null_binds_never() {
-    // maybe_id(None): `T?` is `T | null`, and the `null` member takes the
-    // actual, so nothing pins `T`: the value could be a `T` or not, and the
-    // tie breaks to `T = never` (TYPEVAR BINDING POLICY rule 4). `T = null`
-    // would claim the value was a `T`.
     let out = call_infer(MAYBE_ID, "maybe_id", vec![BEV::Null])
         .await
         .unwrap();
     assert_eq!(out, BEV::String("never".into()));
 }
 
-// ── §H: union with a concrete sibling — NOW IN SCOPE (02a, G5 reversal) ──────
-//
-// `tag_or_value<T>(x: T | string | null)` — a `TypeVar` buried in a union beside
-// concrete members. Previously declared out of scope (G5); `02a` reverses that.
-// Inference routes the actual to `T` after subtracting the concrete siblings it
-// already satisfies; a string/null actual that a sibling absorbs leaves `T`
-// unbound (Gate A then governs).
-
-/// Reflect-bodied variant — isolates the *inference* half (no `match`, so the
-/// introspection fix is not exercised here).
 const TAG_OR_VALUE_REFLECT: &str = r#"
     function tag_or_value<T>(x: T | string | null) -> string {
         reflect.Type.of<T>().to_string()
@@ -764,8 +639,6 @@ const TAG_OR_VALUE_REFLECT: &str = r#"
 
 #[tokio::test]
 async fn infer_tag_or_value_binds_t_from_int() {
-    // T30: tag_or_value(5) ⇒ T=int. The int is not absorbed by the `string`/
-    // `null` siblings, so it routes to the lone `TypeVar` member.
     let out = call_infer(TAG_OR_VALUE_REFLECT, "tag_or_value", vec![BEV::Int(5)])
         .await
         .unwrap();
@@ -774,9 +647,6 @@ async fn infer_tag_or_value_binds_t_from_int() {
 
 #[tokio::test]
 async fn infer_tag_or_value_string_arg_binds_never() {
-    // §H H3: tag_or_value("hi") ⇒ the `string` sibling absorbs the actual, so
-    // nothing pins `T`: the value could be a `T` or not, and the tie breaks to
-    // `T = never`. (Nothing arriving at all stays must-specify.)
     let out = call_infer(TAG_OR_VALUE_REFLECT, "tag_or_value", vec![s("hi")])
         .await
         .unwrap();
@@ -785,18 +655,12 @@ async fn infer_tag_or_value_string_arg_binds_never() {
 
 #[tokio::test]
 async fn infer_tag_or_value_null_binds_never() {
-    // tag_or_value(None): the `null` sibling absorbs the actual exactly as
-    // the `string` sibling absorbs "hi" (H3), so nothing pins `T` and the
-    // tie breaks to `T = never`.
     let out = call_infer(TAG_OR_VALUE_REFLECT, "tag_or_value", vec![BEV::Null])
         .await
         .unwrap();
     assert_eq!(out, BEV::String("never".into()));
 }
 
-/// Match-bodied variant — the function in `02a`'s "Current status" that fails to
-/// compile today. Exercises the *introspection* fix (the `let v: T` arm must not
-/// be reported unreachable) end-to-end: compile + infer + execute.
 const TAG_OR_VALUE_MATCH: &str = r#"
     function tag_or_value<T>(x: T | string | null) -> T? {
         match (x) {
@@ -810,20 +674,14 @@ const TAG_OR_VALUE_MATCH: &str = r#"
 
 #[tokio::test]
 async fn infer_tag_or_value_match_roundtrips_int() {
-    // End-to-end: the match-bodied function compiles (introspection fix), infers
-    // T=int (inference fix), and round-trips the value ⇒ tag_or_value(5) == 5.
     let out = call_infer(TAG_OR_VALUE_MATCH, "tag_or_value", vec![BEV::Int(5)])
         .await
         .unwrap();
     assert_eq!(out, BEV::Int(5));
 }
 
-// ── §F: leaf ADT synth (media / collector) ─────────────────────────────────
-
 #[tokio::test]
 async fn infer_identity_media_binds_concrete_media_type() {
-    // A media argument is a concrete leaf BAML type, so identity<T>(image)
-    // binds T = image.
     use bex_external_types::{BexExternalAdt, ConcreteMediaKind};
     let media = bex_vm_types::MediaValue::from_url(
         ConcreteMediaKind::Image,
@@ -838,10 +696,6 @@ async fn infer_identity_media_binds_concrete_media_type() {
 #[tokio::test]
 #[ignore = "Declares `map<K, int[]>` (a type-variable map key), now forbidden — map keys must be `string` (a typevar could bind to a non-string). Un-ignore only if bounded string-keyed generic maps are supported."]
 async fn infer_nonempty_map_binds_key_despite_valueless_values() {
-    // Regression: a NON-empty map whose values give no evidence (an empty array)
-    // still carries key evidence — every wire entry is string-keyed — so the
-    // map-key TypeVar K must bind to `string` rather than collapsing the whole
-    // map to NoEvidence (which previously left K unbound and Gate-A rejected).
     let src = r#"
         function map_key<K>(m: map<K, int[]>) -> string { reflect.Type.of<K>().to_string() }
         function main() -> int { 0 }
@@ -863,18 +717,8 @@ async fn infer_nonempty_map_binds_key_despite_valueless_values() {
     assert_eq!(out, BEV::String("string".into()));
 }
 
-// ── §H/§E rule 3: class-method body-only own TypeVar must-specify ───────────
-
 #[tokio::test]
 async fn gatea_class_method_body_only_var_should_reject() {
-    // Rule 3 (no value position ⇒ must-specify) for a class method's OWN var:
-    // `reflect_t<T>()` reflects `T` but `T` is body-only (never in a param or the
-    // return), so inference has no evidence and the caller must specify it. Gate A
-    // now splits a method's own params (the suffix after the class prefix, via the
-    // class's `generic_param_count`) from inherited class params and demands the
-    // own ones — so this rejects, matching the free-function analogue
-    // (`body_only_var_still_requires_binding`). Previously check(1) was skipped for
-    // ALL class methods and `T` silently erased to `unknown`.
     let src = r#"
         class Helper {
             function reflect_t<T>() -> string { reflect.Type.of<T>().to_string() }
@@ -890,10 +734,6 @@ async fn gatea_class_method_body_only_var_should_reject() {
 
 #[tokio::test]
 async fn unbound_generic_instance_is_refused() {
-    // A generic instance arrives fully bound. An `Instance` of a generic class
-    // with EMPTY type_args says nothing the program can hold: what
-    // `GenericBox { value: 5 }` is (`GenericBox<int>`? `GenericBox<5>`?) is the
-    // host's question, answered before the value is sent.
     let source = r#"
         class GenericBox<T> { value T }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -915,9 +755,6 @@ async fn unbound_generic_instance_is_refused() {
 
 #[tokio::test]
 async fn unbound_instance_under_a_generic_class_formal_is_refused() {
-    // The formal `GenericPair<int, T>` directs nothing into an instance's
-    // fields: an instance that states no type arguments is refused however
-    // its slot is declared, and T is read from the arguments it states.
     let source = r#"
         class GenericPair<A, B> { first A second B }
         function second_of<T>(p: GenericPair<int, T>) -> string { reflect.Type.of<T>().to_string() }
@@ -935,17 +772,6 @@ async fn unbound_instance_under_a_generic_class_formal_is_refused() {
         "{err:?}"
     );
 }
-
-// ── §J: variance soundness at the value seam (02d/02e) ──────────────────────
-//
-// The variance-aware checked solver (`baml_type_runtime::InferenceConstraints`)
-// runs over ALL arguments at once, so a `TypeVar` used at conflicting variances
-// is rejected with a `TypeMismatch` rather than fabricated into an unsound
-// union. Only the *invariant-container* shapes (§J E1–E4 / E2 / E3) are
-// reachable end-to-end here — a function-typed actual crosses the FFI as an
-// opaque handle, never a structural `Ty::Function`, so the contravariant
-// function-param cases (J1–J3, J8) live only at the unifier layer (and are
-// reified at the bridge per J13). See `02e2` for the layer mapping.
 
 fn arr(element_type: WireTy, items: Vec<BEV>) -> BEV {
     BEV::Array {
@@ -965,7 +791,6 @@ fn int_map(value_type: WireTy, entries: &[(&str, BEV)]) -> BEV {
     }
 }
 
-/// `pair<T>(a: T[], b: T[])` — `T` in two **invariant** (list-element) positions.
 const PAIR: &str = r#"
     function pair<T>(a: T[], b: T[]) -> string { reflect.Type.of<T>().to_string() }
     function main() -> int { 0 }
@@ -973,8 +798,6 @@ const PAIR: &str = r#"
 
 #[tokio::test]
 async fn infer_pair_invariant_list_conflict_rejects() {
-    // J4/E1: pair(int[], string[]) ⇒ a⇒T==int, b⇒T==string (both invariant) ⇒
-    // no consistent T ⇒ reject (today's bug fabricated `(int|string)[]`).
     let a = arr(WireTy::int(), vec![BEV::Int(1)]);
     let b = arr(WireTy::string(), vec![s("x")]);
     let err = call_infer(PAIR, "pair", vec![a, b])
@@ -983,8 +806,6 @@ async fn infer_pair_invariant_list_conflict_rejects() {
     let EngineError::TypeMismatch { message } = &err else {
         panic!("expected TypeMismatch, got {err:?}");
     };
-    // Friendly conflict message: names the function and the clashing concrete
-    // types in plain language, with no `<:`/"invariant"/"meet" jargon.
     assert!(
         message.contains("pair")
             && message.contains("int")
@@ -1002,8 +823,6 @@ async fn infer_pair_invariant_list_conflict_rejects() {
 
 #[tokio::test]
 async fn infer_pair_invariant_list_agree_binds() {
-    // J9/G1 regression: pair(int[], int[]) ⇒ two invariant occurrences AGREE ⇒
-    // T = int; must still succeed (the fix narrows, it must not over-reject).
     let a = arr(WireTy::int(), vec![BEV::Int(1)]);
     let b = arr(WireTy::int(), vec![BEV::Int(2)]);
     let out = call_infer(PAIR, "pair", vec![a, b]).await.unwrap();
@@ -1012,9 +831,6 @@ async fn infer_pair_invariant_list_agree_binds() {
 
 #[tokio::test]
 async fn infer_choose_union_outside_container_joins() {
-    // J10/G2 regression: choose(int[], string[]) ⇒ both occurrences are covariant
-    // (bare `T`), so the union forms OUTSIDE the container ⇒ T = int[] | string[].
-    // Proves the fix keys on position variance, not "arrays are involved."
     let a = arr(WireTy::int(), vec![BEV::Int(1)]);
     let b = arr(WireTy::string(), vec![s("x")]);
     let out = call_infer(CHOOSE, "choose", vec![a, b]).await.unwrap();
@@ -1030,8 +846,6 @@ async fn infer_choose_union_outside_container_joins() {
 
 #[tokio::test]
 async fn infer_merge_invariant_map_value_conflict_rejects() {
-    // J5/E2: merge(map<string,int>, map<string,string>) ⇒ conflicting invariant
-    // map-value ⇒ reject.
     let src = r#"
         function merge<T>(a: map<string, T>, b: map<string, T>) -> string {
             reflect.Type.of<T>().to_string()
@@ -1051,8 +865,6 @@ async fn infer_merge_invariant_map_value_conflict_rejects() {
 
 #[tokio::test]
 async fn infer_combine_invariant_class_arg_conflict_rejects() {
-    // J6/E3: combine(GenericBox[int], GenericBox[string]) ⇒ Box<T> invariant,
-    // int ≠ string ⇒ reject.
     let src = r#"
         class GenericBox<T> { value T }
         function combine<T>(x: GenericBox<T>, y: GenericBox<T>) -> string {
@@ -1081,8 +893,6 @@ async fn infer_combine_invariant_class_arg_conflict_rejects() {
 
 #[tokio::test]
 async fn infer_glue_invariant_vs_covariant_conflict_rejects() {
-    // J7/E4: glue(int, string[]) ⇒ arr⇒T==string (invariant) but bare⇒int <: T
-    // (covariant); int <: string is false ⇒ reject (the key cross-variance case).
     let src = r#"
         function glue<T>(bare: T, arr: T[]) -> string { reflect.Type.of<T>().to_string() }
         function main() -> int { 0 }
@@ -1099,8 +909,6 @@ async fn infer_glue_invariant_vs_covariant_conflict_rejects() {
 
 #[tokio::test]
 async fn infer_glue_invariant_and_covariant_agree_binds() {
-    // J11/G4 regression: glue(int, int[]) ⇒ invariant (T==int) + covariant
-    // (int <: int) AGREE ⇒ T = int; must succeed.
     let src = r#"
         function glue<T>(bare: T, arr: T[]) -> string { reflect.Type.of<T>().to_string() }
         function main() -> int { 0 }
@@ -1112,12 +920,8 @@ async fn infer_glue_invariant_and_covariant_agree_binds() {
     assert_eq!(out, BEV::String("int".into()));
 }
 
-// ── §D: n-ary covariant join ────────────────────────────────────────────────
-
 #[tokio::test]
 async fn infer_triple_choose_three_covariant_join() {
-    // D3: triple_choose(5, "asdf", True) ⇒ T = int | string | bool — three
-    // covariant bare-arg occurrences union-merge (n-ary, not pairwise-special).
     let src = r#"
         function triple_choose<T>(a: T, b: T, c: T) -> string {
             reflect.Type.of<T>().to_string()
@@ -1141,14 +945,8 @@ async fn infer_triple_choose_three_covariant_join() {
     );
 }
 
-// ── §B: heterogeneous container element ⇒ covariant element union-merge ──────
-
 #[tokio::test]
 async fn infer_make_triple_heterogeneous_list_element_unions() {
-    // B8: make_triple(1, [1, "x"], {"k": True}) ⇒ B = int | string — the list
-    // of an int and a string is a `(int | string)[]`, and its host states so;
-    // B is read from that element type (distinct from §J's invariant conflict
-    // BETWEEN two separate args).
     let src = r#"
         function make_triple<A, B, C>(a: A, b: B[], c: map<string, C>) -> string {
             reflect.Type.of<A | B | C>().to_string()
@@ -1173,14 +971,8 @@ async fn infer_make_triple_heterogeneous_list_element_unions() {
     );
 }
 
-// ── §J: multiple unconstrained TypeVars in one union ⇒ reject ────────────────
-
 #[tokio::test]
 async fn infer_two_typevar_union_is_uninferrable_rejects() {
-    // J12: f<T, U>(x: T | U | int) called with any value ⇒ reject as
-    // un-inferrable — two free vars in one union have no principled split without
-    // an explicit hint (distinct from §H, which is ONE var beside concrete
-    // members). Both T and U stay unbound ⇒ Gate A rejects.
     let src = r#"
         function two_in_union<T, U>(x: T | U | int) -> string {
             reflect.Type.of<T | U>().to_string()
@@ -1196,12 +988,8 @@ async fn infer_two_typevar_union_is_uninferrable_rejects() {
     );
 }
 
-// ── §A: known non-generic BAML class actual ─────────────────────────────────
-
 #[tokio::test]
 async fn infer_identity_known_class_instance() {
-    // A2: identity(StringIntPair(...)) ⇒ T = StringIntPair (a known, non-generic
-    // BAML class recovered from the instance value).
     let src = r#"
         class StringIntPair { my_string string my_int int }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -1221,8 +1009,6 @@ async fn infer_identity_known_class_instance() {
     );
 }
 
-// ── §B: nested generic-class arg, four vars zipped ──────────────────────────
-
 fn pair_rt(first: WireTy, second: WireTy) -> WireTy {
     WireTy::Class(
         WireHead::Static(baml_type::TypeName::local(baml_type::Name::new(
@@ -1234,9 +1020,6 @@ fn pair_rt(first: WireTy, second: WireTy) -> WireTy {
 
 #[tokio::test]
 async fn infer_extract_four_vars_from_nested_generic() {
-    // B5: extract<A,B,C,D>(GenericPair<GenericPair<A,B>, GenericPair<C,D>>) over a
-    // fully-bound nested instance ⇒ "int | string | bool | float" — four vars
-    // zipped from the nested wire type-args.
     let src = r#"
         class GenericPair<A, B> { first A second B }
         function extract<A, B, C, D>(a: GenericPair<GenericPair<A, B>, GenericPair<C, D>>) -> string {
@@ -1273,17 +1056,8 @@ async fn infer_extract_four_vars_from_nested_generic() {
     );
 }
 
-// ── §C: explicit binding contradicted by a non-instance actual (PINS reality) ─
-
 #[tokio::test]
 async fn explicit_binding_contradicted_by_scalar_actual_rejects() {
-    // C4: seed A=int explicitly but pass a *string* for `a`. Inference is bypassed
-    // for the caller-specified A, so the value seam's per-arg structural check
-    // (Gate B) is the only gate — and it now REJECTS the string against the
-    // now-concrete `int` formal. (Before the Gate B rewrite this seam skipped
-    // every non-Instance arg, so the call slipped through with A=int and the
-    // mismatch only surfaced host-side at decode time — the old "pins the gap"
-    // case.) The friendly error names the function and both types, no jargon.
     let src = r#"
         function make_triple<A, B, C>(a: A, b: B[], c: map<string, C>) -> string {
             reflect.Type.of<A | B | C>().to_string()
@@ -1320,14 +1094,8 @@ async fn explicit_binding_contradicted_by_scalar_actual_rejects() {
     );
 }
 
-// ── §D: divergent generic-instance args union-merge (covariant) ─────────────
-
 #[tokio::test]
 async fn infer_choose_divergent_generic_instances_union() {
-    // D2: choose(GenericBox[int], GenericBox[str]) ⇒ T = GenericBox<int> |
-    // GenericBox<string> — the union forms OUTSIDE the box (both occurrences
-    // covariant bare args). Contrast `combine`, where T is INSIDE the box and the
-    // same actuals conflict (§J E3).
     let src = r#"
         class GenericBox<T> { value T }
         function choose<T>(left: T, right: T) -> string { reflect.Type.of<T>().to_string() }
@@ -1354,12 +1122,8 @@ async fn infer_choose_divergent_generic_instances_union() {
     );
 }
 
-// ── §H: union-with-concrete-sibling routes a generic instance to T ──────────
-
 #[tokio::test]
 async fn infer_tag_or_value_binds_generic_instance() {
-    // H2: tag_or_value(GenericBox[str]) ⇒ the instance is not absorbed by the
-    // `string`/`null` siblings, so it routes to T ⇒ T = GenericBox<string>.
     let src = r#"
         class GenericBox<T> { value T }
         function tag_or_value<T>(x: T | string | null) -> string {
@@ -1383,12 +1147,8 @@ async fn infer_tag_or_value_binds_generic_instance() {
     );
 }
 
-// ── §I: enum actual widens to the enum type ─────────────────────────────────
-
 #[tokio::test]
 async fn infer_identity_enum_binds_enum_type() {
-    // I3: identity(SomeEnum.VARIANT) ⇒ T = SomeEnum (the enum type, recovered
-    // from a resolved variant value).
     let src = r#"
         enum SomeEnum { VARIANT OTHER }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -1408,9 +1168,6 @@ async fn infer_identity_enum_binds_enum_type() {
     );
 }
 
-// ── §A A3: nested *fully-bound* generic instance ────────────────────────────
-
-/// Build a `WireTy` for `GenericBox<inner>` (the value-level wire type).
 fn box_rt(inner: WireTy) -> WireTy {
     WireTy::Class(
         WireHead::Static(baml_type::TypeName::local(baml_type::Name::new(
@@ -1422,10 +1179,6 @@ fn box_rt(inner: WireTy) -> WireTy {
 
 #[tokio::test]
 async fn a3_nested_fully_bound_generic_instance() {
-    // §A A3: identity over a *fully-bound* nested `GenericBox<GenericBox<string>>`
-    // — every param concrete on the wire ⇒ T = GenericBox<GenericBox<string>>;
-    // the render mentions the class twice and the inner `string`. (Contrast
-    // `infer_identity_generic_instance`, the single-level bound box.)
     let source = r#"
         class GenericBox<T> { value T }
         function identity<T>(x: T) -> string { reflect.Type.of<T>().to_string() }
@@ -1452,11 +1205,6 @@ async fn a3_nested_fully_bound_generic_instance() {
     );
 }
 
-// ── §B B3/B6: instance wire-arg recovery (incl. empty fields) ───────────────
-
-/// `read_t<T>(shape: ContainerShapes<T>)` reflects `T` so a test can read what
-/// the instance's single wire type-arg bound to — WITHOUT re-unifying the
-/// individual `item`/`items`/`by_key` field values.
 const READ_T: &str = r#"
     class ContainerShapes<T> {
       item T
@@ -1473,8 +1221,6 @@ const READ_T: &str = r#"
 
 #[tokio::test]
 async fn b3_read_items_from_instance_wire_arg() {
-    // §B B3: ContainerShapes[int] — T recovered from the instance's single wire
-    // type-arg, NOT by re-unifying every field.
     let shape = BEV::instance_generic(
         "ContainerShapes",
         vec![WireTy::int()],
@@ -1495,9 +1241,6 @@ async fn b3_read_items_from_instance_wire_arg() {
 
 #[tokio::test]
 async fn b6_read_items_empty_fields_bound_instance_keeps_wire_arg() {
-    // §B B6: every collection field is empty, but T is still recovered from the
-    // instance's wire type-arg [int] — binding is wire-arg-driven, NOT
-    // synthesized from the (empty) field values. Contrast B7 (free function).
     let shape = BEV::instance_generic(
         "ContainerShapes",
         vec![WireTy::int()],
@@ -1513,12 +1256,8 @@ async fn b6_read_items_empty_fields_bound_instance_keeps_wire_arg() {
     assert_eq!(out, BEV::String("int".into()));
 }
 
-// ── §B B4: recursive generic instance ───────────────────────────────────────
-
 #[tokio::test]
 async fn b4_list_head_recursive_generic_wire_arg() {
-    // §B B4: GenericRecursive[int] bottoms out at next=None; T binds from the
-    // wire type-arg.
     let src = r#"
         class GenericRecursive<T> { value T next GenericRecursive<T>? }
         function list_head_t<T>(list: GenericRecursive<T>) -> string {
@@ -1540,12 +1279,8 @@ async fn b4_list_head_recursive_generic_wire_arg() {
     assert_eq!(out, BEV::String("int".into()));
 }
 
-// ── §B B7/B9: empty collections on a *free function* bind the stated type ───
-
 #[tokio::test]
 async fn b7_first_or_empty_list_free_fn_binds_stated_element_type() {
-    // §B B7: an empty `int[]` under `T[]` binds T = int from the element type
-    // the host states; the items (there are none) are not consulted.
     let src = r#"
         function first_or<T>(xs: T[]) -> string { reflect.Type.of<T>().to_string() }
         function main() -> int { 0 }
@@ -1558,7 +1293,6 @@ async fn b7_first_or_empty_list_free_fn_binds_stated_element_type() {
 
 #[tokio::test]
 async fn b9_values_of_empty_map_free_fn_binds_stated_value_type() {
-    // §B B9: an empty `map<string, int>` under `map<string, T>` binds T = int.
     let src = r#"
         function values_of<T>(m: map<string, T>) -> string {
             reflect.Type.of<T>().to_string()
@@ -1571,10 +1305,6 @@ async fn b9_values_of_empty_map_free_fn_binds_stated_value_type() {
     assert_eq!(out, BEV::String("int".into()));
 }
 
-// ── §L: methods — class T from the receiver, method vars from method args ────
-
-/// `GenericBox<T>` with the §L method set: `get` (class `T` only), `pair_with`
-/// (class `T` + method `U`), and the static `new` (its own `V`).
 const GENERIC_BOX_METHODS: &str = r#"
     class GenericBox<T> {
       value T
@@ -1589,8 +1319,6 @@ const GENERIC_BOX_METHODS: &str = r#"
 
 #[tokio::test]
 async fn l1_method_class_var_from_receiver() {
-    // §L L1: GenericBox[int](value=5).get() == "int" — class T recovered from the
-    // receiver's wire type-args.
     let recv = BEV::instance_generic(
         "GenericBox",
         vec![WireTy::int()],
@@ -1604,8 +1332,6 @@ async fn l1_method_class_var_from_receiver() {
 
 #[tokio::test]
 async fn l2_method_class_and_method_vars() {
-    // §L L2: GenericBox[int](value=5).pair_with("hi") == "int | string" — class
-    // T=int from the receiver, method U=string inferred from `other`.
     let recv = BEV::instance_generic(
         "GenericBox",
         vec![WireTy::int()],
@@ -1629,9 +1355,6 @@ async fn l2_method_class_and_method_vars() {
 
 #[tokio::test]
 async fn l3_static_method_infers_own_var() {
-    // §L L3: GenericBox.new(value=5) — static method, V=int inferred from `value`
-    // (no subscript); returns a GenericBox carrying value 5. The class var T has
-    // no occurrence in the call's signature, so it is simply not required.
     let out = call_infer(GENERIC_BOX_METHODS, "GenericBox.new", vec![BEV::Int(5)])
         .await
         .unwrap();
@@ -1647,8 +1370,6 @@ async fn l3_static_method_infers_own_var() {
 
 #[tokio::test]
 async fn l4_named_static_distinct_method_vars() {
-    // §L L4: NamedStatic.make(1, "x") == "int | string" — distinct method var
-    // names D=int, E=string from the args.
     let src = r#"
         class NamedStatic<A, B, C> {
           first A
@@ -1674,9 +1395,6 @@ async fn l4_named_static_distinct_method_vars() {
 
 #[tokio::test]
 async fn l5_unbound_receiver_is_refused() {
-    // §L L5: a receiver is an instance like any other, and an instance of a
-    // generic class states its arguments. One that states none is refused;
-    // the method's `self: GenericBox<T>` formal reads nothing from its fields.
     let recv = BEV::instance(
         "GenericBox",
         indexmap::IndexMap::from_iter([("value", BEV::Int(5))]),
@@ -1694,14 +1412,8 @@ async fn l5_unbound_receiver_is_refused() {
     );
 }
 
-// ── §B/§D: heterogeneous array unifies its element type ──────────────────────
-
 #[tokio::test]
 async fn het_array_element_type_is_the_stated_union() {
-    // A list of an int and a string is a `(int | string)[]`, and its host says
-    // so: elem_type([1, "x"]) binds T = int | string from the stated element
-    // type. (A list stated as `int[]` holding a string is refused: see
-    // `hydration.rs`.)
     let src = r#"
         function elem_type<T>(xs: T[]) -> string { reflect.Type.of<T>().to_string() }
         function main() -> int { 0 }
@@ -1720,16 +1432,8 @@ async fn het_array_element_type_is_the_stated_union() {
     );
 }
 
-// ── §G generalized: nested generic instances state their arguments ──────────
-//
-// A generic instance arrives with its type arguments at every level. The
-// formal (`Container<T>`, `Recursive<T>`, nested `Pair<…>`) binds its variables
-// from those stated arguments, never from the field values beneath them.
-
 #[tokio::test]
 async fn container_shapes_binds_t_from_stated_arguments() {
-    // ContainerShapes<int> with every field typed as the class declares it at
-    // `T = int` ⇒ T = int, read from the instance's argument.
     let shape = BEV::instance_generic(
         "ContainerShapes",
         vec![WireTy::int()],
@@ -1750,9 +1454,6 @@ async fn container_shapes_binds_t_from_stated_arguments() {
 
 #[tokio::test]
 async fn nested_generic_pair_binds_every_var_from_stated_arguments() {
-    // The outer pair states `GenericPair<GenericPair<int, string>, GenericPair<bool, float>>`
-    // and each inner pair its own arguments; the formal
-    // `GenericPair<GenericPair<A, B>, GenericPair<C, D>>` binds A, B, C, D.
     let src = r#"
         class GenericPair<A, B> { first A second B }
         function extract<A, B, C, D>(a: GenericPair<GenericPair<A, B>, GenericPair<C, D>>) -> string {
@@ -1793,9 +1494,6 @@ async fn nested_generic_pair_binds_every_var_from_stated_arguments() {
 
 #[tokio::test]
 async fn nested_instance_whose_argument_contradicts_its_inner_is_refused() {
-    // The outer pair states `GenericPair<int, string>` for a `first` that is a
-    // `GenericPair<bool, float>` instance: the child is not a member of the
-    // field's type at the stated arguments, so the value is refused as built.
     let src = r#"
         class GenericPair<A, B> { first A second B }
         function extract<A, B>(a: GenericPair<A, B>) -> string {
@@ -1820,14 +1518,8 @@ async fn nested_instance_whose_argument_contradicts_its_inner_is_refused() {
     );
 }
 
-// ── §D: covariant join over CONCRETE baml types (enum + class), not just leaves ─
-
 #[tokio::test]
 async fn triple_choose_join_includes_enum_and_concrete_class() {
-    // §D over concrete actuals: the n-ary covariant join merges a primitive, an
-    // ENUM, and a concrete BAML class ⇒ T = int | SomeEnum | StringIntPair. Unlike
-    // the python layer (where a str-enum rides as `string`), a `Variant` actual is
-    // unambiguously the enum type here.
     let src = r#"
         enum SomeEnum { VARIANT OTHER }
         class StringIntPair { my_string string my_int int }
@@ -1857,13 +1549,6 @@ async fn triple_choose_join_includes_enum_and_concrete_class() {
     );
 }
 
-// ── Union formals with no direct `TypeVar` member ────────────────────────────
-//
-// `Box<T> | int` and `T[] | string` carry their variable inside one member.
-// A value that inhabits that member pins the variable through it; a value a
-// fixed member admits (`1` under `Box<T> | int`) pins nothing and leaves the
-// variable absorbed (`never`). Nothing here is a refusal of a valid call.
-
 const BOX_OR_INT: &str = r#"
     class Box<T> { value T }
     function f<T>(x: Box<T> | int) -> string { reflect.Type.of<T>().to_string() }
@@ -1882,14 +1567,12 @@ fn boxed_string() -> BEV {
 
 #[tokio::test]
 async fn infer_union_member_binds_the_variable_it_carries() {
-    // `Box<string>` inhabits the `Box<T>` member: `T = string`.
     assert_eq!(
         call_infer(BOX_OR_INT, "f", vec![boxed_string()])
             .await
             .unwrap(),
         s("string")
     );
-    // `int[]` inhabits the `T[]` member: `T = int`.
     let ints = BEV::Array {
         element_type: WireTy::Int,
         items: vec![BEV::Int(1)],
@@ -1902,7 +1585,6 @@ async fn infer_union_member_binds_the_variable_it_carries() {
 
 #[tokio::test]
 async fn infer_union_member_a_fixed_sibling_takes_leaves_the_variable_never() {
-    // `1` is the `int` member's: `T` saw no evidence and is `never`.
     assert_eq!(
         call_infer(BOX_OR_INT, "f", vec![BEV::Int(1)])
             .await
@@ -1913,9 +1595,6 @@ async fn infer_union_member_a_fixed_sibling_takes_leaves_the_variable_never() {
 
 #[tokio::test]
 async fn infer_two_direct_variables_under_one_union_is_a_must_specify_refusal() {
-    // `T | U` with an int: neither variable can be preferred, nothing took the
-    // value, so the refusal names the variables rather than claiming the value
-    // misses a `never` member.
     let err = call_infer(BOX_OR_INT, "h", vec![BEV::Int(1)])
         .await
         .expect_err("`T | U` cannot be inferred from one value");

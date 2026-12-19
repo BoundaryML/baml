@@ -1,6 +1,3 @@
-// test_typemap.test.ts — coverage for the runtime BamlTypeMap and
-// setTypeMap/getTypeMap.
-
 import path from 'node:path';
 
 import {
@@ -24,7 +21,6 @@ describe('BamlTypeMap', () => {
     });
 
     test('lazy thunk resolves and memoizes', () => {
-        // A thunk closing over an imported builtin resolves regardless of cwd.
         const m = BamlTypeMap.fromLazyEntries({
             classes: { 'user.PathSep': () => path.sep },
             enums: {},
@@ -32,7 +28,6 @@ describe('BamlTypeMap', () => {
         });
         const sep = m.getClass('user.PathSep');
         expect(sep).toBe(path.sep);
-        // Second lookup hits the cache (same value).
         expect(m.getClass('user.PathSep')).toBe(sep);
     });
 
@@ -88,8 +83,6 @@ describe('BamlTypeMap', () => {
             typeAliases: {},
         }));
 
-        // Without a descriptor the bridge knows nothing about `Box` beyond
-        // the typemap's name for it: the instance is stated by name alone.
         const unbound = baml_bridge.cffi.v1.InboundValue.decode(_encodeInbound(new Box({ value: 5 }), 'box'));
         expect(unbound.classValue).toBeDefined();
         expect(unbound.valueType?.classTy?.name).toBe('user.test.Box');

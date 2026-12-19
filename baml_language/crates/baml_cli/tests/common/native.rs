@@ -1,6 +1,3 @@
-//! Builds the runtime and standard library archives that `--native` links, and
-//! runs the CLI with them.
-
 use std::{
     collections::hash_map::DefaultHasher,
     fs::{self, File, TryLockError},
@@ -59,8 +56,6 @@ fn std_lib_filename(crate_name: &str) -> String {
     }
 }
 
-/// Keeps parallel nextest processes from running the fallback `cargo build` at
-/// the same time, until the result is dropped or the process ends in any way.
 fn lock_build(path: &Path) -> File {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create lock directory");
@@ -85,8 +80,6 @@ fn lock_build(path: &Path) -> File {
     }
 }
 
-/// Infer `(optional_target_triple, profile_name)` from `bin_dir` relative to
-/// Cargo's target directory (`target/<profile>` vs `target/<triple>/<profile>`).
 fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<String>, String) {
     let norm_bin = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
     let norm_root = fs::canonicalize(target_root).unwrap_or_else(|_| target_root.to_path_buf());
@@ -114,10 +107,6 @@ fn detect_target_and_profile(bin_dir: &Path, target_root: &Path) -> (Option<Stri
     (None, profile)
 }
 
-/// Ensure `bex2_runtime` staticlib (with `entry,checks`) and all 20 `std_*`
-/// static archives are built in one unified Cargo invocation into the exact
-/// same directory as `baml-cli` so sibling auto-discovery works without extra
-/// configuration.
 pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
     NATIVE_BUILT.get_or_init(|| {
         let baml_cli = crate::common::baml_cli();

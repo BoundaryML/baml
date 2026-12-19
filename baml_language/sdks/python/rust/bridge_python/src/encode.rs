@@ -1,27 +1,3 @@
-//! Python values encoded against the types the program declares.
-//!
-//! This is Python's answer to the walker in `bridge_encode`: what a Python
-//! object is, one level at a time ([`HostValue::shape`]), and what the bridge
-//! does for one that ships ([`Host`]). The conversions are Python's
-//! ([`Rules::Python`]), decided in the walker and nowhere else:
-//!
-//! - `bool` is not an `int`; an `int` is an `int`, and fits a `float` slot
-//!   when the float is exactly that integer, or a `bigint` slot always.
-//! - A `float` fits only a `float` slot.
-//! - An `Enum` member is a variant of its own enum; a `str` names a variant
-//!   when the slot is an enum.
-//! - A pydantic instance is an instance of its class; a `dict` with string
-//!   keys stands in for a class when every key is a declared field.
-//! - A callable becomes a host callable bound to a function slot, and the
-//!   slot's signature is recorded so the result can be encoded against it.
-//! - Handles, media, prompts and type values are leaves the bridge
-//!   serializes itself, once the walk has decided they ship.
-//!
-//! The declared types come from the generated SDK's program descriptor,
-//! registered once by `set_type_map`. A call to a function the descriptor
-//! does not know (call-by-name without a generated SDK) encodes each
-//! argument as the type its Python value has.
-
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -58,12 +34,8 @@ use pyo3_stub_gen::derive::gen_stub_pyfunction;
 
 use crate::{media, py_handle::BamlPyHandle};
 
-/// The declared types of the loaded program, from the generated SDK. `None`
-/// until a typemap with a descriptor is installed.
 static FACTS: RwLock<Option<Arc<Facts>>> = RwLock::new(None);
 
-/// Install the program descriptor a generated SDK embeds in its typemap
-/// (`set_type_map` calls this), or clear it with `None`.
 #[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (descriptor))]
@@ -93,13 +65,6 @@ fn facts() -> Arc<Facts> {
         .unwrap_or_default()
 }
 
-/// Encode a call's keyword arguments (and cancel token) into `call`, against
-/// the target's declared parameter types.
-///
-/// `call` already carries the control fields Python built: identity, target,
-/// explicit type arguments, invocation options. Every owner this creates (a
-/// registered callable, a cloned handle) is released again if encoding
-/// fails, because the engine will never see the bytes.
 pub(crate) fn encode_call_kwargs(
     py: Python<'_>,
     call: &mut CallFunctionArgs,
@@ -110,8 +75,6 @@ pub(crate) fn encode_call_kwargs(
     let cx = Cx::new(py)?;
     let mut owners = Owners::new(&cx);
     let (target, signature) = target_signature(&facts, call.call_target.as_ref());
-    // The explicit type arguments as the wrappers hold them, restated with
-    // references of the call's own: the wrappers keep theirs.
     let type_args: Vec<(String, StatedTy)> =
         bridge_ctypes::proto_ty_args_to_stated(&call.type_args, &HANDLE_TABLE)
             .map_err(|error| PyTypeError::new_err(error.to_string()))?
@@ -145,10 +108,6 @@ pub(crate) fn encode_call_kwargs(
     Ok(())
 }
 
-/// Encode one Python value as the bridge would send it where the program
-/// declares no type: the value's own type, stated on the wire where a
-/// container or class needs it. Returns `InboundValue` bytes; raises
-/// `TypeError` for a value the bridge cannot send. For inspection and tests.
 #[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (value, name = "value"))]
@@ -168,23 +127,16 @@ pub fn _encode_inbound<'py>(
         &mut owners,
     )
     .map_err(|error| raise("", error))?;
-    // The bytes carry what the encode created (a cloned handle's key), as
-    // they would to the engine; the caller owns them and releases them.
     owners.keep();
     Ok(PyBytes::new(py, &encoded.encode_to_vec()))
 }
 
-/// Encode a host callable's result or thrown value against `slot`. What the
-/// result means for the call is the caller's to decide from the
-/// [`Completion`].
 pub(crate) fn encode_result(
     py: Python<'_>,
     value: &Bound<'_, PyAny>,
     slot: &StatedTy,
 ) -> Completion<PyErr> {
     let facts = facts();
-    // The bridge's own setup failing (its Python module missing) is the
-    // bridge's failure, never the callable raising.
     let cx = match Cx::new(py) {
         Ok(cx) => cx,
         Err(error) => return Completion::BridgeFailure(bridge_encode::BridgeFault::Host(error)),
@@ -203,9 +155,6 @@ pub(crate) fn encode_result(
     Completion::from(result)
 }
 
-/// An encode's failure as Python raises it: a Python error as it is, a
-/// refusal as a `TypeError` naming `target` (the call), or the refusal alone
-/// when `target` is empty.
 fn raise(target: &str, error: Error<PyErr>) -> PyErr {
     match error {
         Error::Host(error) | Error::Commit(error) => error,
@@ -214,9 +163,6 @@ fn raise(target: &str, error: Error<PyErr>) -> PyErr {
     }
 }
 
-/// The signature a call target declares: from the descriptor for a named
-/// function, from the live handle for a BAML callable, or none, in which
-/// case every argument goes as the type its value has.
 fn target_signature(facts: &Facts, target: Option<&CallTarget>) -> (String, FunctionSig) {
     let untyped = || FunctionSig {
         class_generic_params: Vec::new(),
@@ -261,8 +207,6 @@ fn target_signature(facts: &Facts, target: Option<&CallTarget>) -> (String, Func
                     ret: ret.as_stated().into(),
                     throws: throws.as_stated().into(),
                 },
-                // Not a callable, or no longer live: the request decoder
-                // reports that; the arguments go as their own types.
                 Some(_) | None => untyped(),
             };
             ("callable".into(), signature)
@@ -271,8 +215,6 @@ fn target_signature(facts: &Facts, target: Option<&CallTarget>) -> (String, Func
     }
 }
 
-/// What one encode shares across every value it visits: the Python helpers
-/// it needs to read a value and to ship one.
 pub(crate) struct Cx<'py> {
     py: Python<'py>,
     type_map: Bound<'py, PyAny>,
@@ -280,16 +222,10 @@ pub(crate) struct Cx<'py> {
     enum_class: Bound<'py, PyAny>,
     base_model: Option<Bound<'py, PyAny>>,
     class_instance: Bound<'py, PyAny>,
-    /// `baml_bridge.proto._PortablePromptAst`, the owned wire copy of a prompt.
     prompt_ast: Bound<'py, PyAny>,
-    /// `baml_bridge.proto.BamlType`, a reflected type definition.
     baml_type: Bound<'py, PyAny>,
-    /// `baml_bridge.proto._BamlTypeMetadataRow`, a record of five attributes.
     metadata_row: Bound<'py, PyAny>,
     baml_tuple: Bound<'py, PyAny>,
-    /// Streams, function specs, runtime values, opaque standard-library
-    /// instances and BAML closures: Python wrappers around an engine handle,
-    /// reached through `_to_pyhandle`.
     handle_wrappers: [Bound<'py, PyAny>; 5],
 }
 
@@ -334,7 +270,6 @@ impl<'py> Cx<'py> {
             .is_some_and(|base| obj.is_instance(base).unwrap_or(false))
     }
 
-    /// The BAML name the typemap registers for `class`, if any.
     fn baml_name(&self, class: &Bound<'py, PyAny>) -> PyResult<Option<TypeName>> {
         let fqn: String = self
             .type_map
@@ -352,7 +287,6 @@ impl<'py> Cx<'py> {
     }
 }
 
-/// `Box[int]` is a runtime subclass pydantic makes; its BAML class is `Box`.
 fn generic_origin<'py>(class: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(meta) = class.getattr("__pydantic_generic_metadata__")
         && let Ok(origin) = meta.get_item("origin")
@@ -363,7 +297,6 @@ fn generic_origin<'py>(class: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     Ok(class.clone())
 }
 
-/// A protobuf message's bytes, through its `SerializeToString`.
 fn message_bytes(message: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
     message.call_method0("SerializeToString")?.extract()
 }
@@ -394,10 +327,6 @@ impl<'py> Host<PyValue<'_, 'py>> for Cx<'py> {
         let obj = &leaf.obj;
         match kind {
             LeafKind::Handle => {
-                // A wrapper's `_to_pyhandle` clones the key into a Python
-                // object that releases it as usual; the wire takes a
-                // reference of its own: a clone of an engine reference, or
-                // one more reference to a host value's key.
                 let handle = if obj.is_instance_of::<BamlPyHandle>() {
                     obj.clone()
                 } else {
@@ -446,8 +375,6 @@ impl<'py> Host<PyValue<'_, 'py>> for Cx<'py> {
                 Ok((LeafWire::Prompt(ast), None))
             }
             LeafKind::TypeValue => {
-                // The type as the wrapper holds it; the wire takes fresh
-                // references to its runtime declarations at commit.
                 let ty = self.wire_ty(&obj.call_method0("_wire_copy")?)?;
                 Ok((LeafWire::TypeValue(ty), None))
             }
@@ -460,10 +387,7 @@ impl<'py> Host<PyValue<'_, 'py>> for Cx<'py> {
 
     fn release(&self, owner: Owner) {
         match owner {
-            // One reference to a host value's key, from its registration or
-            // a send of a key Python holds.
             Owner::Callable(key) => crate::host_value::release(key, 1),
-            // Best effort: a key the engine never saw has no other owner.
             Owner::Handle(key) => {
                 let _ = handle_cffi::release_handle(key.get());
             }
@@ -481,7 +405,6 @@ impl<'py> PyValue<'_, 'py> {
         self.obj.is_instance(class).unwrap_or(false)
     }
 
-    /// The leaf this object is, if it is one.
     fn leaf_kind(&self) -> PyResult<Option<LeafKind>> {
         let obj = &self.obj;
         if obj.is_instance_of::<BamlPyHandle>()
@@ -510,8 +433,6 @@ impl<'py> PyValue<'_, 'py> {
         Ok(None)
     }
 
-    /// The `_PortablePromptAst` this object is or carries: itself, or the
-    /// `_data` private attribute of a generated `ai.Prompt`.
     fn prompt_data(&self) -> PyResult<Option<Bound<'py, PyAny>>> {
         if self.is_a(&self.cx.prompt_ast) {
             return Ok(Some(self.obj.clone()));
@@ -529,8 +450,6 @@ impl<'py> PyValue<'_, 'py> {
         Ok(None)
     }
 
-    /// A pydantic instance's fields under their wire names, declared fields
-    /// first, then private attributes that carry engine values.
     fn model_fields(&self) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
         let class = self.obj.get_type();
         let infos = class.getattr("model_fields")?;
@@ -538,8 +457,6 @@ impl<'py> PyValue<'_, 'py> {
         let mut fields = Vec::new();
         for item in self.obj.try_iter()? {
             let (name, value): (String, Bound<'py, PyAny>) = item?.extract()?;
-            // The generator records a renamed field's BAML name in `alias`;
-            // a user's `serialization_alias` is for their own JSON, not ours.
             let wire_name = match infos.get_item(&name)? {
                 Some(info) => {
                     let alias = info.getattr("alias")?;
@@ -566,8 +483,6 @@ impl<'py> PyValue<'_, 'py> {
         Ok(fields)
     }
 
-    /// A pydantic instance of a class the typemap knows, with the type
-    /// arguments pydantic's generic metadata gives it.
     fn model_shape(&self) -> PyResult<HostShape<'_, Self>> {
         let Some(class) = self.cx.baml_name(&self.obj.get_type().into_any())? else {
             return Ok(HostShape::Other);
@@ -610,7 +525,6 @@ impl<'py> PyValue<'_, 'py> {
         })
     }
 
-    /// An `Enum` member of an enum the typemap knows, by its variant.
     fn enum_shape(&self) -> PyResult<HostShape<'_, Self>> {
         let Some(enumeration) = self.cx.baml_name(&self.obj.get_type().into_any())? else {
             return Ok(HostShape::Other);
@@ -640,13 +554,10 @@ impl<'py> PyValue<'_, 'py> {
         }
     }
 
-    /// Python's `int`: the VM's integer when it fits, a `bigint` beyond.
     fn int_scalar(&self) -> PyResult<Scalar> {
         if let Ok(int) = self.obj.extract::<i64>() {
             return Ok(Scalar::Int(int));
         }
-        // `int.__format__` itself, not the object's: a subclass must not get
-        // to spell a different number.
         let hex: String = self
             .cx
             .py
@@ -673,7 +584,6 @@ impl<'py> HostValue for PyValue<'_, 'py> {
         if let Some(kind) = self.leaf_kind()? {
             return Ok(HostShape::Leaf(kind));
         }
-        // An enum member is a variant, whatever it mixes in.
         if self.cx.is_enum(obj) {
             return self.enum_shape();
         }
@@ -694,10 +604,6 @@ impl<'py> HostValue for PyValue<'_, 'py> {
         }
         let cx = self.cx;
         if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
-            // Through the protocol, not the C-level items, so a subclass that
-            // overrides `__iter__` is read the way Python reads it, and one
-            // item at a time, so an endless `__iter__` yields only what the
-            // walker's budget lets it read.
             let items = Box::new(obj.try_iter()?.map(move |item| Ok(cx.value(item?))));
             if obj.is_instance_of::<PyList>() {
                 return Ok(HostShape::List(items));
@@ -708,18 +614,12 @@ impl<'py> HostValue for PyValue<'_, 'py> {
             });
         }
         if obj.cast::<PyDict>().is_ok() {
-            // Through Python's own `items()` iterator, not PyO3's: reading a
-            // value runs host code (a list subclass's `__iter__`, a model
-            // property) that may mutate this dict, and Python answers that
-            // with a `RuntimeError` the walker reports as the host's error,
-            // where PyO3's iterator would panic.
             let items = obj.call_method0("items")?.try_iter()?.map(move |item| {
                 let (key, value) = item?.extract::<(Bound<'py, PyAny>, Bound<'py, PyAny>)>()?;
                 Ok((cx.value(key), cx.value(value)))
             });
             return Ok(HostShape::Map(Box::new(items)));
         }
-        // A type metadata row is a plain record of five attributes.
         if self.is_a(&self.cx.metadata_row) {
             let py = self.cx.py;
             let entries = ["ty", "alias", "description", "docstring", "other"]
@@ -748,7 +648,6 @@ impl<'py> HostValue for PyValue<'_, 'py> {
                 fields: Box::new(fields),
             });
         }
-        // Classes are callable but are types, not functions.
         if obj.is_callable() && !obj.is_instance_of::<PyType>() {
             return Ok(HostShape::Callable);
         }
@@ -763,12 +662,9 @@ impl<'py> HostValue for PyValue<'_, 'py> {
         if let Ok(bytes) = self.obj.cast::<PyBytes>() {
             return Ok(Cow::Borrowed(bytes.as_bytes()));
         }
-        // A bytearray is mutable, so its buffer is copied.
         Ok(Cow::Owned(self.obj.cast::<PyByteArray>()?.to_vec()))
     }
 
-    /// The type's name and, for a scalar, its text; a container by its
-    /// length. Bounded in work as in length: no user `__repr__` runs here.
     fn describe(&self) -> String {
         const LIMIT: usize = 48;
         let obj = &self.obj;

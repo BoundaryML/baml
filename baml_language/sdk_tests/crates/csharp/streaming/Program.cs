@@ -135,9 +135,6 @@ Require(finalOnlyResult == ExpectedFinal, "native final-only stream result chang
 Require(
     ReplayRequestCount() == requestsBefore + 1,
     "native final-only stream dispatched the wrong request count");
-// The client initializer names its env vars rather than reading them, so the
-// api key only becomes real when the provider builds the request. Observing it
-// on the wire is what proves that request-time resolution happened.
 Require(
     ObservedAuthorization() == "Bearer local-replay-key",
     "streamed request did not carry the request-time resolved api key");
@@ -149,7 +146,6 @@ Require(
     "second generated FunctionStream was not cold");
 Task<string> earlyFinal = early.GetFinalResponseAsync();
 await WaitForReplayRequestCountAsync(requestsBeforeEarly + 1).ConfigureAwait(false);
-// Select disposal as the terminal outcome before releasing the held response.
 ValueTask earlyDisposal = early.DisposeAsync();
 File.WriteAllText(requestCountFile + ".dispose-ready", "ready");
 await earlyDisposal.ConfigureAwait(false);
@@ -332,11 +328,6 @@ static void AssertGeneratedStructuredPropertyShapes()
 
 internal sealed class ReplayServer : IAsyncDisposable
 {
-    // OpenAI Responses API SSE. The event layout is load-bearing: the pacing
-    // logic in ServeRequestAsync waits on specific 1-based event indices, so a
-    // leading no-text event keeps the text deltas at indices 2..5 (scalar) and
-    // 2..7 (structured), matching the Chat Completions layout these recordings
-    // replaced.
     private const string Recording = """
         data: {"type":"response.created","response":{"status":"in_progress","output":[]}}
 
@@ -420,8 +411,6 @@ internal sealed class ReplayServer : IAsyncDisposable
                 return;
             }
 
-            // Keep SSE frames independently observable on Windows instead of
-            // letting Nagle coalesce the deliberately paced partial updates.
             client.NoDelay = true;
             using (client)
             {
@@ -466,8 +455,6 @@ internal sealed class ReplayServer : IAsyncDisposable
             const string AuthorizationPrefix = "Authorization:";
             if (line.StartsWith(AuthorizationPrefix, StringComparison.OrdinalIgnoreCase))
             {
-                // Published for the child to assert: it is the only evidence
-                // that the api key resolved from env when the request was built.
                 string pendingAuthorization = counterFile + ".auth.next";
                 File.WriteAllText(
                     pendingAuthorization,
@@ -504,8 +491,6 @@ internal sealed class ReplayServer : IAsyncDisposable
             currentRequest.ToString(System.Globalization.CultureInfo.InvariantCulture));
         File.Move(pendingCounter, counterFile, overwrite: true);
 
-        // This dedicated replay fixture asserts the same exact dispatch order:
-        // final-only, dispose-early, ordered scalar partials, then structured partials.
         bool holdForDisposal = currentRequest == 2;
         bool acknowledgeOrderedPartials = currentRequest == 3;
         bool acknowledgeStructuredPartials = currentRequest == 4;
@@ -517,8 +502,6 @@ internal sealed class ReplayServer : IAsyncDisposable
         {
             if (holdForDisposal)
             {
-                // Keep this response incomplete until the child has selected
-                // stream disposal, so platform scheduling cannot let success win.
                 string disposalSignal = counterFile + ".dispose-ready";
                 while (!File.Exists(disposalSignal))
                 {
@@ -528,8 +511,6 @@ internal sealed class ReplayServer : IAsyncDisposable
             }
 
             int eventIndex = 0;
-            // Raw string literals inherit the source checkout's line endings.
-            // Normalize before splitting so Windows does not send one giant SSE event.
             string normalizedRecording = recording.ReplaceLineEndings("\n");
             foreach (string eventText in normalizedRecording.Split(
                 "\n\n",
@@ -585,7 +566,6 @@ internal sealed class ReplayServer : IAsyncDisposable
         }
         catch (IOException)
         {
-            // Early stream disposal intentionally closes the replay connection.
         }
     }
 

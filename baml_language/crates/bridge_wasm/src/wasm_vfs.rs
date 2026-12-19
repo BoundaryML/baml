@@ -1,17 +1,3 @@
-//! The browser's filesystem, and the [`ProjectFs`] the language server reads
-//! it through.
-//!
-//! [`WasmVfs`] is the JS object the host hands to
-//! [`crate::BamlWasmRuntime::create`] — an in-memory or origin-private file
-//! system living on the JS side. Calls into it are synchronous by contract:
-//! the runtime is single-threaded and the server's discovery jobs run inline
-//! on the executor, so there is nothing to await into.
-//!
-//! [`WasmProjectFs`] is the thin adapter the LSP needs: read a file, and find
-//! the projects a folder leads to. What a project *is* is not re-decided here —
-//! [`baml_db::workspace`] owns that and takes this filesystem's answers, so the
-//! browser and `baml check` agree.
-
 use std::path::{Path, PathBuf};
 
 use baml_db::{
@@ -47,9 +33,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, structural, js_name = readDir)]
     fn read_dir(this: &WasmVfs, path: &str) -> Result<Array, JsValue>;
 
-    /// Directory entries with their type attached, so a listing costs one
-    /// round-trip instead of N+1. Hosts that predate this method make the
-    /// `Result` an error and the caller falls back to `readDir` + `metadata`.
     #[wasm_bindgen(method, catch, structural, js_name = readDirEntries)]
     fn read_dir_entries(this: &WasmVfs, path: &str) -> Result<Array, JsValue>;
 
@@ -86,20 +69,14 @@ pub struct WasmVfsMetadata {
     pub accessed: Option<u64>,
 }
 
-/// One entry of a `readDirEntries` listing.
 #[derive(tsify::Tsify, Serialize, Deserialize)]
 #[tsify(into_wasm_abi, from_wasm_abi)]
 pub struct WasmVfsDirEntry {
     pub name: String,
-    /// `"file"`, `"directory"`, or any host-specific string; only those two
-    /// cases are interpreted.
     pub file_type: String,
     pub is_symlink: bool,
 }
 
-/// The `extern` bindings above are private to this module; these expose the
-/// operations the rest of the crate needs (`baml.fs` and `baml.glob` reach
-/// the host filesystem through them).
 impl WasmVfs {
     pub(crate) fn vfs_read_dir(&self, path: &str) -> Result<Array, JsValue> {
         self.read_dir(path)
@@ -138,21 +115,8 @@ impl WasmVfs {
     }
 }
 
-/// How deep discovery walks below a folder looking for projects.
-///
-/// The browser filesystem has no ignore files to prune with (`.gitignore`,
-/// which `NativeFs` honours through `ignore::WalkBuilder`), so an unbounded
-/// walk of a large mounted tree would block the single JS thread. Editable
-/// browser projects are shallow; a project further down than this is not
-/// discovered, and opening a file inside it still mints a root for it.
 const DISCOVERY_DEPTH: usize = 8;
 
-/// The LSP's view of [`WasmVfs`].
-///
-/// `Send + Sync` is a trait requirement this target cannot honour natively —
-/// `js_sys` values are `!Send` — and does not need to: wasm is
-/// single-threaded and the server runs its jobs inline on the same thread.
-/// [`SendWrapper`] is the crate-wide way that is spelled.
 pub(crate) struct WasmProjectFs {
     vfs: SendWrapper<std::sync::Arc<WasmVfs>>,
 }
@@ -174,7 +138,6 @@ impl WasmProjectFs {
             .is_ok_and(|metadata| metadata.file_type == file_type)
     }
 
-    /// Names of `dir`'s entries paired with whether each is a directory.
     fn entries(&self, dir: &Path) -> Vec<(PathBuf, bool)> {
         let path = dir.to_string_lossy();
         if let Ok(entries) = self.vfs().vfs_read_dir_entries(&path) {
@@ -187,7 +150,6 @@ impl WasmProjectFs {
                 })
                 .collect();
         }
-        // Older hosts: one listing plus a metadata call per entry.
         let Ok(names) = self.vfs().vfs_read_dir(&path) else {
             return Vec::new();
         };
@@ -202,8 +164,6 @@ impl WasmProjectFs {
             .collect()
     }
 
-    /// The files below `dir` that `wanted` accepts, sorted. `enter` says for
-    /// each folder, and how deep below `dir` it is, whether to look inside.
     fn walk(
         &self,
         dir: &Path,
@@ -228,8 +188,6 @@ impl WasmProjectFs {
     }
 }
 
-/// Folders the machine's filesystem would hide: tools keep their own copies of
-/// BAML files in them.
 fn is_hidden(dir: &Path) -> bool {
     dir.file_name()
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))

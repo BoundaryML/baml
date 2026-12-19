@@ -1,5 +1,3 @@
-// Single-registration helper for runtime shutdown.
-
 import { shutdownRuntime } from './native.js';
 
 let installed = false;
@@ -11,7 +9,6 @@ export function installShutdownOnExit(): void {
         try {
             await shutdownRuntime();
         } catch {
-            /* ignore */
         }
     });
 }

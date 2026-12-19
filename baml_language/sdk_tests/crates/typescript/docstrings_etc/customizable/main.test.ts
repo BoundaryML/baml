@@ -1,7 +1,3 @@
-// Mirrors python_pydantic2/customizable/docstrings_etc/test_main.py.
-// TypeScript does not expose JSDoc at runtime, so these assertions read
-// the generated SDK source directly.
-
 import { describe, it, expect } from "vitest";
 import { Doc, Note, Priority, Sentiment } from "./baml_sdk/docs/index.js";
 import { isTestRuntime } from "./test_runtime.js";
@@ -28,7 +24,6 @@ describe("docstrings_etc exports", () => {
   });
 });
 
-// Reading generated TypeScript source requires Node's local filesystem APIs.
 describe.runIf(isTestRuntime("node"))("docstrings_etc generated source", () => {
   it("main_class_doc_summary_and_attributes_section", () => {
     const src = docsSource();

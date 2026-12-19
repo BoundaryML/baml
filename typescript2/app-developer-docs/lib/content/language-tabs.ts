@@ -1,4 +1,3 @@
-/** Every language tab has a local logo; add new languages here before authoring. */
 export const languageTabDefinitions = {
   BAML: { logo: '/baml-logo.png', monochrome: false },
   'Effect.ts': { logo: '/languages/effect.svg', monochrome: true },

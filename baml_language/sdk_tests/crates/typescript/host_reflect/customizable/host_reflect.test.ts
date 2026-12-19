@@ -68,7 +68,6 @@ describe("BEP-066 TypeScript host boundary", () => {
     const runtimeType = reflect.Class.new_sync("Fresh", {
       value: reflect.Type.of("int"),
     });
-    // A runtime declaration crosses by reference, so both arguments name it.
     expect(HostTypeEqual_sync({ $types: { A: runtimeType, B: runtimeType } })).toBe(true);
     expect(() => JSON.stringify(runtimeType)).toThrow(/cannot be serialized/);
   });

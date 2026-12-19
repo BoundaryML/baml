@@ -1,6 +1,3 @@
-//! What to generate for the standard library: its types, and the `rust function`s
-//! of each crate.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
@@ -17,12 +14,10 @@ use baml_type::{Literal, RealizedTy, TyTemplate, WireName, wire::Digest};
 
 use crate::ident::to_pascal_case;
 
-/// The functions of `rust "baml_runtime"` are part of the runtime itself.
 const RUNTIME_CRATE: &str = "baml_runtime";
 
 const REFLECT_MODULE: &str = "reflect";
 
-/// Where a type of the standard library is in `std_common_bindings`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct TypePath {
     pub(super) modules: Vec<String>,
@@ -53,7 +48,6 @@ impl fmt::Display for TypePath {
     }
 }
 
-/// A BAML type, as far as the Rust code can tell types apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum StdTy {
     Int,
@@ -64,7 +58,6 @@ pub(super) enum StdTy {
     String,
     Bytes,
     Bigint,
-    /// An enum, or a union of string literals, which is an enum in Rust.
     Enum(TypePath),
     Class {
         path: TypePath,
@@ -84,7 +77,6 @@ pub(super) enum StdTy {
 }
 
 impl StdTy {
-    /// Whether it is the same Rust value everywhere, never a BAML object.
     pub(super) fn is_plain_value(&self) -> bool {
         matches!(
             self,
@@ -92,8 +84,6 @@ impl StdTy {
         )
     }
 
-    /// Whether a Rust value can hold all of it without a reference to a BAML
-    /// object, given which classes can.
     fn is_owned(&self, class_is_owned: &mut impl FnMut(&TypePath) -> bool) -> bool {
         match self {
             Self::Int
@@ -114,35 +104,27 @@ impl StdTy {
     }
 }
 
-/// A type that `std_common_bindings` declares.
 #[derive(Debug)]
 pub(super) enum TypeDef {
     Class {
         symbol: String,
         is_rust: bool,
         is_panic: bool,
-        /// `None` for a class whose fields Rust code cannot name: a `rust class`
-        /// or a generic one.
         fields: Option<Vec<(String, StdTy)>>,
-        /// Whether the class also gets an `Owned` struct.
         is_owned: bool,
     },
     Enum {
         symbol: String,
-        /// For panic messages. It does not have the package.
         name: String,
         variants: Vec<String>,
     },
     Literals {
-        /// The name of each Rust variant, and its string.
         variants: Vec<(String, String)>,
     },
 }
 
-/// How a `rust function` is called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CallMode {
-    /// Takes and returns unboxed scalars.
     BareScalar,
     OwnedSync,
     OwnedAsync,
@@ -155,7 +137,6 @@ impl CallMode {
         matches!(self, Self::OwnedAsync | Self::GcAsync)
     }
 
-    /// Whether the function works with BAML objects, not with Rust values.
     pub(super) const fn is_gc(self) -> bool {
         matches!(self, Self::GcSync | Self::GcAsync)
     }
@@ -165,14 +146,12 @@ impl CallMode {
 pub(super) enum Throws {
     Never,
     One(StdTy),
-    /// Several classes, for which the function gets an error enum of its own.
     Many {
         enum_name: String,
         classes: Vec<(String, StdTy)>,
     },
 }
 
-/// What a `Rust` trait is for.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TraitOwner {
     Namespace(Vec<String>),
@@ -193,10 +172,7 @@ pub(super) struct RustFn {
     pub(super) name: String,
     pub(super) symbol: String,
     pub(super) mode: CallMode,
-    /// Whether it takes `&self`, as a method of a `rust class` does. For a plain
-    /// class, `self` is the parameter `this`.
     pub(super) takes_self: bool,
-    /// Whether it is a constructor: it returns the `rust class` that it is in.
     pub(super) returns_self: bool,
     pub(super) type_params: Vec<String>,
     pub(super) params: Vec<(String, StdTy)>,
@@ -204,7 +180,6 @@ pub(super) struct RustFn {
     pub(super) throws: Throws,
 }
 
-/// What one `std_*` crate implements.
 #[derive(Debug, Default)]
 pub(super) struct StdCrate {
     pub(super) rust_classes: Vec<TypePath>,
@@ -240,12 +215,10 @@ pub(super) fn plan(baml: &BcuModule, reflect: &BcuMeta) -> Plan {
 
 type Template = TyTemplate<TypePath>;
 
-/// A type of BAML source, before its fields are looked at.
 enum Declared {
     Class {
         symbol: String,
         is_rust: bool,
-        /// The crate of a `rust class`, if it is in this package.
         crate_name: Option<String>,
         is_panic: bool,
         fields: Option<Vec<(String, Template)>>,
@@ -257,7 +230,6 @@ enum Declared {
     },
 }
 
-/// Returns the path of each [`TypeDefId`].
 fn declare_own_types(
     baml: &BcuModule,
     declared: &mut BTreeMap<TypePath, Declared>,
@@ -369,7 +341,6 @@ struct Planner<'a> {
     own_types: Vec<TypePath>,
     package: String,
     types: BTreeMap<TypePath, TypeDef>,
-    /// The enum of each set of string literals in a module.
     literals: HashMap<(Vec<String>, BTreeSet<String>), TypePath>,
     owned_classes: HashMap<TypePath, bool>,
 }
@@ -421,7 +392,6 @@ impl Planner<'_> {
         }
     }
 
-    /// `module` and `hint` name the enum that a union of string literals gets.
     fn lower(&mut self, ty: &Template, module: &[String], hint: &str) -> StdTy {
         let mut inner = |ty: &Template| self.lower(ty, module, hint);
         match ty {
@@ -532,7 +502,6 @@ impl Planner<'_> {
 
     fn plan_crates(&mut self, baml: &BcuModule) -> BTreeMap<String, StdCrate> {
         let mut crates: BTreeMap<String, StdCrate> = BTreeMap::new();
-        // In the order of the source, unlike `declared`.
         for path in &self.own_types {
             if let Some(Declared::Class {
                 crate_name: Some(crate_name),
@@ -560,8 +529,6 @@ impl Planner<'_> {
         crates
     }
 
-    /// Returns the crate and the trait of the function too, or `None` if it is
-    /// part of the runtime.
     fn plan_function(
         &mut self,
         function: &LocalFunc,
@@ -640,7 +607,6 @@ impl Planner<'_> {
         let throws = self.plan_throws(&name, module, &signature.throws_type);
 
         let is_owned = |ty: &StdTy| ty.is_owned(&mut |path| self.owned_classes[path]);
-        // A `rust class` is a plain Rust value in its own crate.
         let is_owned_here = |ty: &StdTy| {
             ty.is_owned(&mut |path| {
                 self.owned_classes[path]
@@ -730,8 +696,6 @@ impl Planner<'_> {
     }
 }
 
-/// The members of a union and of the unions in it. A type that is not a union is
-/// its own only member.
 fn union_members<'a>(ty: &'a Template, members: &mut Vec<&'a Template>) {
     match ty {
         TyTemplate::Union(inner) => {
@@ -744,8 +708,6 @@ fn union_members<'a>(ty: &'a Template, members: &mut Vec<&'a Template>) {
     }
 }
 
-/// Whether every field of a class can be an owned Rust value. A class that
-/// contains itself is not owned, as its struct would have no size.
 fn class_is_owned(
     path: &TypePath,
     types: &BTreeMap<TypePath, TypeDef>,

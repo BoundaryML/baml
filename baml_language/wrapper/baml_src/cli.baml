@@ -1,17 +1,9 @@
-// The wrapper's command line. The wrapper owns `toolchain`, `self` and `self-update`;
-// every other command belongs to the selected toolchain's CLI and is
-// forwarded with its tokens untouched.
-
 const PROJECT_DIR = "project-dir";
 
 const OUTPUT_FORMAT = "output-format";
 
-// The CLI's other global options that take a value. The wrapper never
-// reads them; it declares them to find the command that follows them.
 const CLI_VALUE_OPTIONS = ["output-preset", "color", "hyperlinks", "diagnostic-format"];
 
-// The CLI commands telemetry may name. Any other forwarded command is
-// recorded as plain `baml`, so a typo or a private name is never sent.
 const CLI_COMMANDS = [
     "check",
     "run",
@@ -66,7 +58,6 @@ enum OutputFormat {
     Json,
 }
 
-// The commands the wrapper runs itself.
 const WRAPPER_COMMANDS = ["toolchain", "self", "self-update"];
 
 class WrapperCli {
@@ -186,8 +177,6 @@ class WrapperCli {
             .after_help("Use baml toolchain status to check language updates.")
     }
 
-    // The CLI's `--output-format` also takes values only it understands,
-    // so the wrapper checks the value where one of its own commands reads it.
     function output_format(matches: root.clap.ArgMatches) -> OutputFormat throws root.clap.Error {
         match (matches.get_one(OUTPUT_FORMAT) ?? "text") {
             "text" => OutputFormat.Text,
@@ -204,8 +193,6 @@ class WrapperCli {
         }
     }
 
-    // Help for one of the wrapper's own commands, as `baml help
-    // <command>...` asks for it: the same as `<command>... --help`.
     function help_for(names: string[]) -> string throws root.clap.Error {
         let shown = WrapperCli.command().try_get_matches_from(names.concat(["--help"])) catch (display) {
             root.clap.Error => {
@@ -221,8 +208,6 @@ class WrapperCli {
         }
     }
 
-    // The canonical name telemetry records for an invocation. A command
-    // line that fails to parse is named after the command that rejected it.
     function command_name(args: string[]) -> string {
         let parsed = WrapperCli.command().try_get_matches_from(args) catch (error) {
             root.clap.Error => error,
@@ -244,7 +229,6 @@ class WrapperCli {
         }
     }
 
-    // `baml help <wrapper command>...` is named after that command.
     function _help_name(names: string[]) -> string {
         if (WRAPPER_COMMANDS.includes(names.at(0) ?? "")) {
             WrapperCli.command_name(names)

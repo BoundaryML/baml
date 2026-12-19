@@ -1,10 +1,6 @@
 import { query, mutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 
-// ─────────────────────────────────────────────────────────────────────────────
-// QUERIES
-// ─────────────────────────────────────────────────────────────────────────────
-
 export const byBep = query({
   args: { bepId: v.id("beps") },
   handler: async (ctx, args) => {
@@ -13,7 +9,6 @@ export const byBep = query({
       .withIndex("by_bep", (q) => q.eq("bepId", args.bepId))
       .collect();
 
-    // Enrich with participant names and source comments with author info
     const enrichedDecisions = await Promise.all(
       decisions.map(async (decision) => {
         const participants = await Promise.all(
@@ -25,7 +20,6 @@ export const byBep = query({
             const comment = await ctx.db.get(id);
             if (!comment) return null;
             const author = await ctx.db.get(comment.authorId);
-            // Get version info if available
             const version = comment.versionId
               ? await ctx.db.get(comment.versionId)
               : null;
@@ -47,7 +41,6 @@ export const byBep = query({
       })
     );
 
-    // Sort by decidedAt descending
     return enrichedDecisions.sort((a, b) => b.decidedAt - a.decidedAt);
   },
 });
@@ -58,10 +51,6 @@ export const get = query({
     return await ctx.db.get(args.id);
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// MUTATIONS
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const create = mutation({
   args: {
@@ -86,9 +75,6 @@ export const create = mutation({
       createdAt: now,
     });
 
-    // Note: We intentionally do NOT auto-resolve comments here.
-    // The user can manually resolve them if they want.
-
     return decisionId;
   },
 });
@@ -106,7 +92,6 @@ export const createFromComment = mutation({
 
     const now = Date.now();
 
-    // Get unique participants from the comment thread
     const participants = new Set<string>([comment.authorId, args.userId]);
 
     const decisionId = await ctx.db.insert("decisions", {
@@ -119,9 +104,6 @@ export const createFromComment = mutation({
       decidedAt: now,
       createdAt: now,
     });
-
-    // Note: We intentionally do NOT auto-resolve the comment here.
-    // The user can manually resolve it if they want.
 
     return decisionId;
   },
@@ -182,10 +164,6 @@ export const detachComment = mutation({
     });
   },
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// INTERNAL QUERIES (for AI actions)
-// ─────────────────────────────────────────────────────────────────────────────
 
 export const byBepInternal = internalQuery({
   args: { bepId: v.id("beps") },

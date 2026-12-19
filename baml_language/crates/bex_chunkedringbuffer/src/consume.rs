@@ -1,8 +1,5 @@
-//! Initialized-slot ownership for in-place record consumption.
 #![allow(unsafe_code)]
 
-/// Visit each live slot, then destroy it in place. A callback may take ownership
-/// of fields, but cannot retain the slot borrow. Panic destroys only live slots.
 pub(crate) fn consume<T>(records: &mut Vec<T>, mut visit: impl FnMut(&mut T)) {
     struct Remaining<'a, T> {
         records: &'a mut Vec<T>,
@@ -11,8 +8,6 @@ pub(crate) fn consume<T>(records: &mut Vec<T>, mut visit: impl FnMut(&mut T)) {
     }
     impl<T> Drop for Remaining<'_, T> {
         fn drop(&mut self) {
-            // SAFETY: [next,len) is exactly the still initialized suffix. Vec's
-            // length is zero, so it cannot destroy these slots a second time.
             unsafe {
                 std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
                     self.records.as_mut_ptr().add(self.next),
@@ -22,7 +17,6 @@ pub(crate) fn consume<T>(records: &mut Vec<T>, mut visit: impl FnMut(&mut T)) {
         }
     }
     let len = records.len();
-    // SAFETY: Remaining owns destruction from now on; allocation remains in Vec.
     unsafe {
         records.set_len(0);
     }
@@ -32,10 +26,8 @@ pub(crate) fn consume<T>(records: &mut Vec<T>, mut visit: impl FnMut(&mut T)) {
         len,
     };
     while remaining.next < len {
-        // SAFETY: this index is in the live initialized suffix; exclusive Vec borrow.
         let slot = unsafe { remaining.records.as_mut_ptr().add(remaining.next) };
         visit(unsafe { &mut *slot });
-        // Advance before destruction: if Drop panics, this slot must not be retried.
         remaining.next += 1;
         unsafe {
             std::ptr::drop_in_place(slot);

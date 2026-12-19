@@ -9,10 +9,6 @@ export const metadata = createMetadata({
   title: 'Privacy Policy',
 });
 
-// Legal text, set as a reading column in the homepage's BAML lane: Lexend headings, body in ink-2.
-// It isn't linked from the nav or the footer.
-
-/** The privacy policy, as a single reading column. */
 export default function PrivacyPolicyPage() {
   return (
     <PageShell>

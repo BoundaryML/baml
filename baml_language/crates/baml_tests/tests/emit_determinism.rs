@@ -1,12 +1,3 @@
-//! Emit determinism: identical inputs must produce byte-identical `Program`s.
-//!
-//! A content-addressed bytecode cache keys blobs by a hash of the inputs
-//! (source contents, compiler version, options), so two compiles of the same
-//! sources must serialize to the same borsh bytes — any nondeterminism
-//! (e.g. `HashMap` iteration order leaking into an emitted table, or unstable
-//! `FileId` assignment reaching serialized `Span`s) breaks the cache and this
-//! test pinpoints it.
-
 use std::path::{Path, PathBuf};
 
 use baml_base::{Dependency, Name};
@@ -15,7 +6,6 @@ use baml_db::{CheckedWorld, ProjectDatabase, SourceRootKind, SourceRootSpec, dis
 use baml_tests::engine::TestDbExt;
 use bex_vm_types::RuntimeCompileRequest;
 
-/// Read every `.baml` file under `root` into memory, in discovery order.
 fn read_project(root: &Path) -> Vec<(PathBuf, String)> {
     discover_baml_files(root)
         .into_iter()
@@ -27,8 +17,6 @@ fn read_project(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// Build a fresh `ProjectDatabase` (mirroring CLI project loading) and compile
-/// it to serialized bytecode.
 fn compile_to_bytes(root: &Path, sources: &[(PathBuf, String)]) -> Vec<u8> {
     let mut db = ProjectDatabase::new();
     let package = db.workspace(root);
@@ -42,7 +30,6 @@ fn compile_to_bytes(root: &Path, sources: &[(PathBuf, String)]) -> Vec<u8> {
     borsh::to_vec(&program).expect("borsh serialization failed")
 }
 
-/// Compile `root` twice on fresh databases and assert byte-identical output.
 fn assert_deterministic(root: &Path) {
     let sources = read_project(root);
     assert!(
@@ -72,20 +59,12 @@ fn assert_deterministic(root: &Path) {
     }
 }
 
-/// Fixed-cost baseline: stdlib-only project. Covers builtin lowering, the
-/// empty-program emit path, and every stdlib-derived table.
 #[test]
 fn empty_project_emit_is_deterministic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/empty");
     assert_deterministic(&root);
 }
 
-// Whole-corpus determinism and serial/parallel comparisons live in
-// `package_emit_oracle`: it compares both linked programs and package artifacts
-// from each fresh database, without repeating the same corpus compilation.
-
-/// A package unit with every database-local debug `FileId` normalized: the
-/// two lanes number `main.baml` differently, and nothing else may differ.
 fn normalize_package_unit(
     mut unit: baml_linker_types::CompilationUnit,
 ) -> baml_linker_types::CompilationUnit {
@@ -105,9 +84,6 @@ fn normalize_package_unit(
     unit
 }
 
-/// The runtime compiler — its stdlib served from the embedded interface
-/// blobs — emits the same package unit as a full-source compile of the same
-/// package.
 #[test]
 fn package_compile_prefix_artifact_is_byte_identical_to_full_compile() {
     let source = r#"
@@ -144,11 +120,6 @@ function count(value: RuntimeValue) -> int throws never {
     );
 }
 
-/// A dependency's unit does not depend on where its root lives on disk: the
-/// same package emits byte-identical units from every checkout, so one cached
-/// entry serves all of them. Two things in a unit are derived from a file's
-/// path — `Function::source_file` and the name of the file's `$init_test_…`
-/// function — and both read the root-relative path.
 #[test]
 fn a_dependency_emits_identically_wherever_its_root_lives() {
     fn dependency_unit(dependency_root: &str) -> baml_linker_types::CompilationUnit {
@@ -195,7 +166,6 @@ fn a_dependency_emits_identically_wherever_its_root_lives() {
             names.push(function.name());
         }
     }
-    // Unplaced, so unlabelled: the loader prefixes the package's label.
     assert!(
         names.iter().any(|name| name == "$init_test_lib"),
         "the test initializer is named from the root-relative path, found {names:?}"

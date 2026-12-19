@@ -1,16 +1,3 @@
-//! Smoke tests for the type_shapes sdk-test crate.
-//!
-//! The actual type-shape verification is the Rust compiler type-checking
-//! the generated crate (python leans on `pyright baml_sdk`, run by the
-//! `pyright` test in `tests/sdk_test.rs`, for the same job). These cases
-//! just confirm each generated namespace imports cleanly and that the
-//! symbols listed in 18a are reachable.
-//!
-//! ADAPTATION(rust): python's smoke imports are runtime facts; here
-//! reachability is a compile-time fact, asserted by the `use … as _;`
-//! items naming each path. Those imports are "unused" by design — the
-//! assertion is that they resolve.
-
 #![expect(
     unused_imports,
     reason = "reachability is asserted by the imports resolving at compile time"

@@ -12,11 +12,6 @@ import (
 
 const maxJSONDecodeDepth = 256
 
-// JSON converts an ordinary Go JSON value into the generic ABI tree. Unlike
-// Any, it deliberately rejects BAML-only extensions other than bigint (bytes,
-// classes, enums, unions, media, and non-finite floats) before native code is
-// entered. Bigints use Go's arbitrary-precision *big.Int. The native runtime
-// still performs the final assignability check.
 func JSON(value any) Input {
 	return encodeJSON(reflect.ValueOf(value), make(map[visit]bool), "$", 0)
 }
@@ -131,18 +126,11 @@ func encodeJSONList(value reflect.Value, active map[visit]bool, path string, dep
 	return anyList(items, jsonElementType())
 }
 
-// jsonElementType is the type a JSON container's elements have: the canonical
-// `baml.json.json` alias, stated on every list and map so the engine takes the
-// container as JSON rather than guessing its element type from the contents.
 func jsonElementType() *BAMLType {
 	element := TypeAliasBAMLType("baml.json.json")
 	return &element
 }
 
-// JSON decodes the exact recursive value algebra represented by
-// baml.json.json into ordinary Go values: nil, bool, int64, *big.Int, float64,
-// string, []any, and map[string]any. It treats the outbound ABI as untrusted and
-// rejects values outside that algebra rather than silently widening them.
 func (value Value) JSON() (any, error) {
 	return decodeJSON(value, "$", 0)
 }
@@ -162,11 +150,8 @@ func decodeJSON(value Value, path string, depth int) (any, error) {
 
 	switch item := value.value.Value.(type) {
 	case nil:
-		// bridge_ctypes encodes BAML null as an absent protobuf oneof.
 		return nil, nil
 	case *cffi.BamlOutboundValue_NullValue:
-		// Also accept the explicit empty-message arm for compatibility with
-		// producers that materialize BamlValueNull.
 		if item.NullValue == nil {
 			return nil, fmt.Errorf("decode baml.json.json at %s: null payload is empty", path)
 		}
@@ -231,11 +216,6 @@ func decodeJSON(value Value, path string, depth int) (any, error) {
 	}
 }
 
-// unwrapJSONUnionVariants applies the ordinary union-envelope integrity
-// checks and additionally proves that each selected arm is part of the JSON
-// algebra and agrees with the payload's outer wire shape. The generic union
-// unwrapping helper cannot perform this check because it has no declared
-// destination type.
 func (value Value) unwrapJSONUnionVariants(path string) (Value, error) {
 	for depth := 0; depth < 64; depth++ {
 		if value.value == nil {
@@ -269,8 +249,6 @@ func validateJSONSelectedPayload(selected *cffi.BamlTy, payload *cffi.BamlOutbou
 		return fmt.Errorf("decode baml.json.json at %s: selected union type is empty", path)
 	}
 
-	// The canonical recursive alias admits every JSON wire shape. The normal
-	// decoder below still validates the complete payload recursively.
 	if alias, ok := selected.Ty.(*cffi.BamlTy_TypeAlias); ok {
 		if alias.TypeAlias.GetName() == "baml.json.json" {
 			return nil

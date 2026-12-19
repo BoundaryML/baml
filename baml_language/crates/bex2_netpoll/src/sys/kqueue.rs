@@ -1,7 +1,3 @@
-//! macOS / BSD `kqueue` backend (`EVFILT_READ` + `EVFILT_WRITE` registered once with
-//! `EV_ADD | EV_CLEAR`, lock-free coalesced `EVFILT_USER` + `NOTE_TRIGGER` `wake()`,
-//! and `EVFILT_PROC` + `NOTE_EXIT` for `std_process` child exit).
-
 use std::{
     io,
     os::fd::RawFd,
@@ -21,20 +17,15 @@ pub(crate) struct SysPoller {
 
 impl SysPoller {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: `kqueue()` takes no arguments and returns a new FD or -1.
         let kq = unsafe { libc::kqueue() };
         if kq < 0 {
             return Err(io::Error::last_os_error());
         }
-        // Set FD_CLOEXEC so child processes do not inherit the poller FD.
-        // SAFETY: Valid `kq` descriptor.
         let flags = unsafe { libc::fcntl(kq, libc::F_GETFD) };
         if flags >= 0 {
-            // SAFETY: Valid `kq` descriptor.
             let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
         }
 
-        // Register persistent edge-triggered `EVFILT_USER` wake source once.
         let ev = libc::kevent {
             ident: WAKE_IDENT,
             filter: libc::EVFILT_USER,
@@ -43,11 +34,9 @@ impl SysPoller {
             data: 0,
             udata: ptr::without_provenance_mut(WAKE_TOKEN as usize),
         };
-        // SAFETY: Valid `kq` and initialized single `kevent`.
         let rc = unsafe { libc::kevent(kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
         if rc < 0 {
             let err = io::Error::last_os_error();
-            // SAFETY: Closing owned `kq` on init error.
             unsafe { libc::close(kq) };
             return Err(err);
         }
@@ -94,7 +83,6 @@ impl SysPoller {
         }
 
         let mut receipts = changes;
-        // SAFETY: Valid `kq`, `changes[..n]`, and `receipts[..n]`.
         let rc = unsafe {
             libc::kevent(
                 self.kq,
@@ -109,9 +97,6 @@ impl SysPoller {
             return Err(io::Error::last_os_error());
         }
 
-        // With `EV_RECEIPT`, each change produces a receipt whose `data` is 0 on success or an
-        // errno on failure. For `ReadWrite` on a one-way pipe (e.g., read-only pipe end),
-        // accept if at least one filter succeeded; fail only if ALL requested filters failed.
         let mut successes = 0usize;
         let mut first_err: Option<i32> = None;
         for r in receipts.iter().take(rc as usize) {
@@ -152,8 +137,6 @@ impl SysPoller {
                 udata: ptr::null_mut(),
             },
         ];
-        // Best-effort: `libc::close(fd)` also removes all filters automatically.
-        // SAFETY: Valid `kq` and initialized change list.
         let _ = unsafe {
             libc::kevent(
                 self.kq,
@@ -176,7 +159,6 @@ impl SysPoller {
             udata: ptr::without_provenance_mut(token as usize),
         };
         let mut receipt = ev;
-        // SAFETY: Valid `kq`, `ev`, and `receipt`.
         let rc =
             unsafe { libc::kevent(self.kq, &raw const ev, 1, &raw mut receipt, 1, ptr::null()) };
         if rc < 0 {
@@ -206,13 +188,11 @@ impl SysPoller {
             data: 0,
             udata: ptr::null_mut(),
         };
-        // SAFETY: Best-effort cleanup of one-shot `EVFILT_PROC`.
         let _ = unsafe { libc::kevent(self.kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
     }
 
     #[inline]
     pub(crate) fn wake(&self) {
-        // Lock-free coalescing: emit `NOTE_TRIGGER` only on `false -> true`.
         if self.wake_pending.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -224,7 +204,6 @@ impl SysPoller {
             data: 0,
             udata: ptr::without_provenance_mut(WAKE_TOKEN as usize),
         };
-        // SAFETY: Valid `kq` and `EVFILT_USER` trigger event.
         let _ = unsafe { libc::kevent(self.kq, &raw const ev, 1, ptr::null_mut(), 0, ptr::null()) };
     }
 
@@ -254,7 +233,6 @@ impl SysPoller {
             &raw const ts_storage
         };
 
-        // SAFETY: Valid `kq`, `raw[..cap]`, and optional `timespec`.
         let rc = unsafe {
             libc::kevent(
                 self.kq,
@@ -268,7 +246,6 @@ impl SysPoller {
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
-                // On `EINTR`, return 0 cleanly so the scheduler re-evaluates timers/shutdown.
                 return Ok(0);
             }
             return Err(err);
@@ -279,8 +256,6 @@ impl SysPoller {
         for ev in raw.iter().take(n) {
             let token = ev.udata.addr() as u64;
             if ev.filter == libc::EVFILT_USER && token == WAKE_TOKEN {
-                // SeqCst pairs with `wake()`'s `swap(true, AcqRel)` and scheduler's
-                // post-poll queue recheck.
                 self.wake_pending.store(false, Ordering::SeqCst);
                 continue;
             }
@@ -307,7 +282,6 @@ impl SysPoller {
 
 impl Drop for SysPoller {
     fn drop(&mut self) {
-        // SAFETY: Owned `kq` FD closed once on drop.
         unsafe { libc::close(self.kq) };
     }
 }

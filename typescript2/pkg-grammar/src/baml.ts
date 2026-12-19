@@ -1,50 +1,21 @@
 import * as tm from 'tmlanguage-generator';
 
-// Authored TextMate scopes used by the BAML grammar. Widen as rules are added.
 export type BamlScope = string;
 
 type Grammar = tm.Grammar<BamlScope>;
 type Rule = tm.Rule<BamlScope>;
 type IncludeRule = tm.IncludeRule<BamlScope>;
 
-// Rules are referenced directly inside a `patterns` array; tmlanguage-generator
-// hoists each one into the emitted `repository` (keyed by its `key`) and
-// replaces the reference with `{ include: "#<key>" }`.
-
-// An identifier as the BAML lexer defines its `Word` token
-// (baml_syntax/src/token.rs):
-//
-//   $-prefixed: \$[a-zA-Z_][a-zA-Z0-9_]*
-//   normal:     [a-zA-Z_][a-zA-Z0-9_-]*(\$[a-zA-Z_][a-zA-Z0-9_-]*)*
-//
-// First char is a letter or underscore; continuation chars add digits and
-// hyphens (so `gpt-4o` is one identifier). Names may be joined by `$` into
-// segments (e.g. `ExtractResume$render_prompt`), and a leading `$` marks the
-// special `$`-prefixed form (e.g. `$stream`). Raw oniguruma source, interpolated
-// into a rule's `match` / `begin` / `end`.
 const IDENT = String.raw`\$?[A-Za-z_][A-Za-z0-9_-]*(?:\$[A-Za-z_][A-Za-z0-9_-]*)*`;
 const ACCESSOR = String.raw`\s*\.\s*`;
 const DOTTED_IDENT = String.raw`${IDENT}(?:${ACCESSOR}${IDENT})*`;
 const TYPE_ARGS_BEFORE_BLOCK = String.raw`(?:<[^{}=;\r\n]*>\s*)?`;
 const BINDING_INTRO = String.raw`(?:let|const)`;
 
-// What follows `upcast` in the interface view `x.upcast<T>()`: a type-argument
-// list that closes on the line, then `(`. Anything else after `.upcast` leaves
-// it an ordinary member: `x.upcast < limit` is a comparison and `x.upcast()` a
-// call, and a `<` that never closes must not open a type-argument context.
 const UPCAST_TAIL = String.raw`\s*<(?:[^(){};&+*/!%^~]|\([^(){};]*\))*>\s*\(`;
 
-// Capturing path regex shared by the type/value reference rules. DOTTED_REF
-// has 4 groups (optional leading segment, its dot, the middle prefix, the final
-// name).
 const DOTTED_REF = String.raw`\b(?:(${IDENT})\s*(\.)\s*)?((?:${IDENT}${ACCESSOR})*)(${IDENT})\b`;
 
-// --- Builtins --------------------------------------------------------------
-//
-// Reserved names, kept as arrays so they are a single source of truth shared by
-// the rules below (and reusable elsewhere).
-
-// Primitive types. Highlighted as builtin types, distinct from user types.
 const BUILTIN_TYPES = [
   'int',
   'float',
@@ -60,11 +31,8 @@ const BUILTIN_TYPES = [
   'Self',
 ];
 
-// Reserved root namespaces. Highlighted as builtins when they lead a path.
 const BUILTIN_NAMESPACES = ['root', 'baml'];
 
-// Non-capturing alternation of literal words: ["a", "b"] -> "(?:a|b)". The names
-// above are plain identifiers, so they need no regex escaping.
 const oneOf = (words: string[]) => `(?:${words.join('|')})`;
 
 const TOP_LEVEL_ITEMS = [
@@ -86,17 +54,11 @@ const TOP_LEVEL_ITEMS = [
 const TOP_LEVEL_ITEM_START = String.raw`^\s*${oneOf(TOP_LEVEL_ITEMS)}\b`;
 const STATEMENT_START = String.raw`(?:^\s*|\G\s*|(?<=[{;}])\s*)`;
 
-// `root` / `baml` are reserved root namespaces; when one leads a path it is a
-// builtin, not a user namespace. Capture re-tokenization keeps the original
-// line coordinates, so this intentionally has no start anchor and should only
-// be used for the leading path segment capture.
 const namespaceRoot: Rule = {
   key: 'namespace-root',
   scope: 'support.other.namespace.baml',
   match: String.raw`\b${oneOf(BUILTIN_NAMESPACES)}\b`,
 };
-
-// --- Comments --------------------------------------------------------------
 
 const lineComment: Rule = {
   key: 'line-comment',
@@ -115,12 +77,6 @@ const comments: Rule = {
   key: 'comments',
   patterns: [lineComment, blockComment],
 };
-
-// --- Shared leaf rules & block helpers --------------------------------------
-//
-// Single source of truth for the punctuation/operator leaves and the block
-// shapes that recur across dozens of rules. Each shared rule object emits one
-// repository entry, referenced wherever it appears.
 
 const comma: Rule = {
   key: 'comma',
@@ -152,16 +108,11 @@ const expressionIdentifier: Rule = {
   match: String.raw`\b${IDENT}\b`,
 };
 
-// `{ "0": { scope } }` is the begin/endCaptures shape used by most delimited
-// rules; caps0 names it once. Only valid where group 0 is the sole capture.
 const caps0 = (scope: BamlScope) => ({ '0': { scope } });
 
 const BLOCK_BEGIN = 'punctuation.definition.block.begin.baml';
 const BLOCK_END = 'punctuation.definition.block.end.baml';
 
-// A `{ ... }` block carrying the standard block-punctuation scopes. `end`
-// defaults to a bare `}`; the blocks that also bail at the next top-level item
-// pass their own.
 function braceBlock(
   key: string,
   scope: BamlScope,
@@ -179,82 +130,49 @@ function braceBlock(
   };
 }
 
-// Repeated end-pattern fragments, named once (mirrors loopStatementEnd below).
 const EXPRESSION_BODY_END = String.raw`(?<=\})|(?=,|;|$)`;
 const MEMBER_SIGNATURE_END = String.raw`(?<=;)|(?=\r?\n|\})`;
-// Also stop at `}`: a statement that is the last in an inline block (e.g.
-// `{ return "hello" }`) has no `;`/newline before the block close, and must not
-// swallow it. A `}` inside the statement's own value is consumed by a sub-rule
-// (codeBlock/constructor/...) first, so this only ever matches the block close.
 const STATEMENT_END = String.raw`(?=[;}]|$)`;
 const ITEM_BODY_END = String.raw`(?<=\})|(?=${TOP_LEVEL_ITEM_START})`;
 const HEADER_END = String.raw`(?=\{)|(?=${TOP_LEVEL_ITEM_START})`;
 
-// Trailing alternation that ends an attribute / enum-variant at the next item.
 const ITEM_END_TAIL = String.raw`\s*\}|\s+${IDENT}\b|\r?\n\s*(?:${IDENT}\b|@@|\})`;
 
-// --- Literals --------------------------------------------------------------
-//
-// Derived from the BAML lexer (baml_syntax/src/token.rs). Every literal
-// is also a valid type expression in BAML (literal types: `1 | 2`, `"a" | "b"`,
-// `true`), so the `literal` group below is wired into `typeExpression` as well.
-
-// `true` / `false` are not keywords in the lexer -- they lex as plain `Word`
-// tokens and the parser gives them meaning. We still colour them as language
-// constants, which is what every mainstream grammar does.
 const booleanLiteral: Rule = {
   key: 'boolean-literal',
   scope: 'constant.language.boolean.baml',
   match: String.raw`\b(?:true|false)\b`,
 };
 
-// `null` is a literal value (and literal type), not a primitive type -- it lexes
-// as a plain `Word`, like the booleans, so it is a language constant too.
 const nullLiteral: Rule = {
   key: 'null-literal',
   scope: 'constant.language.null.baml',
   match: String.raw`\bnull\b`,
 };
 
-// Bigint: `[0-9]+n` (lexer `BigintLiteral`). No trailing boundary so it mirrors
-// the lexer's maximal munch (`42name` -> `42n` + `ame`); the leading `\b` keeps
-// it from firing inside an identifier (`a42n` is one `Word`).
 const bigintLiteral: Rule = {
   key: 'bigint-literal',
   scope: 'constant.numeric.bigint.baml',
   match: String.raw`\b[0-9]+n`,
 };
 
-// Float (lexer `FloatLiteral`), the union of its two regexes:
-//   [0-9]+\.[0-9]+                     plain decimal (1.0, 3.14)
-//   [0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+   scientific  (1e10, 2e+5, 1.5e-3)
-// Note there is no leading-dot form: `.5` is not a float in BAML.
 const floatLiteral: Rule = {
   key: 'float-literal',
   scope: 'constant.numeric.float.baml',
   match: String.raw`\b[0-9]+(?:\.[0-9]+[eE][+-]?[0-9]+|\.[0-9]+|[eE][+-]?[0-9]+)`,
 };
 
-// Integer: `[0-9]+` (lexer `IntegerLiteral`). The trailing `\b` stops it from
-// claiming the digits of a bigint (`42n`) or a member access target.
 const integerLiteral: Rule = {
   key: 'integer-literal',
   scope: 'constant.numeric.integer.baml',
   match: String.raw`\b[0-9]+\b`,
 };
 
-// Ordered numeric group: bigint and float must be tried before integer, or the
-// integer rule would peel off their leading digits.
 const numericLiteral: Rule = {
   key: 'numeric-literal',
   patterns: [bigintLiteral, floatLiteral, integerLiteral],
 };
 
-// Escape sequences, matching `baml_base::escape`. Every literal kind (quoted,
-// backtick, byte) shares one escape set so JSON string bodies paste as-is:
-// `\n \t \r \b \f \0`, `\\ \" \' \/`, `` \` `` and `\$`. Strings add ASCII
-// `\xHH` and `\uHHHH` / `\u{H...}`; byte strings take any `\xHH` and reject
-// `\u`. Anything else is a compile error, so it is scoped invalid.
 const standardControlEscape: Rule = {
   key: 'string-escape-control',
   scope: 'constant.character.escape.control.baml',
@@ -274,22 +192,18 @@ const backtickDelimiterEscape: Rule = {
   match: String.raw`\\[` + '`' + String.raw`$]`,
 };
 
-// `\x00`-`\x7F`: strings only allow ASCII code points.
 const stringHexEscape: Rule = {
   key: 'string-escape-hex',
   scope: 'constant.character.escape.hex.baml',
   match: String.raw`\\x[0-7][0-9A-Fa-f]`,
 };
 
-// `\uHHHH` or `\u{H...}` with `_` allowed only between hex digits.
 const stringUnicodeEscape: Rule = {
   key: 'string-escape-unicode',
   scope: 'constant.character.escape.unicode.baml',
   match: String.raw`\\u(?:[0-9A-Fa-f]{4}|\{[0-9A-Fa-f](?:_?[0-9A-Fa-f])*\})`,
 };
 
-// Unknown escapes (`\d`, `\v`, `\U...`, octal, `\x80`, ...) and a backslash at
-// the end of a line (BAML has no line continuations) are compile errors.
 const invalidStringEscape: Rule = {
   key: 'string-escape-invalid',
   scope: 'invalid.illegal.escape.baml',
@@ -314,14 +228,12 @@ const byteStringHexEscape: Rule = {
   match: String.raw`\\x[0-9A-Fa-f]{2}`,
 };
 
-// A code point isn't a byte: `\u` escapes are errors in byte strings.
 const byteStringInvalidEscape: Rule = {
   key: 'byte-string-escape-invalid',
   scope: 'invalid.illegal.escape.baml',
   match: String.raw`\\(?:x[0-9A-Fa-f]?|u(?:\{[^}"\\]*\}?|[0-9A-Fa-f]{0,4})|.|$)`,
 };
 
-// Non-ASCII text is an error in byte strings; spell the bytes with `\xHH`.
 const byteStringNonAscii: Rule = {
   key: 'byte-string-non-ascii',
   scope: 'invalid.illegal.character.baml',
@@ -345,7 +257,6 @@ const backtickInterpolation: IncludeRule = {
   patterns: [],
 };
 
-// Plain double-quoted string: `"..."`.
 const stringLiteral: Rule = {
   key: 'string-literal',
   scope: 'string.quoted.double.baml',
@@ -356,8 +267,6 @@ const stringLiteral: Rule = {
   patterns: [stringEscape],
 };
 
-// Byte string literal: `b"..."`. The parser only treats the prefix as special
-// when it is adjacent to the quote; `b "..."` remains an identifier plus string.
 const byteStringLiteral: Rule = {
   key: 'byte-string-literal',
   scope: 'string.quoted.binary.double.baml',
@@ -371,9 +280,6 @@ const byteStringLiteral: Rule = {
   patterns: [byteStringEscape],
 };
 
-// Raw string literal: `r"..."`. The body is verbatim, but a backslash still
-// keeps the next character (including `"`) from closing the literal, as in
-// Python. Like byte strings, the prefix must touch the quote.
 const rawQuotedStringLiteral: Rule = {
   key: 'raw-quoted-string-literal',
   scope: 'string.quoted.raw.double.baml',
@@ -387,15 +293,8 @@ const rawQuotedStringLiteral: Rule = {
   patterns: [{ key: 'raw-quoted-string-escaped-char', match: String.raw`\\.` }],
 };
 
-// Raw and backtick strings use a balanced run of delimiters (`##"..."##`,
-// ```` ```...``` ````). A single backreference rule would be the natural fit,
-// but tmlanguage-generator validates each regex standalone and Oniguruma rejects
-// the unresolvable `\1` -- so we enumerate one rule per delimiter count up to
-// `MAX_DELIMITER`. The lexer allows any count; 8 covers every realistic string.
 const MAX_DELIMITER = 8;
 
-// Each rule pins exactly N hashes: `(?<!#)` stops a shorter rule from matching
-// inside a longer opener, and the trailing `"` bounds the right side.
 function rawStringRules(max: number): Rule[] {
   return Array.from({ length: max }, (_, i) => max - i).map((n) => ({
     key: `raw-string-${n}`,
@@ -416,9 +315,6 @@ const rawStringLiteral: Rule = {
   patterns: rawStringRules(MAX_DELIMITER),
 };
 
-// Backticks have no terminator character, so each rule is pinned to exactly N
-// with lookarounds on both sides (`(?<!\`)...(?!\`)`); a shorter run inside (a
-// lone `` ` ``) is just string content.
 function backtickStringRules(max: number): Rule[] {
   return Array.from({ length: max }, (_, i) => max - i).map((n) => ({
     key: `backtick-string-${n}`,
@@ -440,8 +336,6 @@ const backtickStringLiteral: Rule = {
   patterns: backtickStringRules(MAX_DELIMITER),
 };
 
-// Type literals are also valid value literals; byte and raw strings are
-// value-only.
 const typeLiteral: Rule = {
   key: 'type-literal',
   patterns: [
@@ -464,7 +358,6 @@ const expression: IncludeRule = {
   patterns: [],
 };
 
-// `expression` minus `=>` lambdas, for match guards; filled in with it.
 const guardExpression: IncludeRule = {
   key: 'guard-expression',
   patterns: [],
@@ -604,8 +497,6 @@ const arrayExpression: Rule = {
   patterns: [comments, expression, comma],
 };
 
-// Bare braces may contain a map or a block. Tokenize their contents normally;
-// classifying the whole expression belongs to the parser, not a regex lookahead.
 const bracedExpression: Rule = braceBlock(
   'braced-expression',
   'meta.expression.braced.baml',
@@ -676,12 +567,6 @@ const constructorExpression: Rule = {
           patterns: [comments, expression],
         },
         {
-          // Shorthand (colon-less) field form used in test `args` and config
-          // blocks: `text "Jane"`, `functions [F]`, `max_retries 3`. The name
-          // is the identifier at entry start (right after `{`, `,`, a
-          // newline, or a closing block comment); the lookahead pins a
-          // literal-ish value start so a bare expression entry is never
-          // misread as a field name.
           key: 'constructor-field-shorthand',
           scope: 'meta.constructor.field.baml',
           begin: String.raw`(?:^|(?<=[{,])|(?<=\*/))[ \t]*(${IDENT})[ \t]+(?=#+"|"|b"|\`|\[|[0-9+-]|true\b|false\b|null\b|env\b)`,
@@ -722,7 +607,6 @@ const expressionPathMemberCapture = {
   patterns: [accessorDot, expressionIdentifier],
 };
 
-// Every call-style expression shares one parenthesized argument list.
 const callArguments: Rule = {
   key: 'call-arguments',
   scope: 'meta.function-call.arguments.baml',
@@ -733,11 +617,8 @@ const callArguments: Rule = {
   patterns: [comments, expression, comma],
 };
 
-// The lookahead every call begin uses to require `(` (optionally after a
-// type-argument list) without consuming it.
 const CALL_ARGS_LOOKAHEAD = String.raw`(?=\s*(?:<(?:[^(){};]|\([^(){};]*\))*>\s*)?\()`;
 
-// `obj.method(...)` and `obj?.method(...)` differ only by the accessor.
 function memberCall(
   key: string,
   scope: BamlScope,
@@ -761,7 +642,6 @@ function memberCall(
   };
 }
 
-// `obj.field` and `obj?.field` differ only by the accessor.
 function memberAccess(key: string, scope: BamlScope, accessor: string): Rule {
   return {
     key,
@@ -777,10 +657,6 @@ function memberAccess(key: string, scope: BamlScope, accessor: string): Rule {
 const functionCallExpression: Rule = {
   key: 'function-call-expression',
   scope: 'meta.function-call.baml',
-  // A path that ends in `.upcast<T>(` is not a call of its last segment: the
-  // path stops before it (dottedExpression) and upcastExpression takes the
-  // rest. A function that is itself named `upcast` is still a call, and so is
-  // `x.upcast()` with no type arguments.
   begin:
     String.raw`(?!${IDENT}(?:${ACCESSOR}${IDENT})*?${ACCESSOR}upcast\b${UPCAST_TAIL})` +
     DOTTED_REF +
@@ -858,9 +734,6 @@ const fieldAccessExpression: Rule = memberAccess(
   String.raw`([.$])`,
 );
 
-// `t.0`, `t?.1`. The lexer reads `t.0.1` as `.` + float `0.1`; each slot is
-// matched separately, so both digits are slots. `(?<!\.)` keeps a range
-// `1..2` from reading `.2` as a slot.
 const tupleFieldAccessExpression: Rule = {
   key: 'tuple-field-access-expression',
   scope: 'meta.field-access.tuple.baml',
@@ -874,9 +747,6 @@ const tupleFieldAccessExpression: Rule = {
 const dottedExpression: Rule = {
   key: 'dotted-expression',
   scope: tm.meta,
-  // A path segment never absorbs an `.upcast<T>()` projection, so
-  // `self.upcast<T>()` leaves `.upcast<T>()` for upcastExpression instead of
-  // reading `upcast` as a member and `<`/`>` as comparisons.
   match: String.raw`\b(${IDENT})((?:${ACCESSOR}(?!upcast\b${UPCAST_TAIL})${IDENT})*)\b`,
   captures: {
     '1': expressionPathRootCapture,
@@ -884,12 +754,6 @@ const dottedExpression: Rule = {
   },
 };
 
-// `base.upcast<Interface>()` is a static interface projection / upcast. It is
-// written like a method call and is not one: `upcast` is a contextual keyword,
-// the angle brackets hold the target type, and the parentheses hold nothing.
-// Matched only when closed type arguments and a `(` follow (UPCAST_TAIL), so
-// plain `.upcast` field access, `.upcast(...)` calls and `.upcast < n`
-// comparisons are unaffected. The rule ends after the parentheses.
 const upcastExpression: Rule = {
   key: 'upcast-expression',
   scope: 'meta.expression.upcast.baml',
@@ -1031,30 +895,20 @@ const expressionOperator: Rule = {
   ],
 };
 
-// --- Types -----------------------------------------------------------------
-
 const primitiveType: Rule = {
   key: 'primitive-type',
   scope: 'support.type.primitive.baml',
   match: String.raw`\b${oneOf(BUILTIN_TYPES)}\b`,
 };
 
-// One segment of a namespace path, and the `.` between segments. These only
-// re-tokenize the prefix captured by `typeReference` below.
 const namespaceSegment: Rule = {
   key: 'namespace-segment',
   scope: 'entity.name.namespace.baml',
   match: String.raw`\b${IDENT}\b`,
 };
 
-// A type reference, namespaced or not: `Foo`, or `name.space.Foo`. One rule
-// covers both. The first namespace segment is captured on its own (group 1) so
-// the builtin roots `root` / `baml` can be coloured only in leading position;
-// group 2 is its separator, group 3 the remaining `space.` prefix, and group 4
-// the final type name. For a bare `Foo`, only group 4 is present.
 const typeReference: Rule = {
   key: 'type-reference',
-  // The whole reference gets no single colour; only its captures do.
   scope: tm.meta,
   match: DOTTED_REF,
   captures: {
@@ -1065,8 +919,6 @@ const typeReference: Rule = {
   },
 };
 
-// `?` (optional) and `|` (union) are operators, not punctuation -- themes that
-// colour operators distinctly will then set them apart from the brackets.
 const optionalOperator: Rule = {
   key: 'optional-operator',
   scope: 'keyword.operator.optional.baml',
@@ -1111,8 +963,6 @@ const associatedTypeProjection: Rule = {
   patterns: [comments, typeAsOperator, typeExpression],
 };
 
-// `(int, (string, bool))`, `(int,)`, `(A | B)`, `(int) -> int`: a group nests,
-// so a suffix after the inner `)` stays inside the enclosing type.
 const typeGroup: Rule = {
   key: 'type-group',
   scope: 'meta.group.type.baml',
@@ -1123,7 +973,6 @@ const typeGroup: Rule = {
   patterns: [comments, typeExpression],
 };
 
-// Brackets, angles, and commas are pure punctuation.
 const typePunctuation: Rule = {
   key: 'type-punctuation',
   scope: 'punctuation.definition.type.baml',
@@ -1178,7 +1027,6 @@ const attributeArguments: Rule = {
   ],
 };
 
-// `@name` / `@@name` annotation heads tokenize their dotted path identically.
 const attributeNameCaptures = {
   '1': {
     scope:
@@ -1212,9 +1060,6 @@ const blockAttribute: Rule = {
   patterns: [comments, attributeArguments],
 };
 
-// A field's type. Order matters: primitives and literals are claimed before the
-// catch-all `typeReference`, so `string` is a primitive and `true` / `"active"`
-// / `42` are literal types rather than bare identifiers.
 typeExpression.patterns = [
   comments,
   primitiveType,
@@ -1342,9 +1187,6 @@ const arrayDestructurePattern: Rule = {
   ],
 };
 
-// `(let a, let b)`, `const (const a, _)`, `(0, let s)`, `(A | B)`. A group
-// followed by `->`, `[` or `?` is a type (`(int) -> int`, `(A | B)[]`), as in
-// the parser's pattern lookahead, and so is a projection `(T as I).Assoc`.
 const tupleDestructurePattern: Rule = {
   key: 'tuple-destructure-pattern',
   scope: 'meta.pattern.destructure.tuple.baml',
@@ -1370,8 +1212,6 @@ pattern.patterns = [
   typeExpression,
 ];
 
-// `is <pattern>` ends before the next operator/delimiter; `extra` appends to the
-// end char class so the condition-position variant also stops at `{`.
 function isPatternRule(key: string, inner: Rule, extra = ''): Rule {
   return {
     key,
@@ -1388,12 +1228,6 @@ const isPatternExpression: Rule = isPatternRule(
   pattern,
 );
 
-// In condition position (`if` / `while` / `else if`) a `{` opens the block, so
-// `if r is Empty { ... }` must read `{` as the block, not as a class-destructure
-// `Empty { ... }` that swallows it. Mirror the parser's Rust-style restriction:
-// drop classDestructurePattern from the `is` pattern and stop the `is`
-// expression at `{`. (conditionExpression already drops constructorExpression
-// for the same `X { }`-vs-block ambiguity.)
 const conditionPattern: IncludeRule = {
   key: 'condition-pattern',
   patterns: [],
@@ -1408,8 +1242,6 @@ const conditionIsPatternExpression: Rule = isPatternRule(
   '{',
 );
 
-// `let`/`const` binding pattern that ends at the `=`. requireIntro gates the
-// lookahead for the contexts that must see a binding keyword first.
 function bindingPatternRule(
   key: string,
   scope: BamlScope,
@@ -1635,8 +1467,6 @@ const letElseClause: Rule = {
   patterns: [comments, codeBlock],
 };
 
-// Shared across both for-header variants (and both forHeaderPatterns calls);
-// the in-pattern begin is context-independent so one object serves every site.
 const forInPattern: Rule = {
   key: 'for-in-pattern',
   scope: 'meta.pattern.for-in.baml',
@@ -1715,7 +1545,6 @@ const forStatement: Rule = {
   ],
 };
 
-// A bare `${ keyword }` interpolation control (else / endfor / endif).
 function interpolationKeyword(
   key: string,
   metaScope: BamlScope,
@@ -1845,18 +1674,9 @@ backtickInterpolation.patterns = [
   },
 ];
 
-// --- Classes ---------------------------------------------------------------
-
-// A field's type arguments nest, so the commas in `map<map<K, V>, W>` stay
-// inside the type instead of ending the field. Tuple types already nest.
 const fieldTypeArguments: Rule = typeArgumentsRule('field-type-arguments', '');
 fieldTypeArguments.patterns = [comments, fieldTypeArguments, typeExpression];
 
-// `<name> <type>` inside a class body. The colon is optional: the parser accepts
-// both `name string` and `name: string` (parse_field eats an optional Colon), so
-// scope it only when present. Inline classes (`class E { code int }`) need the
-// `{` branch in addition to the normal start-of-line branch, and fields that
-// share a line (`{ a: int, b: string }`) start after and end before a `,`.
 const field: Rule = {
   key: 'field',
   scope: 'meta.field.baml',
@@ -1962,8 +1782,6 @@ const lambdaExpression: Rule = {
   patterns: lambdaPatterns,
 };
 
-// In a match guard `(cond) =>` is the arm's arrow, so only `->` opens a lambda
-// (the parser's MATCH_GUARD restriction).
 const guardLambdaExpression: Rule = {
   key: 'guard-lambda-expression',
   scope: 'meta.expression.lambda.baml',
@@ -2010,7 +1828,6 @@ conditionExpression.patterns = expression.patterns
     rule === isPatternExpression ? conditionIsPatternExpression : rule,
   );
 
-// `-> Type` return clause; only the end differs between sites.
 function returnTypeRule(key: string, end: string): Rule {
   return {
     key,
@@ -2063,8 +1880,6 @@ const declarationTypeParameters: Rule = {
   ],
 };
 
-// A `<keyword> ...` statement: STATEMENT_START + the keyword, ending at the
-// statement terminator. `patterns`/`end` default to a bare keyword statement.
 function keywordStatement(
   key: string,
   metaScope: BamlScope,
@@ -2132,9 +1947,6 @@ const letStatement: Rule = {
   ],
 };
 
-// `let type T extends I & J = expr else { ... };` binds a type parameter for
-// the rest of the block. Sits before `letStatement`, which would read `type`
-// as the bound name and `T` as its annotation.
 const letTypeStatement: Rule = {
   key: 'let-type-statement',
   scope: 'meta.statement.let-type.baml',
@@ -2525,7 +2337,6 @@ const interfaceFieldLink: Rule = {
   patterns: [comments, semicolon],
 };
 
-// `\G`-anchored type position in an implements header; scope + end vary.
 function typeTargetClause(key: string, scope: BamlScope, end: string): Rule {
   return {
     key,
@@ -2663,15 +2474,6 @@ const classItem: Rule = {
   patterns: [comments, classHeader, classBody],
 };
 
-// Hover/documentation fence fragments. The LSP renders single declaration
-// fragments inside ```baml fences: a member line (a parameter's
-// `asdf: Box<int>`, a field's `name: string`, a variant's `Active: Status`)
-// or a bare owner/receiver type alone on a line (`T[]`, `map<K, V>`,
-// `user.util.Widget<T>`). Neither is valid top-level BAML, but colorizing
-// them keeps hover fences rendered like source — the same friendliness rule
-// as the top-level `let` below. Both sit last in the root pattern list so
-// every real declaration keyword wins first. (Deliberately not mirrored into
-// the KDE syntax: Kate highlights files, not hover fences.)
 const memberFragment: Rule = {
   key: 'member-fragment',
   scope: 'meta.member-fragment.baml',
@@ -2688,13 +2490,6 @@ const memberFragment: Rule = {
 const typeFragment: Rule = {
   key: 'type-fragment',
   scope: 'meta.type-fragment.baml',
-  // Whole-line type material only, gated by three lookaheads: the line
-  // starts with an identifier; it carries no member colon, initializer,
-  // statement/block structure, call parens, or string delimiters; and it
-  // contains a structural type character (`.<[?|`) or is exactly one
-  // builtin primitive. The structural requirement keeps stray prose words
-  // (`John Doe`, `Education`) plain while every receiver spelling the LSP
-  // emits (`T[]`, `map<K, V>`, `user.util.Widget<T>`, `string`) qualifies.
   begin: String.raw`^\s*(?=${IDENT})(?=[^:=;{}()#"'\r\n]*$)(?=[^<.\[?|\r\n]*[<.\[?|]|(?:${oneOf(BUILTIN_TYPES)})\s*$)`,
   end: String.raw`$`,
   patterns: [comments, typeExpression],
@@ -2720,14 +2515,8 @@ export const baml: Grammar = {
     functionItem,
     testsetItem,
     testItem,
-    // Top-level `let` / `const` bindings are not valid BAML, but highlighting
-    // them (rather than leaving them as bare text) is friendlier while editing.
-    // `semicolon` is their statement terminator, mirroring `blockContents`.
     letStatement,
     semicolon,
-    // `associated-type` re-used at root covers the hover fence for an
-    // associated-type declaration (`type Assoc extends Iface`) — the
-    // `type X = …` alias rule above wins ties for real aliases.
     associatedTypeItem,
     memberFragment,
     typeFragment,

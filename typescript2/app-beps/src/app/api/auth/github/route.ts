@@ -13,11 +13,8 @@ export async function GET(request: NextRequest) {
   const currentUrl = getBaseUrl(request);
   const isProduction = currentUrl === PRODUCTION_URL;
   
-  // Always use production callback URL for GitHub OAuth
-  // This ensures preview deployments work with a single registered callback
   const redirectUri = `${PRODUCTION_URL}/api/auth/github/callback`;
 
-  // Encode the original URL in state so we can redirect back after auth
   const state = JSON.stringify({
     nonce: crypto.randomUUID(),
     returnTo: isProduction ? null : currentUrl,
@@ -26,7 +23,6 @@ export async function GET(request: NextRequest) {
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
-    // read:org lets the callback ask GitHub whether the viewer is in BoundaryML, for BCS proposals.
     scope: "read:user user:email read:org",
     state: Buffer.from(state).toString("base64"),
   });

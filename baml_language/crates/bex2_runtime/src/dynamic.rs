@@ -1,28 +1,3 @@
-//! Packages loaded at run time (`reflect.Package.compile`).
-//!
-//! A dynamically loaded program module describes, in its
-//! [`StaticProgramMetadata`], every declaration its code refers to: those of
-//! the new package and those of packages that are already loaded. Merge-mode
-//! registration materializes that metadata with every already-known
-//! declaration bound to its existing object, so that a class, function, or
-//! interface has one object however many modules describe it.
-//!
-//! Identity:
-//!
-//! - classes, enums, interfaces, type aliases: the type tag;
-//! - functions: `(runtime package id, function index in package)` from the
-//!   module's [`StaticLinkKeys`]; class hook adapters and lambdas have no key
-//!   and are always created;
-//! - impl rules: `(owner runtime package id, rule index in package)`;
-//! - packages: the runtime package id;
-//! - globals: the slot.
-//!
-//! The registry lives in the host program's [`MaterializedProgram`], the one
-//! the runtime's `static_program` points at. Every lookup that used to stop at
-//! the host program (`class_hooks`, `type_template`, `type_object`,
-//! `interface_assoc_names`, `interface_requires`, packages by id) falls back
-//! to it.
-
 use std::{
     any::Any,
     collections::{HashMap, HashSet},
@@ -46,7 +21,6 @@ use crate::static_materialize::{
     Binding, BoundMaterialization, ClassHooks, MaterializedProgram, materialize_bound,
 };
 
-/// Why a dynamic module could not be registered.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LoadError {
     #[error("no static program is registered")]
@@ -71,21 +45,16 @@ pub enum LoadError {
     GlobalSlotOverlap(u32),
 }
 
-/// One dynamically loaded program module, as its descriptor describes it.
 pub struct DynamicModule<'a> {
     pub meta_bytes: &'a [u8],
     pub fn_ptrs: &'a [*const u8],
     pub tables: &'a StaticRuntimeTables,
     pub keys: &'a StaticLinkKeys,
-    /// Runtime id of the package the module defines and returns.
     pub package_id: u32,
-    /// One past the last global slot the module uses.
     pub globals_end: u32,
-    /// Serialized compile surface to attach to the new package, if any.
     pub surface: Option<Box<[u8]>>,
 }
 
-/// What [`register_dynamic_program`] produced.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadedPackage {
     pub package: ThinPtr<PackageObject>,
@@ -96,8 +65,6 @@ struct ProgramEntry {
     program: Box<MaterializedProgram>,
     type_base: u32,
     type_end: u32,
-    /// Opaque module resources (safepoint site registration + reserved linear
-    /// memory block) kept alive until [`Registry::release`].
     resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
@@ -105,9 +72,6 @@ struct RolledBackProgram {
     program: Box<MaterializedProgram>,
     type_base: u32,
     type_end: u32,
-    /// Retained alongside the rolled-back program so any callable carried by a
-    /// thrown initializer exception (or escaped before cancellation) can still
-    /// read static module data and hit safepoints until [`Registry::release`].
     resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
@@ -126,7 +90,6 @@ struct ScionArenaEntry {
     resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
-/// Parameters for registering a newly grafted [`bex2_abi::Scion`] in [`Registry`].
 pub(crate) struct RegisterScionParams {
     pub package_id: u32,
     pub arena: ThinPtr<PackageArena>,
@@ -167,76 +130,37 @@ struct Inner {
     functions: HashMap<(u32, u32), ThinPtr<RawFunctionObject>>,
     rules: HashSet<(u32, u32)>,
     packages: HashMap<u32, ThinPtr<PackageObject>>,
-    /// Hooks of classes created by dynamic modules, by type tag.
     class_hooks: HashMap<u64, ClassHooks>,
-    /// Class tags owned by rolled-back packages whose hooks/rules remain live
-    /// for escaped instances until [`Registry::release`]; never reusable by new
-    /// registrations.
     retained_class_tags: HashSet<u64>,
     programs: Vec<ProgramEntry>,
-    /// Rolled-back programs kept alive until [`Registry::release`] so borrowed
-    /// `&TyTemplate` / `&[Name]` slices and static data used by any escaped
-    /// callable cannot dangle.
     rolled_back_programs: Vec<RolledBackProgram>,
-    /// Rolled-back packages kept alive for lexical `reflect.Package.current()`
-    /// calls from escaped callables without exposing them in `loaded_packages()`
-    /// or mount binding.
     rolled_back_packages: HashMap<u32, ThinPtr<PackageObject>>,
-    /// Backing buffers of `PackageSurface` objects attached to rolled-back
-    /// packages, kept alive until [`Registry::release`].
     rolled_back_surfaces: Vec<Box<[u8]>>,
-    /// Per-package undo records for packages staged before `$init` completes.
     pending_rollbacks: HashMap<u32, PackageRollback>,
-    /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
     rule_tables: HashMap<usize, usize>,
     surfaces: HashMap<u32, Box<[u8]>>,
-    /// Dynamic packages in load order.
     loaded: Vec<(u32, ThinPtr<PackageObject>)>,
-    /// Next unallocated nominal type tag for grafted scions.
     next_type_tag: u64,
-    /// Nominal type-tag ranges `[base..end)` reserved by pending uncommitted
-    /// scions, preventing collisions with legacy or concurrent scion loads.
     reserved_tag_ranges: Vec<(u64, u64)>,
-    /// Next unallocated runtime package id for grafted scions.
     next_package_id: u32,
-    /// Package IDs reserved by pending/live/rolled-back scions or legacy modules,
-    /// preventing either loader from reusing or overwriting an ID.
     reserved_package_ids: HashSet<u32>,
-    /// Next unallocated type template index for grafted scions.
     next_type_index: u32,
-    /// Type index ranges `[base..end)` reserved by pending uncommitted scions,
-    /// removed on drop/abort or replaced by `scions` on commit.
     reserved_type_ranges: Vec<(u32, u32)>,
-    /// High-water mark of reserved global slot indices for grafted scions.
     next_global_slot: u32,
-    /// Global slot ranges `[base..end)` reserved by pending uncommitted scions,
-    /// removed on drop/abort or promoted into `scions` on commit.
     reserved_global_ranges: Vec<(u32, u32)>,
-    /// Reclaimed `(base, count)` global slot ranges from failed/cancelled
-    /// uncommitted scion grafts, kept sorted by `base` and merged.
     free_global_ranges: Vec<(u32, u32)>,
-    /// Live grafted scion arenas.
     scions: Vec<ScionArenaEntry>,
-    /// Rolled-back scion arenas retained until [`Registry::release`] so escaped
-    /// instances/callables never dangle.
     rolled_back_scions: Vec<ScionArenaEntry>,
 }
 
-/// The dynamic-package registry of a host program.
 #[derive(Default)]
 pub struct Registry {
-    /// Lock-free fast-path guards so static-only programs never acquire `inner`.
     has_dynamic_hooks: AtomicBool,
     has_dynamic_programs: AtomicBool,
-    /// Monotonically bumped whenever dynamic impl rules are installed or rolled
-    /// back so per-worker `virtual_cache` entries are invalidated even when
-    /// rollback runs on a background cancellation path without `&mut OSWorker`.
     virtual_cache_epoch: AtomicU64,
     inner: RwLock<Inner>,
 }
 
-// SAFETY: the pointers refer to arena objects that live as long as the
-// registry; access goes through the lock.
 unsafe impl Send for Registry {}
 unsafe impl Sync for Registry {}
 
@@ -249,10 +173,6 @@ impl Registry {
         self.inner.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records the link keys of the host program, so that dynamic modules
-    /// bind to its functions and impl rules instead of duplicating them.
-    /// Without them the host's packages are taken to have runtime ids equal
-    /// to their indices, and its functions and rules are not shared.
     pub fn set_host_link_keys(&self, keys: StaticLinkKeys) {
         let mut inner = self.write();
         assert!(
@@ -274,10 +194,6 @@ impl Registry {
         inner.class_hooks.get(&tag.raw()).copied()
     }
 
-    /// The module owning runtime type index `ty_idx` and the index within it.
-    /// Searches both live and rolled-back programs so any callable carried by a
-    /// thrown initializer exception can still resolve its relocated type
-    /// indices without exposing rolled-back packages to discovery or mounting.
     fn type_program(&self, ty_idx: usize) -> Option<(&MaterializedProgram, usize)> {
         if !self.has_dynamic_programs.load(Ordering::Relaxed) {
             return None;
@@ -290,8 +206,6 @@ impl Registry {
             .find(|e| e.type_base <= idx && idx < e.type_end)
         {
             let program: *const MaterializedProgram = &raw const *entry.program;
-            // SAFETY: programs are boxed and never removed before `release`,
-            // which takes the host program by value.
             return Some((unsafe { &*program }, (idx - entry.type_base) as usize));
         }
         let entry = inner
@@ -299,7 +213,6 @@ impl Registry {
             .iter()
             .find(|e| e.type_base <= idx && idx < e.type_end)?;
         let program: *const MaterializedProgram = &raw const *entry.program;
-        // SAFETY: rolled-back programs are boxed and kept alive until `release`.
         Some((unsafe { &*program }, (idx - entry.type_base) as usize))
     }
 
@@ -316,7 +229,6 @@ impl Registry {
             if entry.type_base <= idx && idx < entry.type_end {
                 let local = (idx - entry.type_base) as usize;
                 let slice: *const [Option<TyTemplate<TypeHead>>] = &raw const *entry.type_templates;
-                // SAFETY: `type_templates` is boxed and never moved or dropped before `release`.
                 return unsafe { (&*slice).get(local)?.as_ref() };
             }
         }
@@ -338,7 +250,6 @@ impl Registry {
         let inner = self.read();
         for entry in &inner.programs {
             let program: *const MaterializedProgram = &raw const *entry.program;
-            // SAFETY: as in `type_program`.
             let names = unsafe { &*program }.interface_assoc_names(iface);
             if !names.is_empty() {
                 return Some(names);
@@ -346,7 +257,6 @@ impl Registry {
         }
         for entry in &inner.rolled_back_programs {
             let program: *const MaterializedProgram = &raw const *entry.program;
-            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
             let names = unsafe { &*program }.interface_assoc_names(iface);
             if !names.is_empty() {
                 return Some(names);
@@ -356,7 +266,6 @@ impl Registry {
         for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
             if let Some(names) = entry.interface_assoc_names.get(&key) {
                 let slice: *const [baml_type::Name] = &raw const **names;
-                // SAFETY: boxed slice inside `ScionArenaEntry` is never moved or dropped before `release`.
                 return Some(unsafe { &*slice });
             }
         }
@@ -373,7 +282,6 @@ impl Registry {
         let inner = self.read();
         for entry in &inner.programs {
             let program: *const MaterializedProgram = &raw const *entry.program;
-            // SAFETY: as in `type_program`.
             let reqs = unsafe { &*program }.interface_requires_local(iface);
             if !reqs.is_empty() {
                 return Some(reqs);
@@ -381,7 +289,6 @@ impl Registry {
         }
         for entry in &inner.rolled_back_programs {
             let program: *const MaterializedProgram = &raw const *entry.program;
-            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
             let reqs = unsafe { &*program }.interface_requires_local(iface);
             if !reqs.is_empty() {
                 return Some(reqs);
@@ -391,16 +298,12 @@ impl Registry {
         for entry in inner.scions.iter().chain(inner.rolled_back_scions.iter()) {
             if let Some(reqs) = entry.interface_requires.get(&key) {
                 let slice: *const [TyTemplateInterface<TypeHead>] = &raw const **reqs;
-                // SAFETY: boxed slice inside `ScionArenaEntry` is never moved or dropped before `release`.
                 return Some(unsafe { &*slice });
             }
         }
         None
     }
 
-    /// Publishes a dynamically registered package into `loaded_packages()`
-    /// once its `$init` has succeeded so subsequent compilations and lookups
-    /// can depend on it.
     pub fn publish_package(&self, package_id: u32, pkg: ThinPtr<PackageObject>) {
         let mut inner = self.write();
         inner.pending_rollbacks.remove(&package_id);
@@ -410,10 +313,6 @@ impl Registry {
         }
     }
 
-    /// Rolls back a dynamically registered package (e.g. when its `$init` throws
-    /// or is cancelled), undoing every registry mutation performed for it:
-    /// declarations, impl rules, appended interface rule tables, surface bytes,
-    /// and type-index / program visibility.
     pub fn rollback_package(&self, package_id: u32) {
         let mut inner = self.write();
         if let Some(pkg) = inner.packages.remove(&package_id) {
@@ -428,9 +327,6 @@ impl Registry {
             for tag in &rb.classes {
                 inner.classes.remove(tag);
                 inner.retained_class_tags.insert(*tag);
-                // Retain `class_hooks` until `release`: escaped instances from
-                // a failed `$init` still rely on their `ToString`/`Equals`/`Hash`
-                // hooks, and `retained_class_tags` rejects any reuse of `tag`.
             }
             for tag in &rb.enums {
                 inner.enums.remove(tag);
@@ -463,12 +359,6 @@ impl Registry {
                 .chain(rb.enums.iter().copied())
                 .collect();
             for (iface, added_rules) in rb.appended_rules {
-                // Keep appended impl rules whose target pattern references a
-                // nominal type owned by the rolled-back package: those tags are
-                // monotonically reserved (never reused), and escaped instances
-                // from a failed `$init` still rely on interface dispatch until
-                // `release`. Remove any other rules so a rolled-back package
-                // cannot affect preexisting host or published types.
                 let remove_addrs: HashSet<usize> = added_rules
                     .iter()
                     .filter(|r| {
@@ -505,17 +395,12 @@ impl Registry {
                         .dynamic_rules()
                         .replace_option(prev_table, next_table)
                         .expect("single writer under DynamicPackages lock");
-                    // On single-threaded stackless WASM no concurrent reader can hold `old_table`,
-                    // so free it immediately. On multi-worker native builds, retain superseded
-                    // tables in `inner.rule_tables` until `Registry::release` so lock-free readers
-                    // in `read_dynamic_rules` never dereference a freed table.
                     #[cfg(stackless)]
                     {
                         let old_addr = old_table.addr().as_ptr() as usize;
                         if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                             let layout = std::alloc::Layout::from_size_align(old_size, 16)
                                 .expect("rule table layout");
-                            // SAFETY: single-threaded stackless build; `dynamic_rules` no longer points here.
                             unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
                         }
                     }
@@ -553,8 +438,6 @@ impl Registry {
             || !inner.rolled_back_programs.is_empty()
             || !inner.scions.is_empty()
             || !inner.rolled_back_scions.is_empty();
-        // Store fast-path flags while holding the registry write lock so an
-        // older snapshot can never overwrite a newer concurrent registration.
         self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
         self.has_dynamic_programs
             .store(has_programs, Ordering::Release);
@@ -562,13 +445,6 @@ impl Registry {
         drop(inner);
     }
 
-    /// Reserves fresh, non-colliding `(package_id, type_tag_base, type_index_base, global_base)`
-    /// ranges for a scion being grafted into `host`.
-    ///
-    /// Returns `None` if any ID/tag/type/global space is exhausted. Pending
-    /// reservations are released via [`Self::release_uncommitted_scion_reservations`]
-    /// if preparation or instantiation fails before commit, or promoted into
-    /// registered entries under the same lock in [`Self::register_scion`].
     pub(crate) fn alloc_scion_ids(
         &self,
         host: &MaterializedProgram,
@@ -583,7 +459,6 @@ impl Registry {
             inner.next_global_slot = current_globals_len;
         }
 
-        // 1. Reserve a free `package_id` without letting high legacy IDs exhaust the cursor.
         let mut pkg_candidate = inner.next_package_id;
         while inner.packages.contains_key(&pkg_candidate)
             || inner.rolled_back_packages.contains_key(&pkg_candidate)
@@ -593,8 +468,6 @@ impl Registry {
         }
         let package_id = pkg_candidate;
 
-        // 2. Reserve a contiguous `[tag_base..tag_end)` nominal tag range across both loaders
-        //    in a single sorted-interval sweep (avoiding O(N^2) rescanning on contiguous runs).
         let mut tag_base = inner.next_type_tag;
         let tag_end = if own_tags > 0 {
             let mut occupied: Vec<(u64, u64)> = inner
@@ -637,7 +510,6 @@ impl Registry {
             tag_base
         };
 
-        // 3. Reserve a contiguous `[type_base..type_end)` type-index range across both loaders.
         let mut type_base = inner.next_type_index;
         let type_end = if type_count > 0 {
             loop {
@@ -673,7 +545,6 @@ impl Registry {
             type_base
         };
 
-        // 4. Reserve `[global_base..global_base + own_globals)` without growing `Runtime::globals`.
         let (global_base, new_next_global, free_pos) = if own_globals == 0 {
             (inner.next_global_slot, inner.next_global_slot, None)
         } else if let Some(pos) = inner
@@ -692,7 +563,6 @@ impl Registry {
             (base, next, None)
         };
 
-        // Commit all four reservations atomically (infallible past this point).
         inner.reserved_package_ids.insert(package_id);
         inner.next_package_id = package_id.saturating_add(1);
         if own_tags > 0 {
@@ -722,9 +592,6 @@ impl Registry {
         Some((package_id, tag_base, type_base, global_base))
     }
 
-    /// Releases all pending reservations held by an uncommitted scion graft
-    /// (package ID, nominal tag range, type-index range, and global slot range)
-    /// while leaving monotonic allocation cursors intact.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn release_uncommitted_scion_reservations(
         &self,
@@ -792,8 +659,6 @@ impl Registry {
         }
     }
 
-    /// Registers a grafted scion's arena, packages, class hooks, type templates,
-    /// and foreign-interface `impl_rules` (CAS-appended onto `dynamic_rules`).
     pub(crate) fn register_scion(&self, host: &MaterializedProgram, params: RegisterScionParams) {
         let mut inner = self.write();
         inner.index_host(host);
@@ -844,9 +709,6 @@ impl Registry {
                 }
             }
 
-            // Any `impl_rules` entry whose target `InterfaceObject` lives
-            // outside this scion's arena is a foreign interface: CAS-append the
-            // new rules onto `iface.dynamic_rules()`.
             for MapEntry {
                 key: iface_ptr,
                 value: rules_list,
@@ -882,16 +744,12 @@ impl Registry {
                     .dynamic_rules()
                     .replace(prev_table, table)
                     .expect("single writer under DynamicPackages lock");
-                // On single-threaded stackless WASM free superseded rule tables immediately;
-                // on multi-worker native builds retain them in `inner.rule_tables` until
-                // `Registry::release` so lock-free readers in `read_dynamic_rules` cannot race.
                 #[cfg(stackless)]
                 if let Some(old) = prev_table {
                     let old_addr = old.addr().as_ptr() as usize;
                     if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                         let layout = std::alloc::Layout::from_size_align(old_size, 16)
                             .expect("rule table layout");
-                        // SAFETY: single-threaded stackless build; atomic swap already published.
                         unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
                     }
                 }
@@ -917,8 +775,6 @@ impl Registry {
             inner.pending_rollbacks.insert(params.package_id, rb);
         }
 
-        // Promote pending type/tag/global reservations into the registered tables
-        // under this same write lock so no window exists where neither protects them.
         let tag_end = params
             .tag_base
             .checked_add(u64::from(params.own_tags))
@@ -968,8 +824,6 @@ impl Registry {
         });
 
         let has_hooks = !inner.class_hooks.is_empty();
-        // Store fast-path flags while holding the registry write lock so an
-        // older hookless snapshot can never overwrite a newer concurrent hook.
         self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
         self.has_dynamic_programs.store(true, Ordering::Release);
         if had_appended_rules {
@@ -978,7 +832,6 @@ impl Registry {
         drop(inner);
     }
 
-    /// A dynamically loaded (published) package by runtime id.
     pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
         let inner = self.read();
         inner
@@ -988,11 +841,6 @@ impl Registry {
             .map(|(_, p)| *p)
     }
 
-    /// Resolves a package by its runtime id across both host packages (honoring
-    /// any explicit `host_keys.packages` runtime-id mapping) and dynamically
-    /// registered packages (including staged packages currently running `$init`
-    /// and rolled-back packages whose escaped callables may still run, while
-    /// [`Self::package`] and [`Self::loaded_packages`] remain published-only).
     pub(crate) fn package_by_runtime_id(
         &self,
         id: u32,
@@ -1018,13 +866,10 @@ impl Registry {
         host_packages.get(id as usize).copied().or_else(dyn_pkg)
     }
 
-    /// The dynamically loaded packages, in load order, with their runtime ids.
     pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
         self.read().loaded.clone()
     }
 
-    /// The dynamically loaded programs, for reflection over their
-    /// declarations.
     pub fn for_each_program(&self, mut f: impl FnMut(&MaterializedProgram)) {
         let inner = self.read();
         for entry in &inner.programs {
@@ -1161,8 +1006,6 @@ impl Inner {
                 return Err(LoadError::RetainedClassTagReuse(cls.type_tag));
             }
             if let Some(existing) = self.classes.get(&cls.type_tag).copied() {
-                // SAFETY: `existing` is a live `ClassObject` registered in
-                // the host or dynamic arena for the lifetime of the runtime.
                 let existing_ref = unsafe { existing.as_ref() };
                 let existing_fields = existing_ref.fields();
                 if *existing_ref.type_args() != cls.type_args
@@ -1234,19 +1077,6 @@ impl Inner {
     }
 }
 
-/// Registers a dynamically loaded program module with the running program
-/// and returns its package. Its `$init` has not run.
-///
-/// Grows the runtime's global slots when the module uses slots past the
-/// current end, refreshes `worker`'s cached global pointer, and invalidates
-/// `worker`'s virtual-call cache whenever dynamic impl rules are appended.
-///
-/// # Safety
-///
-/// The module's code, tables, and function pointers must stay valid for the
-/// life of the runtime, `tables` must be the module's writable runtime
-/// tables, and no other thread may run compiled code or a collection during
-/// the call.
 pub unsafe fn register_dynamic_program(
     worker: &mut OSWorker,
     module: DynamicModule<'_>,
@@ -1254,13 +1084,6 @@ pub unsafe fn register_dynamic_program(
     unsafe { register_dynamic_program_with_publish(worker, module, true) }
 }
 
-/// Like [`register_dynamic_program`], but lets callers defer publishing the
-/// package into `DynamicPackages::loaded_packages()` until `$init` succeeds
-/// (via `DynamicPackages::publish_package`, or rollback via
-/// `DynamicPackages::rollback_package` if `$init` fails).
-///
-/// # Safety
-/// Same requirements as [`register_dynamic_program`].
 pub unsafe fn register_dynamic_program_with_publish(
     worker: &mut OSWorker,
     module: DynamicModule<'_>,
@@ -1332,13 +1155,11 @@ pub unsafe fn register_dynamic_program_with_publish(
         }
     }
 
-    // SAFETY: the caller's contract.
     let BoundMaterialization {
         mut program,
         appended_rules,
     } = unsafe { materialize_bound(&meta, module.fn_ptrs, module.tables, &binding) };
 
-    // Record every created declaration under its identity.
     let mut rollback = (!publish_immediately).then(PackageRollback::default);
     for (ci, cls) in program.classes().iter().enumerate() {
         if binding.classes[ci].is_none() {
@@ -1404,9 +1225,6 @@ pub unsafe fn register_dynamic_program_with_publish(
     for (pi, &id) in module.keys.packages.iter().enumerate() {
         if binding.packages[pi].is_none() {
             let pkg = program.packages()[pi];
-            // Record the legacy ID in `reserved_package_ids` without advancing
-            // `next_package_id`, so arbitrary high legacy IDs (e.g. `u32::MAX`)
-            // cannot exhaust the Scion allocation cursor.
             inner.reserved_package_ids.insert(id);
             inner.packages.insert(id, pkg);
             if publish_immediately {
@@ -1417,7 +1235,6 @@ pub unsafe fn register_dynamic_program_with_publish(
         }
     }
 
-    // Append new rules of existing interfaces to their dynamic rules.
     let had_appended_rules = !appended_rules.is_empty();
     for (iface, rules) in appended_rules {
         if let Some(rb) = rollback.as_mut() {
@@ -1437,23 +1254,17 @@ pub unsafe fn register_dynamic_program_with_publish(
             .replace(prev_table, table)
             .expect("single writer under DynamicPackages lock");
 
-        // Free superseded dynamic rule tables immediately on single-threaded
-        // stackless WASM; on multi-worker native builds retain them in
-        // `inner.rule_tables` until `Registry::release` so lock-free readers in
-        // `read_dynamic_rules` cannot race with deallocation.
         #[cfg(stackless)]
         if let Some(old) = prev_table {
             let old_addr = old.addr().as_ptr() as usize;
             if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                 let layout =
                     std::alloc::Layout::from_size_align(old_size, 16).expect("rule table layout");
-                // SAFETY: single-threaded stackless build; atomic swap already published.
                 unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
             }
         }
     }
 
-    // Attach the compile surface.
     let package = inner
         .packages
         .get(&module.package_id)
@@ -1463,8 +1274,6 @@ pub unsafe fn register_dynamic_program_with_publish(
         let ptr = NonNull::new(bytes.as_ptr().cast_mut()).expect("boxed slice is non-null");
         let surface = unsafe { PackageSurface::from_raw_parts(ptr, bytes.len()) };
         inner.surfaces.insert(module.package_id, bytes);
-        // SAFETY: the package was created by this load and nothing else
-        // refers to it yet.
         unsafe {
             (*package.addr().cast::<PackageObject>().as_ptr()).surface =
                 bex2_heap_types::ArenaOption::Some(surface);
@@ -1475,8 +1284,6 @@ pub unsafe fn register_dynamic_program_with_publish(
         inner.pending_rollbacks.insert(module.package_id, rb);
     }
 
-    // Claim any newly defined legacy global slots so subsequent Scion grafts
-    // cannot allocate them from `free_global_ranges` or `next_global_slot`.
     for g in &meta.globals {
         if binding
             .packages
@@ -1510,8 +1317,6 @@ pub unsafe fn register_dynamic_program_with_publish(
         type_end,
         resources: None,
     });
-    // Store fast-path flags while holding the registry write lock so an older
-    // snapshot can never overwrite a newer concurrent registration.
     if has_hooks {
         host.dynamic_packages()
             .has_dynamic_hooks
@@ -1523,8 +1328,6 @@ pub unsafe fn register_dynamic_program_with_publish(
     drop(inner);
 
     if had_appended_rules {
-        // Invalidate per-worker virtual-call caches so newly loaded impl rules
-        // are observed immediately on all workers.
         host.dynamic_packages()
             .virtual_cache_epoch
             .fetch_add(1, Ordering::AcqRel);
@@ -1533,7 +1336,6 @@ pub unsafe fn register_dynamic_program_with_publish(
 
     let globals_end = module.globals_end as usize;
     if globals_end > worker.runtime().globals_raw_parts().1 {
-        // SAFETY: the caller excludes other running code and collections.
         unsafe { worker.runtime().grow_globals(globals_end) };
         worker.refresh_globals();
     }
@@ -1570,7 +1372,6 @@ fn alloc_rule_table(
 ) -> (ThinPtr<ImplRuleTableObject>, NonNull<u8>, usize) {
     let size = impl_rule_table_alloc_size(rules.len());
     let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
-    // SAFETY: the layout has a non-zero size.
     let raw = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
         .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
     let len = std::num::NonZeroU32::new(u32::try_from(rules.len()).expect("rule count fits"))

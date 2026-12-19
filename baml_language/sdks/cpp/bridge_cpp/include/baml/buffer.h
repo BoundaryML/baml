@@ -9,7 +9,6 @@
 namespace baml {
 namespace detail {
 
-// RAII owner for a BamlBuffer returned by the C ABI. Frees with free_buffer().
 class owned_buffer {
  public:
   explicit owned_buffer(BamlBuffer buf) : buf_(buf) {}
@@ -49,7 +48,7 @@ class owned_buffer {
   BamlBuffer buf_;
 };
 
-}  // namespace detail
-}  // namespace baml
+}
+}
 
-#endif  // BAML_BUFFER_H_
+#endif

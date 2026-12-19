@@ -1,16 +1,3 @@
-"""Workload loader.
-
-A workload is a directory under ``workloads/<category>/<slug>/``:
-
-    bench.toml   name, description, expected output, jobs and warmup per trial
-    main.baml    the BAML program; ``main()`` performs one job
-    main.py      the same program in Python; ``main()`` returns the same value
-    main.js      the same program in JavaScript (node and bun)
-    main.go      the same program in Go; ``Main()`` returns the same value (optional)
-
-``main()`` must be deterministic: every implementation returns the value in
-``bench.toml``'s ``expect``, and every trial is checked against it.
-"""
 
 import sys
 import tomllib
@@ -18,7 +5,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SOURCES = {"baml": "main.baml", "python": "main.py", "js": "main.js"}
-# Ports a workload may lack; a row without its port is drawn as unavailable.
 OPTIONAL_SOURCES = {"go": "main.go"}
 REQUIRED = ("name", "description", "expect")
 
@@ -28,7 +14,6 @@ def workloads_dir():
 
 
 def load_workload(path):
-    """Load one workload directory. Raises ValueError on a malformed workload."""
     path = Path(path)
     meta_path = path / "bench.toml"
     with open(meta_path, "rb") as f:
@@ -46,9 +31,6 @@ def load_workload(path):
     category = path.parent.name
     return {
         "id": f"{category}/{path.name}",
-        # `category::name` is the stable identity: divan bench names and
-        # saved baselines are derived from it, so renaming a workload breaks
-        # its history.
         "name": f"{category}::{meta['name']}",
         "category": category,
         "description": meta["description"],
@@ -64,7 +46,6 @@ def load_workload(path):
 
 
 def load_workloads(directory=None):
-    """Every workload under ``directory``, ordered by category then slug."""
     wdir = Path(directory) if directory else workloads_dir()
     if not wdir.is_dir():
         sys.exit(f"workloads directory not found: {wdir}")
@@ -82,7 +63,6 @@ def load_workloads(directory=None):
 
 
 def select(workloads, filters):
-    """Workloads whose id or name contains any of ``filters`` (case-insensitive)."""
     if not filters:
         return workloads
     fs = [f.lower() for f in filters]

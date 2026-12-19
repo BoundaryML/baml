@@ -1,9 +1,3 @@
-"""Shared callable dispatch contracts; names/assertions match every SDK port.
-
-Use the language's supported entry and callback forms. These cases require
-observable results/completion, not a specific thread, loop, or context carrier.
-Python-only environment assertions live in test_callback_dispatch_python_only.
-"""
 
 import asyncio
 
@@ -104,7 +98,6 @@ async def test_cancelled_waiter_does_not_end_host_execution():
             try:
                 await release.wait()
             except asyncio.CancelledError:
-                # Cooperative cancellation still has to unwind host cleanup.
                 await release.wait()
             finally:
                 exits.append(value)
@@ -122,7 +115,7 @@ async def test_cancelled_waiter_does_not_end_host_execution():
             assert not exited.is_set()
             release.set()
             await asyncio.wait_for(exited.wait(), 3)
-            await asyncio.sleep(0)  # Let the adapter observe actual host exit.
+            await asyncio.sleep(0)
             assert exits == [6]
             assert pending.cancelled()
             assert await baml.call_int_callback(lambda value: value + 1, 7) == 8

@@ -1,25 +1,3 @@
-//! Tests of the stackless execution model, run natively with
-//! `RUSTFLAGS="--cfg baml_stackless"` (see `build.rs`).
-//!
-//! The "compiled" functions here are hand-written Rust that follows the frame
-//! protocol of `WASM_BACKEND.md` ("Linear-memory frames", "Suspension"):
-//!
-//! - A function is called with its caller's frame pointer `fp`, or with
-//!   `my | 1` when the driver resumes it through its resume thunk.
-//! - On a normal entry it checks `my = fp - FRAME` against
-//!   `worker.stack_limit`, stores the site id at `my` before every call that
-//!   can suspend or collect, and sets `worker.top_fp = my` before calling the
-//!   runtime.
-//! - After every such call it checks the suspending byte and returns at once
-//!   if it is set.
-//! - In resume mode it dispatches on the site id stored in its frame and loads
-//!   the call's result from `worker.resume_value`.
-//! - A resume thunk calls the function in resume mode and boxes its result
-//!   into `worker.resume_value`.
-//!
-//! Each test registers the same site table (sites 1..) and a resume
-//! dispatcher that maps thunk indexes to the thunks below.
-
 #![cfg(stackless)]
 #![allow(
     unsafe_code,
@@ -49,11 +27,6 @@ use bex2_scheduler::{
     stackless::{active_worker, safepoint_or_overflow, safepoint_poll, set_resume_dispatch},
 };
 
-// ============================================================================
-// Harness
-// ============================================================================
-
-// Site ids (the module's site base is 1).
 const S_YT_A: u32 = 1;
 const S_YT_B: u32 = 2;
 const S_LEAF: u32 = 3;
@@ -67,7 +40,6 @@ const S_REC: u32 = 10;
 const S_LOOP_POLL: u32 = 11;
 const S_GC: u32 = 12;
 
-// Resume thunk indexes (0 means "cannot suspend").
 const T_YT: u32 = 1;
 const T_LEAF: u32 = 2;
 const T_MID: u32 = 3;
@@ -98,21 +70,21 @@ fn site_table() -> Vec<SiteDesc> {
         }],
     };
     vec![
-        plain(T_YT),                // 1 S_YT_A
-        plain(T_YT),                // 2 S_YT_B
-        plain(T_LEAF),              // 3 S_LEAF
-        plain(T_MID),               // 4 S_MID
-        plain(T_TOP),               // 5 S_TOP
-        plain(T_THROW),             // 6 S_THROW
-        plain(T_CATCH),             // 7 S_CATCH
-        value_at_16(T_SPAWN_AWAIT), // 8 S_SPAWN_AWAIT
-        plain(T_SLEEP),             // 9 S_SLEEP
+        plain(T_YT),
+        plain(T_YT),
+        plain(T_LEAF),
+        plain(T_MID),
+        plain(T_TOP),
+        plain(T_THROW),
+        plain(T_CATCH),
+        value_at_16(T_SPAWN_AWAIT),
+        plain(T_SLEEP),
         SiteDesc {
             frame_size: 64,
             resume_thunk: T_REC,
             slots: vec![],
-        }, // 10 S_REC
-        plain(T_LOOP),              // 11 S_LOOP_POLL
+        },
+        plain(T_LOOP),
         SiteDesc {
             frame_size: FRAME48,
             resume_thunk: T_GC,
@@ -126,7 +98,7 @@ fn site_table() -> Vec<SiteDesc> {
                     kind: SlotKind::RawPointer,
                 },
             ],
-        }, // 12 S_GC
+        },
     ]
 }
 
@@ -203,7 +175,6 @@ fn suspending() -> bool {
     w().is_suspending()
 }
 
-/// Prologue: returns the new frame, or `None` after raising `StackOverflow`.
 unsafe fn enter(fp: usize, size: u32) -> Option<usize> {
     let my = fp - size as usize;
     let limit = w().saved_stack_limit() as usize;
@@ -211,7 +182,6 @@ unsafe fn enter(fp: usize, size: u32) -> Option<usize> {
         safepoint_or_overflow(w());
         return None;
     }
-    // Zero the frame like compiled code's prologue does for reference slots.
     unsafe { ptr::write_bytes(my as *mut u8, 0, size as usize) };
     Some(my)
 }
@@ -233,7 +203,6 @@ unsafe fn value_slot(my: usize, off: usize) -> *mut Value {
     (my + off) as *mut Value
 }
 
-/// Splits a raw `fp` argument into the frame and whether this is a resume.
 fn mode(fp: usize) -> (usize, bool) {
     (fp & !1, fp & 1 != 0)
 }
@@ -279,11 +248,6 @@ macro_rules! boot {
     };
 }
 
-// ============================================================================
-// Fake compiled functions
-// ============================================================================
-
-/// Yields, adds 10, yields again, returns twice the sum.
 unsafe fn f_yield_twice(fp: usize, x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let (my, mut stage) = if resume {
@@ -316,7 +280,6 @@ unsafe fn f_yield_twice(fp: usize, x: i64) -> i64 {
 thunk!(t_yield_twice, f_yield_twice);
 boot!(boot_yield_twice, f_yield_twice);
 
-/// Yields once and returns `x + 1`.
 unsafe fn f_leaf(fp: usize, x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let my = if resume {
@@ -337,7 +300,6 @@ unsafe fn f_leaf(fp: usize, x: i64) -> i64 {
 }
 thunk!(t_leaf, f_leaf);
 
-/// Calls `f_leaf(x)` and returns ten times the result.
 unsafe fn f_mid(fp: usize, x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let r = if resume {
@@ -357,7 +319,6 @@ unsafe fn f_mid(fp: usize, x: i64) -> i64 {
 }
 thunk!(t_mid, f_mid);
 
-/// Calls `f_mid(x)` and adds 5.
 unsafe fn f_top(fp: usize, x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let r = if resume {
@@ -378,7 +339,6 @@ unsafe fn f_top(fp: usize, x: i64) -> i64 {
 thunk!(t_top, f_top);
 boot!(boot_top, f_top);
 
-/// Yields, then raises a panic after it is resumed.
 unsafe fn f_throw(fp: usize, _x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     if !resume {
@@ -397,7 +357,6 @@ unsafe fn f_throw(fp: usize, _x: i64) -> i64 {
 thunk!(t_throw, f_throw);
 boot!(boot_throw, f_throw);
 
-/// Calls `f_throw` and catches the exception: returns 99 if one arrived.
 unsafe fn f_catch(fp: usize, _x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let r = if resume {
@@ -422,7 +381,6 @@ unsafe fn f_catch(fp: usize, _x: i64) -> i64 {
 thunk!(t_catch, f_catch);
 boot!(boot_catch, f_catch);
 
-/// Child task body for `f_spawn_await`: runs `f_yield_twice(1)` (= 22).
 unsafe extern "C" fn boot_child(
     _worker: *mut c_void,
     _args: *const Value,
@@ -438,7 +396,6 @@ unsafe extern "C" fn boot_child(
     unsafe { *out = Value::int(r) };
 }
 
-/// Child task body that sleeps for a long time (for cancellation).
 unsafe extern "C" fn boot_long_sleep(
     _worker: *mut c_void,
     _args: *const Value,
@@ -460,9 +417,6 @@ fn closure_for(boot: bex2_abi::TrampolineFn) -> Value {
     unsafe { w().alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &[]) }
 }
 
-/// `x == 0`: spawns `boot_child` and awaits its future.
-/// `x == 1`: spawns `boot_long_sleep`, yields, cancels it, and awaits it;
-/// returns 1 if the await raised the cancellation.
 unsafe fn f_spawn_await(fp: usize, x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     if !resume {
@@ -470,7 +424,6 @@ unsafe fn f_spawn_await(fp: usize, x: i64) -> i64 {
             return 0;
         };
         unsafe { *i64_slot(my, 8) = x };
-        // `spawn` may collect, so the frame is current first.
         unsafe { set_site(my, S_SPAWN_AWAIT) };
         let entry = closure_for(if x == 0 { boot_child } else { boot_long_sleep });
         let (eh, ep) = value_to_parts(entry);
@@ -480,9 +433,6 @@ unsafe fn f_spawn_await(fp: usize, x: i64) -> i64 {
         }
         unsafe { *value_slot(my, 16) = fut };
         if x == 1 {
-            // Cancel right away: the child has not run yet, so this also
-            // covers cancelling a task that never started. The suspended case
-            // is covered by `cancels_a_suspended_task`.
             let (fh, fp_) = value_to_parts(fut);
             unsafe { baml_rt_future_cancel(ptr::from_mut(w()), fh, fp_) };
         }
@@ -503,7 +453,6 @@ unsafe fn f_spawn_await(fp: usize, x: i64) -> i64 {
 thunk!(t_spawn_await, f_spawn_await);
 boot!(boot_spawn_await, f_spawn_await);
 
-/// Sleeps `ns` nanoseconds and returns 1.
 unsafe fn f_sleep(fp: usize, ns: i64) -> i64 {
     let (fp, resume) = mode(fp);
     if !resume {
@@ -525,8 +474,6 @@ unsafe fn f_sleep(fp: usize, ns: i64) -> i64 {
 thunk!(t_sleep, f_sleep);
 boot!(boot_sleep, f_sleep);
 
-/// Recurses `n` levels with 64-byte frames, yielding every 100 levels; returns
-/// the depth reached.
 unsafe fn f_rec(fp: usize, n: i64) -> i64 {
     let (fp, resume) = mode(fp);
     if resume {
@@ -553,8 +500,6 @@ boot!(boot_rec, f_rec);
 
 static LOG: Mutex<Vec<i64>> = Mutex::new(Vec::new());
 
-/// Loops `iterations` times logging `id` each time, with a back-edge fuel
-/// poll that yields when `baml_rt_safepoint_poll` asks.
 unsafe fn f_loop(fp: usize, arg: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let my = if resume {
@@ -576,7 +521,6 @@ unsafe fn f_loop(fp: usize, arg: i64) -> i64 {
         }
         LOG.lock().unwrap().push(id);
         unsafe { *i64_slot(my, 16) = i + 1 };
-        // Back edge: spend fuel, poll when it runs out.
         let fuel = w().fuel() - 1;
         w().set_fuel(fuel);
         if fuel <= 0 && safepoint_poll(w()) != 0 {
@@ -593,10 +537,6 @@ boot!(boot_loop, f_loop);
 
 static GC_ADDRS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-/// Allocates a string, keeps it in a `Value` slot and its raw address in a
-/// raw-pointer slot, collects while running, yields (the driver's caller
-/// collects again while the task is suspended), and checks both slots after
-/// resuming. Returns the string's length.
 unsafe fn f_gc(fp: usize, _x: i64) -> i64 {
     let (fp, resume) = mode(fp);
     let my = if resume {
@@ -611,7 +551,6 @@ unsafe fn f_gc(fp: usize, _x: i64) -> i64 {
         let raw = s.as_ptr().unwrap().addr().as_ptr() as usize;
         unsafe { *(my as *mut usize).byte_add(8) = raw };
         GC_ADDRS.lock().unwrap().push(raw);
-        // A collection while this frame is the running task's top frame.
         let _ = w().collect(0);
         let after = unsafe { (*value_slot(my, 16)).as_ptr().unwrap().addr().as_ptr() as usize };
         GC_ADDRS.lock().unwrap().push(after);
@@ -636,10 +575,6 @@ unsafe fn f_gc(fp: usize, _x: i64) -> i64 {
 }
 thunk!(t_gc, f_gc);
 boot!(boot_gc, f_gc);
-
-// ============================================================================
-// Tests
-// ============================================================================
 
 unsafe extern "C" fn boot_add_one(
     _worker: *mut c_void,
@@ -751,7 +686,6 @@ fn sleep_uses_clock_and_driver_reports_deadline() {
     assert_eq!(e.returned_int(id), 1);
 }
 
-/// Child body that sleeps for 1000 ns.
 unsafe extern "C" fn boot_short_sleep_child(
     _worker: *mut c_void,
     _args: *const Value,
@@ -771,8 +705,6 @@ unsafe extern "C" fn boot_short_sleep_child(
 fn cancels_a_suspended_task() {
     set_monotonic_clock(fake_clock);
     let mut e = env();
-    // Spawn a sleeping child from outside any task, through a root that only
-    // spawns and returns its future.
     let spawner = unsafe {
         e.sched
             .spawn_root_task(boot_spawn_only, vec![Value::int(0)], vec![])
@@ -789,7 +721,6 @@ fn cancels_a_suspended_task() {
         other => panic!("spawner: {other:?}"),
     };
     let pin = e.sched.pin_values(vec![fut]);
-    // The child is now parked in its sleep. Cancel it.
     let fut = e.sched.pinned_values(pin)[0];
     let (fh, fp) = value_to_parts(fut);
     assert_eq!(
@@ -849,7 +780,6 @@ fn fuel_exhaustion_yields_between_tasks() {
     assert_eq!(e.returned_int(b), 2);
     let log = LOG.lock().unwrap().clone();
     assert_eq!(log.len(), 18);
-    // With 3 fuel per slice, the tasks alternate in runs of three.
     assert_eq!(&log[..6], &[1, 1, 1, 2, 2, 2]);
     assert_eq!(&log[6..12], &[1, 1, 1, 2, 2, 2]);
 }
@@ -858,21 +788,15 @@ fn fuel_exhaustion_yields_between_tasks() {
 fn moving_collection_updates_suspended_frames() {
     let mut e = env();
     let id = e.root(boot_gc, 0);
-    // First run: the task allocates, collects while running, and yields; the
-    // driver requeues it, so run it as part of the same pass only after a
-    // collection from outside. Use a budget of zero to stop after one item.
     let status = e.sched.run_until_idle(&mut e.worker, Some(0));
     assert_eq!(status, DriverStatus::Yielded);
     assert!(matches!(e.sched.root_outcome(id), RootTaskOutcome::Pending));
-    // Collect while the task is suspended: its frame is found from its saved
-    // stack pointer.
     let _ = e.worker.collect(0);
     let _ = e.worker.collect(0);
     e.run();
     assert_eq!(e.returned_int(id), "hello, frames".len() as i64);
     let addrs = GC_ADDRS.lock().unwrap().clone();
     assert_eq!(addrs.len(), 3);
-    // The collector moved the young string at least once.
     assert!(
         addrs[0] != addrs[1] || addrs[1] != addrs[2],
         "string never moved: {addrs:x?}"

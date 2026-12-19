@@ -1,19 +1,3 @@
-//! The heap collection policy a publisher bakes into a packed program.
-//!
-//! ```toml
-//! [build.gc]
-//! growth = 2          # a multiple of the data that survived; 0.25 to 1000
-//! min_growth = "4MiB" # B, KiB, MiB or GiB; at least 1MiB
-//!
-//! [build.env_var_names]  # optional: the names the program reads instead
-//! BAML_GC_GROWTH = "ACME_GC_GROWTH"
-//! BAML_GC_MIN_GROWTH = "ACME_GC_MIN_GROWTH"
-//! ```
-//!
-//! Values stay unset when the manifest omits them, so the runtime's default
-//! (or a future default derived from the deployment's memory limit) applies.
-//! The program always reads the two variables it carries, standard or
-//! renamed: an operator can override the publisher, as with `BAML_TELEMETRY`.
 use bex_engine::gc_settings::{
     GROWTH_ENV_VAR, GcConfig, GcSettings, Growth, MIN_GROWTH_ENV_VAR, parse_min_growth,
 };
@@ -21,18 +5,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::pack_env::{taken_names, valid_env_var};
 
-/// Serialized in [`crate::PackEnvelope`]. Raw numbers, validated again when the
-/// host turns them into an engine config, since a decoded artifact can bypass
-/// [`PackGc::from_manifest`].
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PackGc {
-    /// `growth` in hundredths (`2.5` is 250); `None` when not set.
     pub growth_hundredths: Option<u32>,
-    /// `min_growth` in bytes; `None` when not set.
     pub min_growth_bytes: Option<u64>,
-    /// The variable that overrides `growth` at startup.
     pub growth_env_var: String,
-    /// The variable that overrides `min_growth` at startup.
     pub min_growth_env_var: String,
 }
 
@@ -54,7 +31,6 @@ pub struct PackGcError(pub String);
 const GC_FIELDS: &[&str] = &["growth", "min_growth"];
 
 impl PackGc {
-    /// Read `[build.gc]` and the GC entries of `[build.env_var_names]`.
     pub fn from_manifest(manifest: &toml::Value) -> Result<Self, PackGcError> {
         if let Some(pack) = manifest.get("pack").and_then(toml::Value::as_table) {
             if pack.contains_key("gc") {
@@ -145,8 +121,6 @@ impl PackGc {
                         })?;
                     name.clone_into(output);
                 }
-                // A GC variable renamed to the other one's standard name would read
-                // a value meant for the other setting (a swap of the two included).
                 for (key, name, other) in [
                     (GROWTH_ENV_VAR, &gc.growth_env_var, MIN_GROWTH_ENV_VAR),
                     (MIN_GROWTH_ENV_VAR, &gc.min_growth_env_var, GROWTH_ENV_VAR),
@@ -169,9 +143,6 @@ impl PackGc {
                 }
             }
         }
-        // Always check collisions against `[telemetry.build.env_var_names]` and
-        // other bindings, even when `[build]` or `[build.env_var_names]` is
-        // absent and GC vars use their defaults.
         let taken = taken_names(manifest, &[GROWTH_ENV_VAR, MIN_GROWTH_ENV_VAR]);
         for name in [&gc.growth_env_var, &gc.min_growth_env_var] {
             if taken.iter().any(|other| other.eq_ignore_ascii_case(name)) {
@@ -183,8 +154,6 @@ impl PackGc {
         Ok(gc)
     }
 
-    /// The engine input for this program. Fails on values no manifest could
-    /// have produced.
     pub fn engine_config(&self) -> Result<GcConfig, PackGcError> {
         let corrupt = |error: &dyn std::fmt::Display| {
             PackGcError(format!("packed program has an invalid GC setting: {error}"))
@@ -324,7 +293,6 @@ mod tests {
             parse("[build.gc]\ngrowth = \"fast\"").unwrap_err().0,
             "build.gc.growth: growth is a number, not a string; write `growth = 2.5` without quotes."
         );
-        // Exact values with trailing zeros are fine.
         assert_eq!(
             parse("[build.gc]\ngrowth = 2.500")
                 .unwrap()
@@ -344,8 +312,6 @@ mod tests {
                 .0,
             "build.env_var_names.BAML_GC_MIN_GROWTH: `BAML_GC_GROWTH` is the standard name of the other GC variable; use a name of its own (for example, \"ACME_GC_MIN_GROWTH\")."
         );
-        // Like telemetry's renames, any well-formed name is accepted, `PATH`
-        // included: names are checked for shape and collisions only.
         assert_eq!(
             parse("[build.env_var_names]\nBAML_GC_GROWTH = \"PATH\"")
                 .unwrap()
@@ -354,8 +320,6 @@ mod tests {
         );
     }
 
-    /// What the host does with the envelope: the baked values reach the heap's
-    /// settings, the carried names override them, and anything else is ignored.
     #[test]
     fn the_host_reads_baked_values_under_the_carried_names() {
         let gc = parse(

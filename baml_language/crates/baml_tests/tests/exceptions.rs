@@ -1,9 +1,3 @@
-//! Exception handling tests: catch/throw/panic semantics.
-//!
-//! Tests here require Rust-side infrastructure: bytecode patching, insta snapshots of
-//! traceback text, and assertions on host-boundary `EngineError` /
-//! `BexExternalValue` shapes for throws/panics that escape to the host.
-
 use std::sync::Arc;
 
 use baml_tests::{
@@ -13,10 +7,6 @@ use baml_tests::{
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use bex_vm_types::{Instruction, Object, ObjectIndex};
 use sys_native::SysOpsExt;
-
-// ============================================================================
-// §VM — bytecode-level panic regression tests
-// ============================================================================
 
 #[tokio::test]
 async fn catch_stale_field_slot_invalid_field_access() {
@@ -62,7 +52,6 @@ async fn catch_stale_field_slot_invalid_field_access() {
         panic!("user.oob should be a function");
     };
 
-    // Replacing the instruction stream also invalidates its PC-indexed metadata.
     func.bytecode = bex_vm_types::Bytecode {
         instructions: vec![
             Instruction::AllocInstance {
@@ -90,10 +79,6 @@ async fn catch_stale_field_slot_invalid_field_access() {
 
     assert_eq!(result, Ok(BexExternalValue::Int(1)));
 }
-
-// ============================================================================
-// §N — Stack trace tests
-// ============================================================================
 
 #[tokio::test]
 async fn exception_stack_trace_through_closures() {
@@ -152,9 +137,6 @@ function main() -> int {
     "#);
 }
 
-/// B-623 regression: an uncaught `throw` of an error instance must surface the
-/// value's readable rendering, not the Rust `Debug` shape (`Instance { class_name,
-/// type_args, fields }`, `QualifiedTypeName`).
 #[tokio::test]
 async fn uncaught_throw_renders_readable_error_not_debug() {
     let output = baml_test!(
@@ -171,24 +153,11 @@ function main() -> void {
         rendered.contains(r#"uncaught throw: baml.errors.Io {message: "boom"}"#),
         "expected readable render, got: {rendered}"
     );
-    // Must not leak Rust `Debug` internals.
     for leak in ["Instance {", "QualifiedTypeName", "String(\"boom\")"] {
         assert!(!rendered.contains(leak), "leaked `{leak}` in: {rendered}");
     }
 }
 
-// ============================================================================
-// §N+1 — catch (e, stack_trace) binding
-// ============================================================================
-
-// ============================================================================
-// §N+3 — Regression (B-613): a panic escaping to the host must bypass the
-// outer function's declared `throws` contract.
-// ============================================================================
-
-/// Assert that an uncaught throw surfaced from `main` is a clean panic
-/// `Instance` of `expected_class` (not wrapped in a union and not a leaked
-/// engine error).
 fn assert_clean_panic(output: &baml_tests::engine::TestOutput, expected_class: &str) {
     let Err(bex_engine::EngineError::UnhandledThrow { value, .. }) = &output.result else {
         panic!("expected UnhandledThrow, got: {:?}", output.result);
@@ -199,12 +168,6 @@ fn assert_clean_panic(output: &baml_tests::engine::TestOutput, expected_class: &
     assert_eq!(class_name, expected_class);
 }
 
-/// The canonical B-613 repro: a `StackOverflow` panic unwinds out of a function
-/// whose `throws` clause is a 2+-member union. Before the fix the engine
-/// re-typed the escaping panic against the declared union (via
-/// `find_matching_member`, which never matches a panic value) and
-/// leaked an internal `EngineError::TypeMismatch` naming `QualifiedTypeName`.
-/// It must instead surface the clean `baml.panics.StackOverflow`.
 #[tokio::test]
 async fn union_throws_panic_escapes_as_clean_panic() {
     let output = baml_test!(
@@ -221,12 +184,6 @@ function main() -> int {
     assert_clean_panic(&output, "baml.panics.StackOverflow");
 }
 
-/// Parity: a panic escaping to the host surfaces identically regardless of the
-/// outer function's `throws` shape — no-throws, single-member, 2-member union,
-/// and 3-member union all yield the same clean `baml.panics.DivisionByZero`.
-/// Uses a `DivisionByZero` panic (deterministic and cheap) rather than
-/// recursion. Before the fix only the 2+-member union shapes leaked; this
-/// documents that the asymmetry is gone.
 #[tokio::test]
 async fn panic_escapes_all_throws_shapes_identically() {
     const NO_THROWS: &str = r#"
@@ -260,11 +217,6 @@ function main() -> int { boom() }
     }
 }
 
-/// A `baml.panics.Exit { code }` escaping a 2-member union `throws` must still
-/// funnel through the clean process-exit path (`extract_exit_code`) rather than
-/// tripping the union re-typing — the panic bypass routes it through
-/// `vm_value_to_owned`, so Exit is recognized and surfaces as
-/// `EngineError::Exit { code }`.
 #[tokio::test]
 async fn exit_panic_escapes_union_throws_as_clean_exit() {
     let output = baml_test!(
@@ -284,10 +236,6 @@ function main() -> int {
     assert_eq!(code, 3);
 }
 
-/// Guard against over-bypassing: a *genuine* in-contract error (a real
-/// `baml.errors.ParseError` thrown and left uncaught) escaping a 2-member union
-/// `throws` must still get its proper union-metadata wrapping — the panic
-/// bypass only fires for panic values (`Class.is_panic`), not for declared throws.
 #[tokio::test]
 async fn genuine_in_contract_throw_still_wrapped_through_union() {
     let output = baml_test!(
@@ -304,8 +252,6 @@ function main() -> int {
     let Err(bex_engine::EngineError::UnhandledThrow { value, .. }) = &output.result else {
         panic!("expected UnhandledThrow, got: {:?}", output.result);
     };
-    // Genuine in-contract throws are wrapped with union metadata for the wire;
-    // panics are not. Confirm the wrapping is preserved.
     let BexExternalValue::Union { value: inner, .. } = value.as_ref() else {
         panic!("expected union-wrapped in-contract throw, got: {value:?}");
     };

@@ -77,7 +77,6 @@ const StateIcon = ({ state }: { state: string }) => {
       </svg>
     );
   }
-  // Idle: a subtle dot — keeps visual rhythm without competing for attention
   return (
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none">
       <circle cx="12" cy="12" r="3" fill="rgba(255,255,255,0.85)" />
@@ -91,12 +90,9 @@ export const BaseNode: ComponentType<NodeProps> = memo(({ data }) => {
   const theme = useGraphThemeContext();
   const chrome = getChrome(theme);
   const colors = stateStyle(theme, d.executionState);
-  // Set by the level-of-detail pass when this node hides a collapsed subgraph.
   const collapsed = d.collapsed === true;
   const collapsedCount =
     typeof d.collapsedCount === 'number' ? d.collapsedCount : 0;
-  // Deeper nodes render smaller (semantic-zoom hierarchy) — but not when a
-  // preview is shown, so the content matches the (unshrunk) layout box.
   const hasPreview =
     (d.valuePreviews?.length ?? 0) > 0 || !!d.errorMessage || !!d.hasResult;
   const s = hasPreview
@@ -124,7 +120,6 @@ export const BaseNode: ComponentType<NodeProps> = memo(({ data }) => {
           fontFamily:
             'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
           transition: 'box-shadow 120ms ease, border-color 120ms ease',
-          // A collapsed node hides a subgraph — hint that clicking expands it.
           cursor: collapsed ? 'zoom-in' : undefined,
         }}
       >

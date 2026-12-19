@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Short, paired comparison of two already-built btel_record_bench binaries.
-
-Includes telemetry-off controls. Builds are deliberately separate. Raw results
-stay in the requested local report; temporary recordings are removed. This is
-a regression smoke check on a shared machine, not a significance test.
-"""
 import argparse
 import hashlib
 import json
@@ -46,11 +40,8 @@ def measure(args):
               "samples": []}
     failure = None
     try:
-        # Put scratch on the report's filesystem, not possibly-tmpfs /tmp.
         with tempfile.TemporaryDirectory(prefix="record-smoke-", dir=args.output.parent) as scratch:
             for workload in args.workloads:
-                # Untimed warmups precede measured, interleaved pairs. The
-                # same fixed work runs in both binaries and both modes.
                 print(f"measuring {workload}", flush=True)
                 for repetition in range(-1, args.repeats):
                     modes = ["off", "btel"]

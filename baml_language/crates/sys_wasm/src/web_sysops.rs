@@ -120,7 +120,6 @@ impl WebHttp {
     }
 }
 
-/// A fetched response's body, buffered by the host and read at most once.
 #[derive(Debug)]
 struct BufferedResponseBody(Mutex<Option<Vec<u8>>>);
 
@@ -178,7 +177,6 @@ impl HttpBodyResource for BufferedResponseBody {
     }
 
     fn measure(&self, meter: &mut sys_types::Meter) {
-        // Taken once, by the read on the VM thread; nothing else locks it.
         if let Ok(body) = self.0.try_lock() {
             meter.bytes(body.as_ref().map_or(0, Vec::capacity));
         }
@@ -732,12 +730,6 @@ where
     }
 }
 
-/// The Web runtime cannot perform this operation.
-///
-/// An absent host facility is not a recoverable error value: no sysop's
-/// `throws` clause declares "this platform has no filesystem", so surfacing it
-/// as a `baml.errors.*` would escape every typed `catch` arm the caller can
-/// write. It panics with `baml.panics.HostUnavailable` instead.
 fn host_unavailable<T>(resource: &str) -> SysOpOutput<T> {
     SysOpOutput::err(VmPanic::HostUnavailable {
         resource: resource.to_string(),

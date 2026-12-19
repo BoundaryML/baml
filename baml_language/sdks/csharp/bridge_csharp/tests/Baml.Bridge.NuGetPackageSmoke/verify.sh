@@ -7,8 +7,6 @@ verify_repository_paths() (
   local repository_path_prefix
   local scan_status
 
-  # Include the path separator so a short mount point such as /work does not
-  # mistake an unrelated path segment such as /worker.rs for a repository path.
   repository_path_prefix="${repository_root%/}/"
   if grep -r -a -F -l -- "$repository_path_prefix" "$publish" > /dev/null; then
     echo "published consumer contains a repository path" >&2

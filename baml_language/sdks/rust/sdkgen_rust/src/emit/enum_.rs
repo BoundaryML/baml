@@ -1,14 +1,3 @@
-//! Enum emission: a fieldless Rust enum plus the value conversions.
-//! Variant identifiers come from the BAML variant names (respelled under
-//! `naming_convention = "language"`); the wire carries
-//! each variant's declared *value*, so both conversion directions match
-//! on the value string, never the Rust identifier. Under the `serde`
-//! feature a variant is its JSON string, its `@json.rename` or its name, as
-//! in BAML's own JSON.
-//!
-//! The impl shape is pinned by the hand-written executable spec in
-//! `bridge_rust/tests/conversions.rs`.
-
 use baml_sdkgen_types::{Enum, Name};
 use proc_macro2::TokenStream;
 use quote::quote;

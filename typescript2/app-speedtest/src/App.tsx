@@ -4,10 +4,8 @@ import { TimingChart, type Series } from "@/components/TimingChart";
 import { toPng } from "html-to-image";
 import type { ApiResponse, RunData, RefEntry, TimingResult } from "./types";
 
-// Trim the top percentile of samples (outlier removal)
 function trimTimes(times: number[], trimPct: number): number[] {
   if (trimPct <= 0 || times.length <= 2) return times;
-  // Find the cutoff value, then filter — preserves chronological order
   const sorted = [...times].sort((a, b) => a - b);
   const keep = Math.max(2, Math.ceil(sorted.length * (1 - trimPct / 100)));
   const cutoff = sorted[keep - 1];
@@ -93,7 +91,6 @@ export function App() {
       setCopying(null);
     }
   }, []);
-  // Extra language references: map of label -> {runId, runner}
   const [extraRunners, setExtraRunners] = useState<Map<string, { sel: string; runId: string; runner: string }>>(new Map());
   const didAutoSelect = useRef(false);
 
@@ -143,7 +140,6 @@ export function App() {
     return () => clearInterval(iv);
   }, []);
 
-  // Group refs by branch
   const branches = new Map<string, RefEntry[]>();
   for (const ref of data.refs) {
     if (!branches.has(ref.branch)) branches.set(ref.branch, []);
@@ -152,7 +148,6 @@ export function App() {
   const referencedRunIds = new Set(data.refs.map((r) => r.run_id));
   const orphanRuns = data.runs.filter((r) => !referencedRunIds.has(r.run_id));
 
-  // Group orphans by their branch (from cli.git.branch metadata)
   const orphansByBranch = new Map<string, RunData[]>();
   for (const run of orphanRuns) {
     const branch = run.cli?.git?.branch ?? "NO_BRANCH";
@@ -178,7 +173,6 @@ export function App() {
     categories.get(w.category)!.push({ name: w.name, category: w.category });
   }
 
-  // Pre-compute summary stats so we can show legend at the top
   let faster = 0, slower = 0, unchanged = 0;
   if (hasComparison) {
     for (const [, workloads] of categories) {
@@ -204,7 +198,6 @@ export function App() {
   const SelectButtons = ({ refStr, runId, run }: { refStr: string; runId: string; run: RunData }) => {
     const isBefore = beforeSel === refStr || beforeRunId === runId;
     const isAfter = afterSel === refStr || afterRunId === runId;
-    // Check which extra runners this run has
     const hasRunner = (r: string) => run.workloads?.some((w) => w.results[r as keyof typeof w.results] != null);
 
     return (
@@ -234,7 +227,6 @@ export function App() {
     return null;
   };
 
-  // Detail panel data
   const selWA = selectedWorkload ? beforeByName.get(selectedWorkload) : null;
   const selWB = selectedWorkload ? afterByName.get(selectedWorkload) : null;
   const selSource = selWB?.source ?? selWA?.source;
@@ -243,7 +235,6 @@ export function App() {
     <div className="max-w-[1400px] mx-auto py-6 px-6">
       <h1 className="text-xl font-bold tracking-tight mb-4 font-mono">speedtest</h1>
 
-      {/* Run picker */}
       <div className="space-y-2 mb-6">
         {Array.from(branches.entries()).map(([branch, branchRefs]) => {
           const branchRunIds = [...new Set(branchRefs.map((r) => r.run_id))];
@@ -291,7 +282,6 @@ export function App() {
             </div>
           );
         })}
-        {/* Orphan runs on branches that have no refs at all */}
         {Array.from(orphansByBranch.entries())
           .filter(([branch]) => !branches.has(branch))
           .map(([branch, runs]) => (
@@ -321,18 +311,14 @@ export function App() {
           ))}
       </div>
 
-      {/* Main content: table left, detail panel right */}
       {selected && (
         <div className="flex gap-6">
-          {/* Left: workload table */}
           <div className={selectedWorkload ? "w-[55%] flex-shrink-0" : "flex-1"} ref={tableRef}>
-            {/* Info line */}
             <div className="text-[10px] text-muted-foreground mb-3 font-mono space-y-0.5">
               {before && <div><span className="text-amber-500 font-semibold">before</span>: {beforeSel}{before.cli?.built_at && <> · built {before.cli.built_at.slice(0, 16).replace("T", " ")}</>}</div>}
               {after && <div><span className="text-emerald-500 font-semibold">after</span>: {afterSel}{after.cli?.built_at && <> · built {after.cli.built_at.slice(0, 16).replace("T", " ")}</>}</div>}
             </div>
 
-            {/* Summary + legend at top */}
             {hasComparison && (
               <div className="mb-3 font-mono space-y-1">
                 <div className="text-xs text-muted-foreground flex gap-3">
@@ -348,7 +334,6 @@ export function App() {
               </div>
             )}
 
-            {/* Controls */}
             <div className="flex items-center gap-3 mb-2 text-xs text-muted-foreground">
               <label className="flex items-center gap-2">
                 <span>Trim outliers:</span>
@@ -364,7 +349,6 @@ export function App() {
               >{copying === "table ✓" ? "✓ Copied!" : "📋 Copy table as image"}</button>
             </div>
 
-            {/* Column headers */}
             <div className="flex items-baseline text-[9px] uppercase tracking-widest mb-1 px-2 font-mono">
               <span className="flex-1 text-muted-foreground">Workload</span>
               {hasComparison ? (
@@ -388,7 +372,6 @@ export function App() {
               })}
             </div>
 
-            {/* Results by category */}
             {Array.from(categories.entries()).map(([cat, workloads]) => (
               <div key={cat} className="mb-4 font-mono">
                 <div className="text-[9px] text-muted-foreground uppercase tracking-widest mb-1 border-b border-border pb-0.5">{cat}</div>
@@ -451,7 +434,6 @@ export function App() {
 
           </div>
 
-          {/* Right: detail panel */}
           {selectedWorkload && (
             <div className="flex-1 border-l border-border pl-6 min-w-0 sticky top-6 self-start max-h-[calc(100vh-80px)] overflow-y-auto" ref={detailRef}>
               <div className="flex items-center justify-between mb-3">
@@ -467,7 +449,6 @@ export function App() {
                 </div>
               </div>
 
-              {/* Chart — all active runners */}
               {(() => {
                 const chartSeries: Series[] = [];
                 if (hasComparison && selWA?.results?.baml) {
@@ -488,7 +469,6 @@ export function App() {
                 return <TimingChart series={chartSeries} />;
               })()}
 
-              {/* Source code — show diff if before/after differ */}
               {(selWA?.source || selWB?.source) && (() => {
                 const srcA = selWA?.source ?? {};
                 const srcB = selWB?.source ?? {};

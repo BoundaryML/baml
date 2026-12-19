@@ -9,7 +9,6 @@ from baml_bridge.typemap import BamlTypeMap, get_type_map, set_type_map
 
 
 class _Prompt(pydantic.BaseModel):
-    """The generated `ai.Prompt`'s shape: a model with no fields."""
 
     model_config = pydantic.ConfigDict(populate_by_name=True)
 

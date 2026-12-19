@@ -1,7 +1,3 @@
-// BAML /// doc-comment lowering coverage. Port of
-// docstrings_etc/customizable/test_main.py: Python asserts on runtime
-// __doc__; the C++ surface is the generated header's /// doc comments with
-// the same Attributes:/Members: rollup rules.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -32,8 +28,6 @@ static size_t CountOccurrences(const std::string& text,
 }
 
 BAML_TEST(main_class_doc_summary_and_attributes_section) {
-  // Anchored on the namespace open so nothing precedes the summary line
-  // (python parity: exact __doc__ equality).
   const std::string expected =
       "namespace docs {\n"
       "/// A document with a title and an optional body.\n"
@@ -46,10 +40,6 @@ BAML_TEST(main_class_doc_summary_and_attributes_section) {
 }
 
 BAML_TEST(main_undocumented_field_listed_as_bare_name_under_attributes) {
-  // Note: `id` is documented, `text` is not - the any-doc rule lists every
-  // field, the undocumented one as a bare name. One contiguous block
-  // (python parity: exact __doc__ equality), pinning the blank separator
-  // line between the summary and the Attributes: section.
   const std::string expected =
       "namespace docs {\n"
       "/// A multi-line summary.\n"
@@ -79,9 +69,6 @@ BAML_TEST(main_enum_doc_summary_and_members_section) {
 
 BAML_TEST(main_enum_summary_only_omits_members_section) {
   const std::string text = header_text();
-  // The class-level summary is present verbatim with NO Members: rollup
-  // between it and the declaration (python parity: exact __doc__
-  // equality for the summary-only case).
   const std::string expected =
       "namespace docs {\n"
       "/// Pin the \"summary only, no member rollup\" case: this enum has a\n"
@@ -90,14 +77,11 @@ BAML_TEST(main_enum_summary_only_omits_members_section) {
       "enum class Priority : uint64_t {";
   const size_t decl = text.find(expected);
   BAML_ASSERT(decl != std::string::npos);
-  // Exactly three members (python parity: {m.value} set equality pins
-  // exhaustiveness)...
   const size_t body_start = decl + expected.size();
   const size_t body_end = text.find("};", body_start);
   BAML_ASSERT(body_end != std::string::npos);
   const std::string body = text.substr(body_start, body_end - body_start);
   BAML_ASSERT_EQ(CountOccurrences(body, "="), size_t{3});
-  // ...with these wire values.
   BAML_ASSERT_EQ(std::string(baml::codec<Priority>::ToWire(Priority::HIGH)),
                  std::string("HIGH"));
   BAML_ASSERT_EQ(std::string(baml::codec<Priority>::ToWire(Priority::MEDIUM)),
@@ -108,8 +92,6 @@ BAML_TEST(main_enum_summary_only_omits_members_section) {
 }
 
 BAML_TEST(main_no_inline_field_or_variant_doc_artifacts) {
-  // Field/variant /// docs live exclusively in their parent's rollup, never
-  // inline per field.
   const std::string text = header_text();
   BAML_ASSERT_EQ(CountOccurrences(text, "Title shown in lists"), size_t{1});
   BAML_ASSERT_EQ(CountOccurrences(text, "Smiling face."), size_t{1});

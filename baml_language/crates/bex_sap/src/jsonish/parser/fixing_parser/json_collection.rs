@@ -5,33 +5,19 @@ use crate::jsonish::{CompletionState, Value};
 
 #[derive(Debug)]
 pub enum JsonCollection<'s> {
-    // Key, Value
     Object(Vec<Cow<'s, str>>, Vec<Value<'s>>, CompletionState),
-    // Brackets and tuple parentheses share positional coercion. Retain the
-    // closing delimiter while parsing so nested sequences close correctly.
     Array(Vec<Value<'s>>, CompletionState, char),
     QuotedString(Cow<'s, str>, CompletionState),
     TripleQuotedString(Cow<'s, str>, CompletionState),
     SingleQuotedString(Cow<'s, str>, CompletionState),
-    // edge cases that need handling:
-    // - triple backticks in a triple backtick string
-    // - will the LLM terminate a triple backtick with a single backtick? probably not
-    // - do we give the language specifier out? no
-    // - what if the triple backtick block contains both a lang and path specifier? e.g. ```tsx path/to/file.tsx
-    //   should we hand back the path?
-    // - do we dedent the output?
-    // - is it an acceptable heuristic to discard the first line of a triple backtick block?
     TripleBacktickString {
         lang: Option<(Cow<'s, str>, CompletionState)>,
         path: Option<(Cow<'s, str>, CompletionState)>,
         content: (Cow<'s, str>, CompletionState),
     },
     BacktickString(Cow<'s, str>, CompletionState),
-    // Handles numbers, booleans, null, and unquoted strings
     UnquotedString(Cow<'s, str>, CompletionState),
-    // Starting with // or #
     TrailingComment(Cow<'s, str>, CompletionState),
-    // Content between /* and */
     BlockComment(Cow<'s, str>, CompletionState),
 }
 
@@ -59,7 +45,7 @@ impl JsonCollection<'_> {
             JsonCollection::SingleQuotedString(_, s) => s,
             JsonCollection::TripleBacktickString {
                 content: (_, s), ..
-            } => s, // TODO: correct?
+            } => s,
             JsonCollection::BacktickString(_, s) => s,
             JsonCollection::TripleQuotedString(_, s) => s,
             JsonCollection::UnquotedString(_, s) => s,
@@ -76,7 +62,6 @@ impl<'s> From<JsonCollection<'s>> for Option<Value<'s>> {
                 return None;
             }
             JsonCollection::Object(keys, values, object_completion) => {
-                // log::debug!("keys: {:?}", keys);
                 let mut object: Vec<_> = Vec::new();
                 for (key, value) in keys.into_iter().zip(values) {
                     object.push((key, value));

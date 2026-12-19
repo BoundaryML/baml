@@ -1,8 +1,3 @@
-//! Control flow visualization graph for BAML functions.
-//!
-//! Graph types, builder infrastructure, the AST-based graph builder, the LLM
-//! graph builder, and the three-pass flattening pipeline.
-
 mod flatten;
 mod from_ast;
 
@@ -14,11 +9,6 @@ pub use from_ast::{
 };
 use indexmap::IndexMap;
 
-// ---------------------------------------------------------------------------
-// Data structures
-// ---------------------------------------------------------------------------
-
-/// Opaque node identifier.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct NodeId(u32);
 
@@ -38,7 +28,6 @@ impl fmt::Display for NodeId {
     }
 }
 
-/// Segment of a log-filter key path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PathSegment {
@@ -50,7 +39,6 @@ pub enum PathSegment {
     OtherScope { slug: String, ordinal: u16 },
 }
 
-/// The type of a visualization node.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NodeType {
@@ -61,16 +49,9 @@ pub enum NodeType {
     BranchArm,
     Loop,
     OtherScope,
-    /// A `return` statement. Terminal: it never has outgoing edges, since
-    /// control flow leaves the function here.
     Return,
 }
 
-/// Source range for a graph node.
-///
-/// Line and column values are 0-indexed LSP/VS Code positions. `end_*` is
-/// intentionally derived from an end offset that has already been expanded by
-/// the caller, so clients can select the whole span directly.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSpan {
@@ -84,7 +65,6 @@ pub struct SourceSpan {
     pub end_column: u32,
 }
 
-/// A node in the control flow visualization graph.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -92,24 +72,12 @@ pub struct Node {
     pub parent_node_id: Option<NodeId>,
     pub log_filter_key: String,
     pub label: String,
-    /// Raw arena index referencing the source expression that produced this node.
-    ///
-    /// Interpretation depends on which builder created the graph:
-    /// - VIR builder: index into `ExprBody.exprs` (convert via `ExprId::into_raw().into_u32()`)
-    /// - AST builder: index into `AstSourceMap`, with the high bit tagging statement spans
     pub source_expr: Option<u32>,
     pub node_type: NodeType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_client: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callee_name: Option<String>,
-    /// Names of ALL functions called anywhere within this node's source
-    /// expression subtree (nested calls, call arguments, binary operands,
-    /// block statements, …). Unlike `callee_name` — which is set only when
-    /// the node itself IS a call — this surfaces calls embedded inside
-    /// conditions, return values, and other compound expressions.
-    /// Serialized as `calleeNames`; omitted when empty (clients treat
-    /// missing as `[]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub callee_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -172,7 +140,6 @@ impl Node {
     }
 }
 
-/// A directed edge in the visualization graph.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Edge {
     pub src: NodeId,
@@ -181,17 +148,12 @@ pub struct Edge {
     pub label: Option<String>,
 }
 
-/// The control flow visualization graph.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlFlowGraph {
     pub nodes: IndexMap<NodeId, Node>,
     pub edges_by_src: IndexMap<NodeId, Vec<Edge>>,
 }
-
-// ---------------------------------------------------------------------------
-// Graph builder accumulator
-// ---------------------------------------------------------------------------
 
 pub struct GraphAccumulator {
     nodes: IndexMap<NodeId, Node>,
@@ -239,10 +201,6 @@ impl GraphAccumulator {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Frame stack (scope tracking during traversal)
-// ---------------------------------------------------------------------------
 
 #[derive(Clone, Default)]
 pub struct FrameCounters {
@@ -303,8 +261,6 @@ pub enum FrameEntry {
 }
 
 impl FrameEntry {
-    /// Whether children that are peers in a code sequence are "linear"
-    /// (connected by sequential edges).
     pub fn children_are_linear(&self) -> bool {
         !matches!(self, FrameEntry::BranchGroup)
     }
@@ -334,14 +290,6 @@ impl Frame {
     }
 }
 
-// ---------------------------------------------------------------------------
-// LLM function graph builder
-// ---------------------------------------------------------------------------
-
-/// Build a single semantic node for a declarative LLM function.
-///
-/// The desugared render/build/call functions are implementation details, so the
-/// playground graph should surface only the top-level LLM call.
 pub fn build_llm_control_flow_graph(function_name: &str, client_name: &str) -> ControlFlowGraph {
     let mut graph = GraphAccumulator::default();
     let llm_id = graph.allocate_id();
@@ -360,10 +308,6 @@ pub fn build_llm_control_flow_graph(function_name: &str, client_name: &str) -> C
 
     graph.finish()
 }
-
-// ---------------------------------------------------------------------------
-// Utility functions
-// ---------------------------------------------------------------------------
 
 pub fn slugify(input: &str) -> String {
     let mut slug = String::with_capacity(input.len());
@@ -437,10 +381,6 @@ pub fn encode_segments(function: &str, segments: &[PathSegment]) -> String {
     encoded
 }
 
-// ---------------------------------------------------------------------------
-// Helpers used by flatten module
-// ---------------------------------------------------------------------------
-
 pub(crate) fn build_children_map(nodes: &IndexMap<NodeId, Node>) -> HashMap<NodeId, Vec<NodeId>> {
     let mut children: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for node in nodes.values() {
@@ -460,10 +400,6 @@ pub(crate) fn node_depth(node_id: NodeId, nodes: &IndexMap<NodeId, Node>) -> usi
     }
     depth
 }
-
-// ---------------------------------------------------------------------------
-// Display for ControlFlowGraph (for snapshot tests)
-// ---------------------------------------------------------------------------
 
 impl fmt::Display for ControlFlowGraph {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

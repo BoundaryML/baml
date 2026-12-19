@@ -1,8 +1,3 @@
-//! What a host holds of the runtime's own. An instance of a `rust class`
-//! class and a standard-library capability (`reflect.Package`) cross as an
-//! opaque reference to the engine's instance, which a host holds, passes back
-//! as that same instance, and never builds.
-
 mod common;
 
 use std::sync::Arc;
@@ -153,7 +148,6 @@ fn string(value: &str) -> BexExternalValue {
     BexExternalValue::String(value.into())
 }
 
-/// The refusal's message, or a panic with whatever else came back.
 #[track_caller]
 fn refusal(result: Result<BexExternalValue, EngineError>) -> String {
     match result {
@@ -162,8 +156,6 @@ fn refusal(result: Result<BexExternalValue, EngineError>) -> String {
     }
 }
 
-/// `baml.hash.DefaultHasher` as a wire type, in either the engine's
-/// annotation form or the host's.
 fn default_hasher_ty<L: Clone>() -> baml_type::WireTy<L> {
     baml_type::RealizedTy::Class(
         WireHead::Static(TypeName::from_dotted_path("baml.hash.DefaultHasher")),
@@ -171,7 +163,6 @@ fn default_hasher_ty<L: Clone>() -> baml_type::WireTy<L> {
     )
 }
 
-/// The value is a live reference to an instance of `baml.spawn.CancelToken`.
 #[track_caller]
 fn assert_cancel_token_reference(value: &BexExternalValue) {
     let BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { kind, ty, .. }) = value else {
@@ -187,8 +178,6 @@ fn assert_cancel_token_reference(value: &BexExternalValue) {
     );
 }
 
-/// The value is a token the runtime issued a host body: a `CancelToken` the
-/// host holds by reference, with no heap object behind it.
 #[track_caller]
 fn assert_issued_cancel_token(value: &BexExternalValue) {
     let BexExternalValue::Adt(BexExternalAdt::CancelToken(token)) = value else {
@@ -203,7 +192,6 @@ fn assert_issued_cancel_token(value: &BexExternalValue) {
     );
 }
 
-/// The value is a live reference to an instance of `baml.hash.DefaultHasher`.
 #[track_caller]
 fn assert_hasher_reference(value: &BexExternalValue) {
     let BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { kind, ty, .. }) = value else {
@@ -213,8 +201,6 @@ fn assert_hasher_reference(value: &BexExternalValue) {
     assert_eq!(*ty, default_hasher_ty());
 }
 
-/// A `baml.fs.Lock` is a lock the runtime holds, so it crosses as a reference,
-/// and the lock passed back is the one that was taken.
 #[tokio::test]
 async fn a_lock_crosses_as_a_reference_to_the_held_lock() {
     let engine = engine();
@@ -232,17 +218,12 @@ async fn a_lock_crosses_as_a_reference_to_the_held_lock() {
             Box::new([]),
         )
     );
-    // Negative control: while the lock is held, the path cannot be locked.
     assert!(call(&engine, "lock", vec![path.clone()]).await.is_err());
-    // Passed back, it is the lock that was taken: closing it frees the path.
     call(&engine, "release", vec![lock]).await.unwrap();
     let again = call(&engine, "lock", vec![path]).await.unwrap();
     call(&engine, "release", vec![again]).await.unwrap();
 }
 
-/// A class with fields and runtime state crosses by its fields, its state a
-/// reference to the engine's `rust class` instance, and works when it comes
-/// back.
 #[tokio::test]
 async fn a_class_holding_rust_type_state_crosses_by_fields_with_a_reference() {
     let engine = engine();
@@ -264,14 +245,11 @@ async fn a_class_holding_rust_type_state_crosses_by_fields_with_a_reference() {
         ),
         "its state is a reference: {fields:?}"
     );
-    // The reference is the engine's own: a record read through one crossing
-    // moves the position the next one reads from.
     let first = call(&engine, "next_cell", vec![reader.clone()])
         .await
         .unwrap();
     let second = call(&engine, "next_cell", vec![reader]).await.unwrap();
     assert_eq!((first.clone(), second), (string("1"), string("2")));
-    // Negative control: a fresh reader starts from its first record.
     let fresh = call(&engine, "make_reader", vec![]).await.unwrap();
     assert_eq!(
         call(&engine, "next_cell", vec![fresh]).await.unwrap(),
@@ -279,8 +257,6 @@ async fn a_class_holding_rust_type_state_crosses_by_fields_with_a_reference() {
     );
 }
 
-/// A `CancelToken` keeps its sources in the runtime, so it crosses as a
-/// reference, and cancelling through one crossing is seen through the next.
 #[tokio::test]
 async fn a_cancel_token_crosses_as_a_reference_to_its_state() {
     let engine = engine();
@@ -291,14 +267,11 @@ async fn a_cancel_token_crosses_as_a_reference_to_its_state() {
         .unwrap();
     let cancelled = call(&engine, "is_cancelled", vec![token]).await.unwrap();
     assert_eq!(cancelled, BexExternalValue::Bool(true));
-    // Negative control: a token nobody cancelled is not cancelled.
     let fresh = call(&engine, "make_token", vec![]).await.unwrap();
     let fresh_cancelled = call(&engine, "is_cancelled", vec![fresh]).await.unwrap();
     assert_eq!(fresh_cancelled, BexExternalValue::Bool(false));
 }
 
-/// A `baml.fs.File` is the platform's open file, so it crosses as a reference,
-/// and a seek through one crossing moves the cursor the next one reads from.
 #[tokio::test]
 async fn a_file_crosses_as_a_reference_to_the_open_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -331,14 +304,11 @@ async fn a_file_crosses_as_a_reference_to_the_open_file() {
     assert_eq!(position, BexExternalValue::Int(6));
     let rest = call(&engine, "read_rest", vec![file]).await.unwrap();
     assert_eq!(rest, string("from BAML!"));
-    // Negative control: a file nobody moved reads from its start.
     let fresh = call(&engine, "open_file", vec![path]).await.unwrap();
     let all = call(&engine, "read_rest", vec![fresh]).await.unwrap();
     assert_eq!(all, string("Hello from BAML!"));
 }
 
-/// A `baml.glob.Glob` is the platform's compiled pattern, so it crosses as a
-/// reference, and the pattern passed back is the one that was compiled.
 #[tokio::test]
 async fn a_glob_crosses_as_a_reference_to_its_pattern() {
     let engine = engine();
@@ -364,15 +334,12 @@ async fn a_glob_crosses_as_a_reference_to_its_pattern() {
     .await
     .unwrap();
     assert_eq!(text, BexExternalValue::Bool(true));
-    // Negative control: the pattern refuses what it does not match.
     let image = call(&engine, "glob_matches", vec![glob, string("photo.png")])
         .await
         .unwrap();
     assert_eq!(image, BexExternalValue::Bool(false));
 }
 
-/// A `trace.Span` is an operation the runtime records, so it crosses as a
-/// reference, and finishing it through one crossing is seen through the next.
 #[tokio::test]
 async fn a_span_crosses_as_a_reference_to_its_operation() {
     let engine = engine();
@@ -393,15 +360,11 @@ async fn a_span_crosses_as_a_reference_to_its_operation() {
         .unwrap();
     let closed = call(&engine, "is_closed", vec![span]).await.unwrap();
     assert_eq!(closed, BexExternalValue::Bool(true));
-    // Negative control: a span nobody finished is open.
     let fresh = call(&engine, "make_span", vec![]).await.unwrap();
     let fresh_closed = call(&engine, "is_closed", vec![fresh]).await.unwrap();
     assert_eq!(fresh_closed, BexExternalValue::Bool(false));
 }
 
-/// A host body that runs no BAML (a traced host function) still holds a
-/// token, which the engine allocates outside any VM call: a live reference
-/// observing the body's cancellation, whose own authority cancels the body.
 #[tokio::test]
 async fn a_host_body_holds_a_cancel_token_reference() {
     let engine = engine();
@@ -427,7 +390,6 @@ async fn a_host_body_holds_a_cancel_token_reference() {
         .unwrap();
     let token = host.cancel_token().unwrap();
     assert_issued_cancel_token(&token);
-    // Each crossing into BAML is the same token.
     let same = call(&engine, "same_token", vec![token.clone(), token.clone()]).await;
     assert_eq!(same.unwrap(), BexExternalValue::Bool(true));
     let cancelled = call(&engine, "is_cancelled", vec![token.clone()]).await;
@@ -442,8 +404,6 @@ async fn a_host_body_holds_a_cancel_token_reference() {
     host.finish(btel_types::InvocationOutcome::Cancelled);
 }
 
-/// A host body's token dies with the runtime that issued it: another runtime
-/// refuses it rather than building a token for an execution it does not run.
 #[tokio::test]
 async fn a_host_body_cancel_token_dies_with_its_runtime() {
     let issuer = engine();
@@ -481,8 +441,6 @@ async fn a_host_body_cancel_token_dies_with_its_runtime() {
     host.finish(btel_types::InvocationOutcome::Ok);
 }
 
-/// An instance of a `rust class` keeps all its state in the runtime,
-/// so it crosses as a reference to the engine's instance.
 #[tokio::test]
 async fn a_rust_type_instance_crosses_as_a_reference() {
     let engine = engine();
@@ -490,13 +448,10 @@ async fn a_rust_type_instance_crosses_as_a_reference() {
     assert_hasher_reference(&hasher);
 }
 
-/// A host passes the reference back as it received it, and the engine gets
-/// the same instance: state one call leaves is the next call's.
 #[tokio::test]
 async fn a_rust_type_instance_comes_back_as_the_same_instance() {
     let engine = engine();
     let hasher = call(&engine, "make_hasher", vec![]).await.unwrap();
-    // The second call's hash covers both writes, as one hasher fed "ab" does.
     call(&engine, "hash_after", vec![hasher.clone(), string("a")])
         .await
         .unwrap();
@@ -507,14 +462,10 @@ async fn a_rust_type_instance_comes_back_as_the_same_instance() {
         .await
         .unwrap();
     assert_eq!(after_both, fresh);
-    // Negative control: a fresh hasher fed only "b" differs, so the equality
-    // above came from the shared state.
     let only_b = call(&engine, "hash_text", vec![string("b")]).await.unwrap();
     assert_ne!(after_both, only_b);
 }
 
-/// A host never builds an instance of a `rust class`: it has no
-/// fields, and its state is the runtime's own.
 #[tokio::test]
 async fn a_host_never_builds_a_rust_type_instance() {
     let engine = engine();
@@ -530,8 +481,6 @@ async fn a_host_never_builds_a_rust_type_instance() {
     );
 }
 
-/// A reference fills a slot only if the instance it names is a member: a
-/// closure is not a `DefaultHasher`.
 #[tokio::test]
 async fn a_reference_of_another_type_does_not_fill_a_rust_type_slot() {
     let engine = engine();
@@ -543,7 +492,6 @@ async fn a_reference_of_another_type_does_not_fill_a_rust_type_slot() {
     );
 }
 
-/// A reference under a union return carries the arm its instance selects.
 #[tokio::test]
 async fn a_rust_type_instance_selects_its_union_arm() {
     let engine = engine();
@@ -557,8 +505,6 @@ async fn a_rust_type_instance_selects_its_union_arm() {
     assert_hasher_reference(value);
 }
 
-/// A standard-library capability whose fields are the runtime's own crosses
-/// as an opaque reference, and comes back as the same instance.
 #[tokio::test]
 async fn a_capability_crosses_as_an_opaque_reference_and_comes_back() {
     let engine = engine();
@@ -588,8 +534,6 @@ async fn a_capability_crosses_as_an_opaque_reference_and_comes_back() {
     );
 }
 
-/// A host never builds a capability from fields: its fields are the
-/// runtime's internals, which no host value stands in for.
 #[tokio::test]
 async fn a_host_never_builds_a_capability() {
     let engine = engine();
@@ -608,8 +552,6 @@ async fn a_host_never_builds_a_capability() {
     );
 }
 
-/// A reference names an instance of the runtime that made it; another
-/// runtime cannot reach that instance and refuses the reference.
 #[tokio::test]
 async fn a_reference_from_another_runtime_is_refused() {
     let origin = engine();

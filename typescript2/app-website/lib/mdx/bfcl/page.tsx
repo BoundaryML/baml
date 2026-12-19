@@ -7,10 +7,6 @@ const TestResultsTable = React.lazy(
   () => import('./_components/TestResultsTable'),
 );
 
-// const TestResultsTable = dynamic(
-//   () => import("./_components/TestResultsTable")
-// );
-
 export default function DataComponent() {
   return (
     <Suspense fallback={<Loading />}>

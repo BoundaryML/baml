@@ -2,53 +2,20 @@ using BamlBridge.Cffi.V1;
 
 namespace Baml.Proto;
 
-/// <summary>
-/// How deep the wire nests, measured as the engine's decoder measures it.
-/// </summary>
-/// <remarks>
-/// The decoder refuses a message nested more than <see cref="Limit"/> messages
-/// deep, before it reads any key the message carries, so a value deeper than
-/// that would be refused with its handle clones stranded. Every value is
-/// therefore measured before it is sent, counting each nested message where
-/// the schema nests it: a list level costs two (<c>InboundListValue</c>, the
-/// item's <c>InboundValue</c>), a map or class level three (the value message,
-/// the <c>InboundMapEntry</c>, the entry's <c>InboundValue</c>), and a stated
-/// node also nests its statement's <c>BamlTy</c> tree. This mirrors
-/// <c>bridge_ctypes::wire_depth</c>, which pins the accounting to the decoder.
-/// </remarks>
 internal static class WireDepth
 {
-    /// <summary>How many nested messages the decoder reads before it refuses one.</summary>
     internal const int Limit = 100;
 
-    /// <summary>
-    /// The messages that enclose a call argument's value: <c>CallFunctionArgs</c>
-    /// and the argument's <c>InboundMapEntry</c>.
-    /// </summary>
     internal const int Argument = 2;
 
-    /// <summary>
-    /// The message that encloses a host callback's returned or thrown value:
-    /// the <c>HostCallCompletion</c>.
-    /// </summary>
     internal const int Result = 1;
 
-    /// <summary>
-    /// Whether <paramref name="value"/>, enclosed by <paramref name="enclosing"/>
-    /// messages, stays within <see cref="Limit"/>. The walk stops at the first
-    /// node past the limit, so it never recurses deeper than the wire does.
-    /// </summary>
     internal static bool Fits(InboundValue value, int enclosing)
     {
         ArgumentNullException.ThrowIfNull(value);
         return ValueFits(value, enclosing);
     }
 
-    /// <summary>
-    /// Refuses <paramref name="value"/> when it nests deeper than the wire
-    /// carries, as a value too large to carry: the caller's argument error, a
-    /// callback's bridge failure.
-    /// </summary>
     internal static void Require(InboundValue value, int enclosing, string path)
     {
         if (!Fits(value, enclosing))
@@ -62,8 +29,6 @@ internal static class WireDepth
         }
     }
 
-    // `level` is the number of messages enclosing the node; a node fits when
-    // `level` plus the messages nested below it is at most `Limit`.
     private static bool ValueFits(InboundValue value, int level)
     {
         if (level > Limit)
@@ -112,8 +77,6 @@ internal static class WireDepth
         }
     }
 
-    // An entry nests its value, or an enum key, the one key kind that is a
-    // message.
     private static bool EntryFits(InboundMapEntry entry, int level)
     {
         if (level > Limit)
@@ -169,14 +132,12 @@ internal static class WireDepth
             case BamlTy.TyOneofCase.Tuple:
                 return level + 1 <= Limit && AllNested(type.Tuple.Items);
             case BamlTy.TyOneofCase.Interface:
-                // A binding is its own message, one level above its type.
                 return level + 1 <= Limit
                     && AllNested(type.Interface.TypeArgs)
                     && type.Interface.Bindings.All(binding =>
                         level + 2 <= Limit
                         && (binding.Ty is null || TypeFits(binding.Ty, level + 3)));
             case BamlTy.TyOneofCase.Function:
-                // A parameter is its own message, one level above its type.
                 return level + 1 <= Limit
                     && type.Function.Params.All(parameter =>
                         level + 2 <= Limit

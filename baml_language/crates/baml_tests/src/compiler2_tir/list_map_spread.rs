@@ -1,22 +1,8 @@
-//! The operands a spread in a list or map literal rejects, one test each.
-//!
-//! `[...operand]` needs an operand that is statically a list, and
-//! `{ ...operand }` one that is statically a map, after alias expansion.
-//! Everything else is E0190 and the program does not compile: nothing is
-//! spread dynamically, and `null` is never read as an empty container. The
-//! accepted forms and their types are pinned by the caret fixtures
-//! `type_spec/fixtures/{list_spread_element_types,map_spread_entry_types}.baml`;
-//! runtime behavior by `baml_src/list_map_spread/`.
-//!
-//! These are Rust tests because a program that must not compile cannot join
-//! the shared corpus, and each asserts on one diagnostic's id and text.
-
 use baml_compiler_diagnostics::DiagnosticId;
 
 use super::support::make_db;
 use crate::engine::TestDbExt;
 
-/// Every diagnostic of `source`: its id and message.
 fn diagnostics(source: &str) -> Vec<(DiagnosticId, String)> {
     let mut db = make_db();
     db.file("test.baml", source);
@@ -26,8 +12,6 @@ fn diagnostics(source: &str) -> Vec<(DiagnosticId, String)> {
         .collect()
 }
 
-/// `source` is rejected with exactly one diagnostic: E0190, naming the
-/// operand's type `operand_ty` and the container `noun` it was spread into.
 #[track_caller]
 fn assert_invalid_operand(source: &str, operand_ty: &str, noun: &str) {
     let diags = diagnostics(source);
@@ -44,8 +28,6 @@ fn assert_invalid_operand(source: &str, operand_ty: &str, noun: &str) {
     assert_eq!(DiagnosticId::InvalidSpreadOperand.code(), "E0190");
 }
 
-/// `source` is rejected with exactly one diagnostic: a type mismatch whose
-/// message contains `needle`.
 #[track_caller]
 fn assert_mismatch(source: &str, needle: &str) {
     let diags = diagnostics(source);
@@ -64,8 +46,6 @@ fn assert_accepted(source: &str) {
     assert!(diags.is_empty(), "expected no diagnostics, got {diags:#?}");
 }
 
-// ─── Lists ───────────────────────────────────────────────────────────────────
-
 #[test]
 fn list_spread_rejects_a_nullable_list() {
     assert_invalid_operand(
@@ -73,7 +53,6 @@ fn list_spread_rejects_a_nullable_list() {
         "int[] | null",
         "list",
     );
-    // No expectation changes nothing: the operand is judged by itself.
     assert_invalid_operand(
         "function f(xs: int[]?) -> int { let ys = [1, ...xs]; 0 }",
         "int[] | null",
@@ -88,7 +67,6 @@ fn list_spread_of_a_nullable_list_names_the_remedy() {
         diags[0].1.contains("`null` is not spread as an empty list"),
         "{diags:#?}"
     );
-    // Either remedy the message names compiles.
     assert_accepted("function f(xs: int[]?) -> int[] { [...(xs ?? [])] }");
     assert_accepted("function f(xs: int[]?) -> int[] { if (xs != null) { [...xs] } else { [] } }");
 }
@@ -104,8 +82,6 @@ fn list_spread_rejects_a_union_with_a_non_list_member() {
 
 #[test]
 fn list_spread_rejects_a_union_of_lists() {
-    // Sound in principle, but the operand is not statically ONE list type:
-    // the rule is kept to a single list, and the author narrows first.
     assert_invalid_operand(
         "function f(xs: int[] | string[]) -> (int | string)[] { [...xs] }",
         "int[] | string[]",
@@ -124,13 +100,11 @@ fn list_spread_rejects_unknown() {
 
 #[test]
 fn list_spread_rejects_json() {
-    // `baml.json.json` is a union with non-list members (and a list one).
     assert_invalid_operand(
         "function f(xs: baml.json.json) -> baml.json.json[] { [...xs] }",
         "baml.json.json",
         "list",
     );
-    // Narrowed to its list arm, it is a list.
     assert_accepted(
         r#"function f(xs: baml.json.json) -> baml.json.json[] {
     match (xs) {
@@ -171,7 +145,6 @@ fn list_spread_rejects_a_class_instance() {
 #[test]
 fn list_spread_rejects_a_scalar_and_a_string() {
     assert_invalid_operand("function f(x: int) -> int[] { [0, ...x] }", "int", "list");
-    // A string is iterable, but it is no list.
     assert_invalid_operand(
         "function f(s: string) -> string[] { [...s] }",
         "string",
@@ -182,14 +155,11 @@ fn list_spread_rejects_a_scalar_and_a_string() {
 #[test]
 fn list_spread_rejects_a_type_variable() {
     assert_invalid_operand("function f<T>(xs: T) -> unknown[] { [...xs] }", "T", "list");
-    // A bound is an interface, and no interface proves its implementor is a
-    // list: an `Iterable` is still not statically a list.
     assert_invalid_operand(
         "function f<T extends baml.iter.Iterable<Item = int>>(xs: T) -> unknown[] { [...xs] }",
         "T",
         "list",
     );
-    // A list OF a type variable is a list.
     assert_accepted("function f<T>(xs: T[]) -> T[] { [...xs] }");
 }
 
@@ -208,8 +178,6 @@ fn list_spread_checks_the_element_type_against_the_expectation() {
         "function f(xs: string[]) -> int[] { [1, ...xs] }",
         "expected `int`, found `string`: every element of the spread list",
     );
-    // A literal element type is not subverted: a `string[]` operand does not
-    // fit a list of two string literals.
     assert_mismatch(
         r#"function f(xs: string[]) -> ("a" | "b")[] { ["a", ...xs] }"#,
         r#"expected `"a" | "b"`, found `string`"#,
@@ -243,8 +211,6 @@ function f() -> int[] throws never { [0, ...fails()] }"#,
 
 #[test]
 fn an_operand_that_fails_to_type_reports_once() {
-    // The unresolved name is the one diagnostic: no second report says its
-    // (error) type is no list.
     let diags = diagnostics("function f() -> int[] { [...missing] }");
     assert_eq!(diags.len(), 1, "{diags:#?}");
     assert_ne!(diags[0].0, DiagnosticId::InvalidSpreadOperand, "{diags:#?}");
@@ -253,16 +219,11 @@ fn an_operand_that_fails_to_type_reports_once() {
     assert_ne!(diags[0].0, DiagnosticId::InvalidSpreadOperand, "{diags:#?}");
 }
 
-/// E0190 stays quiet when the operand's type finalizes as the error
-/// sentinel. That is only sound because the sentinel is never filled in
-/// without a diagnostic of its own: each of these programs is still rejected.
 #[test]
 fn an_operand_whose_type_never_resolves_is_still_rejected() {
     for source in [
-        // An unannotated lambda parameter with no context.
         "function f() -> int { let g = (xs) -> { [...xs] }; 0 }",
         "function f() -> int { let g = (m) -> { { ...m } }; 0 }",
-        // A generic result nothing instantiates.
         "function make<T>() -> T { throw \"no\" }\nfunction f() -> int[] { [...make()] }",
         "function make<T>() -> T { throw \"no\" }\nfunction f() -> int { let ys = [...make()]; 0 }",
         "function make<T>() -> T { throw \"no\" }\nfunction f() -> map<string, int> { { ...make() } }",
@@ -272,9 +233,6 @@ fn an_operand_whose_type_never_resolves_is_still_rejected() {
     }
 }
 
-/// An operand whose type is solved only by a later use is rejected at the
-/// spread, where it was not yet known to be a list: the operand shape is
-/// decided there, never deferred.
 #[test]
 fn an_operand_whose_type_is_solved_later_is_rejected() {
     let diags = diagnostics(
@@ -295,9 +253,6 @@ function f() -> int[] {
     );
 }
 
-/// The `tools` list of an LLM function is a list literal: a bare function
-/// reference is still wrapped as a tool, and a spread operand is an ordinary
-/// expression that must already be a list of tools.
 #[test]
 fn a_tools_list_takes_a_spread_of_tools() {
     let tools = r#"function lookup(city: string) -> string { city }
@@ -322,8 +277,6 @@ function more_tools() -> ai.tools.Tool[] { [] }
         "{diags:#?}"
     );
 }
-
-// ─── Maps ────────────────────────────────────────────────────────────────────
 
 #[test]
 fn map_spread_rejects_a_nullable_map() {
@@ -372,7 +325,6 @@ fn map_spread_rejects_json() {
 
 #[test]
 fn map_spread_rejects_a_class_instance() {
-    // A class instance spreads only into a constructor of its own class.
     assert_invalid_operand(
         "class P { x: int }\nfunction f(p: P) -> map<string, int> { { ...p } }",
         "P",
@@ -410,8 +362,6 @@ fn map_spread_checks_key_and_value_types_against_the_expectation() {
         "function f(m: map<int, int>) -> map<string, int> { { ...m } }",
         "expected `string`, found `int`",
     );
-    // A literal key type is not subverted: a `string`-keyed operand does not
-    // fit a map keyed by two string literals.
     assert_mismatch(
         r#"function f(m: map<string, int>) -> map<"a" | "b", int> { { "a": 1, ...m } }"#,
         r#"expected `"a" | "b"`, found `string`"#,

@@ -1,8 +1,3 @@
-//! Declaration-structural parameter-default rules (pre-S17 they lived in
-//! TIR's builder): required-after-default ordering, `self` defaults, and
-//! forward references from a default to a later parameter. The default's
-//! TYPE check itself rides the `ParameterDefaults` body inference.
-
 use baml_base::Name;
 use baml_compiler2_ast as ast;
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, PatId, Stmt, StmtId};
@@ -12,8 +7,6 @@ use text_size::TextRange;
 
 use crate::diagnostics::TirTypeError;
 
-/// The structural default rules for one function, spans resolved against
-/// the parameter spans and the defaults arena's own source map.
 pub fn parameter_default_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
@@ -339,8 +332,6 @@ fn collect_default_expr_forward_references(
         Expr::GenericApply { base, .. } => {
             collect_default_expr_forward_references(*base, body, later_params, shadowed, refs);
         }
-        // A qualified item reference is built from two TYPES, so it can never
-        // forward-reference a later parameter's default.
         Expr::Literal(_)
         | Expr::ByteStringLiteral(_)
         | Expr::Null
@@ -349,10 +340,6 @@ fn collect_default_expr_forward_references(
     }
 }
 
-/// Recursive walk over a tagged-template segment tree. Same forward-reference
-/// collection as `collect_default_expr_forward_references` but threads
-/// through nested for-bodies and if-branches, pushing for-bindings onto the
-/// shadowed stack.
 fn collect_default_expr_forward_references_in_template_segments(
     segments: &[ast::TemplateSegment],
     body: &ExprBody,
@@ -395,8 +382,6 @@ fn collect_default_expr_forward_references_in_template_segments(
                 body: inner,
                 ..
             } => {
-                // Pull the loop var's pattern + initializer out of the `init`
-                // `let` (releases the borrow before the collect calls below).
                 let (init_initializer, init_pattern) = match &body.stmts[*init] {
                     ast::Stmt::Let {
                         initializer,
@@ -405,16 +390,9 @@ fn collect_default_expr_forward_references_in_template_segments(
                     } => (*initializer, Some(*pattern)),
                     _ => (None, None),
                 };
-                // The initializer runs before the loop var is bound, so it
-                // may reference outer names but never the loop var itself —
-                // process it before shadowing.
                 if let Some(e) = init_initializer {
                     collect_default_expr_forward_references(e, body, later_params, shadowed, refs);
                 }
-                // Shadow the loop var, then process `cond` and the body — both
-                // see the binding (e.g. `i` in `for (let i = 0; i < n; …)`), so
-                // a later param sharing the name must not flag them as
-                // forward references.
                 let saved_len = shadowed.len();
                 if let Some(p) = init_pattern {
                     push_pattern_bindings(p, body, shadowed);
@@ -506,9 +484,6 @@ fn collect_default_stmt_forward_references(
                 collect_default_expr_forward_references(*expr, body, later_params, shadowed, refs);
             }
             if let Some(else_expr) = else_branch {
-                // The else branch runs before the pattern's bindings
-                // exist, so it can't see them — recurse with the
-                // pre-binding `shadowed` set, then re-truncate after.
                 let saved_len = shadowed.len();
                 collect_default_expr_forward_references(
                     *else_expr,
@@ -540,9 +515,6 @@ fn collect_default_stmt_forward_references(
             scrutinee,
             body: loop_body,
         } => {
-            // Scrutinee is evaluated outside the pattern's binding scope;
-            // the pattern's names shadow within the body only — mirrors
-            // `Stmt::For` (collection then pattern then body).
             collect_default_expr_forward_references(*scrutinee, body, later_params, shadowed, refs);
             let saved_len = shadowed.len();
             push_pattern_bindings(*pattern, body, shadowed);

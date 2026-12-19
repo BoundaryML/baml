@@ -13,7 +13,6 @@ describe('projectLabel', () => {
   });
 
   it('never falls back to the unnamed default', () => {
-    // Two unnamed projects must not both read "user".
     expect(projectLabel('/a/one')).not.toBe(projectLabel('/a/two'));
   });
 
@@ -46,7 +45,6 @@ describe('projectLabels', () => {
   });
 
   it('keeps extending until the labels differ', () => {
-    // One ancestor is not enough: both share `team`.
     const labels = projectLabels([
       { path: '/one/team/service' },
       { path: '/two/team/service' },

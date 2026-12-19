@@ -1,17 +1,3 @@
-//! The per-package resolver: every declaration a body references, by
-//! identity, to the operand the unit convention gives it — a local ordinal
-//! for the package's own declarations, an import ordinal for everyone
-//! else's — with dependency slots and import entries interned on first use.
-//!
-//! A declaration's import key is a pure function of its identity: which
-//! package root declares it and its item path there. A type head is a
-//! declaration operand like any other: MIR hands every head over as the
-//! declaration's identity, and [`PackageRefs::head`] answers with that
-//! declaration's operand — so no head is ever resolved from a spelling, no
-//! operand carries a tag, and a head names nothing the import table does not
-//! list. What a unit carries of a name is display data: a declaration's own
-//! display name and operand metadata, spelled by the program's table.
-
 use std::collections::HashMap;
 
 use baml_base::{Name, SourceRoot};
@@ -45,17 +31,10 @@ use bex_vm_types::{
     ObjectIndex, SpelledBound, TypeHead, bytecode::SwitchKey, types::LocalName,
 };
 
-// ── Declaration coordinates ──────────────────────────────────────────────────
-
-/// The tag field a declaration object carries in a unit: its own operand,
-/// exactly what every head naming it carries, until the linker or grafter
-/// assigns the real tag.
 pub(crate) fn unit_tag(operand: u32) -> baml_type::typetag::TypeTag {
     TypeHead::unresolved_operand(ObjectIndex::from_raw(operand as usize)).tag()
 }
 
-/// A declaration's item path within its package: what every export path is
-/// built from.
 pub fn item_path(head: &DeclName) -> LocalName {
     LocalName {
         namespace: head.namespace().clone(),
@@ -63,7 +42,6 @@ pub fn item_path(head: &DeclName) -> LocalName {
     }
 }
 
-/// The head of a class, wherever it is declared.
 pub(crate) fn class_head<'db>(db: &'db dyn crate::Db, class: ClassRef<'db>) -> DeclName {
     match class {
         DeclRef::Source(class) => {
@@ -73,7 +51,6 @@ pub(crate) fn class_head<'db>(db: &'db dyn crate::Db, class: ClassRef<'db>) -> D
     }
 }
 
-/// The head of an enum, wherever it is declared.
 pub(crate) fn enum_head<'db>(db: &'db dyn crate::Db, enum_ref: EnumRef<'db>) -> DeclName {
     match enum_ref {
         DeclRef::Source(enum_loc) => qualify_def(
@@ -85,7 +62,6 @@ pub(crate) fn enum_head<'db>(db: &'db dyn crate::Db, enum_ref: EnumRef<'db>) -> 
     }
 }
 
-/// The head of an interface, wherever it is declared.
 pub(crate) fn interface_head<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     interface: InterfaceRef<'db>,
@@ -100,10 +76,6 @@ pub(crate) fn interface_head<'db>(
     }
 }
 
-/// The path a source function is exported under: a free function, a class's
-/// inherent method, an interface's default body, or an `implements` block's
-/// provided body. The caller has already established that the function owns
-/// a slot ([`owns_no_slot`] is false).
 pub fn function_path<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     function: FunctionLoc<'db>,
@@ -130,8 +102,6 @@ pub fn function_path<'db>(
         }),
         Some(MethodOwner::Impl(block)) => {
             let body_root = file_package(db, block.file(db)).root;
-            // The facts are unresolved only for a header the checker
-            // rejected, a diagnosed program, which never reaches emit.
             let facts = impl_facts(db, block)
                 .resolved()
                 .unwrap_or_else(|| unreachable!("an accepted `implements` block has facts"));
@@ -141,19 +111,6 @@ pub fn function_path<'db>(
     }
 }
 
-/// The path of the body `method` that the `implements` block `identity` of
-/// `package` provides: the one derivation, which the package that exports
-/// the body ([`function_path`]) and every package that imports it (from the
-/// row its interface serves) both call, so the two cannot spell one body
-/// differently. Everything it reads is in the block's coherence identity,
-/// which is in the package's interface digest; every head is located from
-/// the body's own package by edge path, so it is the same in every database
-/// the package is compiled or served in (a tie between equally short edge
-/// paths is broken by edge name, [`baml_compiler2_hir::package::edge_path`]).
-///
-/// The path is part of the package format: a unit compiled by one release
-/// imports a body exported by another. A change to this function's output
-/// is a format change and needs a bump of the artifact `FORMAT_VERSION`.
 pub fn impl_body_path(
     db: &dyn baml_compiler2_mir::Db,
     package: SourceRoot,
@@ -210,9 +167,6 @@ pub fn impl_body_path(
         })
         .collect();
     DeclPath::InterfaceBody(BodyKey::ImplMethod(Box::new(ImplBodyKey {
-        // Located from the body's package by edge path: the interface may be
-        // one a dependency re-exports, whose own package no edge of the
-        // body's names directly.
         interface: InterfaceKey {
             package: edge_spelling(db, package, identity.interface.root()),
             path: item_path(&identity.interface),
@@ -230,9 +184,6 @@ pub fn impl_body_path(
     })))
 }
 
-/// The runtime identity of a MIR function ([`bex_vm_types::types::FunctionIdentity`]):
-/// a declared function's path in its package or its body key, a synthetic's
-/// parent and ordinal. What a pooled `Function` carries instead of a name.
 pub fn function_identity<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     callee: &InlineCallee,
@@ -315,8 +266,6 @@ pub fn function_identity<'db>(
     }
 }
 
-/// The root that declares a served callable row and the path the row is
-/// exported under.
 pub fn extern_function_coords<'db>(
     db: &'db dyn baml_compiler2_mir::Db,
     row: ExternFunctionLoc<'db>,
@@ -353,9 +302,6 @@ pub fn extern_function_coords<'db>(
     }
 }
 
-// ── Interned tables ──────────────────────────────────────────────────────────
-
-/// One index space's import table, interned on first use.
 #[derive(Default)]
 pub(crate) struct ImportSpace {
     entries: Vec<ImportEntry>,
@@ -363,7 +309,6 @@ pub(crate) struct ImportSpace {
 }
 
 impl ImportSpace {
-    /// The ordinal of `key`, interned at first use.
     pub(crate) fn intern(&mut self, key: DeclKey) -> usize {
         if let Some(&ordinal) = self.ordinals.get(&key) {
             return ordinal;
@@ -383,17 +328,12 @@ impl ImportSpace {
     }
 }
 
-/// A unit's or tail's two import tables.
 #[derive(Default)]
 pub(crate) struct ImportTables {
     pub(crate) objects: ImportSpace,
     pub(crate) globals: ImportSpace,
 }
 
-// ── The package's own declarations ───────────────────────────────────────────
-
-/// Where a package's own declarations sit in its unit: each type by its
-/// bucket offset, each slotted function and `let` by its local slot.
 #[derive(Default)]
 pub(crate) struct LocalTables<'db> {
     pub(crate) classes: HashMap<ClassLoc<'db>, u32>,
@@ -409,8 +349,6 @@ impl<'db> LocalTables<'db> {
         u32::try_from(bucket.len()).expect("bucket fits u32")
     }
 
-    /// The unit-local object index of the `k`-th class: the class bucket
-    /// comes first.
     pub(crate) fn class_object(k: u32) -> u32 {
         k
     }
@@ -427,7 +365,6 @@ impl<'db> LocalTables<'db> {
         self.interface_object(Self::bucket_len(&self.interfaces)) + k
     }
 
-    /// Where the code bucket begins: after every type bucket.
     pub(crate) fn code_base(&self) -> u32 {
         self.alias_object(Self::bucket_len(&self.aliases))
     }
@@ -475,29 +412,18 @@ impl<'db> LocalTables<'db> {
     }
 }
 
-/// How a resolver answers its own package's declarations: a unit pools them
-/// (locals); a tail is a separate table and reaches them as imports at
-/// [`DepSlot::SELF`].
 pub(crate) enum Own<'w, 'db> {
-    /// A package's unit: every declaration of the package is a local.
     Unit(&'w LocalTables<'db>),
     Tail,
 }
 
-// ── The resolver ─────────────────────────────────────────────────────────────
-
-/// One unit's or tail's resolver over one package's tables.
 pub(crate) struct PackageRefs<'w, 'db> {
     pub(crate) db: &'db dyn crate::Db,
     pub(crate) root: SourceRoot,
     pub(crate) own: Own<'w, 'db>,
     pub(crate) deps: DependencyTable,
     pub(crate) imports: ImportTables,
-    /// Declaration → the unit-convention head it anchored to: a memo keyed
-    /// by identity.
     heads: HashMap<DeclName, TypeHead>,
-    /// A global → the slot its initializer was placed at: filled by the
-    /// tail, whose `$init` calls them.
     pub(crate) initializers: HashMap<LetLoc<'db>, GlobalIndex>,
 }
 
@@ -512,7 +438,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         )
     }
 
-    /// A resolver continuing from tables an earlier pass interned.
     pub(crate) fn with_tables(
         db: &'db dyn crate::Db,
         root: SourceRoot,
@@ -531,7 +456,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         }
     }
 
-    /// An object import of `path` in `root`.
     fn import_object(&mut self, root: SourceRoot, path: DeclPath) -> ObjectIndex {
         let key = DeclKey {
             dep: self.deps.slot(self.db, root),
@@ -540,7 +464,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         ObjectIndex::from_raw(import_operand(self.imports.objects.intern(key)))
     }
 
-    /// A global-slot import of `path` in `root`.
     fn import_global(&mut self, root: SourceRoot, path: DeclPath) -> GlobalIndex {
         let key = DeclKey {
             dep: self.deps.slot(self.db, root),
@@ -549,8 +472,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         GlobalIndex::from_raw(import_operand(self.imports.globals.intern(key)))
     }
 
-    /// The object of a type declaration: local when this unit pools it,
-    /// else an import.
     fn type_object(
         &mut self,
         head: &DeclName,
@@ -572,8 +493,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         self.import_object(head.root(), path)
     }
 
-    /// The object of whichever type declaration `head` is: a class, enum,
-    /// interface, or (recursive) alias.
     fn declaration_object(&mut self, head: &DeclName) -> ObjectIndex {
         let db = self.db;
         if let Some(class) = layout::class_ref_of(db, head) {
@@ -600,7 +519,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         )
     }
 
-    /// The object of an interface, local or imported.
     pub(crate) fn interface<'a>(&mut self, interface: InterfaceRef<'a>) -> ObjectIndex
     where
         'db: 'a,
@@ -613,8 +531,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         })
     }
 
-    /// The unit-convention head of a declaration: the operand of its object,
-    /// local or imported.
     pub(crate) fn head(&mut self, decl: &DeclName) -> TypeHead {
         if let Some(&head) = self.heads.get(decl) {
             return head;
@@ -624,8 +540,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
         head
     }
 
-    /// The global slot of a slot-owning function, local or imported; `None`
-    /// when the declaration owns none.
     pub(crate) fn function_slot<'a>(&mut self, function: FunctionRef<'a>) -> Option<GlobalIndex>
     where
         'db: 'a,
@@ -661,8 +575,6 @@ impl<'w, 'db> PackageRefs<'w, 'db> {
 }
 
 impl<'db> PackageRefs<'_, 'db> {
-    /// The pooled object of `class`: a local ordinal for this package's own
-    /// declaration, an import ordinal otherwise. Every class has one.
     pub(crate) fn class<'a>(&mut self, class: ClassRef<'a>) -> ObjectIndex
     where
         'db: 'a,
@@ -675,7 +587,6 @@ impl<'db> PackageRefs<'_, 'db> {
         })
     }
 
-    /// The pooled object of `enum_ref`; an emitted enum always has one.
     pub(crate) fn enum_<'a>(&mut self, enum_ref: EnumRef<'a>) -> ObjectIndex
     where
         'db: 'a,
@@ -688,10 +599,6 @@ impl<'db> PackageRefs<'_, 'db> {
         })
     }
 
-    /// The global slot of a top-level `let`: its own slot in this package, or
-    /// an import of the slot its package's `$init` fills — by the binding's
-    /// path, whether a source `let` of another package or a served package's
-    /// exported row.
     pub(crate) fn let_global<'a>(
         &mut self,
         binding: baml_compiler2_hir_ty::extern_loc::GlobalRef<'a>,
@@ -726,25 +633,16 @@ impl<'db> PackageRefs<'_, 'db> {
         self.import_global(root, DeclPath::Let(item_path(&head)))
     }
 
-    /// The class `head` is, for its layout facts; `None` when `head` is no
-    /// class.
     pub(crate) fn class_ref(&self, head: &DeclName) -> Option<ClassRef<'db>> {
         layout::class_ref_of(self.db, head)
     }
 
-    /// A class arm's switch key: the declaration's operand, which the linker
-    /// or grafter solves against the tag it assigns.
     pub(crate) fn switch_key<'a>(&mut self, class: ClassRef<'a>) -> SwitchKey
     where
         'db: 'a,
     {
         SwitchKey::Declaration(self.class(class))
     }
-
-    // The one place a compile-time head becomes a runtime head: every
-    // runtime type emit produces goes through one of these, by the
-    // declaration's identity, so no type carries a head the linker or
-    // grafter cannot bind and none is ever resolved from a spelling.
 
     pub(crate) fn anchor_template(
         &mut self,

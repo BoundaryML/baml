@@ -1,10 +1,6 @@
-// Review an invoice with plain BAML logic or extract one from text with an LLM.
-
-//# review the invoice
 function ReviewInvoice(invoice: Invoice) -> Report {
   let issues: ValidationIssue[] = [];
 
-  //# check the math
   let line_total = LineTotal(invoice.line_items);
   let difference = line_total - invoice.total;
   if (difference < 0.0) {
@@ -12,7 +8,6 @@ function ReviewInvoice(invoice: Invoice) -> Report {
   };
 
   if (difference > 0.02) {
-    //## flag a mismatch
     issues.push(ValidationIssue {
       path: "total",
       severity: "error",
@@ -20,9 +15,7 @@ function ReviewInvoice(invoice: Invoice) -> Report {
     });
   };
 
-  //# check the due date
   if (invoice.due_date == null) {
-    //## flag a missing due date
     issues.push(ValidationIssue {
       path: "due_date",
       severity: "warning",
@@ -30,13 +23,10 @@ function ReviewInvoice(invoice: Invoice) -> Report {
     });
   };
 
-  //# score the risk
   let risk: RiskTier = RiskTier.Low;
   if (invoice.total > 25000.0) {
-    //## block large invoices
     risk = RiskTier.Block;
   } else if (invoice.due_date == null) {
-    //## review incomplete invoices
     risk = RiskTier.Review;
   };
 
@@ -47,7 +37,6 @@ function ReviewInvoice(invoice: Invoice) -> Report {
   }
 }
 
-//# add up the line items
 function LineTotal(items: LineItem[]) -> float {
   let total = 0.0;
   for (let item in items) {
@@ -56,7 +45,6 @@ function LineTotal(items: LineItem[]) -> float {
   total
 }
 
-// This path calls an LLM. The other functions and tests run locally.
 function ReviewFromText(text: string) -> Report {
   ReviewInvoice(ExtractInvoice(text))
 }

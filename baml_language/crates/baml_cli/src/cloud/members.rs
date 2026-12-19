@@ -1,5 +1,3 @@
-//! `baml cloud members` and `baml cloud invitations`.
-
 use anyhow::{Context as _, Result};
 use bcs_api::cloud::{
     members::{Invitation, Member, MemberStatus},
@@ -34,17 +32,14 @@ impl From<RoleArg> for Role {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum MembersCommands {
-    /// List the organization's members.
     #[command(
         after_long_help = "Examples:\n  List the members of the selected organization:\n    baml cloud members list\n\n  As JSON:\n    baml cloud members list --output-format json"
     )]
     List(MembersListArgs),
-    /// Change a member's role.
     #[command(
         after_long_help = "Examples:\n  Make a member an administrator:\n    baml cloud members update alice@acme.com --role admin"
     )]
     Update(MembersUpdateArgs),
-    /// Remove a member from the organization.
     #[command(
         after_long_help = "Examples:\n  Remove a member:\n    baml cloud members delete alice@acme.com\n\n  Remove a member and revoke the API keys they created:\n    baml cloud members delete alice@acme.com --revoke-keys"
     )]
@@ -66,20 +61,16 @@ pub(crate) struct MembersListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct MembersUpdateArgs {
-    /// The member, by email, user ID or membership ID.
     pub user: String,
 
-    /// The member's new role.
     #[arg(long, value_enum)]
     pub role: RoleArg,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct MembersDeleteArgs {
-    /// The member, by email, user ID or membership ID.
     pub user: String,
 
-    /// Also revoke the API keys the member created.
     #[arg(long)]
     pub revoke_keys: bool,
 }
@@ -129,8 +120,6 @@ fn status(style: &Style, status: MemberStatus) -> String {
     }
 }
 
-/// The member `user` names in `organization`: an email, a user ID or a
-/// membership ID.
 fn find_member(cloud: &Cloud<'_>, organization: &str, user: &str) -> Result<Member> {
     cloud
         .client
@@ -184,17 +173,14 @@ impl CloudCommand for MembersDeleteArgs {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum InvitationsCommands {
-    /// List the organization's pending invitations.
     #[command(
         after_long_help = "Examples:\n  List pending invitations:\n    baml cloud invitations list"
     )]
     List(InvitationsListArgs),
-    /// Invite someone to the organization by email.
     #[command(
         after_long_help = "Examples:\n  Invite a member:\n    baml cloud invitations create alice@acme.com\n\n  Invite an administrator:\n    baml cloud invitations create alice@acme.com --role admin"
     )]
     Create(InvitationsCreateArgs),
-    /// Revoke a pending invitation.
     #[command(
         after_long_help = "Examples:\n  Revoke an invitation by the ID `baml cloud invitations list` shows:\n    baml cloud invitations delete inv_123"
     )]
@@ -216,17 +202,14 @@ pub(crate) struct InvitationsListArgs {}
 
 #[derive(Args, Debug)]
 pub(crate) struct InvitationsCreateArgs {
-    /// Who to invite.
     pub email: String,
 
-    /// The role the invitation grants.
     #[arg(long, value_enum, default_value_t)]
     pub role: RoleArg,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct InvitationsDeleteArgs {
-    /// The invitation's ID.
     pub id: String,
 }
 

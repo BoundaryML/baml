@@ -21,9 +21,6 @@ internal static class HostCallableProtocol
         ArgumentNullException.ThrowIfNull(ownership);
         functionCallId = NativeApi.RequireFunctionCallIdentifier(functionCallId);
 
-        // A host callable has no type of its own: the function type its slot
-        // declares is stated beside its handle, and the engine binds it to
-        // that type.
         BamlTy functionType = FunctionType(callable.Descriptor);
         HostValueRegistration registration =
             HostValueRegistry.Shared.RegisterCallable(callable, functionCallId);
@@ -39,11 +36,6 @@ internal static class HostCallableProtocol
         };
     }
 
-    /// <summary>
-    /// The declared function type of a generated host callable: each parameter's
-    /// declared type (an optional one by its wire name), the return type (the
-    /// unit type <c>null</c> for a void result) and the throws type.
-    /// </summary>
     private static BamlTy FunctionType(BamlGeneratedHostCallableDescriptor descriptor)
     {
         var function = new BamlTyFunction
@@ -77,12 +69,6 @@ internal static class HostCallableProtocol
         return new BamlTy { Function = function };
     }
 
-    /// <summary>
-    /// Bind a host invocation's arguments to the callable's parameters. Each
-    /// decoded argument claims the engine references it keeps from
-    /// <paramref name="arguments"/>; the caller disposes it afterwards to
-    /// release the rest.
-    /// </summary>
     internal static IReadOnlyList<object?> BindArguments(
         BamlGeneratedHostCallableDescriptor descriptor,
         HostCallArguments arguments)
@@ -90,7 +76,6 @@ internal static class HostCallableProtocol
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(arguments);
         BamlToHostCall call = arguments.Call;
-        // One budget for the whole call, as for one result envelope.
         var budget = new BamlDecodeBudget();
         BamlGeneratedValue Decode(BamlOutboundValue value, BamlGeneratedHostParameter parameter) =>
             PrimitiveProtocol.DecodeHostArgument(
@@ -179,11 +164,6 @@ internal static class HostCallableProtocol
         return Array.AsReadOnly(bound);
     }
 
-    /// <summary>
-    /// The host's own exception as the engine builds <c>baml.errors.HostCallable</c>
-    /// from it. <paramref name="key"/> is the registry's key for the exception,
-    /// the engine-built class's <c>_handle</c>.
-    /// </summary>
     internal static HostException Raised(Exception exception, ulong key)
     {
         ArgumentNullException.ThrowIfNull(exception);
@@ -207,12 +187,6 @@ internal static class HostCallableProtocol
         return raised;
     }
 
-    /// <summary>
-    /// Rethrow the host's own exception when <paramref name="error"/> is the
-    /// <c>baml.errors.HostCallable</c> the engine built around it. The caller
-    /// holds the error's references, its <c>_handle</c>'s pin among them, so
-    /// the registration is live while it is read.
-    /// </summary>
     internal static void ThrowIfHostCallbackError(BamlOutboundError error)
     {
         ArgumentNullException.ThrowIfNull(error);

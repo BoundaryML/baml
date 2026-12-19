@@ -9,7 +9,6 @@ use thiserror::Error;
 
 use crate::json_defs::{ContextDefs, Reader, llm_shape, llm_shape_hint};
 
-/// Error type for output format rendering.
 #[derive(Clone, Debug, Error)]
 pub enum RenderError {
     #[error("Enum '{0}' not found")]
@@ -54,7 +53,6 @@ pub enum RenderError {
     ShapeHoldsItself(String),
 }
 
-/// A value within an enum definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct EnumValue {
     pub name: String,
@@ -63,7 +61,6 @@ pub struct EnumValue {
     pub docstring: Option<String>,
 }
 
-/// An enum definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct Enum {
     pub name: String,
@@ -73,7 +70,6 @@ pub struct Enum {
     pub values: Vec<EnumValue>,
 }
 
-/// A field within a class definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct ClassField {
     pub name: String,
@@ -83,16 +79,12 @@ pub struct ClassField {
     pub docstring: Option<String>,
 }
 
-/// A type a model writes as its `baml.FromLlmOutput` shape: what is rendered
-/// in its place, and the hint shown beside it.
 #[derive(Clone, Debug)]
 pub struct Shaped {
     pub shape: SapTy,
-    /// The type's `@@description`.
     pub hint: Option<String>,
 }
 
-/// A class definition for output format rendering.
 #[derive(Clone, Debug)]
 pub struct Class {
     pub name: String,
@@ -102,37 +94,20 @@ pub struct Class {
     pub fields: Vec<ClassField>,
 }
 
-/// Content for rendering output format schemas.
 #[derive(Clone, Debug)]
 pub struct OutputFormatContent {
     pub enums: IndexMap<String, Enum>,
-    /// Hoist-render ordering: enum names in LAST-REFERENCE order (a
-    /// re-reference during the schema walk moves the name to the end).
-    /// Kept separate from `enums` so the map itself stays in DECLARATION
-    /// order for collision validation and stable error reporting.
     pub enum_reference_order: Vec<String>,
     pub classes: IndexMap<String, Class>,
     pub target: ::sys_types::SapTy,
     pub recursive_classes: indexmap::IndexSet<String>,
-    /// Recursive type aliases: alias name → target type.
     pub recursive_type_aliases: IndexMap<String, SapTy>,
-    /// Each class instantiation (its arguments flat) or enum a model writes
-    /// as its `baml.FromLlmOutput` shape. It renders as the shape, and its
-    /// fields or variants are not collected.
     pub shapes: IndexMap<SapTy, Shaped>,
-    /// Each class the target reaches that implements `baml.media.Media`, with
-    /// its kind. It renders as its kind, and its fields are not collected.
     pub media: IndexMap<::sys_types::DefKey, baml_base::MediaKind>,
-    /// Which parts of the target a model's JSON answer can fill, under the
-    /// names a model is shown. A union member with no JSON form or no value
-    /// is left out of the schema. `None` when the definitions the target
-    /// reaches are not all known; nothing is left out then.
     json: Option<JsonInhabitance<::sys_types::DefKey>>,
     build_error: Option<RenderError>,
 }
 
-/// `ai.OutputFormat`: the schema renders with the caller's options. Every
-/// option is a typed choice, so there is none to refuse.
 impl bex_vm_types::resource::OutputFormatResource for OutputFormatContent {
     fn _render(
         self: std::sync::Arc<Self>,
@@ -213,7 +188,6 @@ impl bex_vm_types::resource::OutputFormatResource for OutputFormatContent {
                     RenderSetting::Auto
                 }
             },
-            // `null` renders as the default spelling: there is no "never".
             render_null_as: match render_null_as {
                 render::OutputFormatRenderRenderNullAs::String(spelling) => {
                     RenderSetting::Always(spelling)
@@ -307,7 +281,6 @@ fn measure_text(
 }
 
 impl OutputFormatContent {
-    /// Create a new `OutputFormatContent` with the given target type.
     pub fn new(target: ::sys_types::SapTy) -> Self {
         Self {
             enums: IndexMap::new(),
@@ -323,7 +296,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// The media kind of `ty`: a media class the target reaches, or media.
     fn media_kind(&self, ty: &SapTy) -> Option<baml_base::MediaKind> {
         match ty {
             SapTy::Class(head, _) => self.media.get(head).copied(),
@@ -331,8 +303,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// What is rendered for `ty`, a class or enum type, if a model writes it
-    /// as its shape.
     fn shaped(&self, ty: &SapTy) -> Option<&Shaped> {
         if self.shapes.is_empty() {
             return None;
@@ -347,9 +317,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// `ty` with each type at its top (itself, a union member, a list
-    /// element, a map value) that a model writes as its shape replaced by
-    /// the shape: the type the answer has at the top. A class keeps its name.
     fn shown(&self, ty: &SapTy) -> SapTy {
         if let Some(shaped) = self.shaped(ty) {
             return self.shown(&shaped.shape);
@@ -367,9 +334,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// The hints of the types at the top of `ty` (see [`Self::shown`]) that a
-    /// model writes as their shapes, and of those inside their shapes, each
-    /// once, in the order met.
     fn hints(&self, ty: &SapTy, hints: &mut Vec<String>, seen: &mut Vec<SapTy>) {
         if let Some(shaped) = self.shaped(ty) {
             if seen.contains(ty) {
@@ -395,26 +359,18 @@ impl OutputFormatContent {
         }
     }
 
-    /// Whether a model's answer can fill `ty`. Every type can when nothing
-    /// is known about the target.
     fn fillable(&self, ty: &SapTy) -> bool {
         self.json
             .as_ref()
             .is_none_or(|json| json.status(ty) == JsonStatus::Json)
     }
 
-    /// Whether `ty` has no values at all, so a list or map of it is only the
-    /// empty one.
     fn empty(&self, ty: &SapTy) -> bool {
         self.json
             .as_ref()
             .is_some_and(|json| json.status(ty) == JsonStatus::Empty)
     }
 
-    /// `ty` as a model is asked for it: each union at the top, or under a
-    /// list or map there, without the members a model's answer cannot fill.
-    /// A union left with one member is that member. A union left with none
-    /// stays whole: nothing in it can be asked for.
     fn answerable(&self, ty: &SapTy) -> SapTy {
         match ty {
             SapTy::Union(_) => {
@@ -439,7 +395,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// Add an enum definition.
     #[must_use]
     pub fn with_enum(mut self, enm: Enum) -> Self {
         if !self.enums.contains_key(&enm.name) {
@@ -449,24 +404,20 @@ impl OutputFormatContent {
         self
     }
 
-    /// Add a class definition.
     #[must_use]
     pub fn with_class(mut self, cls: Class) -> Self {
         self.classes.insert(cls.name.clone(), cls);
         self
     }
 
-    /// Find an enum by name.
     pub fn find_enum(&self, name: &str) -> Option<&Enum> {
         self.enums.get(name)
     }
 
-    /// Find a class by name.
     pub fn find_class(&self, name: &str) -> Option<&Class> {
         self.classes.get(name)
     }
 
-    /// Render the output format schema as a string.
     pub fn render(&self, options: &RenderOptions) -> Result<Option<String>, RenderError> {
         self.render_impl(options)
     }
@@ -477,8 +428,6 @@ impl OutputFormatContent {
         }
 
         let answerable = self.answerable(&self.target);
-        // A type a model writes as its shape is asked for as the shape, with
-        // its hint beside it.
         let mut hints = Vec::new();
         self.hints(&answerable, &mut hints, &mut Vec::new());
         let target = &self.shown(&answerable);
@@ -489,30 +438,22 @@ impl OutputFormatContent {
             }
         }
 
-        // For string target with no explicit prefix, return None: the hint
-        // alone, when a model writes the target as a string.
         if matches!(target, SapTy::String) && matches!(options.prefix, RenderSetting::Auto) {
             return Ok((!hints.is_empty()).then(|| hints.join("\n")));
         }
 
-        // The `json` type alias is an opaque leaf from the LLM's perspective.
-        // Regardless of rendering options, the only thing we ask the model to produce
-        // is arbitrary JSON — no schema body, no prefix enumeration.
         if let SapTy::TypeAlias(tn) = target {
             if tn.display_name().as_str() == ::baml_base::qualified_name::BAML_JSON_JSON {
                 return Ok(Some("Respond with valid JSON.".to_string()));
             }
         }
 
-        // Compute which classes and enums to hoist
         let hoisted_classes = self.compute_hoisted_classes(options);
         let hoisted_enums = self.compute_hoisted_enums(options);
         self.validate_hoisted_definition_names(&hoisted_classes, &hoisted_enums)?;
 
         let prefix = Self::get_prefix(target, options, &hoisted_classes);
 
-        // For simple primitives (int, bigint, float, bool) with Auto prefix, the prefix IS the full message
-        // But with explicit prefix, we need to append the type
         if matches!(
             target,
             SapTy::Int | SapTy::Bigint | SapTy::Float | SapTy::Bool
@@ -526,20 +467,17 @@ impl OutputFormatContent {
             }));
         }
 
-        // Check if the target is a hoisted enum
         let target_is_hoisted_enum = if let SapTy::Enum(tn) = target {
             hoisted_enums.contains(tn.display_name().as_str())
         } else {
             false
         };
 
-        // Render hoisted enum definitions
         let enum_definitions: Vec<String> = hoisted_enums
             .iter()
             .filter_map(|name| {
                 let enm = self.find_enum(name)?;
                 let enum_str = self.render_enum(enm, options);
-                // If this is the target enum, prepend prefix
                 if target_is_hoisted_enum
                     && enm_display_name(target)
                         .as_ref()
@@ -556,7 +494,6 @@ impl OutputFormatContent {
             })
             .collect();
 
-        // Render hoisted class definitions
         let mut class_defs = Vec::new();
         for name in &hoisted_classes {
             if let Some(cls) = self.find_class(name) {
@@ -575,7 +512,6 @@ impl OutputFormatContent {
 
                 let display_name = rendered_hoisted_definition_name(name, cls);
 
-                // Render class description above the name for hoisted classes
                 let mut def = String::new();
                 for docs in [&cls.description, &cls.docstring]
                     .into_iter()
@@ -593,7 +529,6 @@ impl OutputFormatContent {
             }
         }
 
-        // Render hoisted type alias definitions
         let mut alias_defs = Vec::new();
         for (alias_name, target_ty) in &self.recursive_type_aliases {
             let target_str = self
@@ -609,7 +544,6 @@ impl OutputFormatContent {
             alias_defs.push(def);
         }
 
-        // Render the target type with hoisting awareness
         let message = if let SapTy::Class(tn, _) | SapTy::Interface(tn, _, _) = target {
             let tn_display_name = tn.display_name();
             let class_key = class_instantiation_key(target);
@@ -624,10 +558,8 @@ impl OutputFormatContent {
             }
         } else if let SapTy::Enum(tn) = target {
             if target_is_hoisted_enum {
-                // Hoisted target enum: rendered in enum_definitions block
                 None
             } else if let Some(enm) = self.find_enum(tn.display_name().as_str()) {
-                // Non-hoisted target enum: render full block format (not inline)
                 Some(self.render_enum(enm, options))
             } else {
                 Some(tn.display_name().to_string())
@@ -638,7 +570,6 @@ impl OutputFormatContent {
             self.render_type_hoisted(target, options, &hoisted_classes, &hoisted_enums)?
         };
 
-        // Assemble: enum defs + class defs + alias defs + prefix + target
         let mut output = String::new();
 
         if !enum_definitions.is_empty() {
@@ -659,14 +590,11 @@ impl OutputFormatContent {
         }
 
         if let Some(p) = &prefix {
-            // Only add prefix if not already included in hoisted target enum
             if !target_is_hoisted_enum {
                 output.push_str(p);
             }
         }
         if message.is_some() && !hints.is_empty() {
-            // The hints go on lines of their own, between the prefix and the
-            // target, as a definition's docs go above it.
             let trimmed = output.trim_end_matches(' ').len();
             output.truncate(trimmed);
             if !output.is_empty() && !output.ends_with('\n') {
@@ -682,7 +610,6 @@ impl OutputFormatContent {
             output.push_str(t);
         }
 
-        // Trim trailing newlines
         while output.ends_with('\n') {
             output.pop();
         }
@@ -694,16 +621,12 @@ impl OutputFormatContent {
         }
     }
 
-    /// Max enum values before auto-hoisting (matches old engine).
     const INLINE_RENDER_ENUM_MAX_VALUES: usize = 6;
 
-    /// Compute which enums should be hoisted (rendered as top-level definitions).
     fn compute_hoisted_enums(&self, options: &RenderOptions) -> indexmap::IndexSet<String> {
-        // Reverse of the walk's last-reference order (legacy renderer parity).
         let mut hoisted = indexmap::IndexSet::new();
         let has_docs =
             |docs: &Option<String>| docs.as_deref().is_some_and(|docs| !docs.trim().is_empty());
-        // Reverse of the walk's last-reference order (legacy renderer parity).
         for name in self.enum_reference_order.iter().rev() {
             let Some(enm) = self.enums.get(name) else {
                 continue;
@@ -723,14 +646,11 @@ impl OutputFormatContent {
         hoisted
     }
 
-    /// Compute which classes should be hoisted (rendered as top-level definitions).
     fn compute_hoisted_classes(&self, options: &RenderOptions) -> indexmap::IndexSet<String> {
         let mut hoisted = indexmap::IndexSet::new();
 
-        // Recursive classes are always hoisted
         hoisted.extend(self.recursive_classes.iter().cloned());
 
-        // Additional hoisting based on options
         match &options.hoist_classes {
             HoistClasses::All => {
                 hoisted.extend(self.classes.keys().cloned());
@@ -748,7 +668,6 @@ impl OutputFormatContent {
                 }
             }
             HoistClasses::Auto => {
-                // Only recursive classes (already added above)
             }
         }
 
@@ -779,10 +698,6 @@ impl OutputFormatContent {
             }
             definitions_by_rendered_name.insert(rendered_name, definition_key.clone());
         }
-        // Validate in DECLARATION order, not hoist-render order: hoisted
-        // enums render in reverse last-reference order (legacy parity), but
-        // collision reporting must stay stable and name the declaration-order
-        // first/second pair.
         for (definition_key, enm) in &self.enums {
             if !hoisted_enums.contains(definition_key) {
                 continue;
@@ -819,9 +734,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// The `Auto`-mode schema prefix for a given target type. A nullable union
-    /// (`T?` == `T | null`) delegates to its non-null part — so `string?` has no
-    /// prefix like `string`, and `Class?` uses the class prefix.
     fn auto_prefix(
         ty: &SapTy,
         type_word: &str,
@@ -851,13 +763,6 @@ impl OutputFormatContent {
                     .iter()
                     .filter(|v| !matches!(v, SapTy::Null))
                     .collect();
-                // `T?` (single non-null member + null) follows the inner type's
-                // prefix — except that a nullable PRIMITIVE, unlike a bare
-                // primitive (which renders no schema at all), does render a
-                // schema (`int or null`) and therefore takes the generic
-                // schema prefix (legacy renderer parity). The bare-primitive
-                // "Answer as an int" prefix would duplicate the type wording
-                // in front of the rendered schema.
                 if non_null.len() == 1 && non_null.len() < variants.len() {
                     match non_null[0] {
                         SapTy::String | SapTy::Int | SapTy::Bigint | SapTy::Float | SapTy::Bool => {
@@ -883,7 +788,6 @@ impl OutputFormatContent {
         }
     }
 
-    /// Render a type, with hoisted classes rendered as just their name.
     fn render_type_hoisted(
         &self,
         ty: &SapTy,
@@ -891,8 +795,6 @@ impl OutputFormatContent {
         hoisted_classes: &indexmap::IndexSet<String>,
         hoisted_enums: &indexmap::IndexSet<String>,
     ) -> Result<Option<String>, RenderError> {
-        // A type a model writes as its shape renders as the shape, and a list
-        // or map of one renders as a list or map of the shape.
         let shown;
         let ty = if self.shapes.is_empty() {
             ty
@@ -901,7 +803,6 @@ impl OutputFormatContent {
             &shown
         };
 
-        // Intercept hoisted classes: return just the (aliased) name
         if let SapTy::Class(tn, _) | SapTy::Interface(tn, _, _) = ty {
             let tn_display_name = tn.display_name();
             let class_key = class_instantiation_key(ty);
@@ -927,14 +828,12 @@ impl OutputFormatContent {
             SapTy::Bool => Ok(Some("bool".to_string())),
             SapTy::Null => Ok(Some(rendered_null_type(options).to_string())),
 
-            // A list of a type with no values is only the empty list.
             SapTy::List(inner) if self.empty(inner) => Ok(Some("[]".to_string())),
             SapTy::List(inner) => {
                 let inner_str = self
                     .render_type_hoisted(inner, options, hoisted_classes, hoisted_enums)?
                     .unwrap_or_else(|| "unknown".to_string());
 
-                // Determine if we need multiline rendering
                 let is_hoisted = match inner.as_ref() {
                     SapTy::Class(..) | SapTy::Interface(..) => {
                         class_is_hoisted(inner, hoisted_classes)
@@ -952,9 +851,6 @@ impl OutputFormatContent {
                         | SapTy::Bool
                         | SapTy::Null => false,
                         SapTy::Enum(tn) => {
-                            // Hoisted enums render as a bracketed block (legacy
-                            // parity: `[\n  Name\n]`); inline enums go
-                            // multiline only when long.
                             hoisted_enums.contains(tn.display_name().as_str())
                                 || inner_str.len() > 15
                         }
@@ -1002,7 +898,6 @@ impl OutputFormatContent {
                 }
             }
 
-            // A map of a type with no values is only the empty object.
             SapTy::Map { value, .. } if self.empty(value) => Ok(Some("{}".to_string())),
             SapTy::Map { key, value, .. } => {
                 let key_str = self
@@ -1020,10 +915,6 @@ impl OutputFormatContent {
             }
 
             SapTy::Union(variants) => {
-                // Null arms render last (`X or null`), matching the legacy
-                // renderer regardless of the union's internal arm order. A
-                // member a model's answer cannot fill is left out: `bytes:
-                // uint8array?` renders as `bytes: null`.
                 let (null_variants, value_variants): (Vec<&SapTy>, Vec<&SapTy>) = variants
                     .iter()
                     .filter(|v| self.fillable(v))
@@ -1042,14 +933,12 @@ impl OutputFormatContent {
             SapTy::Enum(tn) => {
                 let tn_display_name = tn.display_name();
                 if hoisted_enums.contains(tn_display_name.as_str()) {
-                    // Hoisted enum: render as just the display name
                     let enm = self.find_enum(tn_display_name.as_str());
                     let display_name = enm
                         .and_then(|e| e.alias.as_deref())
                         .unwrap_or(tn_display_name.as_str());
                     Ok(Some(display_name.to_string()))
                 } else if let Some(enm) = self.find_enum(tn_display_name.as_str()) {
-                    // Inline enum: render as 'val1' or 'val2' or 'val3'
                     let values: Vec<String> = enm
                         .values
                         .iter()
@@ -1091,9 +980,6 @@ impl OutputFormatContent {
 
             SapTy::Literal(lit, _) => Ok(Some(render_literal(lit))),
 
-            // Opaque leaf types have no JSON output-format schema. They surface
-            // as `UnsupportedType` named the same way `SapTy`'s `Display` renders
-            // them (`reflect.Type`, or the fixed qualified name).
             SapTy::Type => {
                 Err(RenderError::UnsupportedType("reflect.Type".to_string()))
             }
@@ -1105,7 +991,6 @@ impl OutputFormatContent {
             }
 
             SapTy::TypeAlias(fqn) => {
-                // Recursive type aliases render as just their display name
                 Ok(Some(fqn.display_name().to_string()))
             }
 
@@ -1115,10 +1000,6 @@ impl OutputFormatContent {
             | SapTy::Future(..)
             | SapTy::TypeVar(..)
             | SapTy::AssociatedTypeProjection { .. }
-            // Checked LLM execution and render-companion paths reject these at
-            // `validate_output_type`. Throws-never low-level output-format
-            // helpers may still degrade this error to an empty string, so keep
-            // the formatter fallible rather than aborting the process.
             | SapTy::Never => Err(RenderError::UnsupportedType(ty.to_string()))
         }
     }
@@ -1130,7 +1011,6 @@ impl OutputFormatContent {
         let display_name = rendered_name(&enm.name, enm.alias.as_ref());
 
         let mut result = String::new();
-        // Enum-level description and source docs as /// comments above the name.
         for docs in [&enm.description, &enm.docstring]
             .into_iter()
             .flatten()
@@ -1142,10 +1022,8 @@ impl OutputFormatContent {
             }
         }
 
-        // Header: "EnumName\n----"
         let _ = write!(result, "{display_name}\n----");
 
-        // Values with prefix (default "- ")
         for v in &enm.values {
             let value_name = rendered_name(&v.name, v.alias.as_ref());
             let prefix = match &options.enum_value_prefix {
@@ -1158,13 +1036,6 @@ impl OutputFormatContent {
                 v.docstring.as_deref(),
             );
             let line = if let Some(docs) = docs {
-                // Continuation lines align under the value text (legacy
-                // renderer behavior; keeps multi-line descriptions visually
-                // attached to their value). The indent is the configured
-                // prefix's width — two spaces for the default "- " (legacy
-                // parity bytes unchanged), zero when the prefix is Never.
-                // Docstrings join the description (upstream behavior) but
-                // interior newlines are preserved.
                 let indent = " ".repeat(prefix.chars().count());
                 format!(
                     "{prefix}{value_name}: {}",
@@ -1180,9 +1051,6 @@ impl OutputFormatContent {
         result
     }
 
-    /// Render a class body, with hoisted classes/enums rendered as just their name in field types.
-    /// When `skip_class_description` is true, the class-level description is omitted from the body
-    /// (used for hoisted classes where the description is rendered above the name line).
     fn render_class_hoisted(
         &self,
         cls: &Class,
@@ -1199,7 +1067,6 @@ impl OutputFormatContent {
             let ty_str = self
                 .render_type_hoisted(&field.field_type, options, hoisted_classes, hoisted_enums)?
                 .unwrap_or_else(|| "unknown".to_string());
-            // Re-indent multi-line type strings for proper nesting
             let ty_str = if ty_str.contains('\n') {
                 ty_str.replace('\n', "\n  ")
             } else {
@@ -1212,8 +1079,6 @@ impl OutputFormatContent {
             } else {
                 display_name.to_string()
             };
-            // Field description and source docs render in that order, then the
-            // hint of each type in the field a model writes as its shape.
             let mut hints = Vec::new();
             self.hints(&field.field_type, &mut hints, &mut Vec::new());
             for docs in [field.description.as_deref(), field.docstring.as_deref()]
@@ -1248,8 +1113,6 @@ impl OutputFormatContent {
             }
         }
         if fields_str.is_empty() {
-            // An empty (fully dynamic, not yet extended) class renders as
-            // "{\n}" rather than leaving a blank line between the braces.
             output.push('}');
         } else {
             output.push_str(&fields_str.join("\n"));
@@ -1260,7 +1123,6 @@ impl OutputFormatContent {
     }
 }
 
-/// Return alias if set, otherwise the real name.
 fn rendered_name<'a>(name: &'a str, alias: Option<&'a String>) -> &'a str {
     alias.map(String::as_str).unwrap_or(name)
 }
@@ -1287,12 +1149,6 @@ fn class_is_hoisted(ty: &SapTy, hoisted: &indexmap::IndexSet<String>) -> bool {
     hoisted.contains(&class_instantiation_key(ty))
 }
 
-/// Key a class definition by its realized generic instantiation. A generic
-/// class's display name alone is insufficient: `Box<int>` and `Box<string>`
-/// have different field schemas even though both are named `Box`. Each
-/// argument's union is spelled flat ([`SapTy::flatten_union`]), so
-/// `Box<(int | null) | null>` and `Box<int | null>` share a definition, as they
-/// share a parse model.
 fn class_instantiation_key(ty: &SapTy) -> String {
     let (SapTy::Class(type_name, type_args) | SapTy::Interface(type_name, type_args, _)) = ty
     else {
@@ -1313,7 +1169,6 @@ fn class_instantiation_key(ty: &SapTy) -> String {
     }
 }
 
-/// Extract the display name from an enum target type.
 fn enm_display_name(ty: &SapTy) -> Option<baml_type::Name> {
     match ty {
         SapTy::Enum(tn) => Some(tn.display_name()),
@@ -1321,7 +1176,6 @@ fn enm_display_name(ty: &SapTy) -> Option<baml_type::Name> {
     }
 }
 
-/// Render a literal value following engine's `LiteralValue::Display` convention.
 fn render_literal(lit: &LiteralValue) -> String {
     match lit {
         LiteralValue::String(s) => format!("\"{s}\""),
@@ -1410,8 +1264,6 @@ impl OutputFormatContent {
     }
 }
 
-/// Tri-state setting: Auto (default behavior), Always(value), or Never.
-/// Ported from engine/baml-lib/jinja-runtime/src/output_format/types.rs:193-199
 #[derive(Clone, Debug, Default)]
 pub enum RenderSetting<T> {
     #[default]
@@ -1420,54 +1272,31 @@ pub enum RenderSetting<T> {
     Never,
 }
 
-/// Map rendering style.
-/// Ported from engine/baml-lib/jinja-runtime/src/output_format/types.rs:201-208
 #[derive(Clone, Debug, Default)]
 pub enum MapStyle {
-    /// Render as `map<K, V>` (angle bracket style). Opt-in escape hatch: the
-    /// raw BAML type gives the model no example of the JSON object it must emit.
     TypeParameters,
-    /// Render as `{ "<K>": V }` (JSON object shape). Default: the model answers
-    /// with JSON, so the hint mirrors the object it needs to produce (consistent
-    /// with how classes and lists render) instead of leaking BAML type syntax.
     #[default]
     ObjectLiteral,
 }
 
-/// Hoist classes setting.
-/// Ported from engine/baml-lib/jinja-runtime/src/output_format/types.rs:213-221
 #[derive(Clone, Debug, Default)]
 pub enum HoistClasses {
-    /// Hoist all classes.
     All,
-    /// Hoist only the specified subset.
     Subset(Vec<String>),
-    /// Default behavior: hoist only recursive classes.
     #[default]
     Auto,
 }
 
-/// Options for rendering output format.
-/// Ported from engine/baml-lib/jinja-runtime/src/output_format/types.rs:226-235
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
-    /// Prefix for the output format (e.g., "Answer in JSON using this schema:")
     pub prefix: RenderSetting<String>,
-    /// Separator for union/or types (default: " or ")
     pub or_splitter: RenderSetting<String>,
-    /// Prefix for enum values
     pub enum_value_prefix: RenderSetting<String>,
-    /// Prefix for hoisted class definitions
     pub hoisted_class_prefix: RenderSetting<String>,
-    /// Which classes to hoist
     pub hoist_classes: HoistClasses,
-    /// Whether to always hoist enums
     pub always_hoist_enums: RenderSetting<bool>,
-    /// Map rendering style
     pub map_style: MapStyle,
-    /// Whether to quote class field names
     pub quote_class_fields: RenderSetting<bool>,
-    /// String to use when rendering the `null` type.
     pub render_null_as: RenderSetting<String>,
 }
 
@@ -1487,14 +1316,6 @@ impl Default for RenderOptions {
     }
 }
 
-// ============================================================================
-// Clean (owned-type) entry points for trait-based dispatch
-// ============================================================================
-
-/// Render `return_type`'s schema with default options for
-/// `ctx.output_format()`. Build the `OutputFormatContent`, then render with
-/// `RenderOptions::default()`. An empty or `None`
-/// render (e.g. a primitive return type with no schema) becomes the empty string.
 pub fn render_output_format(
     return_type: &::sys_types::SapTy,
     ctx: &::sys_types::SysOpContext,
@@ -1506,7 +1327,6 @@ pub fn render_output_format(
         .unwrap_or_default()
 }
 
-/// Render a prebuilt [`OutputFormatContent`] with caller-supplied options.
 pub fn render_output_format_content(
     content: &self::OutputFormatContent,
     options: &self::RenderOptions,
@@ -1514,8 +1334,6 @@ pub fn render_output_format_content(
     content.render(options).map(Option::unwrap_or_default)
 }
 
-/// Build an `OutputFormatContent` by walking a `SapTy` and collecting all
-/// referenced class/enum/type-alias definitions from `SysOpContext`.
 pub fn build_output_format_content(
     ty: &::sys_types::SapTy,
     ctx: &::sys_types::SysOpContext,
@@ -1536,9 +1354,6 @@ pub fn build_output_format_content(
         (content, result)
     };
 
-    // The first walk finds what makes the target unrenderable, a generic
-    // class whose instantiations grow forever among it. Only a target that
-    // passes has finitely many definitions for the JSON analysis to visit.
     let (mut content, result) = walk(None);
     if let Err(error) = result {
         content.build_error = Some(error);
@@ -1549,21 +1364,11 @@ pub fn build_output_format_content(
         reader: Reader::Render,
     };
     match JsonInhabitance::of(ty, &defs, JsonNaming::Aliased) {
-        // The second walk collects only the definitions a model's answer can
-        // fill, so a dropped member's classes are not hoisted.
         Ok(json) => walk(Some(json)).0,
         Err(_) => content,
     }
 }
 
-/// Look up a class definition by declaration identity.
-///
-/// An exact lookup with nothing to fall back to: the key's `Eq` is its tag, so
-/// this either finds the declaration the type actually names or finds nothing.
-/// The old name-based fallback — scan for a unique matching `display_name` —
-/// existed because the table was keyed by name, which made two declarations a
-/// user spelled alike indistinguishable. It could return a *different*
-/// declaration that happened to share a spelling, and is unrepresentable now.
 fn find_class_definition<'a>(
     ctx: &'a ::sys_types::SysOpContext,
     head: &::sys_types::DefKey,
@@ -1571,7 +1376,6 @@ fn find_class_definition<'a>(
     ctx.class_definitions.get(head)
 }
 
-/// See [`find_class_definition`] — same contract, for enums.
 fn find_enum_definition<'a>(
     ctx: &'a ::sys_types::SysOpContext,
     head: &::sys_types::DefKey,
@@ -1579,7 +1383,6 @@ fn find_enum_definition<'a>(
     ctx.enum_definitions.get(head)
 }
 
-/// See [`find_class_definition`] — same contract, for recursive type aliases.
 fn find_type_alias_definition<'a>(
     ctx: &'a ::sys_types::SysOpContext,
     head: &::sys_types::DefKey,
@@ -1593,8 +1396,6 @@ enum OutputVisitKey {
     TypeAlias(::sys_types::DefKey),
 }
 
-/// The origins lane for the walk: symbolic realizations headed by the same
-/// declaration identities the walk keys on.
 type LaneOrigins = baml_type::template::TyTemplateOrigins<::sys_types::DefKey>;
 
 struct ClassFrame {
@@ -1602,16 +1403,9 @@ struct ClassFrame {
     head: ::sys_types::DefKey,
     output_name: String,
     arity: usize,
-    /// A type a model writes as its shape, whose shape is being walked: it
-    /// has no fields of its own.
     shaped: bool,
 }
 
-/// Record `ty`, a class instantiation or enum a model writes as its `shape`,
-/// and walk the shape instead of its fields or variants.
-///
-/// A shape can hold `ty` again. Through a class, that class is recursive, and
-/// renders by name. With no class in between, the shape would render forever.
 fn walk_shaped(
     ty: &SapTy,
     shape: &SapTy,
@@ -1649,17 +1443,12 @@ fn walk_shaped(
         arity: 0,
         shaped: true,
     });
-    // A shape is a type of its own, not relative to an enclosing class.
     let origins = LaneOrigins::opaque(ancestry.len());
     let walked = walk_ty(shape, &origins, ctx, content, visited, ancestry);
     ancestry.pop();
     walked
 }
 
-/// Recursive DFS walk of a type tree. `ancestry` tracks the realized classes
-/// currently on the call stack so mutual recursion (A → B → A) is detected and
-/// transformed generic recursion (`Box<int> → Box<Box<int>> → ...`) is
-/// rejected.
 fn walk_ty(
     ty: &SapTy,
     origins: &LaneOrigins,
@@ -1670,9 +1459,6 @@ fn walk_ty(
 ) -> Result<(), RenderError> {
     match ty {
         SapTy::Class(type_name, type_args) => {
-            // One spelling per instantiation, as SAP keys it: with each
-            // argument's union flat, `Opt<T?>` at `int?` is `Opt<int?>` again,
-            // so a recursion through unions alone closes.
             let type_args: &[SapTy] = &type_args
                 .iter()
                 .cloned()
@@ -1690,8 +1476,6 @@ fn walk_ty(
             let output_key = class_instantiation_key(ty);
             let output_name = type_name.display_name().to_string();
 
-            // If this class is already on the ancestry stack, it's a recursive cycle.
-            // Only mark classes from the cycle start, not unrelated ancestors.
             if let Some(start) = ancestry.iter().position(|frame| frame.ty == *ty) {
                 for frame in ancestry[start..].iter().filter(|frame| !frame.shaped) {
                     content.recursive_classes.insert(frame.output_name.clone());
@@ -1712,15 +1496,9 @@ fn walk_ty(
                 }
             }
 
-            // A class only the runtime builds has no JSON form: the analysis
-            // keeps it out of every format, so it has no definition to show.
             if let Some(class_def) = find_class_definition(ctx, type_name)
                 && let sys_types::ClassDefinitionBody::Fields(class_fields) = &class_def.body
             {
-                // `field_type` is the erased/runtime shape used by older
-                // callers. Emitted classes also carry a symbolic template so
-                // a generic class visited as `Outer<Choice>` can substitute
-                // `T` through nested positions such as `Inner<T>.values`.
                 let field_types: Vec<SapTy> = class_fields
                     .iter()
                     .filter(|f| !f.skip)
@@ -1755,7 +1533,6 @@ fn walk_ty(
                     },
                 );
 
-                // Push onto ancestry before recursing into fields
                 ancestry.push(ClassFrame {
                     ty: ty.clone(),
                     head: type_name.clone(),
@@ -1786,9 +1563,6 @@ fn walk_ty(
         SapTy::Enum(type_name) => {
             let key = OutputVisitKey::Enum(type_name.clone());
             if !visited.insert(key) {
-                // Legacy renderer parity: a re-reference moves the enum to the
-                // end of the collection order; hoisted definitions are then
-                // emitted in REVERSE of that (last-referenced first).
                 let display = type_name.display_name().to_string();
                 if content.enums.contains_key(&display) {
                     content.enum_reference_order.retain(|n| n != &display);
@@ -1798,7 +1572,6 @@ fn walk_ty(
             }
             if let Some(enum_def) = find_enum_definition(ctx, type_name) {
                 let output_name = type_name.display_name().to_string();
-                // Skipped variants are already filtered out in bex_engine extraction.
                 let values: Vec<self::EnumValue> = enum_def
                     .variants()
                     .map(|v| self::EnumValue {
@@ -1825,12 +1598,6 @@ fn walk_ty(
             }
         }
         SapTy::TypeAlias(type_name) => {
-            // The `baml.json.json` recursive alias is an opaque leaf for output-format
-            // rendering — it has no schema body to collect.  Record the sentinel visit so
-            // any later reference is de-duped, but do *not* insert it into
-            // `recursive_type_aliases` (which would trigger schema emission) and do *not*
-            // recurse into the alias body (which would diverge on the self-referential
-            // `json[]` / `map<string, json>` arms).
             if type_name.display_name().as_str() == ::baml_base::qualified_name::BAML_JSON_JSON {
                 visited.insert(OutputVisitKey::TypeAlias(type_name.clone()));
                 return Ok(());
@@ -1917,8 +1684,6 @@ mod tests {
     use baml_type::{DeclarationName, Freshness, TypeName};
     use sys_types::{DefKey, SapTy as RuntimeTy};
 
-    /// Build a lane key for a test declaration: any tag distinct per name
-    /// will do, and the name's hash as a static-image index is one.
     fn key(name: &TypeName) -> DefKey {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2111,13 +1876,6 @@ mod tests {
         assert!(content.render(&RenderOptions::default()).is_ok());
     }
 
-    // -------------------------------------------------------------------------
-    // Phase 3: json alias sentinel
-    // -------------------------------------------------------------------------
-
-    /// `RuntimeTy::TypeAlias("baml.json.json")` as the target type renders as the static
-    /// literal "Respond with valid JSON." regardless of render options, with no
-    /// schema body appended.
     #[test]
     fn test_render_json_alias_sentinel() {
         let json_tn = TypeName::from_dotted_path(::baml_base::qualified_name::BAML_JSON_JSON);
@@ -2132,8 +1890,6 @@ mod tests {
         );
     }
 
-    /// With `RenderSetting::Always(prefix)`, the sentinel still overrides and
-    /// returns "Respond with valid JSON." — no prefix + no alias body.
     #[test]
     fn test_render_json_alias_sentinel_ignores_explicit_prefix() {
         let json_tn = TypeName::from_dotted_path(::baml_base::qualified_name::BAML_JSON_JSON);
@@ -2152,17 +1908,12 @@ mod tests {
         );
     }
 
-    /// A non-json alias does NOT trigger the sentinel and renders normally.
     #[test]
     fn test_render_non_json_alias_does_not_sentinel() {
         let other_tn = TypeName::from_dotted_path("baml.other.SomeAlias");
         let other_ty = RuntimeTy::TypeAlias(key(&other_tn));
-        // Without any class/enum definitions or recursive_type_aliases, the alias
-        // renders as just its display name (the existing fallback).
         let content = OutputFormatContent::new(other_ty);
         let rendered = content.render(&RenderOptions::default()).unwrap();
-        // Should NOT be "Respond with valid JSON." — exact value depends on the
-        // general TypeAlias rendering path (display name + prefix).
         assert_ne!(
             rendered,
             Some("Respond with valid JSON.".to_string()),
@@ -2229,7 +1980,6 @@ mod tests {
     fn test_render_media_output_instructions() {
         let head = key(&TypeName::local(baml_type::Name::new("Image")));
         let image = RuntimeTy::Class(head.clone(), Box::new([]));
-        // The target reaches `image`, a class that implements `baml.media.Media`.
         let content = |target: RuntimeTy| {
             let mut content = OutputFormatContent::new(target);
             content
@@ -2301,8 +2051,6 @@ mod tests {
     fn test_render_optional() {
         let content = OutputFormatContent::new(RuntimeTy::optional(RuntimeTy::String));
         let rendered = content.render(&RenderOptions::default()).unwrap();
-        // A nullable primitive renders a schema, so it takes the generic
-        // schema prefix (legacy renderer parity) — unlike a bare primitive.
         assert_eq!(
             rendered,
             Some("Answer in JSON using this schema:\nstring or null".to_string())
@@ -2339,8 +2087,6 @@ mod tests {
 
     #[test]
     fn test_render_map_type_parameters_opt_in() {
-        // `map_style='type_parameters'` stays available as an opt-in escape hatch
-        // that renders the literal BAML type syntax.
         let content = OutputFormatContent::new(RuntimeTy::Map {
             key: Box::new(RuntimeTy::String),
             value: Box::new(RuntimeTy::Int),
@@ -2359,9 +2105,6 @@ mod tests {
 
     #[test]
     fn test_render_class_with_map_field_object_shape() {
-        // B-630 repro: a `map<string, T>` field must render as a JSON object
-        // shape so the model sees the object it has to emit, rather than leaking
-        // the literal BAML type syntax `map<string, int>`.
         let content = OutputFormatContent::new(ty_class("Review")).with_class(mk_class(
             "Review",
             vec![("scores", ty_map(ty_string(), ty_int()))],
@@ -2540,11 +2283,6 @@ mod tests {
 
     #[test]
     fn enum_value_docs_preserve_lines_with_prefix_indent() {
-        // Interior newlines are PRESERVED and continuation lines indent by
-        // the prefix width (legacy renderer parity — multi-line enum-value
-        // descriptions render aligned beneath the value text, not collapsed
-        // onto one line). Description and docstring join with a space, and
-        // CRLF normalizes to LF.
         let mut enm = mk_enum("Color", vec!["Red"]);
         enm.values[0].description = Some(" first line\n second line ".to_string());
         enm.values[0].docstring = Some("third line\r\nfourth line".to_string());
@@ -2659,10 +2397,6 @@ mod tests {
         assert!(matches!(err, RenderError::UnsupportedType(s) if s == "never"));
     }
 
-    // ========================================================================
-    // Helper functions for creating types (used by recursive type tests)
-    // ========================================================================
-
     fn ty_int() -> RuntimeTy {
         RuntimeTy::Int
     }
@@ -2759,10 +2493,6 @@ mod tests {
 
     #[test]
     fn re_referenced_enum_keeps_declaration_order_collision_reporting() {
-        // `Choice` is declared first but re-referenced LAST in the walk
-        // (Union[Choice, Choice_2, Choice]); the re-reference moves it to
-        // the end of the hoist-render order. Collision validation must
-        // still report declaration order: first == Choice.
         let first = dynamic_key("Choice");
         let second = dynamic_key("Choice_2");
         let target = RuntimeTy::Union(Box::new([
@@ -2837,13 +2567,11 @@ mod tests {
             enm.values[0].description = Some("first line\nsecond line".to_string());
             OutputFormatContent::new(ty_enum("Choice")).with_enum(enm)
         };
-        // default "- " prefix: two-space continuation (legacy parity)
         let out = content()
             .render(&RenderOptions::default())
             .unwrap()
             .unwrap_or_default();
         assert!(out.contains("- Red: first line\n  second line"), "{out}");
-        // wider custom prefix: continuation matches its width
         let out = content()
             .render(&RenderOptions {
                 enum_value_prefix: RenderSetting::Always("-- ".to_string()),
@@ -2852,7 +2580,6 @@ mod tests {
             .unwrap()
             .unwrap_or_default();
         assert!(out.contains("-- Red: first line\n   second line"), "{out}");
-        // Never: no prefix, no continuation indent
         let out = content()
             .render(&RenderOptions {
                 enum_value_prefix: RenderSetting::Never,
@@ -2902,10 +2629,6 @@ mod tests {
             media: None,
         }
     }
-
-    // ========================================================================
-    // Recursive class tests (ported from engine)
-    // ========================================================================
 
     #[test]
     fn test_render_top_level_simple_recursive_class() {
@@ -3111,10 +2834,6 @@ Answer in JSON using this schema: Tree"#
         );
     }
 
-    // ========================================================================
-    // Recursive class with description
-    // ========================================================================
-
     #[test]
     fn test_hoisted_class_with_description() {
         let mut content = OutputFormatContent::new(ty_class("Node")).with_class(mk_class_desc(
@@ -3133,10 +2852,6 @@ Answer in JSON using this schema: Tree"#
             ))
         );
     }
-
-    // ========================================================================
-    // Recursive union tests
-    // ========================================================================
 
     #[test]
     fn test_top_level_recursive_union() {
@@ -3410,10 +3125,6 @@ Answer in JSON using this schema:
         );
     }
 
-    // ========================================================================
-    // Collection types (list/map) with recursion
-    // ========================================================================
-
     #[test]
     fn test_render_top_level_list_with_recursive_items() {
         let mut content = OutputFormatContent::new(ty_list(ty_class("Node"))).with_class(mk_class(
@@ -3648,10 +3359,6 @@ Answer in JSON using this schema:
         );
     }
 
-    // ========================================================================
-    // Hoisting options tests
-    // ========================================================================
-
     #[test]
     fn test_render_hoisted_classes_with_prefix() {
         let mut content = OutputFormatContent::new(ty_class("NonRecursive"))
@@ -3819,14 +3526,8 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    // ========================================================================
-    // Attribute handling tests (ported from old engine + new)
-    // ========================================================================
-
-    /// Ported from old engine: `skipped_variants_are_not_rendered`
     #[test]
     fn skipped_variants_are_not_rendered() {
-        // Enum Foo with @skip on Baz variant — only Bar should render
         let enm = Enum {
             name: "Foo".to_string(),
             alias: None,
@@ -3838,7 +3539,6 @@ Answer in JSON using this schema: Ret"#
                 description: None,
                 docstring: None,
             }],
-            // Baz is already filtered out by the extraction layer
         };
 
         let content = OutputFormatContent::new(ty_enum("Foo")).with_enum(enm);
@@ -3855,10 +3555,8 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// Ported from old engine: `skipped_class_fields_are_not_rendered`
     #[test]
     fn skipped_class_fields_are_not_rendered() {
-        // Class with @skip optional field — only `keep` field rendered
         let cls = Class {
             name: "MyClass".to_string(),
             alias: None,
@@ -3871,7 +3569,6 @@ Answer in JSON using this schema: Ret"#
                 description: None,
                 docstring: None,
             }],
-            // hidden field is already filtered out by the extraction layer
         };
 
         let content = OutputFormatContent::new(ty_class("MyClass")).with_class(cls);
@@ -3888,12 +3585,8 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// Ported from old engine: `test_render_output_format_aliases` (recursive Date → hoisted)
-    /// Note: Enum hoisting and list wrapping format differ from old engine.
-    /// This test verifies alias/description/skip work correctly with the current renderer.
     #[test]
     fn test_render_output_format_aliases() {
-        // Recursive Date class (self-referencing via year: Date?)
         let month_enum = mk_enum(
             "Month",
             vec![
@@ -4007,7 +3700,6 @@ Answer in JSON using this schema: Ret"#
         content.recursive_classes = mk_recursive(&["Date"]);
 
         let rendered = content.render(&RenderOptions::default()).unwrap();
-        // Verify Date is hoisted, enum renders inline with header, fields present
         let r = rendered.unwrap();
         assert!(r.contains("Date {"), "Date should be hoisted");
         assert!(r.contains("day: int,"), "Date should have day field");
@@ -4023,10 +3715,8 @@ Answer in JSON using this schema: Ret"#
         assert!(r.contains("school: string,"), "school field");
     }
 
-    /// Ported from old engine: `test_render_output_format` (non-recursive → inline)
     #[test]
     fn test_render_output_format_inline() {
-        // Non-recursive version — Date has year: int (not Date?)
         let month_enum = mk_enum(
             "Month",
             vec![
@@ -4139,7 +3829,6 @@ Answer in JSON using this schema: Ret"#
             .with_class(resume_cls);
 
         let rendered = content.render(&RenderOptions::default()).unwrap();
-        // Verify inline rendering (no hoisting since not recursive)
         let r = rendered.unwrap();
         assert!(
             !r.contains("Date {"),
@@ -4151,7 +3840,6 @@ Answer in JSON using this schema: Ret"#
         assert!(r.contains("school: string,"), "school field");
     }
 
-    /// Ported from old engine: `test_render_output_format_description_and_alias`
     #[test]
     fn test_render_output_format_description_and_alias() {
         let cls = Class {
@@ -4183,7 +3871,6 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// New test: class with @alias on fields, no description
     #[test]
     fn test_render_class_with_field_alias() {
         let cls = Class {
@@ -4224,7 +3911,6 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// New test: enum with @alias on variants
     #[test]
     fn test_render_enum_with_variant_alias() {
         let enm = Enum {
@@ -4270,7 +3956,6 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// New test: enum with @@alias on the enum itself
     #[test]
     fn test_render_enum_with_block_alias() {
         let enm = Enum {
@@ -4309,7 +3994,6 @@ Answer in JSON using this schema: Ret"#
         );
     }
 
-    /// New test: recursive class with @@alias, verify hoisted definition and references use alias
     #[test]
     fn test_render_hoisted_class_with_alias() {
         let cls = Class {
@@ -4445,7 +4129,6 @@ Answer in JSON using this schema: Ret"#
         ));
     }
 
-    /// New test: class with @@description, verify comment rendered
     #[test]
     fn test_render_class_with_class_description() {
         let cls = Class {
@@ -4488,10 +4171,6 @@ Answer in JSON using this schema: Ret"#
             )
         );
     }
-
-    // ========================================================================
-    // Phase 5: Additional test coverage
-    // ========================================================================
 
     fn ty_alias(name: &str) -> RuntimeTy {
         RuntimeTy::TypeAlias(key(&baml_type::TypeName::local(name.into())))
@@ -4547,7 +4226,6 @@ Answer in JSON using this schema: RecursiveMapAlias"#
 
     #[test]
     fn test_render_recursive_alias_cycle() {
-        // A = B[], B = C, C = A[]
         let mut content = OutputFormatContent::new(ty_alias("A"));
         content
             .recursive_type_aliases
@@ -4731,9 +4409,6 @@ Answer in JSON using this type: A"#
         ));
     }
 
-    /// `class Opt<T> { inner: Opt<T?>? }` grows its argument only through a
-    /// union, and `(int?)?` is `int?`: it renders `Opt<int>` and `Opt<int | null>`
-    /// once each, rather than being rejected or walked forever.
     #[test]
     fn test_render_output_format_closes_union_only_recursive_generic() {
         let opt = key(&baml_type::TypeName::local("Opt".into()));
@@ -4836,13 +4511,8 @@ Answer in JSON using this type: A"#
         ));
     }
 
-    // ========================================================================
-    // Enum hoisting and inline rendering
-    // ========================================================================
-
     #[test]
     fn inline_enum_in_class_field() {
-        // Enum with <=6 values and no descriptions → renders inline in field type
         let enm = mk_enum("Color", vec!["Red", "Green", "Blue"]);
         let cls = mk_class(
             "Item",
@@ -4860,7 +4530,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn hoisted_enum_in_class_field_renders_as_name() {
-        // Enum with >6 values → hoisted, field renders just the name
         let enm = Enum {
             name: "BigEnum".to_string(),
             alias: None,
@@ -4880,12 +4549,10 @@ Answer in JSON using this type: A"#
             .with_class(cls)
             .with_enum(enm);
         let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
-        // Field should use just the name, not inline values
         assert!(
             rendered.contains("val: BigEnum,"),
             "Expected hoisted enum name in field, got:\n{rendered}"
         );
-        // Enum definition should appear above
         assert!(
             rendered.contains("BigEnum\n----"),
             "Expected hoisted enum block, got:\n{rendered}"
@@ -4894,7 +4561,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn enum_description_triggers_hoisting() {
-        // Enum with @@description but <=6 values → hoisted because of description
         let enm = Enum {
             name: "Status".to_string(),
             alias: None,
@@ -4920,12 +4586,10 @@ Answer in JSON using this type: A"#
             .with_class(cls)
             .with_enum(enm);
         let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
-        // Should be hoisted and description rendered above
         assert!(
             rendered.contains("/// The status of an order\nStatus\n----"),
             "Expected hoisted enum with description, got:\n{rendered}"
         );
-        // Field should reference by name
         assert!(
             rendered.contains("status: Status,"),
             "Expected enum name in field, got:\n{rendered}"
@@ -4974,7 +4638,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn enum_variant_alias_inline() {
-        // Inline enum with variant aliases
         let enm = Enum {
             name: "Color".to_string(),
             alias: None,
@@ -5008,7 +4671,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn multiline_list_of_class() {
-        // List<Class> should render multiline when class is not hoisted
         let cls = mk_class("Point", vec![("x", ty_int()), ("y", ty_int())]);
         let content = OutputFormatContent::new(ty_list(ty_class("Point"))).with_class(cls);
         let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
@@ -5020,7 +4682,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn target_enum_renders_block_format() {
-        // When target IS an enum, it should render full block format, not inline
         let enm = mk_enum("Sentiment", vec!["Positive", "Negative", "Neutral"]);
         let content = OutputFormatContent::new(ty_enum("Sentiment")).with_enum(enm);
         let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
@@ -5032,7 +4693,6 @@ Answer in JSON using this type: A"#
 
     #[test]
     fn field_description_above_field() {
-        // Field descriptions should render as /// comment above the field line
         let cls = Class {
             name: "User".to_string(),
             alias: None,
@@ -5057,12 +4717,10 @@ Answer in JSON using this type: A"#
         };
         let content = OutputFormatContent::new(ty_class("User")).with_class(cls);
         let rendered = content.render(&RenderOptions::default()).unwrap().unwrap();
-        // Description on line before, field on next line
         assert!(
             rendered.contains("  /// The user's full name\n  name: string,"),
             "Expected description above field, got:\n{rendered}"
         );
-        // Field without description: no /// line
         assert!(
             !rendered.contains("/// \n  age"),
             "Field without description should have no comment"

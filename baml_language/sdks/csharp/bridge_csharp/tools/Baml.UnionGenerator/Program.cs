@@ -214,8 +214,6 @@ static string GenerateUnionSource()
         Line("    private InvalidOperationException InvalidCaseForOperation() =>");
         Line("        new(\"The BAML union is uninitialized.\");");
         Line("}");
-        // Preserve the established checked-in byte layout. The first three
-        // declarations are contiguous; later declarations have a separator.
         if (arity is >= 4 and < 32)
         {
             Line();

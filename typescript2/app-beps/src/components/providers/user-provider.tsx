@@ -15,7 +15,6 @@ import { Id } from "../../../convex/_generated/dataModel";
 interface User {
   _id: Id<"users">;
   name: string;
-  // Includes both new roles and legacy roles (for backwards compatibility)
   role: "bdfl" | "team" | "unset" | "admin" | "shepherd" | "member";
   avatarUrl?: string;
   boundaryEmail?: string;
@@ -45,12 +44,10 @@ const UserContext = createContext<UserContextType | undefined>(undefined);
 
 const USER_ID_KEY = "bep-user-id";
 
-// Custom hook for localStorage with SSR support
 function useLocalStorageUserId() {
   const [userId, setUserId] = useState<Id<"users"> | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
 
-  // Use useSyncExternalStore for safe hydration
   const subscribe = useCallback((callback: () => void) => {
     window.addEventListener("storage", callback);
     return () => window.removeEventListener("storage", callback);
@@ -70,7 +67,6 @@ function useLocalStorageUserId() {
     getServerSnapshot
   );
 
-  // Hydrate on mount
   if (typeof window !== "undefined" && !isHydrated) {
     setIsHydrated(true);
     const stored = localStorage.getItem(USER_ID_KEY);
@@ -124,7 +120,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
     setStoredUserId(null);
   };
 
-  // Check if user has management permissions (BDFL or Team, including legacy roles)
   const hasManagementPermissions = user ? (
     user.role === "bdfl" || user.role === "team" ||
     user.role === "admin" || user.role === "shepherd"

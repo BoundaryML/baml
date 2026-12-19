@@ -5,8 +5,6 @@ use self::json_parse_state::JsonParseState;
 use super::ParseOptions;
 use crate::jsonish::{CompletionState, JsonishError, Value, value::Fixes};
 
-/// Distinguish positional data from grouping and function signatures in prose.
-/// Complete nonempty tuples need a comma; incomplete data can still stream.
 pub(super) fn is_tuple_start(mut chars: impl Iterator<Item = char>) -> bool {
     let mut stack = Vec::new();
     let mut quote = None;
@@ -60,34 +58,11 @@ pub(super) fn parse<'s>(
     str: &'s str,
     _options: &ParseOptions,
 ) -> Result<Vec<(Value<'s>, Vec<Fixes>)>, JsonishError> {
-    // Try to fix some common JSON issues
-    // - Unquoted single word strings
-    // - Single quoted strings
-    // - Double quoted strings with badly escaped characters
-    // - Numbers
-    // - Numbers starting with a .
-    // - Booleans
-    // - Null
-    // - Arrays
-    // - Objects
-    // - Comments
-    // - Trailing commas
-    // - Leading commas
-    // - Unterminated comments
-    // - Unterminated arrays
-    // - Unterminated objects
-    // - Unterminated strings
 
     let mut state = JsonParseState::new();
 
     let mut chars = str.char_indices();
     while let Some((count, c)) = chars.next() {
-        // NB: this iterator must yield CHARACTER ordinals, not byte offsets.
-        // `process_token` returns how many entries to skip, and we advance
-        // `chars` (a char iterator) by that many `next()` calls below. Using
-        // `char_indices()` here would return byte offsets, which over-advance
-        // for multi-byte UTF-8 and corrupt the following token (e.g. eat the
-        // front of the next object key).
         let peekable = str[count + c.len_utf8()..].chars().enumerate().peekable();
         match state.process_token(c, peekable) {
             Ok(increments) => {
@@ -101,12 +76,9 @@ pub(super) fn parse<'s>(
         }
     }
 
-    // If we still have a collection open, close it
     while !state.collection_stack.is_empty() {
         state.complete_collection(CompletionState::Incomplete);
     }
-
-    // Determine what to return.
 
     match state.completed_values.len() {
         0 => Err(JsonishError::NoJsonObjectsFound),
@@ -117,7 +89,6 @@ pub(super) fn parse<'s>(
             .unwrap_or_else(|| unreachable!("We just checked the length")),
         _ => {
             if state.completed_values.iter().all(|f| f.0 == "string") {
-                // If all the values are strings, return them as an array of strings
                 Ok(vec![(
                     Value::Array(
                         state
@@ -125,12 +96,11 @@ pub(super) fn parse<'s>(
                             .into_iter()
                             .map(|f| Value::FixedJson(f.1.into(), f.2))
                             .collect(),
-                        CompletionState::Incomplete, // TODO: Is it complete?
+                        CompletionState::Incomplete,
                     ),
                     vec![Fixes::InferredArray],
                 )])
             } else {
-                // Filter for only objects and arrays
                 let values: Vec<(Value<'s>, Vec<Fixes>)> = state
                     .completed_values
                     .into_iter()
@@ -240,20 +210,9 @@ mod tests {
             _ => panic!("Expected object"),
         }
     }
-    // Regression tests for the off-by-one fix in should_close_unescaped_string.
-    // When the iterator exhausts without finding a structural delimiter, the
-    // counter must account for the last consumed character to prevent the outer
-    // loop from re-processing it. These tests fail without the fix.
-    //
-    // Note: The InObjectValue branch has the same bug but it only manifests
-    // during streaming (multiple parse() calls on successive chunks), not in
-    // single-pass parsing, so it cannot be tested at this level.Expand commentComment on lines R174 to R181Resolved
 
     #[test]
     fn test_partial_unquoted_key_no_char_duplication() {
-        // InObjectKey: unquoted key "mykey", stream ends before ':' is found.
-        // Without the fix, the off-by-one causes the last char to be
-        // re-processed, creating a spurious key-value pair.
         let opts = ParseOptions::default();
         let vals = parse(r#"{mykey"#, &opts).unwrap();
         match &vals[0].0 {
@@ -266,8 +225,6 @@ mod tests {
 
     #[test]
     fn test_partial_unquoted_toplevel_no_char_duplication() {
-        // InNothing: unquoted string at top level, stream ends without '{' or '['.
-        // Without the fix, the off-by-one corrupts parsing so no value is produced.
         let opts = ParseOptions::default();
         let vals = parse("foobar", &opts).unwrap();
         match &vals[0].0 {

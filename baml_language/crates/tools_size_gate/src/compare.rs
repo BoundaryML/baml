@@ -3,19 +3,14 @@ use crate::{
     measure::ArtifactMeasurement,
 };
 
-/// A single policy violation.
 pub(crate) struct Violation {
     pub policy_name: String,
     pub metric: String,
     pub actual: String,
     pub limit: String,
-    /// How much the actual value exceeds the limit (human-readable).
     pub exceeded_by: String,
 }
 
-/// Compare current measurements against baseline + policy. Returns
-/// violations. Deltas are measured on `gate` — the metric this artifact
-/// is gated on (file size for binaries, gzip for WASM).
 pub(crate) fn check_policy(
     current: &ArtifactMeasurement,
     baseline: Option<&ArtifactMeasurement>,
@@ -24,14 +19,12 @@ pub(crate) fn check_policy(
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
 
-    // The current/baseline value for the gated metric.
     let gated_current = |m: &ArtifactMeasurement| match gate {
         GateMetric::File => m.file_bytes,
         GateMetric::Gzip => m.gzip_bytes,
     };
     let gate_label = gate.label();
 
-    // Absolute file-size limit — the primary gate (actual shipped size).
     if let Some(max) = policy.max_file_bytes {
         if current.file_bytes > max {
             let over = current.file_bytes - max;
@@ -45,7 +38,6 @@ pub(crate) fn check_policy(
         }
     }
 
-    // Absolute gzip limit (optional secondary gate)
     if let Some(max) = policy.max_gzip_bytes {
         if current.gzip_bytes > max {
             let over = current.gzip_bytes - max;
@@ -59,7 +51,6 @@ pub(crate) fn check_policy(
         }
     }
 
-    // Absolute stripped limit
     if let Some(max) = policy.max_stripped_bytes {
         if let Some(stripped) = current.stripped_bytes {
             if stripped > max {
@@ -75,13 +66,10 @@ pub(crate) fn check_policy(
         }
     }
 
-    // Delta checks require baseline. Deltas are measured on the gated
-    // metric (file size for binaries, gzip for WASM).
     if let Some(base) = baseline {
         let cur = gated_current(current) as i64;
         let prev = gated_current(base) as i64;
 
-        // Absolute delta
         if let Some(max_delta) = policy.max_delta_bytes {
             let delta = cur - prev;
             if delta > max_delta {
@@ -96,7 +84,6 @@ pub(crate) fn check_policy(
             }
         }
 
-        // Percentage delta
         if let Some(max_pct) = policy.max_delta_pct {
             if prev > 0 {
                 let delta_pct = ((cur - prev) as f64 / prev as f64) * 100.0;

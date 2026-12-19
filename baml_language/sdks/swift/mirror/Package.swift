@@ -1,8 +1,4 @@
 // swift-tools-version: 6.1
-// GENERATED — do not edit by hand.
-// Source of truth: BoundaryML/baml @ baml_language/sdks/swift/mirror/Package.swift
-// Mirrored by the release pipeline (assemble-swift-sdk-mirror).
-// Built from BoundaryML/baml @ __SOURCE_SHA__ (version __VERSION__).
 import PackageDescription
 
 let package = Package(
@@ -30,7 +26,6 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ],
             linkerSettings: [
-                // System deps of the Rust staticlib (TLS roots, DNS, CF).
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),

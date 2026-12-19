@@ -1,13 +1,3 @@
-//! Download-and-install of the engine shared library into the cache.
-//!
-//! The artifact is resolved through the release manifest
-//! (`<manifest base>/version/<version>.json`, schema 1, a `cffi` map from
-//! target triple to `{url, sha256}`), the same manifest the Go loader and
-//! the `baml` wrapper read. The artifact is streamed to a temp file in the
-//! destination directory while hashing, verified against the manifest's
-//! sha256 (a mismatch is always a hard failure), then atomically renamed
-//! into place (copy fallback for filesystems that reject the rename).
-
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -21,7 +11,6 @@ use super::{LoaderEnv, LoaderError};
 const MANIFEST_SCHEMA: u64 = 1;
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
 
-/// One `cffi` manifest entry for the current target.
 #[derive(Debug)]
 struct ManifestEntry {
     url: String,
@@ -78,8 +67,6 @@ pub(super) fn download_library(
     }
 
     let (tmp_path, mut tmp_file) = create_temp_in(dest_dir, &filename)?;
-    // Remove the temp file on every exit path; after a successful rename
-    // the removal quietly finds nothing.
     let _cleanup = RemoveOnDrop(tmp_path.clone());
 
     let mut hasher = Sha256::new();
@@ -120,7 +107,6 @@ pub(super) fn download_library(
             tmp_path.display()
         ))
     })?;
-    // Close the handle before renaming (required on Windows).
     drop(tmp_file);
 
     log::debug!(
@@ -159,7 +145,6 @@ pub(super) fn download_library(
     Ok(())
 }
 
-/// Fetch the version manifest and pick the `cffi` entry for `target`.
 fn resolve_manifest_entry(
     env: &LoaderEnv,
     agent: &ureq::Agent,
@@ -174,7 +159,6 @@ fn resolve_manifest_entry(
         .map_err(|e| LoaderError::DownloadFailed(format!("invalid manifest at {url}: {e}")))
 }
 
-/// Validate the manifest document and return the entry for `target`.
 fn parse_manifest(text: &str, version: &str, target: &str) -> Result<ManifestEntry, String> {
     let doc: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
@@ -238,7 +222,6 @@ fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, Load
 
 fn http_agent(version: &str) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        // Statuses are handled manually (404 vs other failures differ).
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(300)))
         .timeout_connect(Some(Duration::from_secs(30)))
@@ -252,8 +235,6 @@ fn http_agent(version: &str) -> ureq::Agent {
     ureq::Agent::new_with_config(config)
 }
 
-/// Create a uniquely named temp file in `dir` (same filesystem as the
-/// destination, so the final rename is atomic).
 fn create_temp_in(dir: &Path, filename: &str) -> Result<(PathBuf, std::fs::File), LoaderError> {
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let pid = std::process::id();

@@ -1,10 +1,3 @@
-//! HIR2 per-file diagnostics.
-//!
-//! These are produced during `SemanticIndexBuilder::build()` and stored in
-//! `FileSemanticIndex::extra`. They use `TextRange` (not `Span`) because
-//! the file is known from context. Conversion to the shared `Diagnostic`
-//! type happens lazily via `to_diagnostic(file_id)`.
-
 use baml_base::{AttributePosition, FileId, Name, Span};
 use baml_compiler_diagnostics::{
     diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase},
@@ -15,14 +8,12 @@ use text_size::TextRange;
 
 use crate::contributions::DefinitionKind;
 
-/// A definition site within a scope, with its kind tag and source range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSite {
     pub range: TextRange,
     pub kind: DefinitionKind,
 }
 
-/// A method a class may not declare directly: an interface provides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagicMethod {
     ToString,
@@ -41,45 +32,27 @@ impl MagicMethod {
     }
 }
 
-/// Per-file diagnostic produced during HIR2 semantic indexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hir2Diagnostic {
-    /// A name is defined more than once within the same scope.
-    ///
-    /// The `sites` vector contains all definition sites in source order;
-    /// the first entry is the "winner" (kept for downstream resolution).
-    ///
-    /// `scope` is the parent scope name (e.g. `Some("Foo")` for members
-    /// inside `class Foo`). `None` for file-level scopes.
     DuplicateDefinition {
         name: Name,
         scope: Option<Name>,
         sites: Vec<MemberSite>,
     },
-    /// An attribute the language does not define. Attributes are a fixed
-    /// vocabulary (`baml_base::SCHEMA_ATTRIBUTE_SPECS`), so an unknown name is
-    /// a misspelling or a removed attribute, never a pass-through annotation.
     UnknownAttribute {
         attr_name: Name,
         position: AttributePosition,
         span: TextRange,
     },
-    /// A schema attribute written at a declaration position it has no meaning
-    /// at: `@stream.done` on an enum variant, `@@skip` on a class.
     AttributeNotAllowedHere {
         attr_name: Name,
         position: AttributePosition,
         allowed: &'static [AttributePosition],
         span: TextRange,
     },
-    /// Builtin-only syntax used outside builtin stdlib files.
     BuiltinOnlySyntax { feature: String, span: TextRange },
-    /// A rust class declared a field; `span` is the first one's name.
     RustClassHasFields { class_name: Name, span: TextRange },
-    /// A `rust "<crate>"` declaration used an invalid Rust crate identifier.
     InvalidRustCrateName { crate_name: Name, span: TextRange },
-    /// A `self` method on a `rust class` explicitly named a different rust
-    /// crate than the enclosing `rust class`.
     RustMethodCrateMismatch {
         class_name: Name,
         method_name: Name,
@@ -87,155 +60,79 @@ pub enum Hir2Diagnostic {
         method_crate: Name,
         span: TextRange,
     },
-    /// A binding, item, or type parameter named `root`, the path to the
-    /// package itself.
     RootIsReserved { span: TextRange },
-    /// Generic single-span diagnostic for builtin contract validation.
     DiagnosticMessage {
         diagnostic_id: DiagnosticId,
         message: String,
         span: TextRange,
     },
-    /// A pattern introduces the same name more than once (e.g.
-    /// `Foo { a, a }`, `let Foo { x }: let x = ...`). Each binding inside a
-    /// single pattern must use a unique name — otherwise it would shadow
-    /// itself within the same scope.
-    ///
-    /// `sites` lists every binding site for `name` in source order. The
-    /// first site is treated as the original; the rest are reported as
-    /// duplicates.
     DuplicatePatternBinding { name: Name, sites: Vec<TextRange> },
-    /// A class destructure names the same field more than once.
     DuplicatePatternField { name: Name, sites: Vec<TextRange> },
-    /// A class literal names the same field more than once (e.g.
-    /// `Pair { a: null, a: 1 }`). `sites` lists every field-name span for
-    /// `name` in source order; the first is the original.
     DuplicateObjectField { name: Name, sites: Vec<TextRange> },
-    /// Two or more members of a class or enum serialize to the same JSON key —
-    /// either two members share an `@alias("k")`, or one member's name equals
-    /// another member's `@alias`. Because an aliased member's real name is never
-    /// used for matching (see `bex_sap`'s `AnnotatedField::key_matches`), such
-    /// members are indistinguishable in the serialized schema: `ctx.output_format()`
-    /// renders duplicate keys and only one member can ever be populated at parse
-    /// time (for classes) or produced during parsing (for enum variants).
-    ///
-    /// `key` is the shared serialized key. `sites` lists the name span of every
-    /// contributing member in source order; the first is treated as the original
-    /// and the rest as duplicates.
     DuplicateFieldAlias {
         key: String,
         sites: Vec<TextRange>,
         container: SerializedKeyContainer,
     },
-    /// A single declaration (class, enum, field, or variant) carries the same
-    /// single-valued schema attribute more than once — e.g. two `@alias`, two
-    /// `@description`, or two `@skip`. These attributes take effect at most once
-    /// (for valued attrs the last write silently wins, discarding the earlier
-    /// ones), so a repeat is always a mistake (Linear B-648).
-    ///
-    /// `attr_name` is the duplicated attribute name (without the leading `@`).
-    /// `sites` lists the span of every occurrence in source order; the first is
-    /// treated as the original and the rest as duplicates.
     DuplicateAttribute {
         attr_name: String,
         sites: Vec<TextRange>,
     },
-    /// An `Or` pattern's alternatives don't all bind the same name set.
-    /// A name introduced in some alternatives but not others would only
-    /// sometimes be in scope in the arm body — semantically incoherent.
-    ///
-    /// Example: `(Foo { a } | Bar { a, b })` — `b` is bound by the `Bar`
-    /// alternative but not by `Foo`.
     OrPatternBindingMismatch {
-        /// Span of the `Or` pattern itself.
         or_span: TextRange,
-        /// Names that appear in some alternatives but not all.
         mismatched_names: Vec<Name>,
     },
 
-    // ─── Interface diagnostics (BEP-044) ────────────────────────────────────
-    /// `implements I {}` names something that isn't a known interface
-    /// (name does not exist at all).
     UnknownInterface {
-        /// Class that contains the bad `implements` block.
         class_name: Name,
-        /// What the user wrote after `implements`.
         target_name: String,
         span: TextRange,
     },
-    /// `implements X {}` references a type that exists but is not an interface
-    /// (e.g. a class or enum).
     NotAnInterface {
         class_name: Name,
         target_name: String,
         span: TextRange,
     },
-    /// `interface I requires X` where `X` exists but is not an interface (a
-    /// class or enum). Reported at the `requires` clause, not at an implementor.
     InterfaceRequiresNonInterface {
         interface_name: Name,
         target_name: String,
         span: TextRange,
     },
-    /// `interface I requires X` where `X` does not name any type at all.
-    /// Distinct from [`Self::InterfaceRequiresNonInterface`] (which is for a
-    /// real-but-wrong-kind target) so the message matches the `implements`
-    /// path's "no interface with that name is in scope" (E0112) instead of
-    /// wrongly claiming `X` "is not an interface".
     UnknownRequiredInterface {
         interface_name: Name,
         target_name: String,
         span: TextRange,
     },
-    /// A class is missing a body for a required (no-default) interface method.
     MissingInterfaceMethod {
         class_name: Name,
         interface_name: Name,
         method_name: Name,
-        /// Span of the offending `implements I { ... }` block.
         span: TextRange,
     },
-    /// The same `implements I` block appears twice on a class.
     DuplicateImplementsBlock {
         class_name: Name,
         interface_name: Name,
-        /// All sites in source order; first is the "winner".
         sites: Vec<TextRange>,
     },
-    /// A method body inside `implements I { ... }` names something that
-    /// isn't declared on I (neither required nor default).
     UnknownInterfaceMember {
         interface_name: Name,
         method_name: Name,
         span: TextRange,
     },
-    /// A class declares `to_string`, `to_json` or `from_json` directly in its
-    /// body. Each is provided by an interface (`baml.ToString`, `baml.ToJson`,
-    /// `baml.FromJson`), not as a magic method, so it must live inside that
-    /// interface's `implements` block. (The auto-derived structural-default
-    /// `from_json` delegate is exempt.)
     MagicMethodMustImplementInterface {
         method: MagicMethod,
         class_name: Name,
         span: TextRange,
     },
-    /// A class field has a different type than the interface declares for
-    /// that name.
     InterfaceFieldTypeMismatch {
         class_name: Name,
         field_name: Name,
-        /// The interface's own field name, which differs from `field_name`
-        /// when the implements block aliases it (`name as name_count`).
         interface_field_name: Name,
         interface_name: Name,
-        /// User-rendered class type.
         class_type: String,
-        /// User-rendered interface type.
         interface_type: String,
         span: TextRange,
     },
-    /// Two interfaces require the same field name with different types and a
-    /// class implements both — there is no single type to inject.
     ConflictingInterfaceFieldTypes {
         class_name: Name,
         field_name: Name,
@@ -245,10 +142,7 @@ pub enum Hir2Diagnostic {
         second_type: String,
         span: TextRange,
     },
-    /// An interface's `extends` chain forms a cycle (`A extends B`, `B extends A`).
     InterfaceExtendsCycle { chain: Vec<Name>, span: TextRange },
-    /// An interface inherits conflicting types for the same field name from
-    /// two parent interfaces in its `extends` list.
     InterfaceExtendsFieldConflict {
         interface_name: Name,
         field_name: Name,
@@ -258,61 +152,41 @@ pub enum Hir2Diagnostic {
         second_type: String,
         span: TextRange,
     },
-    /// A method declared in an `implements` block has a different signature
-    /// from the one the interface requires.
     InterfaceMethodSignatureMismatch {
         class_name: Name,
         interface_name: Name,
         method_name: Name,
-        /// Human-readable rendering of the implementing signature.
         actual: String,
-        /// Human-readable rendering of the interface signature.
         expected: String,
         span: TextRange,
     },
-    /// A class has the same method name declared in two or more `implements`
-    /// blocks. The user must qualify (`obj.A.foo()` vs `obj.B.foo()`) at
-    /// call sites (BEP-044 §"Method Disambiguation").
-    ///
-    /// `sources` is `(interface_name, declaration_span)` for every block
-    /// that declares `method_name`, in source order. There can be more than
-    /// two — e.g. a class implementing three interfaces each redeclaring
-    /// `to_string`.
     AmbiguousInterfaceMethod {
         class_name: Name,
         method_name: Name,
         sources: Vec<(Name, TextRange)>,
     },
-    /// An `implements` block is missing a required field from the interface.
     MissingInterfaceField {
         class_name: Name,
         interface_name: Name,
         field_name: Name,
-        /// Span of the `implements` block.
         span: TextRange,
     },
-    /// The left side of `field as class_field` does not name a field on the
-    /// target interface.
     UnknownInterfaceFieldLink {
         interface_name: Name,
         field_name: Name,
         span: TextRange,
     },
-    /// The right side of `field as class_field` does not name a class field.
     UnknownClassFieldInInterfaceLink {
         class_name: Name,
         interface_name: Name,
         field_name: Name,
         span: TextRange,
     },
-    /// The same interface field is linked more than once in one implements block.
     DuplicateInterfaceFieldLink {
         interface_name: Name,
         field_name: Name,
         sites: Vec<TextRange>,
     },
-    /// A class implements an interface whose `requires` parents are not
-    /// all explicitly implemented by the same class.
     MissingRequiredInterface {
         class_name: Name,
         interface_name: Name,
@@ -321,8 +195,6 @@ pub enum Hir2Diagnostic {
     },
 }
 
-/// `diag` with a secondary label on the first of `sites` and a primary label
-/// on each of the rest (a default range stands in for an empty `sites`).
 fn first_then_rest(
     diag: Diagnostic,
     at: impl Fn(TextRange) -> Span,
@@ -338,10 +210,6 @@ fn first_then_rest(
 }
 
 impl Hir2Diagnostic {
-    /// Convert to the shared `Diagnostic` type for rendering.
-    ///
-    /// `file_id` is the file this diagnostic was produced in — needed to
-    /// construct `Span` values from the stored `TextRange`s.
     pub fn to_diagnostic(&self, file_id: FileId) -> Diagnostic {
         let at = |range: TextRange| Span { file_id, range };
         match self {

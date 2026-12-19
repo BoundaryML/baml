@@ -25,21 +25,10 @@ impl BamlPackageBaml for PackageBamlImpl {
         Ok(deep_copy_value_recursive(vm, *value, &mut copied_objects)?)
     }
 
-    /// `baml._is_primitive_array(arr)` — `Sortable.sort`'s dispatch guard:
-    /// whether the first element's runtime tag is a natural-sort primitive
-    /// (int/bigint/string/float). Empty arrays report `true`.
     fn _is_primitive_array(vm: &mut BexVm, arr: &[Value]) -> Result<bool, VmRustFnError> {
         Ok(is_primitive_array_values(vm, arr))
     }
 
-    /// `baml._rust_sort(arr)` — the primitive fast path of `Sortable.sort`.
-    /// Stable natural-order sort of a homogeneous primitive array, in place
-    /// (the receiver's backing `Vec` is sorted or replaced; the returned value
-    /// IS the receiver). The comparator is pure Rust — no per-pair yield to
-    /// BAML — and the float domain uses BAML's total float order, so no domain
-    /// throws.
-    /// The validation rejections are defensive only: the `_is_primitive_array`
-    /// guard plus `T[]` homogeneity make them unreachable from `Sortable.sort`.
     fn _rust_sort(vm: &mut BexVm, arr: &Value) -> NativeCallResult {
         let domain = {
             let values = match vm.as_array(arr) {
@@ -55,8 +44,6 @@ impl BamlPackageBaml for PackageBamlImpl {
             }
         };
         if matches!(domain, NaturalDomain::Int) {
-            // Int values are tag-only (no heap reads), so the comparator
-            // needs no `&BexVm` and the backing Vec sorts truly in place.
             let mut values = match vm.as_array_mut(arr) {
                 Ok(guard) => guard,
                 Err(e) => return NativeCallResult::Error(e.into()),
@@ -72,10 +59,6 @@ impl BamlPackageBaml for PackageBamlImpl {
             });
             return NativeCallResult::Done(*arr);
         }
-        // Heap-read domains (float/bigint/string): the comparator needs
-        // `&BexVm`, which conflicts with holding the array's mutable guard —
-        // sort a snapshot of the backing Vec, then swap it back in. One Vec
-        // (re)allocation; still no per-element BAML round trips or re-push.
         let mut values = match vm.as_array(arr) {
             Ok(guard) => guard.to_vec(),
             Err(e) => return NativeCallResult::Error(e.into()),
@@ -88,25 +71,10 @@ impl BamlPackageBaml for PackageBamlImpl {
         NativeCallResult::Done(*arr)
     }
 
-    /// `baml._to_string_default(value)` renders `value` for `string.from`,
-    /// honoring `baml.ToString` overrides at every depth: `value`'s own override (if any) wins, and any *nested* value
-    /// whose runtime class overrides `to_string` is rendered via that override
-    /// rather than structurally. Everything else renders structurally (primitives
-    /// naturally; containers/instances as `[a, b]` / `Class { f: v }`, with nested
-    /// strings quoted). Total — `string.from` is `throws never`.
-    ///
-    /// `_to_string_default` is the `baml.ToString` interface's default body and
-    /// the structural fallback: the walker already applies `value`'s own
-    /// override when present, so an empty `implements baml.ToString {}` (whose
-    /// runtime class carries no in-body override) still serializes
-    /// structurally with nested overrides honored.
     fn _to_string_default(vm: &mut BexVm, value: &Value) -> NativeCallResult {
         render_to_string_honoring_overrides(vm, *value)
     }
 
-    /// `baml._to_string_primitive(value)` renders an `int`, `float`, `bool` or
-    /// `null` exactly as `_to_string_default` does. The compiler calls it only
-    /// for those types; any other value still renders, structurally.
     fn _to_string_primitive(
         vm: &mut BexVm,
         value: &Value,
@@ -120,12 +88,6 @@ impl BamlPackageBaml for PackageBamlImpl {
         Ok(sink.0.into())
     }
 
-    /// `baml._to_json_default(value)` renders
-    /// `value` to a `json` value for `baml.json.from`, honoring `baml.ToJson`
-    /// overrides at every depth. The json analog of `_to_string_default`;
-    /// delegates to the override-honoring walker in `json.rs`. Unlike the string
-    /// renderer, this can throw `SerializationError` for values with no json
-    /// representation.
     fn _to_json_default(vm: &mut BexVm, value: &Value) -> NativeCallResult {
         super::json::render_to_json_honoring_overrides(vm, *value)
     }
@@ -146,17 +108,6 @@ impl BamlPackageBaml for PackageBamlImpl {
         super::hashing::hash_structural_default(vm, *value, *state)
     }
 
-    /// `baml._cleanup_begin(value)` — BEP-042 / BEP-093 `baml.Cleanup` run-once guard.
-    ///
-    /// Atomically test-and-sets `value`'s per-instance "cleaned" latch and
-    /// returns `true` iff this is the first `cleanup` invocation on that
-    /// instance (so the compiled guard runs the body); a later invocation —
-    /// explicit, `defer`, or the GC finalizer — returns `false` and the body
-    /// is skipped. The latch is set on entry: a `cleanup` that panics is still
-    /// considered cleaned and will not be retried.
-    ///
-    /// The guard is only emitted for in-body `implements baml.Cleanup` methods,
-    /// whose `self` is always an instance.
     fn _cleanup_begin(vm: &mut BexVm, value: &Value) -> Result<bool, VmRustFnError> {
         let subject = value
             .as_object_ptr()
@@ -169,13 +120,6 @@ impl BamlPackageBaml for PackageBamlImpl {
     }
 }
 
-/// Whether `value`'s runtime type carries a `baml.ToString` override.
-/// Shares `make_to_string_callee`'s rule resolution (so the two agree on every
-/// value kind) but allocates nothing on the VM heap, so it is safe to call
-/// during the allocation-free pre-order collection pass. A resolver error
-/// PROPAGATES (`shim_rule_method`'s own contract: never a silent structural
-/// fallback) — swallowing it here would let the collection pass disagree
-/// with the dispatch pass.
 fn has_to_string_override(
     vm: &BexVm,
     value: Value,
@@ -186,15 +130,6 @@ fn has_to_string_override(
     ))
 }
 
-/// Pre-order DFS collecting, by heap pointer and in render order, every
-/// sub-value of `value` whose runtime class overrides `baml.ToString`. An
-/// override node is recorded and *not* descended into — its `to_string` owns its
-/// whole subtree. Immutable and allocation-free so the garbage collector cannot
-/// move objects mid-walk. Matches the traversal order of [`render_to_sink`] so
-///
-/// `S` is the sink the value is rendered into: a value the sink or the walk
-/// renders whole is not descended into here either, since nothing inside it
-/// is rendered.
 pub(super) fn collect_to_string_overrides<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
@@ -203,9 +138,6 @@ pub(super) fn collect_to_string_overrides<S: StructuralRenderSink>(
     collect_to_string_overrides_within::<S>(vm, value, out, &mut HashSet::new())
 }
 
-/// Whether the structural walk shows the instance of `class` as its class
-/// alone. A `baml.media` value does: the fields that hold its content are the
-/// standard library's own.
 fn shows_no_fields(class: &bex_vm_types::Class) -> bool {
     class
         .media
@@ -239,10 +171,6 @@ fn collect_to_string_overrides_within<S: StructuralRenderSink>(
     if !active.insert(ptr) {
         return Ok(());
     }
-    // Snapshot children (owned), dropping the heap borrow / container lock before
-    // recursing - same discipline as `render_to_sink`'s `DisplaySnap`. The
-    // child order (array elements, map key/value pairs, instance fields) matches
-    // the renderer so the two stay index-aligned.
     let children: Vec<Value> = match vm.get_object(ptr) {
         Object::Array(values) => values.to_vec(),
         Object::Tuple(tuple) => tuple.slot_values().collect(),
@@ -266,18 +194,10 @@ fn collect_to_string_overrides_within<S: StructuralRenderSink>(
     Ok(())
 }
 
-/// Entry point for `_to_string_default`. Collects the
-/// override-bearing sub-values (pass 1, sync), dispatches `to_string` on each in
-/// order (pass 2, one `YieldToCall` per override via [`ToStringWalkContinuation`]),
-/// then renders structurally splicing in the override results (pass 3). When the
-/// value tree contains no overrides at all, renders fully structurally inline.
 pub(crate) fn render_to_string_honoring_overrides(
     vm: &mut BexVm,
     value: Value,
 ) -> NativeCallResult {
-    // A top-level string renders as itself, and strings are immutable, so the
-    // value is its own rendering. A primitive needs neither the probe nor the
-    // walker: no package can override how it renders (E0139).
     if let ValueKind::Object(ptr) = value.kind()
         && matches!(vm.get_object(ptr), Object::String(_))
     {
@@ -306,7 +226,6 @@ pub(crate) fn render_to_string_honoring_overrides(
                 results: Vec::new(),
             }),
         },
-        // Pass 1 collected `first_ptr` as an override; pass 2 must agree.
         Ok(None) => NativeCallResult::Error(
             crate::errors::VmInternalError::OverrideWalkSkew {
                 interface: "ToString",
@@ -316,8 +235,6 @@ pub(crate) fn render_to_string_honoring_overrides(
     }
 }
 
-/// Pass 3: render `root` structurally, splicing the precomputed override
-/// `results` in by their pre-order position in `pending`, and wrap as `Done`.
 fn render_done(
     vm: &mut BexVm,
     root: Value,
@@ -330,16 +247,9 @@ fn render_done(
     NativeCallResult::Done(Value::object(vm.alloc_string(sink.0)))
 }
 
-/// Drives pass 2/3 of `render_to_string_honoring_overrides`: accumulates each
-/// override's `to_string` result, dispatches the next, and on completion renders
-/// the structural skeleton with the override results spliced in. The number of
-/// results gathered so far IS the index of the next override to dispatch.
 struct ToStringWalkContinuation {
-    /// The value being rendered (its structural skeleton is walked in pass 3).
     root: Value,
-    /// Override-bearing sub-values, in render order (pass-1 output).
     pending: Vec<HeapPtr>,
-    /// Override results so far, as plain Rust strings (no heap roots to track).
     results: Vec<String>,
 }
 
@@ -363,9 +273,6 @@ impl Continuation for ToStringWalkContinuation {
                 .unwrap_or_default(),
         );
 
-        // Dispatch the next override, if any; otherwise render. Every pending
-        // pointer was collected as an override by pass 1, so a pass-2 miss is
-        // a skew between the two passes, not a fallback case.
         if let Some(&next_ptr) = self.pending.get(self.results.len()) {
             return match make_to_string_callee(vm, Value::object(next_ptr)) {
                 Err(e) => NativeCallResult::Error(e.into()),
@@ -387,11 +294,6 @@ impl Continuation for ToStringWalkContinuation {
     }
 }
 
-/// `T[].join(separator)`: every element rendered as `string.from` renders it,
-/// with `separator` between them. One element at a time, as a loop of
-/// `string.from` calls would: collect the element's overrides, dispatch each,
-/// render it, then move to the next. A string is appended as is, and a
-/// primitive never reaches the override probe.
 pub(super) fn join_honoring_overrides(
     vm: &mut BexVm,
     elements: Vec<Value>,
@@ -414,23 +316,16 @@ pub(super) fn join_honoring_overrides(
     join.step(vm)
 }
 
-/// The state of a [`join_honoring_overrides`] between override calls.
 struct JoinContinuation {
-    /// The elements, snapshotted before the first override runs.
     elements: Vec<Value>,
     separator: String,
-    /// The element being rendered; every element before it is in `out`.
     index: usize,
     out: String,
-    /// The current element's override-bearing sub-values, in render order.
     pending: Vec<HeapPtr>,
-    /// Their `to_string` results so far.
     results: Vec<String>,
 }
 
 impl JoinContinuation {
-    /// Dispatch the current element's next override, or render the element
-    /// and move on; finish once every element is in `out`.
     fn step(mut self: Box<Self>, vm: &mut BexVm) -> NativeCallResult {
         while let Some(&element) = self.elements.get(self.index) {
             if let Some(&next_ptr) = self.pending.get(self.results.len()) {
@@ -503,21 +398,12 @@ impl Continuation for JoinContinuation {
     }
 }
 
-/// Owned snapshot of a heap object, captured so the recursive walker never
-/// holds a heap borrow or a container lock across a recursive call (mirrors the
-/// snapshot-before-recurse discipline in `deep_copy_value_recursive`).
 enum DisplaySnap {
-    /// A finished leaf rendering (`5.0`, `null`, an enum variant name, ...).
     Leaf(String),
-    /// A string's contents — quoted when nested, bare at top level.
     Str(String),
-    /// An array — elements rendered as `[a, b, c]`, with at most one trailing
-    /// ellipsis when diagnostic limits omit further siblings.
     Seq(Vec<Value>, bool),
     Tuple(Vec<Value>, bool),
-    /// A map whose keys and values are rendered recursively.
     Entries(Vec<(Value, Value)>, bool),
-    /// A class instance — `ClassName { field: value, ... }`.
     Instance(String, Vec<(String, Field)>, bool),
 }
 
@@ -525,8 +411,6 @@ const DIAGNOSTIC_RENDER_MAX_DEPTH: usize = 32;
 const DIAGNOSTIC_RENDER_MAX_NODES: usize = 256;
 const TRUNCATED_RENDER: &str = "…";
 
-/// Mutable traversal state for structural string rendering.
-///
 pub(super) struct StringRenderState<'a> {
     pending: &'a [HeapPtr],
     results: &'a [String],
@@ -592,19 +476,14 @@ impl<'a> StringRenderState<'a> {
 }
 
 pub(super) trait StructuralRenderSink {
-    /// What rendering into this sink can fail with: nothing, for plain text.
     type Error;
 
     fn push_text(&mut self, text: &str);
 
-    /// Whether `value` is this sink's own kind of part, which
-    /// [`Self::try_push_special`] renders whole.
     fn is_special(_vm: &BexVm, _value: Value) -> bool {
         false
     }
 
-    /// Render `value` as this sink's own kind of part, if it is one
-    /// ([`Self::is_special`]); `false` leaves it to the structural walk.
     fn try_push_special(&mut self, _vm: &BexVm, _value: Value) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -621,12 +500,6 @@ impl StructuralRenderSink for StringRenderSink {
     }
 }
 
-/// The text of an `int`, `float`, `bool` or `null`, top-level or nested; `None`
-/// for any other value. The leaf rendering of [`render_to_sink`], and all of
-/// `string.from` for these types.
-///
-/// An `int`, `bool` or `null` is formatted on the stack: its text always fits
-/// in an inline string, so rendering one allocates nothing.
 fn primitive_text(vm: &BexVm, value: Value) -> Option<bex_str::BexStr> {
     match value.kind() {
         ValueKind::Null => Some(bex_str::BexStr::from("null")),
@@ -642,8 +515,6 @@ fn primitive_text(vm: &BexVm, value: Value) -> Option<bex_str::BexStr> {
     }
 }
 
-/// Whether `ptr` is a string, a float or an int, which no package can give a
-/// `baml.ToString` override (E0139).
 fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
     matches!(
         vm.get_object(ptr),
@@ -651,8 +522,6 @@ fn is_primitive_object(vm: &BexVm, ptr: HeapPtr) -> bool {
     )
 }
 
-/// A field of an instance being rendered: a raw float renders as a float
-/// value would, against the same node budget.
 fn render_field<S: StructuralRenderSink>(
     vm: &BexVm,
     field: Field,
@@ -681,15 +550,6 @@ fn render_field<S: StructuralRenderSink>(
     }
 }
 
-/// Human-readable rendering used by `string.from` / the `baml.ToString` default.
-/// Structural: every value type renders to *something* and nothing throws. A
-/// node whose runtime class overrides `baml.ToString` (recorded
-/// pre-order in `pending` by [`collect_to_string_overrides`]) is rendered via its
-/// precomputed result (`results[state.counter]`, produced by pass 2), spliced in bare
-/// regardless of nesting. Because collect and render share the same pre-order,
-/// `pending[state.counter]` is exactly the next override node — so the check is a
-/// pointer compare, not a per-node global lookup. With an empty `pending` this is
-/// a pure structural walk.
 pub(super) fn render_to_sink<S: StructuralRenderSink>(
     vm: &BexVm,
     value: Value,
@@ -716,7 +576,6 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
         | ValueKind::OmittedArg => return Ok(()),
     };
 
-    // Override node: splice its precomputed `to_string` result in bare.
     if state.pending.get(state.counter) == Some(&ptr) {
         let rendered = state
             .results
@@ -732,15 +591,11 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
         return Ok(());
     }
 
-    // Only an object currently on the recursion stack is a cycle. Shared DAG
-    // children render normally after the first branch removes them on unwind.
     if !state.active_objects.insert(ptr) {
         sink.push_text(TRUNCATED_RENDER);
         return Ok(());
     }
 
-    // Capture an owned snapshot, dropping the heap borrow / container lock
-    // before recursing.
     let snap = match vm.get_object(ptr) {
         Object::String(s) => DisplaySnap::Str(s.as_str().to_string()),
         Object::Bigint(b) => DisplaySnap::Leaf(b.to_string()),
@@ -807,7 +662,6 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
                 .collect();
             DisplaySnap::Instance(class_name, paired, class.instance_fields().len() > limit)
         }
-        // Its class, with nothing inside: the state is not BAML data.
         Object::RustInstance(inst) => {
             let class_name = match vm.get_object(inst.class) {
                 Object::Class(class) => {
@@ -952,10 +806,6 @@ pub(super) fn render_to_sink<S: StructuralRenderSink>(
     Ok(())
 }
 
-/// VM-heap-allocation-free structural rendering for diagnostics that already
-/// execute inside a native call and therefore cannot yield to user `ToString`
-/// overrides. The bounded traversal uses qualified class names consistently and
-/// truncates on excessive depth, node count, or an object cycle.
 pub(super) fn render_value_structural(vm: &BexVm, value: Value, nested: bool) -> String {
     let mut state = StringRenderState::diagnostic();
     let mut sink = StringRenderSink::default();
@@ -980,13 +830,6 @@ fn deep_copy_value_recursive(
                 return Ok(Value::object(new_ptr));
             }
 
-            // Futures are *handles*, not values: a `Future` is the user-
-            // visible name for an entry the engine's `FutureManager` writes
-            // terminal state into. Even after the future completes, its
-            // on-heap representation remains shared mutable state from the
-            // runtime's point of view — there is no notion of "the same
-            // future, but a copy". Short-circuit before cloning the Object
-            // (which would otherwise clone the `Future` struct uselessly).
             if matches!(vm.get_object(ptr), Object::Future(_)) {
                 copied_objects.insert(ptr, ptr);
                 return Ok(Value::object(ptr));
@@ -1001,15 +844,12 @@ fn deep_copy_value_recursive(
                 Object::Uint8Array(bytes) => vm.tlab.alloc(Object::Uint8Array(bytes)),
 
                 Object::Array(values) => {
-                    // A deep copy preserves the source array's element type.
                     let element_ty = values.element_ty.as_ref().clone();
                     let placeholder_ptr = vm
                         .tlab
                         .alloc(Object::Array(Array::new(element_ty, Vec::new())));
                     copied_objects.insert(ptr, placeholder_ptr);
 
-                    // Snapshot under the source's lock; the recursive call
-                    // re-enters the VM and may take other container locks.
                     let snapshot = values.to_vec();
                     let mut new_values = Vec::with_capacity(snapshot.len());
                     for value in snapshot {
@@ -1034,7 +874,6 @@ fn deep_copy_value_recursive(
 
                     for (slot, element) in tuple.slot_values().enumerate() {
                         let copied = deep_copy_value_recursive(vm, element, copied_objects)?;
-                        // SAFETY: the destination tuple is private until copying completes.
                         #[allow(unsafe_code)]
                         let Object::Tuple(copy) = (unsafe { placeholder_ptr.get_mut() }) else {
                             unreachable!("the placeholder was allocated as a tuple")
@@ -1045,7 +884,6 @@ fn deep_copy_value_recursive(
                 }
 
                 Object::Map(map) => {
-                    // A deep copy preserves the source map's key/value types.
                     let key_ty = map.key_ty.as_ref().clone();
                     let value_ty = map.value_ty.as_ref().clone();
                     let placeholder_ptr = vm.tlab.alloc(Object::Map(Map::new(
@@ -1087,7 +925,6 @@ fn deep_copy_value_recursive(
                     vm.tlab.instance_ptr(copy)
                 }
 
-                // Bigint is behind Arc — clone() is cheap (increments refcount).
                 Object::Bigint(arc) => vm.tlab.alloc(Object::Bigint(std::sync::Arc::clone(&arc))),
                 Object::Function(f) if f.telemetry_function_id.is_some() => {
                     vm.tlab.alloc_function(f)?
@@ -1101,9 +938,6 @@ fn deep_copy_value_recursive(
                 Object::TypeAlias(a) => vm.tlab.alloc(Object::TypeAlias(a)),
                 Object::Variant(v) => vm.tlab.alloc(Object::Variant(v)),
                 Object::RustInstance(instance) => {
-                    // Cloning the object above cloned the payload, and a
-                    // payload's clone is its copy: the VM's own state is
-                    // copied, and shared or immutable state shares its `Arc`.
                     let payload = instance.payload;
                     vm.tlab
                         .alloc(Object::RustInstance(bex_vm_types::RustInstance::new(
@@ -1112,20 +946,11 @@ fn deep_copy_value_recursive(
                             payload,
                         )))
                 }
-                // `Object::Future(_)` is short-circuited above; it can't
-                // reach this match arm.
                 Object::Future(_) => unreachable!("Future short-circuited above"),
-                // A deep copy denotes the same type: clone the `TypeValue`
-                // whole, definition overlay and owner edge included.
                 Object::Type(ty) => vm.tlab.alloc(Object::Type(ty)),
-                // Closures, bound methods, and cells are shallow-copied: the captured
-                // state is shared by design (mutation semantics).
                 Object::Closure(c) => vm.tlab.alloc(Object::Closure(c)),
                 Object::BoundMethod(bm) => vm.tlab.alloc(Object::BoundMethod(bm)),
                 Object::GenericFunction(gf) => vm.tlab.alloc(Object::GenericFunction(gf)),
-                // `HostClosure` is a value-type wrapper around an
-                // `Arc<HostValueArc>`; cloning the Arc is cheap and matches
-                // the closure semantics (shared handle).
                 Object::HostClosure(hc) => vm.tlab.alloc(Object::HostClosure(hc)),
                 Object::Cell(cell) => vm.tlab.alloc(Object::Cell(cell)),
                 Object::Tombstone => Object::tombstone_reached(),

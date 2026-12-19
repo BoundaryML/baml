@@ -1,35 +1,3 @@
-"""Python callable execution contract, before adding host instrumentation.
-
-These tests call the real generated function_calls SDK directly. No tracing
-imports, decorators, fake runtime, dispatch helpers, or recorder assertions.
-Nested functions are application callbacks, not a testing abstraction.
-
-Generate the Python function_calls SDK, then run this file against that SDK
-with pytest and pytest-asyncio. The async tests use explicit asyncio markers.
-This file deliberately lives outside the active SDK test overlay while its
-execution contract is audited. Failures are implementation work, not xfails.
-
-The four entry/callback combinations must return results and preserve errors.
-Sync callbacks of a sync entry execute on its calling Python thread. Async
-entries route callbacks to their originating application loop and copy that
-entry's application ContextVars. Registration must not freeze a loop or context.
-A sync entry with an async callback may drive a bridge-owned loop; it cannot
-borrow a blocked application loop. Such a callback uses its executing loop.
-Calling a synchronous entry from a running loop remains synchronous.
-
-No promise that an async callback runs in the caller's exact asyncio Task.
-No promise that callback writes to ContextVars mutate the awaiting task.
-Returned BAML callables are async under __call__ (await f(x)), like generated
-functions, and offer a blocking call_sync(x); the factory's form does not matter.
-Spawned workers initialize their own SDK/runtime. Live handles do not transfer
-process authority. Fork with an already initialized runtime, cross-process
-ancestry, custom awaitables, and generators still need separate policy choices.
-
-Comments distinguish observable assertions from scheduling choices left open.
-Loop/thread/context/cancellation assertions pin the bridge's execution contract.
-Run deadlock-sensitive cases with an external test-process deadline; Python
-wait_for cannot interrupt a native synchronous call that blocks its loop.
-"""
 
 from __future__ import annotations
 
@@ -46,7 +14,6 @@ import pytest
 from baml_sdk import host_callable_tests as baml
 
 
-# ENTRY: All four named-entry/callback combinations.
 def test_sync_entry_sync_callback():
     calls = []
 
@@ -95,7 +62,6 @@ async def test_async_entry_async_callback():
     assert calls == [6]
 
 
-# ENVIRONMENT: Observe where application code actually runs.
 def test_sync_callback_runs_on_sync_callers_thread():
     caller_thread = threading.get_ident()
     local = threading.local()
@@ -157,8 +123,6 @@ async def test_sync_entry_in_running_loop_with_self_contained_async_callback():
     caller_loop = asyncio.get_running_loop()
 
     async def callback(value):
-        # The calling loop is blocked by the sync entry. Do not capture a
-        # Future/Event from it here or require reentrant application-loop polls.
         callback_loop = asyncio.get_running_loop()
         assert callback_loop is not caller_loop
         await asyncio.sleep(0)
@@ -169,7 +133,6 @@ async def test_sync_entry_in_running_loop_with_self_contained_async_callback():
     await asyncio.sleep(0)
 
 
-# CONTEXT: Ordinary application ContextVars, without any tracing carrier.
 def test_sync_callback_inherits_call_time_context():
     request = contextvars.ContextVar("request", default="missing")
 
@@ -276,7 +239,6 @@ async def test_explicit_empty_task_context_does_not_inherit_application_context(
     assert request.get() == "parent"
 
 
-# OVERLAP: Same callback object, different in-flight calls and application state.
 @pytest.mark.asyncio
 async def test_concurrent_calls_share_callback_without_sharing_context():
     request = contextvars.ContextVar("request", default=-1)
@@ -363,7 +325,6 @@ async def test_callback_task_can_outlive_the_dispatch_that_created_it():
         await asyncio.gather(*children, return_exceptions=True)
 
 
-# REENTRY: Python -> BAML -> Python -> BAML -> Python.
 def test_sync_callback_reenters_sync_baml():
     calls = []
 
@@ -458,7 +419,6 @@ async def test_same_async_callback_recurses_through_baml():
     assert seen == [3, 2, 1, 0]
 
 
-# CALLABLES OUT: Returned engine closures and Python factories returning callbacks.
 def test_baml_returns_callable_that_is_reused_after_factory_returns():
     add = baml.make_adder(10)
     assert callable(add)
@@ -540,7 +500,7 @@ def test_returned_baml_closure_retains_host_callback_after_factory_returns():
         return value + 1
 
     forward = baml.make_callback_forwarder(callback)
-    assert calls == []  # Receiving/registering a callback never executes it.
+    assert calls == []
     assert forward.call_sync(6) == 7
     assert forward.call_sync(7) == 8
     assert baml.call_int_callback(forward, 8) == 9
@@ -584,7 +544,6 @@ def test_retained_host_callback_preserves_error_and_remains_reusable():
     assert forward.call_sync(2) == 2
 
 
-# PYTHON FORMS: Ordinary callable shapes; no SDK decorators involved.
 def test_bound_method_partial_callable_object_and_application_wrapper():
     class Service:
         def callback(self, value):
@@ -655,7 +614,6 @@ def test_optional_callback_arguments_use_python_defaults_and_keyword_binding():
     assert baml.call_callback_with_optional_args_all_set(callback, 5) == [523]
 
 
-# ERRORS: The actual object survives each route; later calls still work.
 def test_sync_entry_preserves_sync_callback_exception():
     failure = ValueError("sync failure")
 
@@ -785,7 +743,6 @@ async def test_callback_that_handles_its_own_cancellation_can_return_success():
     assert await baml.call_int_callback_async(callback, 7) == 7
 
 
-# THREADS: Caller environment belongs to an entry, not a process-global loop.
 def test_native_thread_can_make_sync_entry_and_receive_its_callback():
     results = []
 
@@ -917,7 +874,6 @@ def test_callback_reuse_after_previous_application_loop_is_closed():
     assert asyncio.run(work(2)) == 2
 
 
-# CANCELLATION: Entry, caller lifetime, and callback lifetime are distinct.
 @pytest.mark.asyncio
 async def test_call_cancelled_before_first_execution_does_not_dispatch():
     calls = []
@@ -928,7 +884,7 @@ async def test_call_cancelled_before_first_execution_does_not_dispatch():
 
     loop = asyncio.get_running_loop()
     previous_factory = loop.get_task_factory()
-    loop.set_task_factory(None)  # Deliberately test non-eager task execution.
+    loop.set_task_factory(None)
     try:
         task = asyncio.create_task(baml.call_int_callback_async(callback, 7))
         task.cancel()
@@ -1069,8 +1025,6 @@ async def test_cancelling_to_thread_awaiter_does_not_stop_running_sync_callback(
         await asyncio.gather(task, return_exceptions=True)
 
 
-# PROCESSES: Module-level workers are application code required by spawn.
-# Pass ordinary data to workers; create Python callbacks/BAML handles there.
 def process_sync_job(value):
     def callback(item):
         return item + 1

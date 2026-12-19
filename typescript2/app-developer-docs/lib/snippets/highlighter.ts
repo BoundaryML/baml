@@ -23,7 +23,6 @@ function registeredLanguage(
   language: 'baml' | 'toml' | 'typescript' | 'rust',
 ): BundledLanguage {
   if (language !== 'baml') return language;
-  // SAFETY: createDocsHighlighter registers the canonical custom grammar named baml.
   return language as BundledLanguage;
 }
 

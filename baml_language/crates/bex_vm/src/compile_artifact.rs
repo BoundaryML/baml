@@ -1,43 +1,21 @@
-//! What a runtime compile produces and what a `reflect.CompileArtifact`
-//! holds between `_compile` and `_finish`.
-
 use baml_linker_types::EmittedPackage;
 use bex_heap::Handle;
 use bex_vm_types::RuntimeCompileDiagnostic;
 use indexmap::IndexMap;
 
-/// Successful compiler output retained by the runtime: one package's
-/// output in the unit convention, loaded by the graft against the packages
-/// it was compiled against.
 #[derive(Debug)]
 pub struct RuntimeCompileArtifact {
-    /// The package as emitted: builtin and dependency
-    /// declarations are imports the graft binds.
     pub emitted: EmittedPackage,
-    /// Versioned artifact containing the enriched check surface for mounting
-    /// this package in a later compile.
     pub interface_blob: Vec<u8>,
-    /// Non-error diagnostics produced by the successful compilation.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
-    /// The compile as a build, when the request asked for one
-    /// (`RuntimeCompileRequest::record_build`) and the package is a whole
-    /// one.
     pub build: Option<Box<btel_types::BuildRegistration>>,
 }
 
-/// A compile's output together with the dependency packages it was compiled
-/// against, each pinned by a rooted [`Handle`] under the alias the request
-/// spelled it by. `_finish` binds the package's dependencies from these pins
-/// — never from its own argument, which it only checks against them — so the
-/// declarations the output references are the ones the compiler read, and
-/// they stay alive until the artifact is consumed or dropped.
 pub struct PinnedArtifact {
     pub artifact: RuntimeCompileArtifact,
     pub pins: IndexMap<String, Handle>,
 }
 
-/// One-shot storage used by the BAML `CompileArtifact` wrapper: holds the
-/// artifact until `_finish` takes it.
 pub struct RuntimeCompileArtifactSlot(std::sync::Mutex<Option<PinnedArtifact>>);
 
 impl RuntimeCompileArtifactSlot {
@@ -45,7 +23,6 @@ impl RuntimeCompileArtifactSlot {
         Self(std::sync::Mutex::new(Some(artifact)))
     }
 
-    /// The artifact, if it has not been taken.
     pub fn take(&self) -> Result<Option<PinnedArtifact>, std::sync::PoisonError<()>> {
         self.0
             .lock()
@@ -56,7 +33,6 @@ impl RuntimeCompileArtifactSlot {
 
 impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
     fn measure(&self, meter: &mut bex_vm_types::Meter) {
-        // Only `_finish` locks the slot, for one call on the VM thread.
         if let Ok(mut slot) = self.0.try_lock()
             && let Some(pinned) = slot.as_mut()
         {
@@ -88,8 +64,6 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
                     object.measure(meter);
                 }
             }
-            // Declaration metadata is shallow, as in Object::measure; code
-            // and literal payloads above are measured through the same meter.
             measure_dependencies(meter, &unit.dependencies);
             measure_vec(meter, &unit.object_imports);
             measure_vec(meter, &unit.global_imports);
@@ -123,8 +97,6 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
     }
 }
 
-/// A build the compile recorded: its own allocation, the text it names, and
-/// the source it was built from, which grows with the package.
 fn measure_build(meter: &mut bex_vm_types::Meter, build: &btel_types::BuildRegistration) {
     meter.bytes(size_of_val(build));
     if let Some(git) = &build.build.git {
@@ -226,8 +198,6 @@ mod memory_tests {
         assert_eq!(meter.total(), 0);
     }
 
-    /// A compile that records a build keeps the build's source text until
-    /// the artifact is taken.
     #[test]
     fn artifact_counts_the_source_of_the_build_it_records() {
         let slot = RuntimeCompileArtifactSlot::new(PinnedArtifact {

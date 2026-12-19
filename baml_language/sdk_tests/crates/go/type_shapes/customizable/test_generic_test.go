@@ -18,5 +18,3 @@ func Test_generic_wrapper_get_value(t *testing.T) {
 	}
 }
 
-// GetValueOrMarker remains deferred: its T | WrapperMarker result is emitted as
-// a dynamic Go union, and decoding the class-level TypeVar arm is not supported.

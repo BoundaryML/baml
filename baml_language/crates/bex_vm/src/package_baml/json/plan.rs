@@ -1,6 +1,3 @@
-//! What decoding needs to know about a class, worked out once and kept with
-//! the VM's decode lookups instead of worked out once per instance.
-
 use std::sync::{Arc, OnceLock};
 
 use bex_vm_types::{HeapPtr, Object, RealizedTy, RootHaver, RootVisitor, TypeHead};
@@ -9,51 +6,32 @@ use sys_types::JsonNaming;
 
 use crate::BexVm;
 
-/// A class instantiated with its type arguments, as JSON reads it under one
-/// naming.
 #[derive(Clone)]
 pub(super) struct ClassPlan {
     pub(super) head: TypeHead,
     pub(super) class: HeapPtr,
     pub(super) type_args: Box<[RealizedTy]>,
-    /// Each field, in slot order.
     pub(super) fields: Vec<FieldPlan>,
-    /// Two shown fields go by the same JSON key, so one key fills both.
     pub(super) shared_keys: bool,
 }
 
-/// What a `map<string, json>` field reads instead of a key of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rest {
-    /// `@json.flatten`: the keys no other field took.
     Unclaimed,
-    /// `@json.fallback`: the whole object.
     Whole,
 }
 
 #[derive(Clone)]
 pub(super) struct FieldPlan {
-    /// The JSON key under the plan's naming.
     pub(super) key: String,
-    /// The key's map hash, to look it up in a `json` object; worked out the
-    /// first time it is needed.
     hash: OnceLock<u64>,
-    /// Whether JSON carries the field under its key: a `@skip` field under
-    /// aliased names holds its type's empty value instead, a `rest` field the
-    /// object's keys, and the other fields of a `@json.fallback` class their
-    /// literals.
     pub(super) shown: bool,
-    /// The keys the field holds, for `@json.flatten` and `@json.fallback`.
     pub(super) rest: Option<Rest>,
-    /// The field's type with the class's type arguments substituted.
     pub(super) ty: RealizedTy,
-    /// A field whose type admits `null` may be absent, and then decodes to
-    /// `null`.
     pub(super) may_be_absent: bool,
 }
 
 impl FieldPlan {
-    /// The map hash of the field's JSON key.
     pub(super) fn hash(&self) -> u64 {
         *self
             .hash
@@ -62,12 +40,10 @@ impl FieldPlan {
 }
 
 impl ClassPlan {
-    /// The class's name in messages.
     pub(super) fn named(&self) -> String {
         baml_type::HeadDisplay::head_display_name(&self.head)
     }
 
-    /// The declared name of field `index`, for messages.
     pub(super) fn field_name(&self, vm: &BexVm, index: usize) -> String {
         match vm.get_object(self.class) {
             Object::Class(class) => class.instance_fields()[index].name.clone(),
@@ -75,8 +51,6 @@ impl ClassPlan {
         }
     }
 
-    /// The plan for the class at `head` instantiated with `type_args`, or the
-    /// class's name when `head` does not hold a class.
     fn new(
         vm: &BexVm,
         head: TypeHead,
@@ -87,8 +61,6 @@ impl ClassPlan {
         let Object::Class(declaration) = vm.get_object(class) else {
             return Err(baml_type::HeadDisplay::head_display_name(&head));
         };
-        // A class only the runtime builds has no JSON form, which the
-        // analysis reports before any plan is made.
         let Ok(declared) = declaration.buildable_fields() else {
             return Err(baml_type::HeadDisplay::head_display_name(&head));
         };
@@ -96,9 +68,6 @@ impl ClassPlan {
         let fields: Vec<FieldPlan> = declared
             .iter()
             .map(|field| {
-                // Substitute class-level type-args into the field's template so
-                // a `Container<User>::item` field decodes against `User` rather
-                // than erased runtime metadata.
                 let ty = vm.realize_field_ty(&field.field_template, type_args);
                 let key = naming
                     .key(
@@ -141,19 +110,16 @@ impl ClassPlan {
         })
     }
 
-    /// Whether the class has a `@json.fallback` field.
     pub(super) fn is_fallback(&self) -> bool {
         self.fields
             .iter()
             .any(|field| field.rest == Some(Rest::Whole))
     }
 
-    /// Whether a field reads the object's keys rather than one key.
     pub(super) fn reads_rest(&self) -> bool {
         self.fields.iter().any(|field| field.rest.is_some())
     }
 
-    /// The shown fields JSON names `key`: one, unless keys are shared.
     pub(super) fn fields_named<'a>(&'a self, key: &'a str) -> impl Iterator<Item = usize> + 'a {
         let mut found = false;
         self.fields
@@ -171,7 +137,6 @@ impl ClassPlan {
     }
 }
 
-/// Every heap pointer the plan holds.
 impl RootHaver for ClassPlan {
     fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
         let Self {
@@ -198,18 +163,13 @@ impl RootHaver for ClassPlan {
     }
 }
 
-/// The class and union plans worked out under one naming.
 pub(super) struct Plans {
     pub(super) naming: JsonNaming,
     classes: FxHashMap<(TypeHead, Box<[RealizedTy]>), Arc<ClassPlan>>,
-    /// Each union met, with how it picks a member when it has a fallback.
     pub(super) unions: FxHashMap<Box<[RealizedTy]>, Option<Arc<super::union::UnionTags>>>,
-    /// Each union a decode failed against, with the members no JSON value
-    /// can be, for its error message.
     pub(super) impossible: FxHashMap<Box<[RealizedTy]>, Impossible>,
 }
 
-/// The members of a union no JSON value can be: each one's index, with why.
 pub(super) type Impossible = Arc<[(usize, String)]>;
 
 impl Plans {
@@ -222,8 +182,6 @@ impl Plans {
         }
     }
 
-    /// The plan for the class at `head` with `type_args`, or the class's name
-    /// when `head` does not hold a class.
     pub(super) fn class(
         &mut self,
         vm: &BexVm,
@@ -239,7 +197,6 @@ impl Plans {
         Ok(plan)
     }
 
-    /// How many plans are kept.
     pub(super) fn len(&self) -> usize {
         self.classes.len() + self.unions.len() + self.impossible.len()
     }

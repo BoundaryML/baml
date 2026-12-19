@@ -1,18 +1,9 @@
-// Process launch context for `baml run --context` / `BAML_CONTEXT` and
-// packed binaries (`BAML_CONTEXT` only, since a packed binary's argv
-// belongs to its target).
-
 use anyhow::{Context as _, Result, anyhow, bail};
 use btel_types::context::{Context, ContextPatch, ContextValue};
 use serde_json::Value;
 
-/// Environment variable carrying a launch context source. `baml run
-/// --context` overrides it.
 pub const CONTEXT_ENV: &str = "BAML_CONTEXT";
 
-/// Read [`CONTEXT_ENV`] the way clap reads an `env`-backed flag: a set but
-/// empty value is still a source, so it fails to parse rather than being
-/// ignored.
 pub fn context_source_from_env() -> Result<Option<String>> {
     match std::env::var(CONTEXT_ENV) {
         Ok(source) => Ok(Some(source)),
@@ -21,10 +12,6 @@ pub fn context_source_from_env() -> Result<Option<String>> {
     }
 }
 
-/// Load a launch context from inline JSON, `@file`, or `-` for stdin.
-///
-/// Accepts `distinct_id` (string or null) and `metadata` (a map whose values
-/// are strings, integers, floats, or booleans).
 pub fn load_launch_context(source: &str) -> Result<Context> {
     let value = crate::load_json_source(source).context("invalid context source")?;
     let object = value
@@ -61,11 +48,6 @@ pub fn load_launch_context(source: &str) -> Result<Context> {
     Ok(Context::default().with_patch(&patch))
 }
 
-/// Reject a context and an input that would both read stdin. Call before
-/// loading either so a conflict exits without consuming stdin.
-///
-/// `context_label` and `input_label` name the sources in the error, e.g.
-/// `--context` and `--json-args`.
 pub fn ensure_single_stdin_consumer(
     context_source: Option<&str>,
     context_label: &str,

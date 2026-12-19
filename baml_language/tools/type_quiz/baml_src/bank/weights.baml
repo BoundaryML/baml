@@ -1,13 +1,3 @@
-// The default weight table: hand-set until a learner profile supplies one.
-// Positive weights reward interest; size features carry a negative weight
-// behind a hinge, so small cases are free and large ones pay quadratically
-// until a hard cap rejects them.
-//
-// `boring` (a single rule every model agrees with) is a soft penalty, not a
-// gate. Small rejected cases are mostly boring under today's models, so a
-// gate would leave the session unable to balance the verdict among small
-// cases; a learner profile can also want these as axiom drills.
-
 function weight(weight: float) -> root.engine.Weight throws never {
     root.engine.Weight {
         weight: weight,
@@ -41,9 +31,6 @@ function default_weights() -> root.engine.Weights throws never {
     }
 }
 
-/// How much a session's turn may draw before it settles for the verdict it
-/// did not ask for. Two re-draws is enough that the fixed session never falls
-/// back; see the sampler suite.
 function default_budget() -> root.engine.Budget throws never {
     root.engine.Budget {
         per_step: 3,

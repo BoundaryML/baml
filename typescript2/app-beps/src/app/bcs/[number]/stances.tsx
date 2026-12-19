@@ -1,7 +1,5 @@
 "use client";
 
-// Where the team stands on the version being read, as BEP stances: a summary in the header, and
-// a panel listing each member's stance with the buttons to take, change or withdraw one's own.
 import { useActionState } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { Minus, ThumbsDown, ThumbsUp } from "lucide-react";
@@ -17,7 +15,6 @@ export type Stance = {
   updatedAt: number;
 };
 
-/** The same icons and colors as BEP stances. */
 const LABELS = {
   support: { Icon: ThumbsUp, label: "Support", color: "text-green-600" },
   neutral: { Icon: Minus, label: "Neutral", color: "text-gray-500" },
@@ -37,7 +34,6 @@ export function StancePanel({
   viewer,
   error,
 }: {
-  /** Why stances could not be loaded: the panel says so instead of showing none. */
   error?: string;
   action: (previous: FormState, form: FormData) => Promise<FormState>;
   version: number;

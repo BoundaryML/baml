@@ -1,12 +1,3 @@
-//! Types and the angle-bracketed lists on both sides of a generic: `int`,
-//! `map<K, V>`, `T?`, `T[]`, `(A | B)`, `(A, B)`, `(a: A) -> R throws E`, `A | B`,
-//! `(Base as I).item`, `<T extends A & B>`, `<T, Item = U>`.
-//!
-//! A union that does not fit keeps its first member where it is and puts
-//! each further member on a line of its own under it, led by its `|`; a
-//! bracketed list breaks one item per line with a trailing comma, like a
-//! parameter list.
-
 use baml_syntax::{
     nodes::{
         AnyLiteralTypeValue, AnyType, ArrayType, AssocTypeBinding, FunctionType, FunctionTypeParam,
@@ -22,7 +13,6 @@ use crate::{
     ir::Doc,
 };
 
-/// `head.segment<args>`
 impl FormatNode for PathType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -37,7 +27,6 @@ impl FormatNode for PathType {
     }
 }
 
-/// `"a"`, `-1`, `10n`, or a backtick string, as written.
 impl FormatNode for LiteralType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -51,7 +40,6 @@ impl FormatNode for LiteralType {
     }
 }
 
-/// `(inner)`, the inner type on a line of its own when it does not fit.
 impl FormatNode for ParenType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -70,9 +58,6 @@ impl FormatNode for ParenType {
     }
 }
 
-/// `(A, B)`, or `(A,)` with the comma that tells a one-element tuple from a
-/// parenthesised type; one element per line with a trailing comma when it
-/// does not fit, like a parameter list.
 impl FormatNode for TupleType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -86,9 +71,6 @@ impl FormatNode for TupleType {
     }
 }
 
-/// `(params) -> R throws E`, laid out as a function's signature is: `throws
-/// E` moves under the return type first, then the parameters break (see
-/// `signature` in the declaration rules).
 impl FormatNode for FunctionType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -110,7 +92,6 @@ impl FormatNode for FunctionType {
     }
 }
 
-/// `T`, `name: T` or `name?: T`
 impl FormatNode for FunctionTypeParam {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -128,16 +109,8 @@ impl FormatNode for FunctionTypeParam {
     }
 }
 
-/// `T?` and `T[]` — neither `?` nor a bracket can start a line, so a suffix
-/// is text glued to its type, and the comments written between the type and
-/// the suffix, or inside the brackets, follow it: `T[] // c`. Suffixes on a
-/// suffix (`T[]?`) are printed by the outermost as one run, their comments
-/// after the last of them, so that a comment is carried past all of them
-/// on the first pass rather than past one more on each.
 fn suffixed<'a>(f: &Formatter<'a>, ty: AnyType) -> Doc<'a> {
     let d = f.docs;
-    // From the outermost suffix inward: the type the suffix applies to and
-    // the suffix's tokens.
     let mut layers: Vec<(AnyNodeId, TokenIdx, Option<TokenIdx>)> = Vec::new();
     let mut inner = ty;
     loop {
@@ -200,9 +173,6 @@ impl FormatNode for ArrayType {
     }
 }
 
-/// `A | B | C`; when it does not fit, `A` stays and each `| B` takes a line
-/// of its own, indented. The first member's trailing comments go inside
-/// that indentation, with the `|` lines they precede.
 impl FormatNode for UnionType {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -224,7 +194,6 @@ impl FormatNode for UnionType {
     }
 }
 
-/// `(Base as Interface).member`
 impl FormatNode for QualifiedPath {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -242,7 +211,6 @@ impl FormatNode for QualifiedPath {
     }
 }
 
-/// Declaration-site `<T, U extends I>`
 impl FormatNode for GenericParamList {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -269,8 +237,6 @@ impl FormatNode for GenericParam {
     }
 }
 
-/// `extends A & B`; when it does not fit, each `& B` takes a line of its
-/// own, indented, like a union's arms.
 impl FormatNode for GenericParamBounds {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -294,7 +260,6 @@ impl FormatNode for GenericParamBounds {
     }
 }
 
-/// Expression-side `<T, U>`
 impl FormatNode for GenericArgs {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -309,7 +274,6 @@ impl FormatNode for GenericArgs {
     }
 }
 
-/// Type-side `<T, Item = U>`
 impl FormatNode for TypeArgs {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);
@@ -324,8 +288,6 @@ impl FormatNode for TypeArgs {
     }
 }
 
-/// `Item = T`; after a comment that ends the name's line, the `=` starts
-/// the next one level in.
 impl FormatNode for AssocTypeBinding {
     fn fmt<'a>(id: Id<Self>, f: &Formatter<'a>) -> Doc<'a> {
         let node = f.tree.get(id);

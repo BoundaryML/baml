@@ -1,11 +1,3 @@
-//! The native platform resolves a program's relative paths against the
-//! working directory its host chose. A command-line run keeps the process's
-//! own directory; an engine hosted next to other projects (the playground)
-//! is given its project root, and the process never changes directory.
-//!
-//! A BAML program cannot observe which directory its host picked, so this
-//! lives here rather than in the corpus.
-
 use std::sync::Arc;
 
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
@@ -68,7 +60,6 @@ fn string(value: BexExternalValue) -> String {
     s.to_string()
 }
 
-/// Replacing the system namespace must replace host metadata as well as process operations.
 #[tokio::test]
 async fn custom_system_namespace_overrides_host_info() {
     let program = baml_tests::stdlib_prefix::compile_source(
@@ -157,8 +148,6 @@ async fn relative_paths_resolve_against_the_hosts_working_directory() {
             "a child process starts in the working directory"
         );
 
-        // A program named by a relative path is found in the working
-        // directory too, not in the process's.
         use std::os::unix::fs::PermissionsExt as _;
         let script = root.join("hello.sh");
         std::fs::write(&script, "#!/bin/sh\necho hello from the project\n")
@@ -170,8 +159,6 @@ async fn relative_paths_resolve_against_the_hosts_working_directory() {
             "hello from the project"
         );
 
-        // An explicit cwd controls both the child's directory and lookup of
-        // an executable named by a relative path.
         std::fs::create_dir(root.join("nested")).expect("nested directory");
         let nested_script = root.join("nested/hello.sh");
         std::fs::write(

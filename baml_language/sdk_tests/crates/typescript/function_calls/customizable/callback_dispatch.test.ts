@@ -1,8 +1,4 @@
 import { CancelToken } from "./baml_sdk/baml/spawn/index.js";
-/** Shared callable dispatch contracts. Names/assertions match every SDK port.
- * Use the language's supported entry/callback forms; do not require a
- * particular thread, event loop, or context carrier in these shared cases.
- */
 import "./baml_sdk/index.js";
 import { BamlAbortError } from "@boundaryml/baml-bridge";
 import { describe, expect, it } from "vitest";

@@ -1,16 +1,3 @@
-//! Which package a path belongs to, where that package's files are, how the
-//! packages of a workspace are laid out, and which packages they use.
-//!
-//! A package is a folder with a `baml.toml` and a `baml_src/`, which holds its
-//! `.baml` files. A workspace is a folder with a `baml.workspace.toml`; its
-//! packages are the folders directly inside its `apps/` and `packages/` that
-//! have a `baml.toml`, and no `.baml` file in it may be outside a package.
-//! Outside a workspace a package can do without the `baml.toml`.
-//!
-//! [`Packages`] reads each package and follows each dependency once. Every host
-//! asks it through [`ProjectFiles`], so the CLI, the language server and the
-//! browser agree; the CLI refuses what has a [`Problem`], an editor shows it.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -33,24 +20,15 @@ pub use problem::{Fault, Problem, ProblemKind, Problems};
 
 use crate::manifest::{self, BamlToml, DependencySpec, WorkspaceToml};
 
-/// The folder of a workspace for things that are run or shipped. Nothing can
-/// depend on them.
 pub const APPS_DIR: &str = "apps";
-/// The folder of a workspace for code that its packages share.
 pub const PACKAGES_DIR: &str = "packages";
 
-/// Where a path is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Location {
-    /// The top of the workspace it is in.
     pub workspace: Option<PathBuf>,
-    /// The folder of the package it is in.
     pub package: Option<PathBuf>,
 }
 
-/// Find the package and the workspace that `path` is in. The nearest of each
-/// counts, and a package around a workspace is not a part of it. Only outside a
-/// workspace can a `baml_src/` without a `baml.toml` make a package.
 pub fn locate(files: &dyn ProjectFiles, path: &Path) -> Location {
     let workspace = path
         .ancestors()
@@ -66,21 +44,15 @@ pub fn locate(files: &dyn ProjectFiles, path: &Path) -> Location {
     Location { workspace, package }
 }
 
-/// What a folder of a workspace is for, by where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// The workspace itself.
     Top,
-    /// Directly in `apps/`: a package that nothing can depend on.
     App,
-    /// Directly in `packages/`: a package that others can use.
     Shared,
-    /// No package can be here.
     Elsewhere,
 }
 
 impl Place {
-    /// The place of `folder` in the workspace at `top`.
     pub fn of(top: &Path, folder: &Path) -> Self {
         let mut parts = match folder.strip_prefix(top) {
             Ok(path) => path.iter(),
@@ -99,35 +71,23 @@ impl Place {
     }
 }
 
-/// A package as it is written, whatever is wrong with it.
 #[derive(Debug)]
 pub struct Package {
-    /// The folder with its `baml.toml` and its `baml_src/`.
     pub root: PathBuf,
-    /// The text of its `baml.toml`; `None` if it has none.
     pub text: Option<String>,
-    /// Empty if it can't be read.
     pub manifest: BamlToml,
-    /// `[package].name`. The name of its folder if it has no `baml.toml`, or
-    /// one like it if the one written can't be used.
     pub name: String,
-    /// What has to change in the package itself.
     pub problems: Vec<Problem>,
-    /// The entries of its `[dependencies]`, in the order written.
     pub dependencies: Vec<Dependency>,
 }
 
-/// An entry in `[dependencies]`.
 #[derive(Debug)]
 pub struct Dependency {
     pub key: String,
-    /// The folder it is written to be in, whether anything is there or not.
     pub written: Option<PathBuf>,
-    /// The folder of the package it leads to.
     pub root: Result<PathBuf, Problem>,
 }
 
-/// Read the package at `root`, without following its dependencies.
 pub fn read_package(files: &dyn ProjectFiles, root: &Path) -> Package {
     let path = root.join(BAML_TOML);
     let mut package = Package {
@@ -174,7 +134,6 @@ pub fn read_package(files: &dyn ProjectFiles, root: &Path) -> Package {
     package
 }
 
-/// Read the manifest at `path`, leaving its text in `text`.
 fn read_manifest<T>(
     files: &dyn ProjectFiles,
     path: &Path,
@@ -191,7 +150,6 @@ fn read_manifest<T>(
     parse(text.insert(read)).map_err(|error| failed("parse", &error))
 }
 
-/// `[package].name`, or why it can't be used.
 fn checked_name(manifest: &BamlToml) -> Result<String, String> {
     let package = manifest
         .package
@@ -207,7 +165,6 @@ fn checked_name(manifest: &BamlToml) -> Result<String, String> {
     }
 }
 
-/// A name the package could have, from the one it has or from its folder.
 fn suggested_name(root: &Path, manifest: &BamlToml) -> String {
     let written = manifest
         .package
@@ -220,7 +177,6 @@ fn suggested_name(root: &Path, manifest: &BamlToml) -> String {
     }
 }
 
-/// Why `name` can't be the name of a package; `None` if it can.
 pub fn why_not_a_package_name(name: &str) -> Option<String> {
     if name.trim().is_empty() {
         return Some("it is empty".to_string());
@@ -228,7 +184,6 @@ pub fn why_not_a_package_name(name: &str) -> Option<String> {
     why_refused(name, Position::Package)
 }
 
-/// The package name for the folder at `root`.
 pub fn name_for_folder(root: &Path) -> String {
     package_name_like(&folder_name(root))
 }
@@ -238,13 +193,10 @@ fn folder_name(root: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The packages read so far, by folder, with every package they use.
 pub struct Packages<'a> {
     files: &'a dyn ProjectFiles,
-    /// The folders to leave out when looking for files in no package.
     skip: &'static [&'static str],
     by_root: BTreeMap<PathBuf, Package>,
-    /// What the `baml.workspace.toml` of each workspace says.
     shared: BTreeMap<PathBuf, Result<WorkspaceToml, Problem>>,
 }
 
@@ -258,8 +210,6 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// For any folder an editor may open: without those that are large and
-    /// never hold projects, even when no `.gitignore` names them.
     pub fn for_editor(files: &'a dyn ProjectFiles) -> Self {
         Self {
             skip: &["node_modules", "target", "dist"],
@@ -267,22 +217,18 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// The package at `root`, if it has been read.
     pub fn get(&self, root: &Path) -> Option<&Package> {
         self.by_root.get(root)
     }
 
-    /// In path order.
     pub fn iter(&self) -> impl Iterator<Item = &Package> {
         self.by_root.values()
     }
 
-    /// The files below `dir` that the layout of a project depends on.
     pub fn project_files_below(&self, dir: &Path) -> Walked {
         self.files.project_files_below(dir, self.skip)
     }
 
-    /// Read the package at `root` and every package it uses, directly or not.
     pub fn load(&mut self, root: &Path) -> &Package {
         let mut pending = vec![root.to_path_buf()];
         while let Some(root) = pending.pop() {
@@ -300,7 +246,6 @@ impl<'a> Packages<'a> {
         &self.by_root[root]
     }
 
-    /// Where the entry `key` of the package at `package` leads.
     fn resolve(&mut self, package: &Path, key: &str, spec: &DependencySpec) -> Dependency {
         let manifest = package.join(BAML_TOML);
         let refuse = |fault| Err(Problem::dependency(&manifest, key, fault));
@@ -315,16 +260,12 @@ impl<'a> Packages<'a> {
         self.follow(&manifest, key, source)
     }
 
-    /// Where the entry `key` in the `[dependencies]` of the workspace at `top`
-    /// leads.
     fn resolve_shared(&mut self, top: &Path, key: &str) -> Dependency {
         let manifest = top.join(BAML_WORKSPACE_TOML);
         let source = self.shared_path(top, key, &manifest);
         self.follow(&manifest, key, source)
     }
 
-    /// What `key = { workspace = true }` in the manifest `used_in` stands for:
-    /// the top of the workspace and the path written there.
     fn shared_path(
         &mut self,
         top: &Path,
@@ -354,8 +295,6 @@ impl<'a> Packages<'a> {
         read.as_ref().map_err(Clone::clone)
     }
 
-    /// `key` in `manifest`, where `source` is a path and the folder it starts
-    /// from.
     fn follow(
         &self,
         manifest: &Path,
@@ -379,8 +318,6 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// The folder that `written` leads to from `base`, if a package can depend
-    /// on it.
     fn usable_folder(&self, base: &Path, written: &str, key: &str) -> Result<PathBuf, Fault> {
         let files = self.files;
         let resolved = base.join(written);
@@ -414,7 +351,6 @@ impl<'a> Packages<'a> {
                 Err(Fault::NotAPackage { top, folder: found })
             }
             Place::Top | Place::Elsewhere => {
-                // In its own workspace, the check of the layout says so.
                 if locate(files, base).workspace.as_ref() == Some(&top) {
                     return Ok(found);
                 }
@@ -424,13 +360,11 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// Read every package of the workspace at `top`, and check its layout.
     pub fn load_workspace(&mut self, top: &Path) -> Workspace {
         let files = self.files;
         let (folders, unreadable) = folders_for_packages(files, top);
         let found = self.project_files_below(top);
         let mut problems: Vec<Problem> = self.workspace_manifest(top).err().into_iter().collect();
-        // The walk could not read `apps/` and `packages/` either.
         let more = found
             .unreadable
             .into_iter()
@@ -461,14 +395,12 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// The keys of the workspace file that aren't known.
     pub fn unknown_workspace_fields(&mut self, top: &Path) -> Vec<String> {
         self.workspace_manifest(top)
             .map(manifest::unknown_workspace_field_warnings)
             .unwrap_or_default()
     }
 
-    /// One problem for each name that more than one of `members` has.
     fn shared_names(&self, top: &Path, members: &[PathBuf]) -> Vec<Problem> {
         let mut by_name: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
         for package in members.iter().map(|root| &self.by_root[root]) {
@@ -488,8 +420,6 @@ impl<'a> Packages<'a> {
             .collect()
     }
 
-    /// The entries in `[dependencies]` of the workspace at `top` and of its
-    /// `members` that can't be used, without what `known` already says.
     fn dependency_problems(
         &mut self,
         top: &Path,
@@ -519,7 +449,6 @@ impl<'a> Packages<'a> {
         }
         for package in members.iter().map(|root| &self.by_root[root]) {
             for dependency in &package.dependencies {
-                // Said about the workspace's own entry.
                 let is_shared = package.manifest.dependencies[&dependency.key]
                     .path
                     .is_none();
@@ -534,8 +463,6 @@ impl<'a> Packages<'a> {
         found
     }
 
-    /// What to do so that `file` can use `name`, if that is another package of
-    /// its workspace that its own package doesn't depend on.
     pub fn undeclared(&mut self, file: &Path, name: &str) -> Option<String> {
         let files = self.files;
         let location = locate(files, file);
@@ -580,29 +507,20 @@ impl<'a> Packages<'a> {
     }
 }
 
-/// A workspace whose packages have been read.
 #[derive(Debug)]
 pub struct Workspace {
-    /// The folders of its packages.
     pub members: Vec<PathBuf>,
-    /// What has to change in its layout and its manifests before all of it can
-    /// be loaded, with the problems of its `members`.
     pub problems: Vec<Problem>,
-    /// The `[dependencies]` that can't be used.
     pub dependency_problems: Vec<Problem>,
-    /// What looks like a mistake, but stops nothing.
     pub warnings: Vec<Problem>,
 }
 
-/// The folders of the packages of the workspace at `top`.
 pub fn package_folders(files: &dyn ProjectFiles, top: &Path) -> Vec<PathBuf> {
     let (mut folders, _) = folders_for_packages(files, top);
     folders.retain(|folder| files.is_file(&folder.join(BAML_TOML)));
     folders
 }
 
-/// The folders directly in `apps/` and `packages/`, where the packages of the
-/// workspace at `top` are.
 fn folders_for_packages(files: &dyn ProjectFiles, top: &Path) -> (Vec<PathBuf>, Vec<Problem>) {
     let mut folders = Vec::new();
     let mut problems = Vec::new();
@@ -618,16 +536,12 @@ fn folders_for_packages(files: &dyn ProjectFiles, top: &Path) -> (Vec<PathBuf>, 
     (folders, problems)
 }
 
-/// Where the files of a workspace are.
 struct Layout {
-    /// The folders for packages that have a `baml.toml`.
     packages: Vec<PathBuf>,
     problems: Vec<Problem>,
     warnings: Vec<Problem>,
 }
 
-/// Check that each of `found`, the project files of the workspace at `top`, is
-/// where one can be. `folders` are those for packages.
 fn check_layout(
     files: &dyn ProjectFiles,
     top: &Path,
@@ -639,7 +553,6 @@ fn check_layout(
     let mut problems = Vec::new();
     let is_in = |path: &Path, folders: &[&Path]| folders.iter().any(|dir| path.starts_with(dir));
 
-    // A workspace inside this one is one mistake, whatever is in it.
     let mut misplaced: Vec<&Path> = Vec::new();
     for (path, inner) in named(found, BAML_WORKSPACE_TOML) {
         if inner != top && !is_in(inner, &misplaced) {
@@ -660,7 +573,6 @@ fn check_layout(
         }
     }
 
-    // Each BAML file is in a package, in a folder for one, or in neither.
     let mut outside: BTreeMap<&PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let mut unclaimed: BTreeMap<&PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let mut stray: Vec<PathBuf> = Vec::new();
@@ -679,8 +591,6 @@ fn check_layout(
             None => stray.push(path.clone()),
         }
     }
-    // One message for each folder that only lacks its `baml.toml`, with the
-    // file to create.
     for (folder, inside) in unclaimed {
         problems.push(missing_manifest(files, folder, inside));
     }
@@ -693,7 +603,6 @@ fn check_layout(
     }
     let warnings = outside
         .into_iter()
-        // Without the folder, loading the package says to make it.
         .filter(|(root, _)| files.is_dir(&project_source_root(root)))
         .map(|(root, files)| {
             let kind = ProblemKind::OutsideSources {
@@ -711,7 +620,6 @@ fn check_layout(
     }
 }
 
-/// The files called `name`, each with its folder.
 fn named<'a>(files: &'a [PathBuf], name: &'a str) -> impl Iterator<Item = (&'a Path, &'a Path)> {
     files
         .iter()
@@ -719,8 +627,6 @@ fn named<'a>(files: &'a [PathBuf], name: &'a str) -> impl Iterator<Item = (&'a P
         .filter_map(|path| Some((path.as_path(), path.parent()?)))
 }
 
-/// The problem with a package of the workspace at `top` whose folder is a link.
-/// Dependencies lead to the folder behind it, so it would be two packages.
 fn linked_package(files: &dyn ProjectFiles, top: &Path, root: &Path) -> Option<Problem> {
     let target = files.real_path(root)?;
     let expected = files.real_path(top)?.join(root.strip_prefix(top).ok()?);
@@ -730,8 +636,6 @@ fn linked_package(files: &dyn ProjectFiles, top: &Path, root: &Path) -> Option<P
     })
 }
 
-/// The problem with a `baml.toml` in `folder`, which is not where the packages
-/// of the workspace at `top` are.
 pub fn misplaced_package(files: &dyn ProjectFiles, top: &Path, folder: &Path) -> Problem {
     let outer = folder
         .ancestors()
@@ -746,8 +650,6 @@ pub fn misplaced_package(files: &dyn ProjectFiles, top: &Path, folder: &Path) ->
     )
 }
 
-/// The problem with a folder of a workspace that has BAML files, `inside`, but
-/// no `baml.toml`.
 fn missing_manifest(files: &dyn ProjectFiles, root: &Path, inside: Vec<PathBuf>) -> Problem {
     Problem::new(
         root.join(BAML_TOML),
@@ -759,8 +661,6 @@ fn missing_manifest(files: &dyn ProjectFiles, root: &Path, inside: Vec<PathBuf>)
     )
 }
 
-/// What to say about the `.baml` files of the package at `root` that an ignore
-/// file leaves out, if there are any.
 pub fn ignored_sources(files: &dyn ProjectFiles, root: &Path) -> Option<Problem> {
     let ignored = files.ignored_package_files(&project_source_root(root));
     (!ignored.is_empty()).then(|| {
@@ -773,8 +673,6 @@ pub fn ignored_sources(files: &dyn ProjectFiles, root: &Path) -> Option<Problem>
     })
 }
 
-/// What to write in the manifest in `from` to lead to `package`, a folder in the
-/// `packages/` of the workspace at `top`.
 fn path_to_shared(top: &Path, from: &Path, package: &Path) -> Option<String> {
     let folder = package.file_name()?.to_str()?;
     Some(match Place::of(top, from) {
@@ -795,8 +693,6 @@ mod tests {
     struct Project(tempfile::TempDir);
 
     impl Project {
-        /// A project with `files`, and with a `baml_src/` next to each
-        /// `baml.toml`.
         fn new(files: &[(&str, &str)]) -> Self {
             let project = Self(tempfile::tempdir().unwrap());
             for (path, text) in files {
@@ -819,8 +715,6 @@ mod tests {
             fs::write(path, text).unwrap();
         }
 
-        /// `text` without the folder the project is in, and with `/` between
-        /// folders on every platform.
         fn relative(&self, text: &str) -> String {
             let root = self.root().display().to_string();
             let text = text.replace(&format!("{root}{MAIN_SEPARATOR}"), "");
@@ -847,7 +741,6 @@ mod tests {
                 .collect()
         }
 
-        /// The one problem with the workspace.
         fn problem(&self) -> String {
             let mut problems = self.problems();
             assert_eq!(problems.len(), 1, "{problems:#?}");
@@ -855,7 +748,6 @@ mod tests {
         }
     }
 
-    /// Where the entry `key` of the package at `root` leads.
     fn leads_to(root: &Path, key: &str) -> Result<PathBuf, Problem> {
         let mut packages = Packages::new(&NativeFiles);
         let mut entries = packages.load(root).dependencies.iter();
@@ -874,7 +766,6 @@ mod tests {
         assert_eq!(project.package_error("shop"), advice);
         project.write("shop/baml.toml", &named("shop"));
         assert_eq!(project.package_error("shop"), advice);
-        // A file is no folder.
         project.write("shop/baml_src", "");
         assert_eq!(project.package_error("shop"), advice);
     }
@@ -1074,7 +965,6 @@ mod tests {
         );
     }
 
-    /// A second workspace is an error on its own file, even with nothing in it.
     #[test]
     fn an_empty_second_workspace_is_an_error() {
         let project = Project::new(&[
@@ -1090,8 +980,6 @@ mod tests {
         assert_eq!(problem.path, path);
     }
 
-    /// A workspace file that can't be read is the one problem: whether the
-    /// dependencies it shares are fine is unknown.
     #[test]
     fn a_broken_workspace_file_is_reported_once() {
         let project = workspace_with_dependency("[dependencies", "auth = { workspace = true }");
@@ -1113,7 +1001,6 @@ mod tests {
         );
     }
 
-    /// Files that can't be seen would otherwise be left out without a word.
     #[cfg(unix)]
     #[test]
     fn a_folder_that_can_not_be_read_is_an_error() {
@@ -1130,7 +1017,6 @@ mod tests {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
             };
             set_mode(0o000);
-            // Root reads everything.
             let is_readable = fs::read_dir(project.root().join(folder)).is_ok();
             let problems = project.problems();
             set_mode(0o755);
@@ -1164,7 +1050,6 @@ mod tests {
             }
         };
         set_mode(0o000);
-        // Root reads everything.
         let is_readable = fs::read_dir(project.root().join("apps")).is_ok();
         let problems = project.problems();
         set_mode(0o755);
@@ -1405,7 +1290,6 @@ mod tests {
         assert!(problem.contains("`.gitignore` or `.ignore`"), "{problem}");
         project.write(".ignore", "docs/\n");
         assert!(project.problems().is_empty());
-        // In a folder that could be a package.
         project.write("packages/ui-kit/src/a.baml", "");
         let problem = project.problem();
         assert!(problem.contains("name = \"ui_kit\""), "{problem}");
@@ -1427,7 +1311,6 @@ mod tests {
             std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         set(0o000);
-        // The superuser can read everything.
         let readable = std::fs::read_dir(&lib).is_ok();
         let problems = project.problems();
         set(0o755);

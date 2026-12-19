@@ -1,6 +1,5 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -64,10 +63,6 @@ impl crate::bindings::toml::Table::Rust for Natives {
     }
 }
 
-// ============================================================================
-// Parsing (`toml::Value` -> BAML `Value`)
-// ============================================================================
-
 fn convert_toml_value<'s>(gc: &mut Gc<'s>, value: ::toml::Value) -> Result<Root<'s, Any>, String> {
     match value {
         ::toml::Value::String(s) => Ok(gc.alloc_str(&s).into_any()),
@@ -129,7 +124,6 @@ fn convert_toml_datetime<'s>(
     });
 
     match (days, time_ns, datetime.offset) {
-        // Offset Date-Time -> ZonedDateTime (fixed offset).
         (Some(days), Some(time_ns), Some(offset)) => {
             let offset_ns = match offset {
                 ::toml::value::Offset::Z => 0,
@@ -145,7 +139,6 @@ fn convert_toml_datetime<'s>(
                 })
                 .into_any())
         }
-        // Local Date-Time -> PlainDateTime.
         (Some(days), Some(time_ns), None) => {
             let civil = i128::from(days) * NANOS_PER_DAY + i128::from(time_ns);
             Ok(gc
@@ -154,9 +147,7 @@ fn convert_toml_datetime<'s>(
                 })
                 .into_any())
         }
-        // Local Date -> PlainDate.
         (Some(days), None, None) => Ok(gc.alloc_owned(PlainDate::Owned { _days: days }).into_any()),
-        // Local Time -> PlainTime.
         (None, Some(time_ns), None) => Ok(gc
             .alloc_owned(PlainTime::Owned {
                 _nanoseconds: time_ns,
@@ -165,10 +156,6 @@ fn convert_toml_datetime<'s>(
         _ => Err(format!("invalid TOML datetime: {datetime}")),
     }
 }
-
-// ============================================================================
-// Date/Time Conversion & Formatting Helpers
-// ============================================================================
 
 fn date_from_components(year: i64, month: i64, day: i64) -> Result<Date, String> {
     let y = i32::try_from(year).map_err(|_| format!("year {year} is out of range"))?;
@@ -275,10 +262,6 @@ fn format_zoned_offset(epoch_ns: &BigInt, offset_ns: i64) -> Result<String, Stri
     }
     Ok(out)
 }
-
-// ============================================================================
-// Format-Preserving Serialization (`Table` -> `toml_edit::DocumentMut`)
-// ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TomlClassKind {
@@ -429,8 +412,6 @@ fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Nod
                 .as_bigint_le_bytes()
                 .ok_or_else(|| "ZonedDateTime._nanoseconds must be a bigint".to_owned())?;
             let nanos = BigInt::from_signed_bytes_le(&le);
-            // TOML has offsets, not IANA zone identifiers. Named zones serialize as
-            // UTC while preserving the absolute instant.
             let offset = value.instance_field(1).as_int().unwrap_or(0);
             if offset % NANOS_PER_MINUTE != 0 {
                 return Err("TOML offsets must be whole minutes".to_owned());
@@ -467,7 +448,6 @@ fn as_value(node: &Node) -> toml_edit::Value {
     }
 }
 
-/// Compare scalar values without treating equivalent zero-offset spellings as edits.
 fn scalar_eq(left: &toml_edit::Value, right: &toml_edit::Value) -> bool {
     use toml_edit::Value as V;
     match (left, right) {
@@ -496,8 +476,6 @@ fn reconcile_table(
     renamed: &IndexMap<String, Option<String>>,
     inline: bool,
 ) {
-    // Capture all original entries before inserting destinations. Otherwise
-    // a key swap overwrites the next source and loses its comments/formatting.
     let mut moved = Vec::new();
     for (to, from) in renamed {
         if let Some(from) = from
@@ -508,8 +486,6 @@ fn reconcile_table(
             moved.push((to, key, item));
         }
     }
-    // New entries must not inherit an earlier, removed entry's comments.
-    // Do this after capturing moves so a reused source name cannot erase them.
     for (key, source) in renamed {
         if source.is_none() {
             table.remove(key);
@@ -591,8 +567,6 @@ fn reconcile(item: &mut Item, node: &Node) {
                     if let Some(value) = array.get_mut(index) {
                         let mut entry = Item::Value(value.clone());
                         reconcile(&mut entry, node);
-                        // Array entries are values, so a newly inserted table
-                        // must be inline rather than a document section.
                         *value = entry.into_value().unwrap_or_else(|_| as_value(node));
                     } else {
                         array.push(as_value(node));

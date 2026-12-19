@@ -1,6 +1,3 @@
-//! Borsh-serialized static program metadata emitted by Cranelift and the
-//! writable runtime pointer tables populated once at program startup.
-
 use core::mem::{offset_of, size_of};
 
 use baml_type::{FunctionParamMode, StructuralInterface};
@@ -10,7 +7,6 @@ use bex2_heap_types::{
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// Borsh-serializable mirror of [`PackageKind`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum StaticPackageKind {
     Language(StaticLangPackage),
@@ -18,11 +14,8 @@ pub enum StaticPackageKind {
     Ordinary,
 }
 
-/// Declares [`StaticLangPackage`] with the given variants of [`LangPackage`],
-/// in Borsh variant order, and the conversions both ways.
 macro_rules! static_lang_package {
     ($($variant:ident),* $(,)?) => {
-        /// Borsh-serializable mirror of [`LangPackage`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
         pub enum StaticLangPackage {
             $($variant,)*
@@ -69,19 +62,10 @@ impl From<StaticPackageKind> for PackageKind {
     }
 }
 
-/// Sentinel index in [`StaticWellKnown::classes`] indicating a well-known class
-/// is absent from `StaticProgramMetadata::classes`.
 pub const STATIC_WELL_KNOWN_NONE: u32 = u32::MAX;
 
-/// Declares [`WellKnownClass`] from one row per class:
-/// `Variant = discriminant => ("namespace", "ClassName"), [fields...]`.
 macro_rules! well_known_classes {
     ($($variant:ident = $disc:literal => ($ns:literal, $name:literal), [$($field:literal),*];)*) => {
-        /// Compile-time BCU-identity table of well-known `baml.*` builtin classes.
-        ///
-        /// Populated once by Cranelift from `PackageKind::Language(LangPackage::Baml)`
-        /// and materialized directly by index into [`crate::WellKnownClasses`] with
-        /// zero runtime string matching.
         #[repr(u8)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum WellKnownClass {
@@ -91,14 +75,12 @@ macro_rules! well_known_classes {
         impl WellKnownClass {
             pub const ALL: [Self; Self::COUNT] = [$(Self::$variant,)*];
 
-            /// Returns `(namespace, class_name)` inside `LangPackage::Baml`.
             pub const fn baml_path(self) -> (&'static str, &'static str) {
                 match self {
                     $(Self::$variant => ($ns, $name),)*
                 }
             }
 
-            /// Ordered field names matching the BAML stdlib class declaration.
             pub const fn field_names(self) -> &'static [&'static str] {
                 match self {
                     $(Self::$variant => &[$($field),*],)*
@@ -109,7 +91,6 @@ macro_rules! well_known_classes {
 }
 
 well_known_classes! {
-    // ── 16 `baml.panics.*` classes (`is_panic() == true`) ────────────────
     DivisionByZero = 0 => ("panics", "DivisionByZero"), ["dividend"];
     IndexOutOfBounds = 1 => ("panics", "IndexOutOfBounds"), ["index", "length"];
     InvalidFieldAccess = 2 => ("panics", "InvalidFieldAccess"), ["field_index", "field_count"];
@@ -127,25 +108,20 @@ well_known_classes! {
     HostContractViolation = 14 => ("panics", "HostContractViolation"),
         ["message", "class_name", "language"];
     Todo = 15 => ("panics", "Todo"), ["message"];
-    // ── 4 `baml.errors.*` classes ────────────────────────────────────────
     InvalidArgument = 16 => ("errors", "InvalidArgument"), ["message"];
     ErrorContext = 17 => ("errors", "Context"), ["error", "stack_trace", "cause"];
     StackTrace = 18 => ("errors", "StackTrace"), ["frames"];
     StackFrame = 19 => ("errors", "StackFrame"), ["file", "line", "function_name"];
-    // ── 3 `baml.json.*` error classes ────────────────────────────────────
     JsonParseError = 20 => ("json", "ParseError"), ["message"];
     JsonDecodeError = 21 => ("json", "DecodeError"), ["message", "path"];
     JsonSerializationError = 22 => ("json", "SerializationError"),
         ["message", "path", "reason"];
-    // ── 1 `baml.hash.*` class ────────────────────────────────────────────
     DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
 }
 
 impl WellKnownClass {
     pub const COUNT: usize = 24;
 
-    /// The 20 core panic, error, and catch-context classes unconditionally
-    /// enqueued whenever `LangPackage::Baml` is linked.
     pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(20).0;
 
     #[inline]
@@ -164,8 +140,6 @@ impl WellKnownClass {
     }
 }
 
-/// Static table of indices into [`StaticProgramMetadata::classes`] and
-/// [`StaticProgramMetadata::enums`] for well-known `baml.*` descriptors.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticWellKnown {
     pub classes: [u32; WellKnownClass::COUNT],
@@ -181,9 +155,6 @@ impl Default for StaticWellKnown {
     }
 }
 
-/// Complete static program metadata serialized with Borsh by Cranelift under
-/// [`crate::STATIC_META_SYMBOL`] and materialized into a `'static`
-/// [`bex2_heap_types::PackageArena`] at program startup.
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticProgramMetadata {
     pub root_package_idx: u32,
@@ -195,61 +166,37 @@ pub struct StaticProgramMetadata {
     pub types: Vec<StaticTypeDesc>,
     pub functions: Vec<StaticFuncDesc>,
     pub globals: Vec<StaticGlobalDesc>,
-    /// Long strings (> 29 bytes) materialized as [`StringObject`]s.
     pub strings: Vec<String>,
-    /// BCU-identity indices for well-known `baml.*` classes and `baml.ops.Ordering`.
     pub well_known: StaticWellKnown,
 }
 
-/// Identity keys of a program module's [`StaticProgramMetadata`], referenced
-/// from a version 2 program descriptor.
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticLinkKeys {
-    /// Runtime package id of each entry of [`StaticProgramMetadata::packages`].
     pub packages: Vec<u32>,
-    /// Runtime ids of the packages this module defines. Every other package
-    /// must already be registered when the module loads.
     pub defines: Vec<u32>,
-    /// Per [`StaticProgramMetadata::functions`] entry: for a top-level
-    /// function, its runtime package id and its index among the functions of
-    /// that package; `None` for class hook adapters and lambdas, which are
-    /// never shared.
     pub functions: Vec<Option<(u32, u32)>>,
-    /// Per [`StaticProgramMetadata::interfaces`] entry, per impl rule: the
-    /// runtime id of the rule's owner package and the rule's index among
-    /// that package's rules.
     pub impl_rules: Vec<Vec<(u32, u32)>>,
-    /// First index of this module's [`StaticProgramMetadata::types`] in the
-    /// runtime's type index space.
     pub type_index_base: u32,
 }
 
-/// Static descriptor for a [`bex2_heap_types::PackageObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticPackageDesc {
     pub kind: StaticPackageKind,
     pub name: String,
     pub version: String,
-    /// Declared dependency edges `(edge_name, target_pkg_idx)` into
-    /// [`StaticProgramMetadata::packages`].
     pub edges: Vec<(String, u32)>,
-    /// Optional serialized `baml_artifact::ArtifactKind::PackageInterface`
-    /// compile surface, embedded when `reflect.Package.compile` is reachable.
     pub surface: Option<Vec<u8>>,
 }
 
-/// Static descriptor for a recursive [`bex2_heap_types::TypeAliasObject`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticTypeAliasDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace_path: Option<String>,
     pub type_tag: u64,
-    /// Index into [`StaticProgramMetadata::types`] for the alias RHS definition.
     pub def_ty_idx: u32,
 }
 
-/// Static descriptor for a package global variable slot (`Runtime::globals[slot]`).
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticGlobalDesc {
     pub pkg_idx: u32,
@@ -258,7 +205,6 @@ pub struct StaticGlobalDesc {
     pub slot: u32,
 }
 
-/// Static descriptor for a [`ClassObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct StaticClassDesc {
@@ -275,14 +221,10 @@ pub struct StaticClassDesc {
     pub stream_done: bool,
     pub redact: bool,
     pub fields: Vec<StaticFieldDesc>,
-    /// Named class methods (including compiled hook adapters under `$hook.*`):
-    /// `(method_name, func_idx_into_StaticProgramMetadata_functions)`.
     pub methods: Vec<(String, u32)>,
-    /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
     pub cleanup: Option<u32>,
 }
 
-/// Static descriptor for a [`bex2_heap_types::ClassField`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct StaticFieldDesc {
@@ -301,7 +243,6 @@ pub struct StaticFieldDesc {
     pub ty_idx: u32,
 }
 
-/// Static descriptor for an [`EnumObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticEnumDesc {
     pub pkg_idx: u32,
@@ -314,7 +255,6 @@ pub struct StaticEnumDesc {
     pub variants: Vec<StaticEnumVariantDesc>,
 }
 
-/// Static descriptor for an [`EnumVariantObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticEnumVariantDesc {
     pub index: u32,
@@ -326,7 +266,6 @@ pub struct StaticEnumVariantDesc {
     pub skip: bool,
 }
 
-/// Static descriptor for an [`InterfaceObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticInterfaceDesc {
     pub pkg_idx: u32,
@@ -336,49 +275,33 @@ pub struct StaticInterfaceDesc {
     pub type_args: u16,
     pub field_count: u16,
     pub assoc_count: u16,
-    /// Declared associated type names in declaration order (indexed by `AssocIndex`).
     pub assoc_names: Vec<String>,
-    /// Declared direct super-interface requirements (`interface A requires B<...>`).
-    /// Type parameter refs `0..type_args` refer to this interface's generic params;
-    /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
     pub requires: Vec<StaticInterfaceBoundDesc>,
     pub structural_default: Option<StructuralInterface>,
     pub method_names: Vec<String>,
-    /// Per-method default function index into [`StaticProgramMetadata::functions`].
     pub default_fn_indices: Vec<Option<u32>>,
     pub impl_rules: Vec<StaticImplRuleDesc>,
 }
 
-/// Static descriptor for a [`bex2_heap_types::InterfaceBound`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticInterfaceBoundDesc {
     pub iface_idx: u32,
     pub args_ty_indices: Vec<u32>,
-    /// `(assoc_idx, ty_idx)` bindings.
     pub assoc_bindings: Vec<(u32, u32)>,
 }
 
-/// Static descriptor for an [`bex2_heap_types::ImplRuleObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticImplRuleDesc {
     pub owner_pkg_idx: u32,
-    /// Index into [`StaticProgramMetadata::types`] for `for_ty_pattern`.
     pub for_ty_idx: u32,
-    /// Per generic type parameter of the rule: list of required interface bounds.
     pub generic_param_bounds: Vec<Vec<StaticInterfaceBoundDesc>>,
-    /// Indices into [`StaticProgramMetadata::types`] for `interface_args`.
     pub interface_args_ty_indices: Vec<u32>,
-    /// `(assoc_idx, ty_idx)` bindings for `interface_assoc`.
     pub interface_assoc: Vec<(u32, u32)>,
-    /// Per interface method index: optional index into [`StaticProgramMetadata::functions`].
     pub method_fn_indices: Vec<Option<u32>>,
-    /// Per interface method index: `MethodImpl::frame` type template indices (empty if adopted/none).
     pub method_frames: Vec<Vec<u32>>,
-    /// Per interface field index: slot index on the implementor instance.
     pub field_links: Vec<u32>,
 }
 
-/// Parameter entry inside [`StaticTypeDesc::Function`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticFnParamTypeDesc {
     pub name: Option<String>,
@@ -386,7 +309,6 @@ pub struct StaticFnParamTypeDesc {
     pub mode: FunctionParamMode,
 }
 
-/// Static descriptor for a [`TypeObject`] or `TyTemplate<TypeHead>`.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum StaticTypeDesc {
     Null,
@@ -396,30 +318,19 @@ pub enum StaticTypeDesc {
     String,
     Bytes,
     BigInt,
-    /// `(class_idx, type_arg_ty_indices)`
     Class(u32, Vec<u32>),
-    /// `enum_idx`
     Enum(u32),
-    /// `(enum_idx, variant_name)`
     EnumVariant(u32, String),
-    /// `(interface_idx, type_arg_ty_indices, assoc_bindings)`
     Interface(u32, Vec<u32>, Vec<(String, u32)>),
-    /// `type_alias_idx` into [`StaticProgramMetadata::type_aliases`].
     TypeAlias(u32),
-    /// `elem_ty_idx`
     Array(u32),
-    /// `(key_ty_idx, value_ty_idx)`
     Map(u32, u32),
-    /// `elem_ty_indices`
     Tuple(Vec<u32>),
-    /// `inner_ty_idx`
     Optional(u32),
-    /// `member_ty_indices`
     Union(Vec<u32>),
     LiteralInt(i64),
     LiteralBool(bool),
     LiteralString(String),
-    /// IEEE-754 bit representation (`f64::to_bits()`).
     LiteralFloat(u64),
     LiteralBigInt(String),
     Function {
@@ -433,9 +344,7 @@ pub enum StaticTypeDesc {
     Unknown,
     Never,
     Type,
-    /// Template placeholder for an enclosing/rule generic type parameter slot.
     TypeArgRef(u32),
-    /// Symbolic associated-type projection `(base as Interface<args>).member`.
     AssociatedTypeProjection {
         base: u32,
         iface_idx: u32,
@@ -445,7 +354,6 @@ pub enum StaticTypeDesc {
     },
 }
 
-/// Static value parameter descriptor for [`RawFunctionObject::value_args`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticParamDesc {
     pub name: String,
@@ -453,54 +361,33 @@ pub struct StaticParamDesc {
     pub ty_idx: u32,
 }
 
-/// Static descriptor for a [`RawFunctionObject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticFuncDesc {
     pub pkg_idx: u32,
     pub name: String,
     pub namespace: Option<String>,
     pub docstring: Option<String>,
-    /// Index into the compiled function pointer table (`__baml_static_fn_ptrs`).
     pub entry_fn_ptr_idx: u32,
-    /// Number of generic type parameters (`RawFunctionObject::type_args.len()`).
     pub type_arg_count: u32,
-    /// Number of captured variable cells (`RawFunctionObject::capture_count`).
     pub capture_count: u32,
-    /// Minimum number of bound type arguments required by the compiled body
-    /// (`RawFunctionObject::body_required_type_args`).
     pub body_required_type_args: u16,
-    /// `true` iff this is a user-visible top-level free function exported by its
-    /// owning package (inserted into `PackageObject::free_functions`).
     pub is_free_export: bool,
-    /// Value parameters (`RawFunctionObject::value_args`).
     pub params: Vec<StaticParamDesc>,
-    /// Optional return & throws type indices (materialized as `FunctionSignatureMeta` when both `Some`).
     pub ret_ty_idx: Option<u32>,
     pub throws_ty_idx: Option<u32>,
 }
 
-/// Relocates a `*const TypeObject` field inside a writable [`crate::ExportTable`]
-/// entry once static metadata is materialized.
 #[repr(C)]
 #[derive(Clone, Copy)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportTypePatch {
-    /// The `ty` / `return_ty` slot of an export-table record.
     pub target_slot: AbiMutPtr<AbiPtr<TypeObject>>,
     pub type_idx: u32,
     pub _pad: u32,
 }
 
-// SAFETY: patch records live in read-only static metadata and are applied once at startup.
 unsafe impl Sync for ExportTypePatch {}
 
-/// Writable `.bss` descriptor emitted by Cranelift under
-/// [`crate::STATIC_TABLES_SYMBOL`] and populated once at startup by
-/// `bex2_runtime::static_materialize::materialize_static_metadata`.
-///
-/// Every pointer is an 8-byte [`AbiPtr`] / [`AbiMutPtr`] and every count a `u64`,
-/// and the arrays the pointers address have 8-byte elements, so the code generator
-/// lays out the table and its arrays the same way for wasm32 and 64-bit targets.
 #[repr(C)]
 pub struct StaticRuntimeTables {
     pub classes_ptr: AbiMutPtr<Option<ThinPtr<ClassObject>>>,
@@ -531,7 +418,6 @@ const _: () = assert!(size_of::<AbiPtr<TypeObject>>() == 8);
 const _: () = assert!(size_of::<AbiPtr<RawFunctionObject>>() == 8);
 const _: () = assert!(size_of::<AbiPtr<StringObject>>() == 8);
 
-// SAFETY: written once during single-threaded program startup initialization, read-only afterwards.
 unsafe impl Sync for StaticRuntimeTables {}
 
 pub const EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET: usize = offset_of!(ExportTypePatch, target_slot);

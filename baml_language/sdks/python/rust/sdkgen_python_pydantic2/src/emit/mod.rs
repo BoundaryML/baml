@@ -1,10 +1,3 @@
-//! Emitter-internal representation of Python-side symbols.
-//!
-//! These types describe what the emitter will render to Python, as
-//! opposed to `baml_sdkgen_types` which describes BAML-side input
-//! symbols. The split is deliberate — G3/G4/G5 will grow detail
-//! fields on these types without touching the input IR.
-
 pub(crate) mod class;
 pub(crate) mod enum_;
 pub(crate) mod function;
@@ -30,9 +23,6 @@ use crate::{
     routing::LeafPath,
 };
 
-/// Emitter-internal representation of one rendered Python symbol.
-/// One variant per Python-side symbol kind the emitter will ever
-/// produce. Built from `SymbolPool` entries during the render walk.
 pub(crate) enum EmittedSymbol {
     Class(PyClass),
     Enum(PyEnum),
@@ -41,7 +31,6 @@ pub(crate) enum EmittedSymbol {
 }
 
 impl EmittedSymbol {
-    /// The Python identifier this symbol binds.
     pub(crate) fn py_name(&self) -> &str {
         match self {
             EmittedSymbol::Class(c) => &c.py_name,
@@ -52,22 +41,12 @@ impl EmittedSymbol {
     }
 }
 
-/// Build-time sort key. Tuple of `(source_file_path, span_start)`
-/// derived from a `Symbol`'s `Origin`. Used to order symbols within a
-/// leaf in source-declaration order.
 pub(crate) type SortKey = (String, u32);
 
-/// Walk every `(Name, Symbol)` in the pool and build the
-/// `(LeafPath, EmittedSymbol, SortKey)` triples that drive emission.
-/// Each concrete callable symbol gets one sync and one async binding.
 pub(crate) fn build_emitted(
     pool: &SymbolPool,
     names: &PythonNames,
 ) -> Vec<(LeafPath, EmittedSymbol, SortKey)> {
-    // Determinism: SymbolPool is a HashMap, so iteration order is
-    // nondeterministic. Sort pool entries by Name before the walk so
-    // triples with identical sort keys (shouldn't happen in practice,
-    // but if they do) stay in a stable order across runs.
     let mut entries: Vec<(&Name, &Symbol)> = pool.iter().collect();
     entries.sort_by_key(|e| e.0);
 
@@ -80,12 +59,8 @@ pub(crate) fn build_emitted(
         match symbol {
             Symbol::Class(c) => {
                 let sort_key = origin_key(&c.origin);
-                // Streams, function specs, media and prompts keep their own
-                // host types, chosen by name when the leaf renders.
                 let body = match c.crossing {
                     ClassCrossing::Opaque => PyClassBody::Opaque,
-                    // A host's own value crosses as the runtime's handle type
-                    // (`_BamlPyHandle`), so it has no definition of its own.
                     ClassCrossing::HostValue => continue,
                     ClassCrossing::Fields
                     | ClassCrossing::Stream
@@ -107,10 +82,6 @@ pub(crate) fn build_emitted(
                             .collect(),
                     ),
                 };
-                // The class's pool key Display form is already the
-                // method-FQN root (`<pkg>.<ns…>.<ClassName>`). Methods
-                // append `.<method_bare>`; companions further append
-                // `$<suffix>` per the existing free-function rule.
                 let class_fqn_root = key.to_string();
                 let static_methods = expand_methods(
                     &c.static_methods,
@@ -205,7 +176,6 @@ pub(crate) fn build_emitted(
     out
 }
 
-/// Emit sync and async Python bindings for one exact BAML callable FQN.
 fn expand_function(
     leaf: &LeafPath,
     key: &Name,
@@ -214,7 +184,6 @@ fn expand_function(
     names: &PythonNames,
     out: &mut Vec<(LeafPath, EmittedSymbol, SortKey)>,
 ) {
-    // Companion symbols already carry their exact `@spec`/`@stream` suffix.
     let fqn_root = key.to_string();
     let func_generic_params: Vec<String> = f
         .generic_params
@@ -283,10 +252,6 @@ fn expand_function(
     }
 }
 
-/// Collect the unqualified leaf names of the thrown types in a `throws` `Ty`,
-/// in source order, de-duping exact-equal names (32d). Class/Enum/TypeAlias
-/// contribute their unqualified leaf name; a union contributes each member's;
-/// an optional unwraps; anything else (primitives) contributes nothing.
 fn collect_raises_names(
     throws: Option<&baml_sdkgen_types::Ty>,
     names: &PythonNames,
@@ -313,7 +278,6 @@ fn collect_raises_names(
     out
 }
 
-/// Emit sync and async bindings for source-declared methods.
 fn expand_methods(
     methods: &[baml_sdkgen_types::Function],
     class_fqn_root: &str,

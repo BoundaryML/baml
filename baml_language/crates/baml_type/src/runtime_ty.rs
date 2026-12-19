@@ -1,18 +1,3 @@
-//! Inherent impls and conversions for [`RuntimeTy`], the deep runtime-facing
-//! subset of [`Ty`].
-//!
-//! [`RuntimeTy`] (and [`ConcreteTy`]) are *defined* in [`crate::family`] by the
-//! `ty_family!` macro; this module holds their hand-written behaviour. A
-//! `RuntimeTy` contains only the variants that can legitimately exist outside
-//! the compiler, and its nested positions hold `RuntimeTy` (not `Ty`), so a
-//! value is statically free of compiler-only variants all the way down.
-//!
-//! Conversions:
-//! - [`RuntimeTy::try_from`] (`&Ty`/`Ty`) is fallible: it rejects the
-//!   compiler-only variants (`Error`, `Infer`) even when nested, returning
-//!   [`NotRuntimeTy`].
-//! - [`Ty::from`] (`RuntimeTy`/`&RuntimeTy`) is infallible.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -20,53 +5,36 @@ use crate::{
     RuntimeFunctionParamTy, RuntimeInterface, RuntimeTy, Ty, TypeName,
 };
 
-// Head-agnostic: none of these mention a nominal head, so they are defined for
-// every head representation rather than only the compiler's. A bare
-// `RuntimeTy::int()` still means `RuntimeTy<TypeName>` — a type path uses the
-// parameter's default — so the runtime spells its own instantiation explicitly.
-// The nominal constructors below stay at `TypeName`, since building a head from
-// a `&str` is exactly the thing only a name-headed type can do.
 impl<N: Clone> RuntimeTy<N> {
-    // --- Primitive constructors ---
 
-    /// `int` with default attributes.
     pub fn int() -> Self {
         RuntimeTy::Int
     }
 
-    /// `float` with default attributes.
     pub fn float() -> Self {
         RuntimeTy::Float
     }
 
-    /// `string` with default attributes.
     pub fn string() -> Self {
         RuntimeTy::String
     }
 
-    /// `bool` with default attributes.
     pub fn bool() -> Self {
         RuntimeTy::Bool
     }
 
-    /// `null` with default attributes.
     pub fn null() -> Self {
         RuntimeTy::Null
     }
 
-    /// `uint8array` with default attributes.
     pub fn uint8array() -> Self {
         RuntimeTy::Uint8Array
     }
 
-    // --- Compound constructors ---
-
-    /// `T[]` (list) with default attributes.
     pub fn list(inner: RuntimeTy<N>) -> Self {
         RuntimeTy::List(Box::new(inner))
     }
 
-    /// `map<K, V>` with default attributes.
     pub fn map(key: RuntimeTy<N>, value: RuntimeTy<N>) -> Self {
         RuntimeTy::Map {
             key: Box::new(key),
@@ -74,13 +42,10 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    /// `A | B | ...` (union) with default attributes.
     pub fn union(members: impl IntoIterator<Item = RuntimeTy<N>>) -> Self {
         RuntimeTy::Union(members.into_iter().collect())
     }
 
-    /// `T?` (optional) — sugar for `T | null`. Mirrors [`Ty::optional`]: the
-    /// result is flattened and idempotent.
     pub fn optional(inner: RuntimeTy<N>) -> Self {
         match inner {
             RuntimeTy::Union(members) => {
@@ -97,34 +62,18 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    /// `unknown` (the top type) with default attributes.
     pub fn unknown() -> Self {
         RuntimeTy::Unknown
     }
 
-    /// Meta-type — a runtime value that wraps a [`RuntimeTy`].
     pub fn type_type() -> Self {
         RuntimeTy::Type
     }
 
-    // --- Queries ---
-
-    /// True if this is exactly the `null` type.
     pub fn is_null(&self) -> bool {
         matches!(self, RuntimeTy::Null)
     }
 
-    /// True if this is the unit type — a type whose only value is `null`,
-    /// spelled `null` or `void`. A unit-returning function carries no
-    /// information in its result, which is what a consumer that elides the
-    /// result (a CLI's stdout) keys on. A type that merely *admits* the unit
-    /// value (`int?`) is not unit; one that admits nothing else is, however it
-    /// is spelled (`null | null`, `never | null`). Tuples are distinct values,
-    /// including the empty tuple and tuples containing only `null`.
-    ///
-    /// Decided structurally, which is exact for a runtime type: non-recursive
-    /// aliases are already expanded, and a recursive alias always reaches a
-    /// list or map (E0068), so it admits an empty container and is never unit.
     pub fn is_unit(&self) -> bool {
         match self {
             RuntimeTy::Null => true,
@@ -161,7 +110,6 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    /// True if no value has this type: `never`, or a union of such types.
     fn is_uninhabited(&self) -> bool {
         match self {
             RuntimeTy::Never => true,
@@ -193,14 +141,10 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    /// True if this is a union that includes `null` — i.e. an optional type.
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, RuntimeTy::Union(members) if members.iter().any(RuntimeTy::is_null))
     }
 
-    /// The members of this type: a union's, with nested unions spliced in
-    /// place, and any other type as its own one member. Nothing is dropped
-    /// or reordered.
     pub fn union_members(&self) -> Vec<&RuntimeTy<N>> {
         fn splice<'t, N: Clone>(ty: &'t RuntimeTy<N>, out: &mut Vec<&'t RuntimeTy<N>>) {
             match ty {
@@ -217,11 +161,6 @@ impl<N: Clone> RuntimeTy<N> {
         out
     }
 
-    // --- Transforms ---
-
-    /// This type with its union, if it is one, spelled flat and without
-    /// repeated members, first occurrences in place ([`crate::flat_union`]):
-    /// `(int | null) | null` is `int | null`.
     #[must_use]
     pub fn flatten_union(self) -> Self
     where
@@ -241,8 +180,6 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    /// Remove `null` from a nullable union, collapsing the result. The inverse
-    /// of [`RuntimeTy::optional`]; mirrors [`Ty::strip_null`].
     pub fn strip_null(&self) -> RuntimeTy<N> {
         match self {
             RuntimeTy::Union(members) => {
@@ -261,31 +198,17 @@ impl<N: Clone> RuntimeTy<N> {
         }
     }
 
-    // --- Rendering ---
-    //
-    // These reuse `Ty`'s implementation so the rendering logic lives in exactly
-    // one place. The upcast is [`RuntimeTy::as_ty`] — a zero-cost borrow, not a
-    // clone — so sharing the algorithm costs nothing; the value remains a
-    // statically runtime-safe `RuntimeTy`. (Subtyping/equivalence have no method
-    // form: they need nominal facts, so callers go through
-    // [`crate::normalize`]'s `TypeContext` entry points with the richest context
-    // the site can reach.)
 }
 
-/// The nominal constructors, which only a name-headed type can offer: a head
-/// built from a `&str` is a name, and a runtime head has no such spelling.
 impl RuntimeTy {
-    /// `Class(name)` with default attributes (local module path), no type args.
     pub fn class(name: &str) -> Self {
         RuntimeTy::Class(TypeName::local(name.into()), Box::new([]))
     }
 
-    /// `Class(name, args)` — a parametric class instantiation.
     pub fn class_with_args(name: TypeName, args: Box<[RuntimeTy]>) -> Self {
         RuntimeTy::Class(name, args)
     }
 
-    /// `Class(name)` under the implicit `user` package, no type args.
     pub fn user_class(name: &str) -> Self {
         RuntimeTy::Class(TypeName::local(Name::new(name)), Box::new([]))
     }
@@ -297,16 +220,6 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
     }
 }
 
-// ── Ty → RuntimeTy erasure ───────────────────────────────────────────────────
-// The erasing counterpart of `RuntimeTy::try_from`: where `try_from` *rejects*
-// compiler-only variants, `lower_to_runtime` *erases* them and additionally
-// expands non-recursive type aliases inline. This is the single boundary the
-// compiler crosses to hand a `Ty` to the runtime.
-
-/// The resolved type-alias environment needed to erase a [`Ty`] into a
-/// [`RuntimeTy`]: the alias targets to expand and the set of recursive aliases
-/// to keep opaque. Built per package by the compiler (see
-/// `baml_compiler2_mir::resolved_aliases_for_package`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAliases<N: Head = DefaultCompilerHead> {
     pub aliases: HashMap<N, Ty<N>>,
@@ -325,15 +238,10 @@ impl<N: Head> Default for ResolvedAliases<N> {
 }
 
 impl<N: Head> ResolvedAliases<N> {
-    /// Build the environment from the collected alias targets, computing
-    /// the recursive set (DFS cycle detection) here - the one constructor,
-    /// so a caller cannot pair aliases with a stale recursive set.
     pub fn from_aliases(aliases: HashMap<N, Ty<N>>) -> Self {
         Self::from_aliases_with_generics(aliases, HashMap::new())
     }
 
-    /// Build the environment with both non-generic aliases (which may be
-    /// recursive) and generic type aliases (which always expand before runtime).
     pub fn from_aliases_with_generics(
         aliases: HashMap<N, Ty<N>>,
         generic_aliases: HashMap<N, (Vec<ParamTy>, Ty<N>)>,
@@ -353,8 +261,6 @@ impl<N: Head> ResolvedAliases<N> {
         }
     }
 
-    /// Expand a generic type alias application by substituting `args` for its
-    /// declared parameters in its body.
     pub fn expand_generic_alias(&self, name: &N, args: &[Ty<N>]) -> Option<Ty<N>> {
         let (params, body) = self.generic_aliases.get(name)?;
         if params.len() != args.len() {
@@ -363,15 +269,6 @@ impl<N: Head> ResolvedAliases<N> {
         Some(substitute_params(body, params, args))
     }
 
-    /// Lower a [`Ty`] into a [`RuntimeTy`] using this alias environment.
-    ///
-    /// This is the compiler's ergonomic entry point and asserts the conversion
-    /// succeeds. Per the type-system golden rule (prefer compiler errors over
-    /// type-erasure), reaching here with the `Error` sentinel means an
-    /// error-recovery type slipped past the checked world into lowering — a
-    /// compiler bug — so it panics loudly rather than silently producing a
-    /// degraded type. Callers that genuinely tolerate failure use
-    /// [`lower_to_runtime`] directly.
     pub fn convert(&self, ty: &Ty<N>) -> RuntimeTy<N> {
         lower_to_runtime(ty, self).unwrap_or_else(|e| {
             unreachable!("{e}: an error-recovery type reached runtime lowering")
@@ -379,8 +276,6 @@ impl<N: Head> ResolvedAliases<N> {
     }
 }
 
-/// Substitute `params -> args` into `ty`, usable even when the `salsa` feature
-/// (which gates `crate::unify`) is disabled (e.g., in `bex2_runtime`).
 pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]) -> Ty<N> {
     if params.is_empty() || args.is_empty() {
         return ty.clone();
@@ -466,23 +361,11 @@ pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]
     go(ty, params, args)
 }
 
-/// Lower a compiler-facing [`Ty`] into a runtime-safe [`RuntimeTy`], expanding
-/// non-recursive type aliases inline. Every other variant —
-/// including `Never`, `TypeVar`, and `AssociatedTypeProjection` — maps
-/// faithfully to its same-named [`RuntimeTy`] variant: the runtime carries them
-/// for reflection and dynamic dispatch, and erasing them would violate the
-/// type contract.
-///
-/// Fails with [`NotRuntimeTy`] on the error-recovery sentinel `Error` and on an
-/// unfilled `Infer` hole: those exist only during compilation, so a type-checked program can
-/// never contain one. Reaching this boundary with one is a compiler bug — we
-/// surface it instead of erasing it to a degraded runtime type.
 pub fn lower_to_runtime<N: Head>(
     ty: &Ty<N>,
     resolved: &ResolvedAliases<N>,
 ) -> Result<RuntimeTy<N>, NotRuntimeTy> {
     Ok(match ty {
-        // Primitives — same-named runtime variant.
         Ty::Int => RuntimeTy::Int,
         Ty::Bigint => RuntimeTy::Bigint,
         Ty::Float => RuntimeTy::Float,
@@ -491,7 +374,6 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Null => RuntimeTy::Null,
         Ty::Uint8Array => RuntimeTy::Uint8Array,
 
-        // Named types
         Ty::Class(qtn, type_args) => RuntimeTy::Class(qtn.clone(), lower_vec(type_args, resolved)?),
         Ty::Interface(qtn, type_args, associated_bindings) => {
             let resolved_args = lower_vec(type_args, resolved)?;
@@ -504,19 +386,10 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Enum(qtn) => RuntimeTy::Enum(qtn.clone()),
         Ty::TypeAlias(qtn) => {
             if resolved.recursive.contains(qtn) {
-                // Keep recursive aliases opaque — they need runtime resolution
                 RuntimeTy::TypeAlias(qtn.clone())
             } else if let Some(target) = resolved.aliases.get(qtn) {
-                // Expand non-recursive aliases inline
                 lower_to_runtime(target, resolved)?
             } else {
-                // An alias the environment cannot see is a name nothing will
-                // ever declare: it cannot be expanded here and, unlike a
-                // recursive alias, no pooled declaration will exist for the
-                // runtime to resolve it against. Carrying it opaque bakes a
-                // dangling reference into the program image, so the completeness
-                // precondition (own package + every dependency; see
-                // `TypeContext::alias_def`) is enforced rather than assumed.
                 return Err(NotRuntimeTy {
                     variant: "TypeAlias (not in the resolved-alias environment)",
                 });
@@ -533,10 +406,8 @@ pub fn lower_to_runtime<N: Head>(
             }
         }
 
-        // EnumVariant → preserve variant-level type info
         Ty::EnumVariant(qtn, variant) => RuntimeTy::EnumVariant(qtn.clone(), variant.clone()),
 
-        // Containers
         Ty::List(inner) => RuntimeTy::List(Box::new(lower_to_runtime(inner, resolved)?)),
         Ty::Map { key: k, value: v } => RuntimeTy::Map {
             key: Box::new(lower_to_runtime(k, resolved)?),
@@ -544,13 +415,8 @@ pub fn lower_to_runtime<N: Head>(
         },
         Ty::Union(members) => RuntimeTy::Union(lower_vec(members, resolved)?),
         Ty::Tuple(elements) => RuntimeTy::Tuple(lower_vec(elements, resolved)?),
-        // Freshness is a compiler-only flag; runtime literal types are uniform,
-        // so normalize to `Regular` at the boundary.
         Ty::Literal(lit, _freshness) => RuntimeTy::Literal(lit.clone(), Freshness::Regular),
 
-        // Functions — preserve the param metadata; body type-vars (captured from
-        // the enclosing context) are resolved faithfully by the recursive
-        // `lower_to_runtime` calls.
         Ty::Function {
             params,
             ret,
@@ -570,7 +436,6 @@ pub fn lower_to_runtime<N: Head>(
             throws: Box::new(lower_to_runtime(throws, resolved)?),
         },
 
-        // Bottom, opaque-leaf, and reflection types map faithfully.
         Ty::Never => RuntimeTy::Never,
         Ty::Unknown => RuntimeTy::Unknown,
         Ty::Type => RuntimeTy::Type,
@@ -587,19 +452,14 @@ pub fn lower_to_runtime<N: Head>(
             member: member.clone(),
         },
 
-        // BEP-034: future types pass through unchanged with both
-        // value and error type parameters mapped.
         Ty::Future(value, error) => RuntimeTy::Future(
             Box::new(lower_to_runtime(value, resolved)?),
             Box::new(lower_to_runtime(error, resolved)?),
         ),
-        // Error-recovery sentinels cannot exist in a type-checked program.
         Ty::Error => return Err(NotRuntimeTy { variant: "Error" }),
     })
 }
 
-/// Lower each [`Ty`] in `tys`, short-circuiting on the first error-recovery
-/// sentinel encountered (at any nesting depth).
 fn lower_vec<N: Head>(
     tys: &[Ty<N>],
     resolved: &ResolvedAliases<N>,
@@ -607,10 +467,6 @@ fn lower_vec<N: Head>(
     tys.iter().map(|t| lower_to_runtime(t, resolved)).collect()
 }
 
-/// Lower an interface *constraint* (the `as I` of an associated-type
-/// projection) to its runtime form, lowering every generic argument and
-/// associated-type binding. Mirrors the `Ty::Interface` arm of
-/// [`lower_to_runtime`].
 fn lower_interface_to_runtime<N: Head>(
     interface: &Interface<N>,
     resolved: &ResolvedAliases<N>,
@@ -758,26 +614,16 @@ mod tests {
         }
     }
 
-    /// The head-free constructors build at any head, while a bare path still
-    /// means the compiler's.
-    ///
-    /// Both halves matter. The runtime needs `list`/`union`/`optional` at its
-    /// own head — they describe structure and mention no name — and every
-    /// existing `RuntimeTy::int()` call site must keep resolving to `TypeName`,
-    /// which it does because a type path applies the parameter's default.
     #[test]
     fn head_free_constructors_build_at_any_head() {
         let at_default = RuntimeTy::optional(RuntimeTy::list(RuntimeTy::int()));
         let _: RuntimeTy<TypeName> = at_default.clone();
 
-        // The same structure at a head that is not a name at all.
         let interned: RuntimeTy<u32> =
             RuntimeTy::optional(RuntimeTy::list(RuntimeTy::<u32>::int()));
         assert_eq!(interned.strip_null(), RuntimeTy::list(RuntimeTy::int()));
         assert!(interned.is_nullable_union());
 
-        // Nominal construction stays name-only: a head built from a `&str` is a
-        // name, so it has no meaning at an interned head.
         assert_eq!(
             RuntimeTy::class_with_args(TypeName::local(Name::new("P")), Box::new([])),
             RuntimeTy::class("P"),
@@ -788,8 +634,6 @@ mod tests {
         TypeName::local(Name::new(name))
     }
 
-    /// `Ty::from(RuntimeTy::try_from(&ty)) == ty` for a set of deeply nested
-    /// runtime types.
     fn assert_round_trips(ty: Ty<TypeName>) {
         let runtime =
             RuntimeTy::try_from(&ty).unwrap_or_else(|e| panic!("expected a runtime type, got {e}"));
@@ -798,7 +642,6 @@ mod tests {
 
     #[test]
     fn round_trip_nested_list_of_class() {
-        // list<Class<int>>
         let ty: Ty<TypeName> = Ty::List(Box::new(Ty::Class(qtn("Box"), Box::new([Ty::Int]))));
         assert_round_trips(ty);
     }

@@ -1,5 +1,3 @@
-//! [`Json`]: BAML's `baml.json.json` as `serde_json::Value`.
-
 use num_bigint::BigInt;
 
 use crate::{
@@ -13,49 +11,10 @@ use crate::{
     },
 };
 
-/// BAML's `baml.json.json`, the recursive stdlib alias
-/// `null | bool | int | bigint | float | string | json[] | map<string, json>`.
-///
-/// - Integers: BAML `int` is 64-bit, so every `i64` crosses as an `int`; a
-///   wider integer crosses as a BAML `bigint`, as `baml.json.parse` reads
-///   such a token, and a BAML `bigint` decodes when it fits `i64` or `u64`.
-///   Every `i64` and `u64` round-trips.
-/// - Floats: finite `f64`. An integral float stays a float.
-/// - Objects keep the key order `serde_json::Map` gives them: sorted,
-///   unless the build enables `serde_json`'s `preserve_order` feature.
-///
-/// The bridge turns on neither `preserve_order` nor `arbitrary_precision`,
-/// so it never changes how the rest of a build reads JSON. An app that wants
-/// either one enables it on its own dependency, and cargo applies it to this
-/// type too:
-///
-/// ```toml
-/// serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
-/// ```
-///
-/// Decoding fails with [`DecodeError::NotJson`] on a `bigint` outside
-/// `i64`/`u64`, a non-finite float, or a value that is not JSON at all (a
-/// class, enum, media, bytes or handle).
-///
-/// Integers wider than `i64`/`u64` depend on `arbitrary_precision`:
-///
-/// - Without it, `serde_json` parses such an integer in JSON text as an
-///   approximate `f64`, so it is sent to BAML as an inexact float, and a
-///   float beyond `f64`'s range (`1e400`) fails to parse. (`json!` with a
-///   Rust integer wider than `u64`, such as a `u128`, panics instead.)
-/// - With it, the number keeps its exact text: a wider integer is sent
-///   exactly as a `bigint`, and a float beyond `f64`'s range is sent as
-///   infinity, as `str::parse::<f64>` reads it.
-///
-/// Either way, decoding a BAML `bigint` outside `i64`/`u64` fails.
 pub type Json = Value;
 
-/// A JSON value on the wire. A scalar's arm implies its type; a list or an
-/// object states the `json[]` or `map<string, json>` it is, as every
-/// container node must, so the engine builds exactly that.
 fn encode(value: &Json, encoder: &mut Encoder) -> Result<wire::InboundValue, EncodeError> {
     let (value_type, value) = match value {
-        // An absent oneof is the wire's null.
         Value::Null => (None, None),
         Value::Bool(value) => (None, Some(In::BoolValue(*value))),
         Value::Number(number) => (None, Some(encode_number(number))),
@@ -98,14 +57,12 @@ fn encode_number(number: &Number) -> In {
     if let Some(int) = number.as_i64() {
         return In::IntValue(int);
     }
-    // `as_f64` also rounds integers, so ask what the number *is*.
     if let Some(float) = number.as_f64().filter(|_| number.is_f64()) {
         return In::FloatValue(float);
     }
     let text = number.to_string();
     match text.parse::<BigInt>() {
         Ok(int) => In::BigintValue(format!("{int:x}")),
-        // Only an `arbitrary_precision` number beyond `f64`'s range.
         Err(_) if text.starts_with('-') => In::FloatValue(f64::NEG_INFINITY),
         Err(_) => In::FloatValue(f64::INFINITY),
     }
@@ -170,9 +127,6 @@ mod tests {
         wire::baml_literal_value::Literal,
     };
 
-    /// What the engine sends back for an inbound value it echoes: the same
-    /// tree on the outbound side, every node in the `union_variant`
-    /// envelope a value read through the json alias carries.
     fn echoed(value: wire::InboundValue) -> wire::BamlOutboundValue {
         let bare = value.value.map(|value| match value {
             In::BoolValue(value) => Out::BoolValue(value),
@@ -209,7 +163,6 @@ mod tests {
         )))
     }
 
-    /// `value` encoded under its own type, as an argument would be.
     fn encoded(value: &impl __BamlValuePrivate) -> wire::InboundValue {
         value
             .to_baml(&mut Encoder::new())
@@ -268,10 +221,6 @@ mod tests {
 
     #[test]
     fn numbers_only_arbitrary_precision_admits() {
-        // The dev-dependency turns `arbitrary_precision` on, as an app may:
-        // a wide integer keeps its exact text and crosses as a `bigint`, and
-        // a float beyond `f64` parses and crosses as infinity. (Without it,
-        // the integer parses as a rounded `f64` and `1e400` fails to parse.)
         let text = "123456789012345678901234567890";
         let wide: Json = serde_json::from_str(text).unwrap();
         assert!(!wide.is_f64(), "arbitrary_precision keeps the exact text");
@@ -298,7 +247,6 @@ mod tests {
     #[test]
     fn values_json_cannot_hold_fail_to_decode() {
         let bigint = |hex: &str| outbound(Out::BigintValue(hex.to_string()));
-        // 2^64 and -(2^63) - 1.
         for hex in ["10000000000000000", "-8000000000000001"] {
             assert_eq!(
                 Json::from_baml(bigint(hex)),
@@ -324,7 +272,6 @@ mod tests {
         for (value, got) in [(class, "class"), (media, "media"), (bytes, "uint8array")] {
             assert_eq!(Json::from_baml(value), not_json(got));
         }
-        // Nested inside an otherwise valid value, the whole decode fails.
         let nested = outbound(Out::ListValue(wire::BamlValueList {
             item_type: None,
             items: vec![outbound(Out::IntValue(1)), bigint("10000000000000000")],
@@ -366,7 +313,6 @@ mod tests {
             Option::<Json>::from_baml(outbound(Out::StringValue("x".to_string()))),
             Ok(Some(json!("x")))
         );
-        // `Some(Null)` is the same BAML value as `None`.
         assert_eq!(encoded(&Some(Value::Null)).value, None);
     }
 
@@ -383,9 +329,6 @@ mod tests {
         );
     }
 
-    /// `CallOptions::argument` encodes eagerly, outside any call. A json
-    /// number BAML `int` cannot hold must still encode (as a bigint), not
-    /// panic.
     #[test]
     fn call_options_accept_any_json_number() {
         let mut arguments = crate::encode::Arguments::new();
@@ -403,14 +346,10 @@ mod tests {
         );
     }
 
-    /// `1` wrapped in `depth` single-element arrays, built in linear time.
     fn nested(depth: usize) -> Json {
         (0..depth).fold(json!(1), |inner, _| Value::Array(vec![inner]))
     }
 
-    /// A json list level is two wire messages and its statement two more:
-    /// 48 levels fit as an argument (`CallFunctionArgs` → `InboundMapEntry`
-    /// above it), 49 do not, and the refusal names the argument.
     #[test]
     fn json_is_measured_at_the_wire_boundary() {
         let argument = |depth| {
@@ -434,8 +373,6 @@ mod tests {
         );
     }
 
-    /// However deep the host value, the encoder refuses it after a bounded
-    /// descent rather than exhausting the stack.
     #[test]
     fn json_far_deeper_than_the_wire_is_refused_without_exhausting_the_stack() {
         let deep = nested(50_000);
@@ -449,8 +386,6 @@ mod tests {
         dismantle(deep);
     }
 
-    /// Drop a deep value one level at a time: `serde_json::Value` drops its
-    /// children recursively.
     fn dismantle(mut value: Json) {
         while let Value::Array(items) = &mut value {
             let Some(inner) = items.pop() else {

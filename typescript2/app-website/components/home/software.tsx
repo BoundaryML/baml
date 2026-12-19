@@ -18,11 +18,6 @@ import { MARKS, type Mark } from '@/components/home/marks';
 import { Looped } from '@/components/home/pinned';
 import { Toggle } from '@/components/home/stack';
 
-// Every team ships software now, and each sends its data somewhere different, or nowhere. Drawn as the
-// stack section's toggle: in the traditional stack each file feeds its own mix of tools; in the
-// Boundary half, files turn to BAML one by one and get hyperobservability, and the rest reaches the
-// same place over OpenTelemetry.
-
 type Store = 'langsmith' | 'datadog' | 'sentry' | 's3' | 'nowhere';
 
 const STORES: { key: Store; mark?: Mark; name: string }[] = [
@@ -33,7 +28,6 @@ const STORES: { key: Store; mark?: Mark; name: string }[] = [
   { key: 'nowhere', name: 'nowhere' },
 ];
 
-/** Every team ships code now, not just engineering. */
 const TEAMS = [
   { icon: Headset, label: 'Support', name: 'support' },
   { icon: Cog, label: 'Ops', name: 'ops' },
@@ -49,7 +43,6 @@ const TEAMS = [
 
 type Team = (typeof TEAMS)[number]['name'];
 
-/** A team's name with its icon, so the row reads as people, not folders. */
 function TeamName({ t }: { t: (typeof TEAMS)[number] }) {
   const Icon = t.icon;
   return (
@@ -62,9 +55,6 @@ function TeamName({ t }: { t: (typeof TEAMS)[number] }) {
   );
 }
 
-/** A team's code. On the Boundary side `upgrade` is the file it becomes in BAML, and `fn` is the one
- *  function in it that moves to BAML while the rest stays put. `at` is when, in the move across, it
- *  happens: files don't all switch at once. */
 const FILES: {
   at: number;
   baml?: boolean;
@@ -139,8 +129,6 @@ const hyper = (f: (typeof FILES)[number]) =>
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
 
-/** How far across the Boundary side has got: the tools give way to the cloud first, then the files
- *  turn to BAML one by one, and only once they're in do the questions get answered. */
 const phase = (after: number) => ({
   answered: clamp((after - 0.82) / 0.18),
   cloud: clamp(after / 0.28),
@@ -151,9 +139,6 @@ const RED = 'text-[#f85149]';
 const STACK = 'col-start-1 row-start-1';
 const GPU = 'will-change-[opacity,transform]';
 
-/** A file. `u` is how far it has gone over to BAML: a file that moves swaps its name, one that only
- *  moves a function grows that function beside its name, and either one picks up the hyper tag. BAML
- *  is filled in, so it reads apart from everything else at a glance. */
 function FileChip({
   chipRef,
   f,
@@ -163,7 +148,6 @@ function FileChip({
 }: {
   chipRef?: (el: HTMLSpanElement | null) => void;
   f: (typeof FILES)[number];
-  // Shows the team in front of the name, where the file isn't already under its team's label.
   prefix?: boolean;
   small?: boolean;
   u: number;
@@ -276,7 +260,6 @@ function Status({ after, today }: { after: number; today: string }) {
   );
 }
 
-/** Where `el` sits inside `root`, from layout offsets, so transforms mid-animation don't move it. */
 function within(el: HTMLElement, root: HTMLElement) {
   let x = 0;
   let y = 0;
@@ -296,8 +279,6 @@ const curve = (x1: number, y1: number, x2: number, y2: number) => {
   return `M${x1} ${y1} C${x1} ${ym} ${x2} ${ym} ${x2} ${y2}`;
 };
 
-/** Wider screens: the toggle, the code, the lines from it to where its data goes, and what you can
- *  ask of it. */
 function Figure({
   after,
   pick,
@@ -329,11 +310,9 @@ function Figure({
     const el = root.current;
     if (!el) return;
     const measure = () => {
-      // Hidden (phones draw their own figure), so there is nothing to measure.
       if (!el.offsetWidth) return;
       const trad: Line[] = [];
       const unified: Line[] = [];
-      // How many lines land on each tool, so they spread across its top instead of meeting at a point.
       const landing = new Map<Store, number>();
       const box = cloud.current ? within(cloud.current, el) : null;
       const middle = box ? box.x + box.w / 2 : 0;
@@ -357,7 +336,6 @@ function Figure({
             lost: key === 'nowhere',
           });
         });
-        // BAML code lands with hyperobservability; the rest over OpenTelemetry.
         if (box) {
           unified.push({
             d: curve(cx, cy, middle + (cx - middle) * 0.3, box.y),
@@ -369,7 +347,6 @@ function Figure({
       setLines({ h: el.offsetHeight, trad, unified, w: el.offsetWidth });
     };
     measure();
-    // Chips grow as functions move to BAML, which slides their neighbors along, so watch them too.
     const watcher = new ResizeObserver(measure);
     watcher.observe(el);
     for (const chip of chips.current.values()) watcher.observe(chip);
@@ -504,8 +481,6 @@ function Figure({
   );
 }
 
-/** Phones: each stack drawn once, one under the other. The traditional one lists each tool with the
- *  files that feed it; the Boundary one is a single box holding all of them. */
 function PhoneSide({ boundary }: { boundary?: boolean }) {
   const after = boundary ? 1 : 0;
   return (

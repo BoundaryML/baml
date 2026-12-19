@@ -1,18 +1,3 @@
-// Shared execution helpers for `baml run` and `baml pack`.
-//
-// The run verb (in baml_cli) and the packaged-binary host (baml_pack_host)
-// share a target-dispatch contract: given a `BexEngine` holding a compiled
-// program, a target function name, and a token stream derived from the
-// user's command line, parse those tokens against the target's typed
-// signature (auto-CLI from BEP-027), invoke the function, and serialize
-// the return value to stdout in the configured `OutputFormat`.
-//
-// This crate owns that contract so run and pack behave identically at the
-// dispatch boundary. Target resolution (scripts, namespace shorthand,
-// hermetic file loading) stays in the caller — pack deliberately doesn't
-// support `[scripts]`, so keeping resolution out of here avoids paying
-// for it in the host binary.
-
 pub mod auto_cli;
 mod call_context;
 pub mod clap_target;
@@ -34,9 +19,6 @@ pub use call_context::HelperCallContext;
 pub use clap_target::{CLAP_STYLING, ParsedTargetArgs, parse_multi_target_argv, parse_target_argv};
 pub use diag_print::{print_anyhow_error, print_error, print_warning};
 
-/// Subset of `clap` re-exported so downstream binaries (pack-host) can
-/// classify [`parse_target_argv`] errors without taking a direct clap
-/// dep — keeps the host's dependency footprint trimmed to `baml_exec`.
 pub mod clap_reexport {
     pub use clap::{Error, error::ErrorKind};
 }

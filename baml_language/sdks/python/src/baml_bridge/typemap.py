@@ -1,19 +1,3 @@
-"""Process-global FQN → Python class registry (25a2 §4.1).
-
-The typemap is codegen-emitted: each SDK ships a `baml_sdk/_typemap.py`
-that constructs a `BamlTypeMap` from three literal dicts of
-`FQN → (module_path, attr_name)` lazy entries plus the program descriptor,
-and the SDK's root `__init__.py` installs it via `set_type_map(_TYPE_MAP)`.
-Resolution happens on first `get_class(fqn)` call via
-`importlib.import_module + getattr`, then memoizes.
-
-The descriptor is the program's declared surface (every callable's
-signature and the declarations those reach) as the generator encoded it.
-Python never reads it: the bridge decodes it natively and encodes
-arguments against the types it declares. A typemap built without one
-(bridge tests, call-by-name without a generated SDK) declares no types,
-and the bridge then takes each argument as the type its Python value has.
-"""
 
 from __future__ import annotations
 import importlib
@@ -22,21 +6,13 @@ from typing import Any, Dict, Optional, Protocol, Tuple, Type
 
 from .errors import BamlError
 
-_LazyEntry = Tuple[str, str]  # (module_path, attr_name)
+_LazyEntry = Tuple[str, str]
 
-# Hardcoded reverse-map seeds for the five stdlib re-exports whose
-# Python class identity sits at baml_bridge.baml_py.BamlImage etc.
-# instead of at baml_sdk.baml.media.Image. The forward emit path
-# (sdkgen_python_pydantic2's `media_reexport_rust_name`) keeps its own
-# hardcoded match arms; the duplication is small enough that a
-# shared source of truth isn't worth a cross-crate constant.
 _STDLIB_REVERSE_OVERRIDES: Dict[Tuple[str, str], str] = {
     ("baml_bridge.baml_py", "BamlImage"): "baml.media.Image",
     ("baml_bridge.baml_py", "BamlAudio"): "baml.media.Audio",
     ("baml_bridge.baml_py", "BamlVideo"): "baml.media.Video",
     ("baml_bridge.baml_py", "BamlPdf"): "baml.media.Pdf",
-    # `BamlStream` is re-exported from `baml_bridge` but defined in
-    # `baml_bridge._stream`; `__module__` reflects the defining module.
     ("baml_bridge._stream", "BamlStream"): "ai.stream.Stream",
     ("baml_bridge._function_spec", "BamlFunctionSpec"): "ai.FunctionSpec",
 }
@@ -44,14 +20,6 @@ _STDLIB_REVERSE_OVERRIDES: Dict[Tuple[str, str], str] = {
 
 @dataclass(frozen=True)
 class BamlClassInstance:
-    """An instance of a BAML class that has no Python class.
-
-    A thrown value has no declared Python type, and its class may be one that
-    no generated SDK covers: a process that uses `baml_bridge` alone has no
-    generated classes at all, and a program can make a class at run time. The
-    instance then reaches the caller as this, with the name of its BAML class
-    and its fields under their BAML names.
-    """
 
     class_name: str
     fields: Dict[str, Any]
@@ -62,9 +30,6 @@ class BamlClassInstance:
 
 
 class TypeLookup(Protocol):
-    """How a decode finds the Python type of a BAML name. `None` says that the
-    name has no Python type, and the decoder then stands in a value that needs
-    none (`BamlClassInstance` for an instance)."""
 
     def get_class(self, fqn: str) -> Optional[Type]: ...
 
@@ -75,21 +40,13 @@ class TypeLookup(Protocol):
 
 class BamlTypeMap:
     __slots__ = (
-        # Lazy entries — codegen-emitted, resolved on first lookup.
         "_class_lazy",
         "_enum_lazy",
         "_alias_lazy",
-        # Resolved cache — populated by first successful lazy resolution.
         "_class_cache",
         "_enum_cache",
         "_alias_cache",
-        # Reverse map: (module, qualname) → engine FQN. Populated from
-        # forward entries in `from_lazy_entries`, seeded with stdlib
-        # PyO3-identity overrides. `py_type_to_baml_type` walks
-        # `cls.__mro__` against this dict.
         "_reverse",
-        # The embedded program descriptor, or `None` for a typemap that
-        # declares no types.
         "_descriptor",
     )
 
@@ -100,10 +57,6 @@ class BamlTypeMap:
         self._class_cache: Dict[str, Type] = {}
         self._enum_cache: Dict[str, Type] = {}
         self._alias_cache: Dict[str, object] = {}
-        # Seed with the stdlib identity overrides every typemap needs
-        # (BamlImage at baml_bridge.baml_py → "baml.media.Image", etc.).
-        # Forward entries added by `from_lazy_entries` populate more
-        # keys on top.
         self._reverse: Dict[Tuple[str, str], str] = dict(_STDLIB_REVERSE_OVERRIDES)
         self._descriptor: Optional[bytes] = None
 
@@ -120,25 +73,15 @@ class BamlTypeMap:
         m._enum_lazy = dict(enums)
         m._alias_lazy = dict(type_aliases)
         m._descriptor = descriptor
-        # Derive (module, attr) → FQN from forward entries.
-        # `setdefault` lets stdlib seeds (populated in __init__) win
-        # on collision — for stdlib classes both the user-facing
-        # re-export key AND the PyO3 identity key end up in the
-        # reverse map; lookups on either resolve to the same FQN.
         for fqn, (mp, attr) in classes.items():
             m._reverse.setdefault((mp, attr), fqn)
         for fqn, (mp, attr) in enums.items():
             m._reverse.setdefault((mp, attr), fqn)
-        # Type aliases generally don't appear as `type(value)`; skip.
         return m
 
     @property
     def descriptor(self) -> Optional[bytes]:
-        """The embedded program descriptor, or `None` when this typemap
-        declares no types."""
         return self._descriptor
-
-    # — lookup (lazy fallback) —
 
     def get_class(self, fqn: str) -> Type:
         cached = self._class_cache.get(fqn)
@@ -198,19 +141,9 @@ class BamlTypeMap:
         return alias
 
     def where_generated(self) -> "_GeneratedTypes":
-        """This map for a value with no declared Python type: a name that
-        codegen emitted no entry for has no Python type, where the lookups of
-        the map itself raise."""
         return _GeneratedTypes(self)
 
-    # — reverse lookup (replaces _baml_type_name ClassVar pathway) —
-
     def py_type_to_baml_type(self, cls: type) -> str:
-        """Reverse lookup: Python class → engine FQN. Walks the MRO so
-        user subclasses of generated classes resolve to the parent's
-        FQN (matching today's ClassVar inheritance). Returns `""` for
-        any class not in the typemap — informational-only field on the
-        wire, same as 25b's `_derive_baml_fqn` fallback."""
         for c in cls.__mro__:
             fqn = self._reverse.get((c.__module__, c.__qualname__))
             if fqn is not None:
@@ -226,7 +159,6 @@ class BamlTypeMap:
             self.get_type_alias(fqn)
 
     def capture_type(self, cls: type):
-        """Identify an actual generated class/enum without instance discovery."""
         mro = type.__dict__["__mro__"].__get__(cls)
         for base in mro:
             attributes = type.__dict__["__dict__"].__get__(base)
@@ -243,7 +175,6 @@ class BamlTypeMap:
 
 
 class _GeneratedTypes:
-    """`BamlTypeMap.where_generated`."""
 
     __slots__ = ("_type_map",)
 
@@ -273,8 +204,6 @@ _TYPE_MAP = BamlTypeMap()
 
 
 def set_type_map(m: BamlTypeMap) -> None:
-    """Install `m` as the process typemap and hand its program descriptor to
-    the bridge, which encodes every argument against the types it declares."""
     from .baml_py import register_program_descriptor
 
     global _TYPE_MAP

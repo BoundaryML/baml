@@ -22,15 +22,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -58,28 +52,22 @@ jobs:
       - name: "Setup Node.js for typescript2"
         uses: ./.github/actions/setup-node2
 
-      # Install Rust toolchain BEFORE rust-cache so cache key uses correct Rust version
       - name: "Install Rust toolchain"
         run: |
           rustup show
           rustup target add wasm32-unknown-unknown
         working-directory: baml_language
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch --target wasm32-unknown-unknown
         working-directory: baml_language
 
-      # node + pnpm come from setup-node2 above; we only need mise for
-      # wasm-pack here.
       - name: "Install mise"
         uses: ./.github/actions/setup-mise
         with:
           cache: "false"
           install_args: "github:rustwasm/wasm-pack"
 
-      # Path-mapped imports from app-vscode-webview resolve into pkg-playground/wasm
-      # and pkg-proto/src/generated, so both must be present before tsc runs.
       - name: "Build WASM"
         run: pnpm --filter pkg-playground build:wasm
         working-directory: typescript2
@@ -103,15 +91,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -139,20 +121,16 @@ jobs:
       - name: "Setup Node.js for typescript2"
         uses: ./.github/actions/setup-node2
 
-      # Install Rust toolchain BEFORE rust-cache so cache key uses correct Rust version
       - name: "Install Rust toolchain"
         run: |
           rustup show
           rustup target add wasm32-unknown-unknown
         working-directory: baml_language
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch --target wasm32-unknown-unknown
         working-directory: baml_language
 
-      # node + pnpm come from setup-node2 above; we only need mise for
-      # wasm-pack here.
       - name: "Install mise"
         uses: ./.github/actions/setup-mise
         with:
@@ -172,21 +150,13 @@ jobs:
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
     timeout-minutes: 20
     env:
-      # The Trunk runner image can be newer than the Ubuntu versions the pinned
-      # Playwright knows. Use its supported Ubuntu 24.04 Chromium build.
       PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ubuntu24.04-x64
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -214,20 +184,16 @@ jobs:
       - name: "Setup Node.js for typescript2"
         uses: ./.github/actions/setup-node2
 
-      # Install Rust toolchain BEFORE rust-cache so cache key uses correct Rust version
       - name: "Install Rust toolchain"
         run: |
           rustup show
           rustup target add wasm32-unknown-unknown
         working-directory: baml_language
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch --target wasm32-unknown-unknown
         working-directory: baml_language
 
-      # node + pnpm come from setup-node2 above; we only need mise for
-      # wasm-pack here.
       - name: "Install mise"
         uses: ./.github/actions/setup-mise
         with:

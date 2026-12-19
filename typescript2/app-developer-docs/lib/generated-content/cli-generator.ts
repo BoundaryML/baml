@@ -131,7 +131,6 @@ function parseUsage(lines: string[], fallbackUsage?: string): string {
 
 function parseDescription(lines: string[]): string | null {
   const usageIndex = lines.findIndex((line) => line.startsWith('Usage:'));
-  // Without a Usage line the description runs up to the first section.
   const end =
     usageIndex === -1
       ? lines.findIndex((line) => /^[A-Za-z][A-Za-z ]+:\s*$/.test(line))
@@ -180,11 +179,6 @@ function parseFlags(rows: HelpRow[]): CliCommandNodeInput['flags'] {
   });
 }
 
-/**
- * Parses clap-style help. `fallbackUsage` is for wrapper-owned commands:
- * the wrapper prints `baml toolchain help` and its self-update help without
- * a Usage line.
- */
 export function parseHelp(text: string, fallbackUsage?: string): ParsedHelp {
   const lines = text.replaceAll('\r\n', '\n').split('\n');
   return {
@@ -215,11 +209,6 @@ function wrapperAnswersRootHelp(wrapperVersion: string): boolean {
   return major > 0 || minor >= 3;
 }
 
-/**
- * The binary that prints the toolchain's own CLI help. Wrapper 0.2 forwarded
- * `baml help` to the selected baml-cli. Wrapper 0.3 answers root help itself
- * with a summary, so read the CLI tree from the toolchain binary it resolves.
- */
 export async function resolveCliHelpBinary(
   bamlBinary: string,
   identity: BamlBinaryIdentity,
@@ -227,8 +216,6 @@ export async function resolveCliHelpBinary(
   if (!wrapperAnswersRootHelp(identity.wrapperVersion)) {
     return bamlBinary;
   }
-  // Wrapper 0.3 spells the flag `--json`; later wrappers take the CLI's
-  // `--output-format json`.
   const status = await invokeBaml(bamlBinary, [
     'toolchain',
     'status',
@@ -290,9 +277,6 @@ export async function generateCliPublicationInput(
   const rawHelp: CliArtifactPayload['raw_help'] = [];
   const visited = new Set<string>();
 
-  // CLI commands come from the toolchain binary. `toolchain` and
-  // the self-updater belong to the wrapper; `fallbackUsage` covers wrapper help
-  // that has no Usage line.
   const capture = async (
     binary: string,
     commandPath: string[],
@@ -355,8 +339,6 @@ export async function generateCliPublicationInput(
     false,
     'baml toolchain <command>',
   );
-  // Wrapper 0.3 spells the updater `baml self-update`; later wrappers spell
-  // it `baml self update`. Only the wrapper knows which it is.
   const spacedSelfUpdate = await invokeBaml(bamlBinary, [
     'self',
     'update',
@@ -365,9 +347,6 @@ export async function generateCliPublicationInput(
     () => true,
     () => false,
   );
-  // Those later wrappers list their toolchain commands by name only; the
-  // arguments and flags are in each command's own help. Wrapper 0.3 has no
-  // such help, and its rows carry the arguments.
   if (spacedSelfUpdate) {
     toolchain.subcommands = await Promise.all(
       toolchain.subcommands.map((leaf) =>

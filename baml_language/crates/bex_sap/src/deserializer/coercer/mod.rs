@@ -25,32 +25,15 @@ use crate::{
     sap_model::{FromLiteral, TypeIdent, TypeName, TypeRefDb, TypeValue},
 };
 
-/// A type on the coercion stack, paired with the value being coerced into it. Re-entering the
-/// same pair is a cycle through a recursive type (a class field, or an alias such as
-/// `type J = int | J[]` whose array member tries a scalar as a single-item array).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum VisitedType<'t, N> {
-    /// Classes are identified by their name in the model: for a generic class,
-    /// the instantiation, so `Box<Box<int>>` holding a `Box<int>` is no cycle.
-    /// Borrowed from the model, as the visited set is copied at every step.
     Class(&'t N),
-    /// Anonymous array types are identified by the address of the model node.
     Array(*const ()),
     Tuple(*const ()),
 }
 
-/// The shape values a host refused to build a shaped type from
-/// ([`crate::sap_model::ShapedTy`]), with what it said: keyed by the shaped
-/// type's name and the shape value's [`shape_key`]. A refused shape value does
-/// not parse as its type, so a union tries its next member.
 pub type Rejections<N> = HashMap<(N, String), String>;
 
-/// The key [`Rejections`] holds a shape value under: its JSON text, with each
-/// bigint, enum variant, class, and shaped value marked by its kind and name.
-/// So values JSON writes alike get different keys: the bigint `123` is
-/// `123n`, not the string `"123"`, and a variant `High` of `Priority` is
-/// `Priority.High`, not the string `"High"`. Refusing one never refuses the
-/// other.
 pub fn shape_key<N: TypeIdent>(value: &crate::baml_value::BamlValue<'_, '_, '_, N>) -> String {
     let mut key = String::new();
     write_shape_key(value, &mut key);
@@ -131,22 +114,14 @@ fn write_shape_key<N: TypeIdent>(
     }
 }
 
-/// One step from a value into a part of it: how an error says where in the
-/// answer it happened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopeStep {
-    /// A class field, by its declared name, read from the JSON key `key`.
     Field { name: String, key: String },
-    /// The item at this index of a JSON array.
     Index(usize),
-    /// The entry under this key of a JSON object read as a map.
     Key(String),
-    /// A step with no JSON of its own: a value read as the only item of a
-    /// list (`None`), or as the only field of a class (that field's name).
     Implied(Option<String>),
 }
 
-/// The step as error messages show it: a field by its declared name.
 impl std::fmt::Display for ScopeStep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -159,7 +134,6 @@ impl std::fmt::Display for ScopeStep {
     }
 }
 
-/// `scope` as error messages show it: its steps joined by `.`, or `<root>`.
 pub(crate) fn scope_text(scope: &[ScopeStep]) -> String {
     if scope.is_empty() {
         return "<root>".to_string();
@@ -171,10 +145,6 @@ pub(crate) fn scope_text(scope: &[ScopeStep]) -> String {
         .join(".")
 }
 
-/// `scope` as a JSON path, in the notation of `baml.json.DecodeError.path`:
-/// `.key` for a field, by the key the JSON used, `[index]` for a list item,
-/// and `["key"]` for a map entry. Empty at the root. An implied step has no
-/// JSON of its own, so it adds nothing.
 pub fn json_path(scope: &[ScopeStep]) -> String {
     use std::fmt::Write;
     let mut path = String::new();
@@ -191,20 +161,11 @@ pub fn json_path(scope: &[ScopeStep]) -> String {
 
 pub struct ParsingContext<'s, 'v, 't, N: TypeIdent> {
     pub scope: Vec<ScopeStep>,
-    // Use pointer identity (*const) rather than structural Hash/Eq so that
-    // two distinct but structurally identical subtrees are NOT treated as the
-    // same visited node. This prevents false-positive circular-reference
-    // errors when the input contains repeated equal objects or arrays.
     visited_during_coerce: HashSet<(VisitedType<'t, N>, *const jsonish::Value<'s>)>,
     visited_during_try_cast: HashSet<(VisitedType<'t, N>, *const jsonish::Value<'s>)>,
     pub db: &'t TypeRefDb<'t, N>,
-    /// Hint for union coercion: the variant index that succeeded on the previous
-    /// array element. Used to optimize arrays of unions by trying the likely
-    /// variant first.
     pub union_variant_hint: Option<usize>,
-    /// The shape values the host refused, if any.
     pub rejections: Option<&'t Rejections<N>>,
-    /// Tie `'v` to the struct so callers still parameterize over the value lifetime.
     _phantom: PhantomData<&'v ()>,
 }
 
@@ -221,15 +182,12 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
         }
     }
 
-    /// The context, with the shape values the host refused.
     #[must_use]
     pub fn with_rejections(mut self, rejections: &'t Rejections<N>) -> Self {
         self.rejections = Some(rejections);
         self
     }
 
-    /// What the host said when it refused `key`, a shape value of the shaped
-    /// type `name`, if it did.
     pub(crate) fn rejection(&self, name: &N, key: &str) -> Option<&'t str> {
         self.rejections?
             .get(&(name.clone(), key.to_string()))
@@ -244,15 +202,12 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
             visited_during_coerce: self.visited_during_coerce.clone(),
             visited_during_try_cast: self.visited_during_try_cast.clone(),
             db: self.db,
-            // Don't propagate hint to nested scopes by default
             union_variant_hint: None,
             rejections: self.rejections,
             _phantom: PhantomData,
         }
     }
 
-    /// Enter a scope with a union variant hint for optimizing arrays of unions.
-    /// The hint suggests which variant to try first based on previous successful coercions.
     pub(crate) fn enter_scope_with_hint(&self, step: ScopeStep, hint: Option<usize>) -> Self {
         let mut new_scope = self.scope.clone();
         new_scope.push(step);
@@ -267,7 +222,6 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
         }
     }
 
-    /// Whether coercing `value` into `ty` is already on the stack.
     pub(crate) fn is_visiting(
         &self,
         ty: &VisitedType<'t, N>,
@@ -282,9 +236,6 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
         }
     }
 
-    // TODO: This function and `enter_scope` are clonning both the scope vector
-    // and visited hash set each time. Maybe it can be optimized with interior
-    // mutability or something.
     pub(crate) fn visit(
         &self,
         ty: VisitedType<'t, N>,
@@ -392,8 +343,6 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
         }
     }
 
-    /// A value met `never`, the empty union: the parser's view of an interface
-    /// type, whose implementors it cannot choose between.
     pub(crate) fn error_uninhabited(&self) -> ParsingError {
         ParsingError {
             reason: "Expected no value: a parse builds none of this type, which has no \
@@ -514,7 +463,6 @@ impl<'s, 'v, 't, N: TypeIdent> ParsingContext<'s, 'v, 't, N> {
         }
     }
 
-    /// The host refused to build `name` from the shape value read here.
     pub(crate) fn error_rejected_shape(&self, name: &N, message: &str) -> ParsingError {
         ParsingError {
             reason: format!("{name} rejected the value: {message}"),
@@ -575,10 +523,6 @@ impl ParsingError {
         self
     }
 
-    /// Where this failure happened: the innermost error that alone explains
-    /// it, with the [`json_path`] of the value that error is about. An error
-    /// with several causes ends the search, as each cause is another reading
-    /// of the value, such as each member of a union that did not fit.
     #[must_use]
     pub fn located(&self) -> (&ParsingError, String) {
         let mut error = self;
@@ -606,11 +550,6 @@ pub trait TypeCoercer<'s, 'v, 't, N: TypeIdent>:
 where
     's: 'v,
 {
-    /// Tries to coerce a value to the type. May perform transformations.
-    ///
-    /// Returns `Ok(None)` when the value is incomplete and the type has no partial parse for
-    /// it (BEP-075's "can be partial?" column): numbers, `bool`, literals, enums, media, and
-    /// classes that are `@@stream.done` or have a field without a default.
     #[allow(clippy::type_complexity)]
     fn coerce(
         ctx: &ParsingContext<'s, 'v, 't, N>,
@@ -623,7 +562,6 @@ where
         ParsingError,
     >;
 
-    /// Tries to cast a value to the type. Does not perform any transformations.
     fn try_cast(
         ctx: &ParsingContext<'s, 'v, 't, N>,
         target: &'t Self,
@@ -633,7 +571,6 @@ where
     >;
 }
 
-/// A trait that gets the type name (permitting resolution errors) from a type.
 pub(crate) trait TryTypeName<'t, N: TypeIdent> {
     fn error_type_resolution(
         &self,

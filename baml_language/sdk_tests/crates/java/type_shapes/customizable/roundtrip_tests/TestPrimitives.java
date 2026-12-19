@@ -1,12 +1,3 @@
-// Roundtrip coverage for `baml_sdk.primitives` (35-series goal).
-//
-// Calls each emitted BAML function for the primitive Ty variants from
-// Java and asserts the value survives the encode → FFI → decode round
-// trip. `return_*` functions exercise decode-only; `round_trip_*`
-// exercise the full encode/decode pair.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_primitives.py — same test names, cases, inputs, assertions.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -44,8 +35,6 @@ class TestPrimitives {
 
     @Test
     void test_primitives_return_bigint() {
-        // 12345678901234567890 > i64 max (9223372036854775807), so it decodes
-        // through the hex bigint wire channel rather than int_value.
         assertEquals(new BigInteger("12345678901234567890"), Fns.return_bigint());
     }
 
@@ -66,12 +55,6 @@ class TestPrimitives {
 
     @Test
     void test_primitives_round_trip_float_accepts_int() {
-        // java-port note: Python pins that an int handed to a float param
-        // widens at the FFI boundary. In Java the widening happens at the
-        // call site (int literal → double), so the wire already carries
-        // 7.0 — the assertion pins the same contract from the caller's
-        // point of view: an integral input to a `-> float` function comes
-        // back as a genuine double.
         double result = Fns.round_trip_float(7);
         assertEquals(7.0, result);
     }
@@ -88,10 +71,6 @@ class TestPrimitives {
 
     @Test
     void test_primitives_round_trip_bigint() {
-        // A BigInteger is a `bigint` whatever its magnitude, so values inside
-        // i64 range round-trip as well as a large positive, its negation, and
-        // a power-of-two hex boundary (2^64 — the first magnitude needing a
-        // 17th hex digit).
         for (BigInteger small : new BigInteger[] {
                 BigInteger.ZERO,
                 BigInteger.valueOf(5),
@@ -126,11 +105,6 @@ class TestPrimitives {
 
     @Test
     void test_primitives_round_trip_primitives_float_field_accepts_int() {
-        // java-port note: Python pins pydantic's construction-time int →
-        // float coercion. Java has no construction-time coercion — the int
-        // literal widens to double at the constructor call site — so this
-        // pins the same observable contract: an integral value stored in a
-        // float field round-trips as a genuine double.
         Primitives p =
                 new Primitives(1L, 2, "s", true, null, new byte[] {'a', 'b'});
         assertEquals(2.0, p.float_field());

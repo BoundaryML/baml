@@ -1,5 +1,3 @@
-"""Tuples across the Python boundary: decoded native, sent back with the type
-they carry, and stated as tuples (not lists) where no slot fixes a type."""
 
 from __future__ import annotations
 
@@ -23,7 +21,6 @@ def _prim(ty: baml_type_pb2.BamlTy, kind: int) -> baml_type_pb2.BamlTy:
 
 
 def _carried_pair() -> baml_outbound_pb2.BamlOutboundValue:
-    """`(1, true)` of the carried type `(int | string, bool)`."""
     holder = baml_outbound_pb2.BamlOutboundValue()
     holder.tuple_value.items.add().int_value = 1
     holder.tuple_value.items.add().bool_value = True

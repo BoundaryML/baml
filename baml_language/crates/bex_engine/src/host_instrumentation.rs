@@ -1,4 +1,3 @@
-//! Retained inheritance and host execution ownership have independent lifetimes.
 use std::sync::Arc;
 
 use bex_vm::telemetry::{FrameTelemetry, TelemetryState};
@@ -10,16 +9,12 @@ use crate::{
     BexEngine, CallId, EngineError, InheritedInvocationState, RootCallWork, thread::TaskCancel,
 };
 
-/// Owns an externally executed span. Ordinary host bodies also retain work
-/// registration; idle stream handles retain only recording lifetime. The SDK
-/// separately retains `inherited_state()`; that carrier owns no producer.
 pub struct HostInvocation {
     state: InheritedInvocationState,
     telemetry: Option<TelemetryState>,
     frame: Option<FrameTelemetry>,
     output: bool,
     error: bool,
-    // Execution registration drops after recording completion.
     engine: Arc<BexEngine>,
     registration: Option<RootCallWork>,
 }
@@ -54,9 +49,6 @@ impl BexEngine {
             || TaskCancel::detached([]),
             |state| state.cancellation.child([]),
         );
-        // A marker observes ordinary host execution, including cancelled
-        // cleanup. Register the actual authority so shutdown and retained
-        // descendants observe the same live source; do not suppress the body.
         let registration = RootCallWork::register_with_cancellation_check(
             Arc::clone(self),
             CallId::next(),
@@ -123,8 +115,6 @@ impl BexEngine {
         )
     }
 
-    /// A host-held stream owns telemetry, but idle stream handles are not
-    /// executable work that runtime shutdown must wait for.
     pub async fn begin_stream_invocation(
         self: &Arc<Self>,
         function_name: &str,
@@ -135,7 +125,6 @@ impl BexEngine {
             .resolved_function_names
             .get(function_name)
             .ok_or_else(|| EngineError::Other(format!("Function not found: {function_name}")))?;
-        // SAFETY: named entry functions are sealed compile-time objects.
         let bex_vm_types::Object::Function(function) = (unsafe { function.get() }) else {
             return Err(EngineError::Other("stream entry is not a function".into()));
         };
@@ -163,10 +152,6 @@ impl BexEngine {
         )?;
         let cancellation = thread.cancel.clone();
         drop(thread);
-        // Reject pre-cancelled/shutdown entries and claim reservations at
-        // the same locked boundary as ordinary SDK invocation admission.
-        // Release this transient work registration before returning an idle
-        // handle; subsequent pulls register their own executable work.
         let admission = RootCallWork::register(
             Arc::clone(self),
             call.host_call_id,
@@ -210,7 +195,7 @@ impl BexEngine {
             .as_ref()
             .map_or(context.clone(), |patch| context.with_patch(patch));
         let caller_pc = if caller.line == 0 {
-            0 // The core's absent-call-site representation.
+            0
         } else {
             let mut sites = self
                 .host_call_sites
@@ -288,9 +273,6 @@ impl HostInvocation {
         self.state.clone()
     }
 
-    /// The `baml.spawn.CancelToken` this execution's host body holds, as the
-    /// reference a host receives: it observes the execution's effective
-    /// cancellation, including its deadline.
     pub fn cancel_token(&self) -> Result<bex_external_types::BexExternalValue, EngineError> {
         self.engine
             .issue_cancel_token(self.state.cancel_token_state())
@@ -335,7 +317,6 @@ impl HostInvocation {
 
 impl Drop for HostInvocation {
     fn drop(&mut self) {
-        // Dropping an uncompleted owner cannot fabricate successful host exit.
         if let Some(telemetry) = self.telemetry.as_mut() {
             telemetry.abandon_host();
         }
@@ -343,7 +324,6 @@ impl Drop for HostInvocation {
     }
 }
 
-/// Only queued/running dispatch owns this object. Inherited state never does.
 pub struct CallbackHostInvocation {
     inner: std::sync::Mutex<Option<CallbackExecution>>,
 }
@@ -405,7 +385,6 @@ impl Drop for CallbackHostInvocation {
         {
             invocation.finish_with_value(outcome, value.as_ref());
         }
-        // Without a body outcome, abandon recording rather than fabricate success.
     }
 }
 

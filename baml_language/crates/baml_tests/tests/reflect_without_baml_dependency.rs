@@ -1,22 +1,3 @@
-//! Runs `reflect`'s BAML-bodied stdlib methods end to end.
-//!
-//! `baml` depends on `reflect`, never the reverse, so the implementations
-//! `baml` declares are not visible inside `reflect`'s bodies. A `reflect` body
-//! that leans on one anyway is not caught by the stdlib diagnostics check
-//! (`stdlib_compiles_cleanly_under_its_declared_graph`):
-//!
-//! - a `for ... in` over a list type-checks, but code generation needs `baml`'s
-//!   `Iterable` implementation and fails to compile every program;
-//! - `to_string()` on a `reflect.Type` binds to `baml.ToString`'s default body
-//!   instead of the `reflect.Type` override and crashes the VM.
-//!
-//! This program compiles the stdlib and calls each `AnyClass` body (which
-//! iterate lists and render a `reflect.Type` inside `reflect`, including the
-//! `NotFound` messages of `get` and `get_field`), `Concrete.type()`, the
-//! error path of `Enum.get_value`, and every BAML wrapper that turns a
-//! `reflect.TypeView` argument into a `type` value (which iterate lists and
-//! map keys), so either hazard fails here.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 

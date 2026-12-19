@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Render resource benchmark JSONL using only the Python standard library."""
 
 from __future__ import annotations
 
@@ -114,7 +113,6 @@ def _table(headers, rows):
 
 
 class _ReferenceTable(HTMLParser):
-    """Read only the first table following the named resource heading."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -246,7 +244,6 @@ def _overview(groups):
 
 
 def render_report(runs: list[dict], metadata: dict, output: Path, reference: Path | None) -> None:
-    """Write an offline HTML report, SVG overview, and per-group summary CSV."""
     output = Path(output)
     groups = {}
     attempted = {}

@@ -2,17 +2,12 @@
 
 import { useEffect, useState } from 'react';
 
-// When the show is on, in the reader's own time zone. It streams Tuesdays at 10:15 AM Pacific for
-// about an hour; the server renders Pacific time, and the browser swaps in its own zone (and day,
-// for readers where that's already Wednesday).
-
 const ZONE = 'America/Los_Angeles';
-const DAY = 2; // Tuesday
+const DAY = 2;
 const HOUR = 10;
 const MINUTE = 15;
 const LENGTH_MS = 75 * 60 * 1000;
 
-/** The wall-clock parts of an instant in a time zone. */
 function partsIn(at: Date, zone: string) {
   const parts = new Intl.DateTimeFormat('en-US', {
     day: 'numeric',
@@ -38,10 +33,8 @@ function partsIn(at: Date, zone: string) {
   };
 }
 
-/** The instant a Pacific wall-clock time happens. */
 function pacific(year: number, month: number, day: number): Date {
   const guess = Date.UTC(year, month - 1, day, HOUR, MINUTE);
-  // Pacific is UTC-7 or -8: the offset is whatever makes the wall clock read right.
   for (const offset of [7, 8]) {
     const at = new Date(guess + offset * 3_600_000);
     const p = partsIn(at, ZONE);
@@ -50,7 +43,6 @@ function pacific(year: number, month: number, day: number): Date {
   return new Date(guess + 8 * 3_600_000);
 }
 
-/** The start of this week's show if it's on now, otherwise the next one. */
 function nextShow(now: Date): Date {
   const p = partsIn(now, ZONE);
   const ahead = (DAY - p.weekday + 7) % 7;
@@ -85,8 +77,6 @@ function describe(start: Date, zone: string | undefined) {
   return { time, weekday };
 }
 
-/** "Every Tuesday at 10:15 AM PST (your time, next one in 6 days)", in the reader's zone once the
- *  page loads, or "Live now". */
 export function NextLive() {
   const [now, setNow] = useState<Date | null>(null);
   useEffect(() => {
@@ -100,7 +90,6 @@ export function NextLive() {
     now !== null &&
     now.getTime() >= start.getTime() &&
     now.getTime() < start.getTime() + LENGTH_MS;
-  // Before the browser knows its zone, say it in Pacific, so the server and client agree.
   const { time, weekday } = describe(start, now ? undefined : ZONE);
 
   if (live)
@@ -113,7 +102,6 @@ export function NextLive() {
         <strong className="font-medium text-head">Live now</strong>
       </span>
     );
-  // Once the browser has its own zone, say so, and how long until the next one.
   const days = now
     ? Math.round((start.getTime() - now.getTime()) / 86_400_000)
     : null;

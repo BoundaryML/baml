@@ -1,20 +1,12 @@
-//! Safepoint instrumentation analysis for a single MIR function.
-
 use baml_bcu::mir::{MirFunctionBody, Terminator};
 use rustc_hash::FxHashSet;
 
-/// Computed safepoint instrumentation plan for a single MIR function.
 #[derive(Debug, Clone)]
 pub struct SafepointPlan {
-    /// Emit a prologue stack-limit/safepoint check (skipped only for tiny pure
-    /// leaf functions whose reachable blocks contain no calls and no loops).
     pub needs_prologue_check: bool,
-    /// All reachable cycle-closing loop backedges `(src_bb, target_bb)` requiring
-    /// an unconditional preemption/safepoint poll.
     pub backedge_poll_edges: FxHashSet<(usize, usize)>,
 }
 
-/// Returns `true` if a MIR terminator performs a function/async/heap call.
 pub fn terminator_is_call(term: &Terminator) -> bool {
     matches!(
         term,
@@ -27,9 +19,6 @@ pub fn terminator_is_call(term: &Terminator) -> bool {
     )
 }
 
-/// Analyzes `body` from `body.entry` to decide whether a function-prologue
-/// stack-limit/safepoint check is needed and collects every reachable loop
-/// backedge requiring a preemption poll.
 pub fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan {
     let n = body.blocks.len();
     if n == 0 || body.entry.0 >= n {
@@ -51,9 +40,7 @@ pub fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan {
         }
     }
 
-    // DFS from entry: detect all cycle-closing backedges `(src, target)` and
-    // track whether any reachable block performs a call.
-    let mut color = vec![0u8; n]; // 0 = unvisited, 1 = active on stack, 2 = finished
+    let mut color = vec![0u8; n];
     let mut backedge_poll_edges = FxHashSet::default();
     let mut any_call = false;
     let mut stack: Vec<(usize, usize)> = Vec::new();

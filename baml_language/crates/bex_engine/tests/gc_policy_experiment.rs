@@ -1,7 +1,3 @@
-//! Opt-in policy experiment. No production GC policy changes.
-//! GC checkpoints are before host calls, identical for all candidate policies.
-//! Run via `GC_POLICY` / `GC_WORKLOAD` and
-//! `cargo test --test gc_policy_experiment --profile fasttest -- --ignored --nocapture`.
 #![expect(
     clippy::print_stdout,
     reason = "Manual experiments emit machine-readable results to the runner"
@@ -18,8 +14,6 @@ use sys_native::SysOpsExt;
 
 const MIB: usize = 1024 * 1024;
 
-/// The engine's default GC policy, ignoring any exported `BAML_GC_*`, so the
-/// measured trigger is the one this experiment chose.
 fn default_policy_engine(program: bex_vm_types::Program) -> BexEngine {
     BexEngine::new_with_config(
         program,
@@ -110,8 +104,6 @@ function AsyncBatch(n: int) -> int {
 }
 "#;
 
-/// When the harness collects. Every collection is a full one; a policy only
-/// chooses the nursery budget that triggers it.
 struct Policy {
     name: String,
     budget: usize,
@@ -120,7 +112,6 @@ struct Policy {
 impl Policy {
     fn new(name: String) -> Self {
         let budget = match name.as_str() {
-            // The harness never collects; only the engine's own policy runs.
             "current" => usize::MAX,
             "full32" | "full_live" => 32 * MIB,
             _ => panic!("unknown policy: {name}"),
@@ -132,7 +123,6 @@ impl Policy {
         nursery >= self.budget
     }
 
-    /// `full_live` scales the budget with what survived the last collection.
     fn after_gc(&mut self, live_after: usize) {
         if self.name == "full_live" {
             self.budget = live_after.max(32 * MIB);
@@ -151,7 +141,6 @@ fn context() -> bex_engine::FunctionCallContext {
     reason = "Mach task statistics require an FFI call with initialized output storage"
 )]
 fn rss_bytes() -> Option<usize> {
-    // Read-only task statistics; no allocation sampling subprocess in timings.
     unsafe {
         let mut info: libc::mach_task_basic_info = std::mem::zeroed();
         let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
@@ -189,9 +178,6 @@ fn rss_mib(value: Option<usize>) -> Option<f64> {
     value.map(|bytes| bytes as f64 / MIB as f64)
 }
 
-/// The process's high-water RSS. Unlike the samples taken between calls, this
-/// sees memory that grows and is released within a single call; it also
-/// includes startup and compilation.
 #[cfg(unix)]
 #[expect(
     unsafe_code,
@@ -199,7 +185,6 @@ fn rss_mib(value: Option<usize>) -> Option<f64> {
 )]
 fn lifetime_peak_rss_bytes() -> Option<usize> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
-    // SAFETY: `usage` is valid for writes; it is read only after success.
     let usage = unsafe {
         if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
             return None;
@@ -207,7 +192,6 @@ fn lifetime_peak_rss_bytes() -> Option<usize> {
         usage.assume_init()
     };
     let max_rss = usize::try_from(usage.ru_maxrss).ok()?;
-    // macOS reports bytes; Linux reports kilobytes.
     if cfg!(target_os = "macos") {
         Some(max_rss)
     } else {
@@ -256,7 +240,6 @@ fn compare_gc_policy() {
             "churn" | "cache" => (1_024, 4_096, "Churn", true),
             "retained" | "burst" | "burst_idle" => (1_024, 2_048, "Batch", false),
             "payload" => (2_048, 65_536, "Payload", false),
-            // Few objects, many bytes: `n` is the size of the payload each call works on.
             "bytes_loop" => (16, 4 * MIB, "BytesLoop", true),
             "push_scalar" => (32, 1_048_576, "Grow", true),
             "rope_append" => (64, 10_000, "Append", true),
@@ -275,7 +258,6 @@ fn compare_gc_policy() {
         let chunk_size = setting("GC_CHUNK", 100);
         assert!(chunk_size > 1, "GC_CHUNK must leave room for a line break");
         let chunk = bex_str::BexStr::from("x".repeat(chunk_size));
-        // One shared buffer: every call slices the same text into `GC_CHUNK`-byte lines.
         let line_count = n_size / chunk_size;
         let lines = bex_str::BexStr::from(format!("{}\n", "x".repeat(chunk_size - 1)).repeat(line_count));
         let make_args = || match workload.as_str() {
@@ -303,7 +285,6 @@ fn compare_gc_policy() {
         let mut peak_rss = initial_rss;
         let mut peak_slots = engine.heap_stats().runtime_words;
         let mut snapshots = vec![];
-        // Payload-heavy matrices make few calls, so sample RSS after each one.
         let rss_every = if calls <= 512 { 1 } else { 32 };
         let budget_before = engine.heap().gc_budget();
         let start = Instant::now();
@@ -333,7 +314,6 @@ fn compare_gc_policy() {
                 "bytes_loop" => assert_eq!(result, BexExternalValue::Int(iterations * n)),
                 "push_scalar" | "rope_read" => assert_eq!(result, BexExternalValue::Int(n)),
                 "rope_append" => assert_eq!(result, BexExternalValue::Int(n * i64::try_from(chunk_size).unwrap())),
-                // The text ends with a line break, so the split has one empty trailing piece.
                 "slices" => assert_eq!(result, BexExternalValue::Int(i64::try_from(line_count + 1).unwrap())),
                 _ => {
                     assert!(matches!(result, BexExternalValue::Handle(_)));
@@ -359,21 +339,17 @@ fn compare_gc_policy() {
         let end_slots = engine.heap_stats().runtime_words;
         let end_rss = rss_bytes();
         let budget_after = engine.heap().gc_budget();
-        // Every full collection bumps the engine's counter; the ones this harness
-        // requested are known, so the rest were triggered by the engine's own policy.
         let automatic_full_collections = (budget_after.full_collections - budget_before.full_collections).saturating_sub(collection_count);
         let idle_observation = if workload == "burst_idle" {
             kept.clear();
             let before = engine.heap_stats().runtime_words;
             let before_rss = rss_bytes();
             let idle_ms = setting("GC_IDLE_MS", 1000);
-            // Keep the executor alive, but make no engine call or forced GC.
             tokio::time::sleep(std::time::Duration::from_millis(idle_ms as u64)).await;
             Some(serde_json::json!({"idle_ms":idle_ms,
                 "before_slots":before,"after_slots":engine.heap_stats().runtime_words,
                 "before_rss_mib":rss_mib(before_rss),"after_rss_mib":rss_mib(rss_bytes())}))
         } else { None };
-        // Verify retained native handles after a moving collection, outside timings.
         let validation_gc = engine.collect_garbage().await;
         if let Some(value) = &cache {
             let checked = engine.call_function("CheckBatch", vec![value.clone()], context(), true).await.unwrap();

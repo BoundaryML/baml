@@ -1,6 +1,3 @@
-// TypeScript correspondent to test_stdlib_entrypoints.py: stdlib functions of
-// different `FunctionKind`s are callable as entry points (directly from the
-// host), not only from inside BAML. Each gets its async binding plus a `_sync` twin.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { argv_sync, argv } from "./baml_sdk/baml/sys/index.js";
@@ -15,8 +12,6 @@ if (isTestRuntime("node")) {
   ({ join } = await import("node:path"));
 }
 
-// Intrinsic-only modules are not emitted at all, so a missing file is fine;
-// callers only need to confirm the symbol is absent when the file exists.
 function generatedSdkFile(relPath: string): string | null {
   const path = join(process.cwd(), "baml_sdk", relPath);
   if (!existsSync(path)) return null;
@@ -24,25 +19,15 @@ function generatedSdkFile(relPath: string): string | null {
 }
 
 describe("function_calls — portable stdlib entry points", () => {
-  // `baml.sys.argv() -> string[]` is a native `$rust_function`
-  // (FunctionKind::Native). Calling it as an entry point should run the native
-  // and return the argument array, not reject with `NotInvokableAsEntry`. The
-  // fixture host passes no program arguments, so the array is legitimately
-  // empty — the shape is what this asserts.
   it("stdlib_entrypoints_native_baml_sys_argv_is_callable_as_an_entry_point", async () => {
     expect(Array.isArray(argv_sync())).toBe(true);
     expect(Array.isArray(await argv())).toBe(true);
   });
 });
 
-// The positive exists case depends on Node's local filesystem capability.
 describe.runIf(isTestRuntime("node"))(
   "function_calls — Node filesystem stdlib entry points",
   () => {
-    // `baml.fs.exists(path: string) -> bool` is a `$rust_io_function`
-    // (FunctionKind::SysOp). Calling it as an entry point should run the
-    // filesystem sysop and return a bool. `.` is the generated fixture
-    // directory on the test host.
     it("stdlib_entrypoints_sysop_fs_exists_callable_as_entry_point", async () => {
       expect(exists_sync(".")).toBe(true);
       expect(await exists(".")).toBe(true);
@@ -50,7 +35,6 @@ describe.runIf(isTestRuntime("node"))(
   },
 );
 
-// Inspecting generated TypeScript source requires Node's local filesystem APIs.
 describe.runIf(isTestRuntime("node"))(
   "function_calls — compiler intrinsic source surface",
   () => {

@@ -1,6 +1,3 @@
-//! Phase 1 prefix sums + canonical export maps, and Phase 2 parallel relocation
-//! into a global-ID-addressed [`LinkedMirProgram`].
-
 use std::{cmp::Ordering, ops::Range};
 
 use baml_base::Name;
@@ -20,7 +17,6 @@ use crate::types::{
     LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageIdx,
 };
 
-/// Global-ID-addressed canonical key for exported callables across all packages.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CanonicalFuncKey {
     Free {
@@ -46,7 +42,6 @@ enum CanonicalFuncKey {
     TestInit(PackageIdx),
 }
 
-/// Prefix-sum global ID ranges for one package.
 #[derive(Clone, Debug, Default)]
 struct PackageLayout {
     files: Range<u32>,
@@ -65,11 +60,8 @@ struct RelocatedPackage {
     well_known_types: Vec<(WellKnownType, TypeDefId)>,
 }
 
-/// Canonical export key of a type or global: owning package, namespace, name.
 type ExportKey = (PackageIdx, Vec<Name>, Name);
 
-/// One package after binding, layout and type/global import resolution:
-/// everything relocation needs except the func export map.
 struct ResolvedPackage<'a, 'm> {
     pkg: PackageIdx,
     input: &'a MirPackageInput<'m>,
@@ -80,7 +72,6 @@ struct ResolvedPackage<'a, 'm> {
     global_map: Vec<GlobalId>,
 }
 
-/// Run Phase 1 prefix sums + export resolution and Phase 2 parallel relocation.
 pub(crate) fn link_and_relocate(
     inputs: &[MirPackageInput<'_>],
     root_package: PackageIdx,
@@ -88,12 +79,9 @@ pub(crate) fn link_and_relocate(
     bound_deps: &[Vec<PackageIdx>],
     init_order: Vec<PackageIdx>,
 ) -> Result<LinkedMirProgram, MirLinkError> {
-    // 1. Prefix sums over files, local type_defs, local globals, local funcs.
     let layouts = compute_prefix_sums(inputs)?;
-    // The last package's ranges end at the totals.
     let total = layouts.last().cloned().unwrap_or_default();
 
-    // 2. Build read-only type & global canonical export maps.
     let mut type_exports = FxHashMap::default();
     let mut global_exports = FxHashMap::default();
     for ((pkg_idx, input), layout) in inputs.iter().enumerate().zip(&layouts) {
@@ -118,8 +106,6 @@ pub(crate) fn link_and_relocate(
         )?;
     }
 
-    // 3. Resolve every package's `type_map` and `global_map` (trivially parallel),
-    //    checking results in `PackageIdx` order for deterministic error reporting.
     let resolved_results: Vec<Result<ResolvedPackage<'_, '_>, MirLinkError>> = inputs
         .par_iter()
         .zip(layouts)
@@ -167,11 +153,8 @@ pub(crate) fn link_and_relocate(
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
 
-    // 4. Populate `func_exports` using global `TypeDefId`s / `GlobalId`s.
     let func_exports = build_func_exports(&resolved)?;
 
-    // 5. Phase 2: 100% parallel per-package function import resolution & MIR relocation,
-    //    checking results in `PackageIdx` order for deterministic error reporting.
     let relocated_results: Vec<Result<RelocatedPackage, MirLinkError>> = resolved
         .par_iter()
         .map(|package| relocate_package(package, &func_exports))
@@ -180,7 +163,6 @@ pub(crate) fn link_and_relocate(
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
 
-    // 6. Concatenate per-package vectors in deterministic `PackageIdx(0..N)` order.
     let mut packages = Vec::with_capacity(inputs.len());
     let mut files = Vec::with_capacity(total.files.end as usize);
     let mut type_defs = Vec::with_capacity(total.type_defs.end as usize);
@@ -262,7 +244,6 @@ fn format_path(namespace: &[Name], name: &Name) -> String {
     }
 }
 
-/// Export every local item of `table` under its canonical path.
 fn insert_exports<K, L, I>(
     exports: &mut FxHashMap<ExportKey, Id<K>>,
     pkg: PackageIdx,
@@ -289,7 +270,6 @@ fn insert_exports<K, L, I>(
     Ok(())
 }
 
-/// Map every slot of `table` (locals, then imports) to its global id.
 fn resolve_map<K, L>(
     inputs: &[MirPackageInput<'_>],
     input: &MirPackageInput<'_>,
@@ -381,8 +361,6 @@ fn cmp_template_interface(a: &TyTemplateInterface, b: &TyTemplateInterface) -> O
         .then_with(|| cmp_assoc_slice(&a.associated_types, &b.associated_types))
 }
 
-/// Deterministic structural total ordering over [`TyTemplate`] in global
-/// `TypeDefId` space (zero allocations).
 fn cmp_template(a: &TyTemplate, b: &TyTemplate) -> Ordering {
     let ord = template_discriminant(a).cmp(&template_discriminant(b));
     if ord != Ordering::Equal {
@@ -457,8 +435,6 @@ fn cmp_template(a: &TyTemplate, b: &TyTemplate) -> Ordering {
     }
 }
 
-/// Deterministic structural total ordering over [`RuntimeInterfaceBound`] in
-/// global `TypeDefId` space.
 fn cmp_bound(a: &RuntimeInterfaceBound, b: &RuntimeInterfaceBound) -> Ordering {
     a.interface
         .cmp(&b.interface)
@@ -466,9 +442,6 @@ fn cmp_bound(a: &RuntimeInterfaceBound, b: &RuntimeInterfaceBound) -> Ordering {
         .then_with(|| cmp_assoc_slice(&a.assoc, &b.assoc))
 }
 
-/// Recursively canonicalize a [`TyTemplate`] in global `TypeDefId` space:
-/// sort union members with structural [`cmp_template`] and sort interface
-/// associated-type bindings by `Name`.
 fn canonicalize_template(tmpl: &mut TyTemplate) {
     match tmpl {
         TyTemplate::List(inner) => canonicalize_template(inner),
@@ -555,9 +528,6 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
     bound.assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
 }
 
-/// Canonicalize an [`ImplKey`] into global `TypeDefId` space: recursively sort
-/// `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort each
-/// generic parameter's bound conjunction using structural [`cmp_bound`].
 fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
     let mut relocated = key.clone();
     TypeMap(type_map).visit_impl_key(&mut relocated);
@@ -565,8 +535,6 @@ fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
     relocated
 }
 
-/// The canonicalization half of [`canonicalize_impl_key`], applied to a key
-/// whose type ids are already in global space.
 fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     canonicalize_template(&mut key.for_ty_pattern);
     for arg in &mut key.interface_args {
@@ -575,7 +543,6 @@ fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     canonicalize_param_bounds(&mut key.generic_param_bounds);
 }
 
-/// Canonicalize each generic parameter's bounds and sort its conjunction.
 fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
     for bounds in param_bounds {
         for bound in bounds.iter_mut() {
@@ -585,8 +552,6 @@ fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
     }
 }
 
-/// Canonicalize a relocated [`ImplRule`]: the pattern and interface args
-/// like [`canonicalize_impl_key`], plus `interface_assoc` sorted by name.
 fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     canonicalize_template(&mut rule.for_ty_pattern);
     canonicalize_param_bounds(&mut rule.generic_param_bounds);
@@ -650,7 +615,6 @@ fn build_func_exports(
 
     for package in packages {
         let pkg = package.pkg;
-        // Local functions always carry `DepSlot::SELF` in `Free`/`ImplMethod`.
         let self_bound = [pkg];
 
         for (local_id, local_func) in package.input.module.funcs.iter_locals() {
@@ -690,7 +654,6 @@ fn relocate_package(
     } = *package;
     let m = input.module;
 
-    // 1. Build `file_map` and `func_map`.
     let file_map: Vec<BcuFileId> = (0..m.files.len())
         .map(|i| BcuFileId::new(layout.files.start + u32::try_from(i).expect("fits u32")))
         .collect();
@@ -719,7 +682,6 @@ fn relocate_package(
         funcs: &func_map,
     };
 
-    // 2. Relocate all tables and metadata into global ID space.
     let files = m
         .files
         .iter()
@@ -798,8 +760,6 @@ fn relocate_package(
     })
 }
 
-/// Maps package-local type ids to global ids; the only ids an [`ImplKey`]
-/// carries.
 struct TypeMap<'a>(&'a [TypeDefId]);
 
 impl MirVisitorMut for TypeMap<'_> {
@@ -808,9 +768,6 @@ impl MirVisitorMut for TypeMap<'_> {
     }
 }
 
-/// Rewrites every package-local id (file, type, global, func) to its global
-/// id. Relocation is pure id mapping, except that impl keys and impl rules are
-/// canonicalized after their ids are mapped.
 #[derive(Clone, Copy)]
 struct Relocator<'a> {
     files: &'a [BcuFileId],
@@ -832,7 +789,6 @@ impl Relocator<'_> {
         self.funcs[id.as_usize()]
     }
 
-    /// Clone `item` and relocate the copy with `walk`.
     fn relocated<T: Clone>(mut self, item: &T, walk: impl FnOnce(&mut Self, &mut T)) -> T {
         let mut item = item.clone();
         walk(&mut self, &mut item);

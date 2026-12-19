@@ -1,4 +1,3 @@
-"""Invocation normalization and experimental dynamic calls; generated SDKs supply types."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ from .cffi.v1 import baml_inbound_pb2
 
 
 def normalize(options: Any, call_id: int):
-    """Snapshot controls before encoding application values; retain capabilities."""
     from .typemap import get_type_map
 
     if options is None:
@@ -34,8 +32,6 @@ def normalize(options: Any, call_id: int):
         raise ValueError("timeout_ms must be an integer in 0…2147483647 or None")
     wire = baml_inbound_pb2.InvocationOptions(host_environment=call_id)
     if timeout is not None:
-        # Freeze the deadline before any value conversion, trace inspection, or
-        # encoding work. The allocated runtime supplies the monotonic clock.
         deadline = invocation_clock_ns(call_id) + timeout * 1_000_000
         if deadline > (1 << 64) - 1:
             raise ValueError("timeout deadline exceeds the runtime clock range")
@@ -48,9 +44,6 @@ def normalize(options: Any, call_id: int):
         for handle in _current_trace_options.get():
             selection, reservation = _trace_selection(handle, call_id)
             inherited = baml_inbound_pb2.TraceSelection.FromString(bytes(selection))
-            # Only mode/capture are defaults. Tags already flow through the
-            # runtime state; replaying their patches would overwrite contexts
-            # established inside BAML before a Python callback.
             inherited.options.ClearField("distinct_id")
             inherited.options.ClearField("metadata")
             wire.trace.MergeFrom(inherited)
@@ -68,7 +61,6 @@ def normalize(options: Any, call_id: int):
             raise TypeError(
                 "trace must be generated trace.Options or trace.ReservedSpan"
             )
-        # The selection is a reference to the runtime's instance.
         selection, reservation = _trace_selection(trace._to_pyhandle(), call_id)
         wire.trace.ParseFromString(bytes(selection))
         retained.extend((trace, reservation))
@@ -77,8 +69,6 @@ def normalize(options: Any, call_id: int):
         if not isinstance(cancel, get_type_map().get_class("baml.spawn.CancelToken")):
             raise TypeError("cancel must be a generated baml.spawn.CancelToken")
         retained.append(cancel)
-    # Token conversion is performed by encode_call_args inside its ownership
-    # rollback guard, alongside ordinary application values.
     return wire, cancel, retained
 
 

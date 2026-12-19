@@ -1,62 +1,14 @@
-# Stow Configuration
-# ==================
-#
-# Stow validates crate naming conventions and dependency rules in the workspace.
-# Install: cargo install --path crates/tools_stow
-# Usage:   cargo stow --check    (validate)
-#          cargo stow --fix      (auto-fix sorting issues)
-#
-# Namespaces ([[namespaces]]):
-#   name                 - Crate prefix (e.g., "baml" for baml_* crates)
-#   approved_prefixes    - Valid sub-prefixes (e.g., "compiler" allows baml_compiler_*)
-#   approved_suffixes    - Full tails accepted verbatim (e.g., "python_pydantic2"
-#                          allows sdkgen_python_pydantic2; validated as a unit)
-#   test_crate_exceptions - Test crates exempt from "must have prefix crate" rule
-#   dependency_rules     - Rules that only apply to crates in this namespace
-#   link_crates          - Cross-namespace deps shown as proxy nodes in this cluster
-#   embed_crates         - Crates from other namespaces placed inside this cluster
-#                          (shown with dashed border; reduces cross-cluster noise)
-#
-# Dependency Rules ([[dependency_rules]] or [[namespaces.dependency_rules]]):
-#   pattern              - Simple glob: "foo*", "*bar", or exact match
-#   pattern.select       - Glob pattern to match
-#   pattern.exclude      - List of patterns to exclude from the match
-#   allowed_prefixes     - Crate prefixes allowed to use this dependency
-#   allowed_crates       - Specific crates/patterns allowed (e.g., "*_cli")
-#   regular_deps_only    - If true, rule only applies to [dependencies], not dev/build
-#   reason               - Error message shown when rule is violated
-#
-# Graph visualization ([graph]):
-#   external_deps        - External deps to show as nodes in the graph
-#   [graph.implied_deps] - When a crate depends on both the key and a value,
-#                          the edge to the value is hidden (implied by the key)
-#                          Example: baml_builtins = ["baml_builtins_macros"]
-#
-# Auto-allowed naming suffixes: _types, _test, _tests (no prefix needed)
-# Auto-allowed dependency access: _test/_tests crates
-# Ignore crates by name pattern (glob)
-# ignore_crates = ["sdk_test_*"]
-#
-# ===========================================================================
-
-# Ignore crates that don't follow the namespace convention
-# - sdk_test_*: SDK test crates
 ignore_crates = ["sdk_test_*"]
 
-# Graph visualization settings
-# Run: cargo stow --graph /tmp/deps.svg
 [graph]
 external_deps = ["serde_json", "tokio", "clap", "anyhow", "salsa", "reqwest"]
 
-# Implied dependencies: if a crate depends on both the key and a value,
-# the edge to the value is hidden (it's visually implied by the key).
 [graph.implied_deps]
 baml_type = ["baml_base"]
 bex_heap = ["bex_external_types"]
 bex_external_types = ["bex_vm_types"]
 bex_vm_types = ["bex_resource_types"]
 
-# Global dependency rules (apply to ALL crate namespaces)
 [[dependency_rules]]
 pattern = "anyhow"
 allowed_crates = [
@@ -64,79 +16,37 @@ allowed_crates = [
     "tools_*",
     "cargo-*",
     "baml_lsp_*",
-    # `baml_exec` and `baml_pack_host` are surface-area crates per
-    # BEP-027: the shared `baml run` / `baml pack` executor and the
-    # runtime host binary embedded in packed executables. They sit at
-    # the application boundary (same as `baml_cli`) and use anyhow for
-    # the same reason — top-level error surfacing.
     "baml_exec",
     "baml_pack_host",
-    # `baml` is the wrapper binary users install. `baml_release` is
-    # shared release-boundary fetch/install code used by the wrapper
-    # and pack; it exposes typed fetch errors but uses anyhow for
-    # validation helpers and caller-facing context.
     "baml",
     "baml_release",
 ]
 regular_deps_only = true
 reason = "Use thiserror for proper error types in library crates."
 
-# Only the test harness imports these helpers as a regular dependency. Other
-# consumers share the embedded stdlib through dev-dependencies.
 [[dependency_rules]]
 pattern = "baml_test_support"
 allowed_crates = ["baml_tests"]
 regular_deps_only = true
 reason = "Precompiled stdlib test helpers belong in dev-dependencies."
 
-# baml namespace configuration
 [[namespaces]]
 name = "baml"
-# `fmt` is the formatter, `baml_fmt`, and its browser build, `baml_fmt_wasm`.
-# `syntax` is the typed syntax tree (`baml_syntax`, `baml_syntax_macros`) and
-# `parser` the lexer+parser that builds it; both are foundational, like `baml_type`.
 approved_prefixes = ["compiler", "builtins", "builtins2", "compiler2", "type", "query", "fmt", "syntax", "parser", "native", "rust", "wasm"]
-# The type provider crate: `hir_ty` is one name (rust-analyzer's crate of
-# the same shape), not a prefix + word.
-# `test_impact` is one name: `baml_test_impact`, the test-selection analysis
-# behind `baml test --since REV --incremental`.
 approved_suffixes = ["artifact", "bcu", "compiler2_hir_ty", "cranelift", "mir_linker", "project_root", "test_impact", "test_support", "wasm"]
 test_crate_exceptions = ["baml_tests"]
 embed_crates = ["bex_project"]
-# The Rust SDK runtime crate keeps the `bridge_rust` folder (mirroring
-# `bridge_python`/`bridge_nodejs`) while the published crate is `baml_bridge`.
 name_exceptions = { "bridge_rust" = "baml_bridge" }
 
-# baml-specific dependency rules
 [[namespaces.dependency_rules]]
 pattern = "baml_compiler*"
 allowed_prefixes = ["compiler", "compiler2"]
-# `baml_ide` is the IDE/analysis layer over the compiler (rust-analyzer's
-# `ide` shape); it wraps compiler queries so downstream consumers don't
-# have to be on this list.
-# `baml_test_impact` walks the HIR and TIR of a package to fingerprint what
-# each test can reach, so it reads the compiler's lowered items directly.
 allowed_crates = ["baml_db", "baml_ide", "bridge_cffi", "baml_type", "baml_builtins2_codegen", "baml_test_impact"]
 reason = "Use baml_db or baml_ide to access compiler interfaces."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex_*"
 pattern.exclude = ["bex_vm_types"]
-# `baml_exec` and `baml_pack_host` are BEP-027 surface-area crates
-# (shared executor + packed-binary runtime host) and sit at the same
-# application boundary as `baml_cli` — they need direct access to the
-# engine, events, and VM types.
-#
-# Each bex boundary is written as two rules so one crate can get a
-# non-production exception: a `regular_deps_only` guard over
-# [dependencies], plus a companion rule over every section whose
-# allowlist adds only `baml_query_btel`. Stow's `regular_deps_only`
-# skips both [dev-dependencies] and [build-dependencies], so the
-# exception covers both; stow does not enforce dev-only. Today
-# `baml_query_btel` uses it only in [dev-dependencies]: its integration
-# tests run real engine programs (bex_engine, bex_heap, bex_vm_types)
-# to record executions and exercise GC. Its [dependencies] stay
-# btel_*-only. Keep both allowlists in sync.
 allowed_crates = ["bridge_cffi", "baml_cli", "baml_exec", "baml_pack_host"]
 regular_deps_only = true
 reason = "baml_* crates should not depend on bex_* crates."
@@ -147,11 +57,6 @@ pattern.exclude = ["bex_vm_types"]
 allowed_crates = ["bridge_cffi", "baml_cli", "baml_exec", "baml_pack_host", "baml_query_btel"]
 reason = "baml_* crates should not depend on bex_* crates (baml_query_btel: non-production dev/build dependencies only)."
 
-# `baml_linker_types` carries the compilation-unit wire format over the
-# runtime's object types, and `baml_linker` folds units into a `Program`:
-# both sit on the compiler's output side, beside emit. Keep both
-# `bex_vm_types` allowlists in sync. The test-support crate also returns the
-# compiler's Program data, without importing the engine or VM implementation.
 [[namespaces.dependency_rules]]
 pattern.select = "bex_vm_types"
 allowed_crates = ["baml_compiler_emit", "baml_compiler2_emit", "baml_linker", "baml_linker_types", "baml_db", "baml_cli", "baml_exec", "baml_pack_host", "baml_test_support"]
@@ -163,10 +68,6 @@ pattern.select = "bex_vm_types"
 allowed_crates = ["baml_compiler_emit", "baml_compiler2_emit", "baml_linker", "baml_linker_types", "baml_db", "baml_cli", "baml_exec", "baml_pack_host", "baml_query_btel", "baml_test_support"]
 reason = "Only the compiler's output side (emit, the linker crates, baml_db) should depend on bex_vm_types (pure data layer; baml_query_btel: non-production dev/build dependencies only)."
 
-# `baml_bcu` (and other pure wire/type crates) must stay Salsa-free so artifacts
-# can be read, validated, and formatted without pulling in the query engine.
-# Keep both `salsa` allowlists in sync (`baml_type` uses `salsa` only in
-# `[dev-dependencies]` for `SourceRoot` test fixtures).
 [[namespaces.dependency_rules]]
 pattern = "salsa"
 allowed_prefixes = ["compiler", "compiler2"]
@@ -180,18 +81,11 @@ allowed_prefixes = ["compiler", "compiler2"]
 allowed_crates = ["baml_base", "baml_db", "baml_fmt", "baml_ide", "baml_lsp", "baml_parser", "baml_type"]
 reason = "Pure data/wire crates (including baml_bcu) must not depend on salsa (baml_type: dev-dependencies only)."
 
-# `baml_linker*` is the bytecode linker output layer; pure wire crates like
-# `baml_bcu` and compiler frontend/middle crates must not depend on it.
 [[namespaces.dependency_rules]]
 pattern = "baml_linker*"
 allowed_crates = ["baml_compiler2_emit", "baml_db", "baml_linker"]
 reason = "Only emit, baml_db, and baml_linker may depend on baml_linker* crates (not baml_bcu or frontend crates)."
 
-# Clean-room Cranelift AOT compiler & `bex2_*` runtime isolation:
-# `baml_cranelift` is forbidden from depending on `baml_compiler*`, `salsa`,
-# `bex_*`, `baml_linker*` (enforced by the rules above) as well as
-# `baml_builtins2*`, `sys_*`, and `btel_*` (enforced below), and `baml_*`
-# crates must not depend on any `bex2_*` runtime implementation crates.
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_*"
 pattern.exclude = ["bex2_heap_types", "bex2_abi", "bex2_tokio_compat", "bex2_blocking"]
@@ -286,8 +180,6 @@ pattern = "baml_query_*"
 allowed_crates = ["baml_cli", "baml_query_btel"]
 reason = "baml_cranelift must not depend on baml_query_*."
 
-# `baml_cranelift` may consume pure wire crates `baml_base`, `baml_type`,
-# `baml_bcu`, and `baml_mir_linker`.
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
@@ -312,35 +204,27 @@ allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db"
 reason = "Unlisted crates must not depend on baml_mir_linker."
 
 
-# tools namespace configuration
 [[namespaces]]
 name = "tools"
-# Allow tools_stow folder to have package name "cargo-stow" for cargo subcommand convention
 name_exceptions = { "tools_stow" = "cargo-stow", "tools_size_gate" = "cargo-size-gate" }
 
-# forked AWS crates retain the upstream folder names while publishing
-# package names that cannot collide with the real crates.
 [[namespaces]]
 name = "forked_aws"
 approved_prefixes = ["smithy"]
 name_exceptions = { "aws-config" = "forked_aws_config", "aws-sigv4" = "forked_aws_sigv4", "aws-smithy-eventstream" = "forked_aws_smithy_eventstream" }
 
-# forked Google crates follow the same package-name convention.
 [[namespaces]]
 name = "forked_google"
 approved_prefixes = ["cloud"]
 name_exceptions = { "google-cloud-auth" = "forked_google_cloud_auth" }
 
-# bex namespace configuration
 [[namespaces]]
 name = "bex"
 approved_prefixes = ["events", "prof"]
 link_crates = ["baml_type", "sys_types"]
 
-# bex2 multi-worker AOT runtime namespace configuration
 [[namespaces]]
 name = "bex2"
-# Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_io_core, bex2_telemetry, bex2_wasm
 approved_prefixes = ["heap"]
 approved_suffixes = ["heap_types_macros", "io_core", "async_io", "tokio_compat", "wasm"]
 
@@ -375,7 +259,6 @@ pattern = "salsa"
 allowed_crates = []
 reason = "bex2_* must never depend on salsa."
 
-# BEP-092 per-capability native standard library crates
 [[namespaces]]
 name = "std"
 approved_suffixes = [
@@ -451,53 +334,35 @@ pattern.exclude = ["baml_native_rt"]
 allowed_crates = []
 reason = "std_* crates may only depend on baml_native_rt from the baml_* namespace."
 
-# Btel telemetry pipeline crates. The producer starts with `btel_types`;
-# transport, processing, and publication crates will join this family later.
 [[namespaces]]
 name = "btel"
 
-# Boundary Cloud Service API contracts and clients.
 [[namespaces]]
 name = "bcs"
 
-# lsp namespace configuration
 [[namespaces]]
 name = "baml_lsp"
 link_crates = ["baml_db", "baml_ide"]
 
-# bridge namespace configuration
 [[namespaces]]
 name = "bridge"
 approved_suffixes = ["typescript_web"]
 link_crates = ["bex_project", "sys_native", "sys_types"]
 
-# Bridge crates should go through bex_project for runtime access, not depend on bex internals directly.
-# bridge_wasm needs bex_heap and bex_resource_types for low-level sys ops.
-# bridge_python and bridge_cffi need bex_events for event handling.
 [[namespaces.dependency_rules]]
 pattern.select = "bex_*"
 pattern.exclude = ["bex_project", "bex_events", "bex_events_native", "bex_heap", "bex_resource_types"]
 allowed_crates = []
 reason = "Bridge crates must use bex_project re-exports, not bex internals directly."
 
-# sys namespace configuration
 [[namespaces]]
 name = "sys"
 link_crates = ["baml_type",  "bex_heap", "bex_vm_types"]
 
 [[namespaces]]
 name = "sdkgen"
-# Each SDK generator has a meaningful language-specific tail that is validated
-# as a unit rather than by sub-prefix.
 approved_suffixes = ["python_pydantic2", "typescript_shared"]
 
 [[namespaces]]
 name = "surface"
-# Surface-area crates that don't fit the prefix-based namespaces — they
-# sit at the application boundary and depend on bex_* internals
-# directly (where `baml_*` crates normally cannot). `baml_exec` is the
-# BEP-027 shared executor used by `baml run` and the packed host;
-# `baml_pack_host` is the runtime binary embedded in packed
-# executables. Listed here so they're exempt from the baml-namespace
-# rules forbidding bex_* deps.
 name_exceptions = {"baml" = "baml", "baml_cli" = "baml_cli", "baml_exec" = "baml_exec", "baml_pack_host" = "baml_pack_host" }

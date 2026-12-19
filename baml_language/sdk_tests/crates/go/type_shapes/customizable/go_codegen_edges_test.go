@@ -12,9 +12,6 @@ import (
 	"github.com/boundaryml/baml-go"
 )
 
-// These assignments are intentionally compile-only. They pin the exact public
-// Go signature generated for every primitive and primitive literal currently
-// in scope, independently of runtime round-trip coverage.
 var (
 	_ func(context.Context, ...baml_go.CallOption) (int64, error)              = baml_sdk.PrimitivesReturnInt
 	_ func(context.Context, ...baml_go.CallOption) (*big.Int, error)           = baml_sdk.PrimitivesReturnBigint

@@ -1,15 +1,5 @@
 #!/usr/bin/env -S node --experimental-strip-types
 
-// Refreshes app/(home)/podcast/youtube-views.json: the views and length of every ai that works
-// episode on YouTube. Run it whenever the numbers feel stale, then commit the file:
-//
-//   node --experimental-strip-types scripts/refresh-podcast-views.ts
-//
-// With YOUTUBE_API_KEY set it asks the YouTube Data API (two requests). Without one it reads each
-// video's public watch page, one a second; YouTube rate-limits that, so when it starts refusing,
-// the script stops and keeps what it has. A video it can't read keeps its old numbers, and a view
-// count never goes down.
-
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -35,19 +25,16 @@ async function videoIds(): Promise<string[]> {
     const id = (e.links?.youtube ?? e.media?.url ?? '').match(VIDEO_ID)?.[1];
     if (id) ids.add(id);
   }
-  // The playlist has the newest videos, including ones the feed hasn't linked yet.
   const xml = await (await fetch(PLAYLIST_FEED)).text();
   for (const [, id] of xml.matchAll(/<yt:videoId>([^<]+)</g)) ids.add(id);
   return [...ids];
 }
 
-/** An ISO 8601 duration (PT1H2M3S) in seconds. */
 function seconds(iso: string): number {
   const [, h, m, s] = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/) ?? [];
   return Number(h ?? 0) * 3600 + Number(m ?? 0) * 60 + Number(s ?? 0);
 }
 
-/** Every video's views and length from the YouTube Data API, 50 to a request. */
 async function fromApi(
   ids: string[],
   key: string,
@@ -80,7 +67,6 @@ async function fromApi(
   return out;
 }
 
-/** Each video's views and length from its watch page, one a second, until YouTube says slow down. */
 async function fromPages(ids: string[]): Promise<Record<string, Stats>> {
   const out: Record<string, Stats> = {};
   for (const id of ids) {

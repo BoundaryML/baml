@@ -1,33 +1,3 @@
-//! Two-tier package `$init` once-guard and dynamic loading/grafting
-//! [`PackageInitTable`] owned per-[`bex2_abi::Runtime`] on [`Scheduler`].
-//!
-//! ## Architecture
-//! - **Tier 1 (Static AOT `baml_program_init`)**:
-//!   - Runs inside a real [`BexTask`] after [`bex2_abi::Runtime`] + [`OSWorker`]
-//!     pool + [`Scheduler`] are up, so static `$init` can freely `spawn`, `await`,
-//!     `sleep`, suspend on async I/O, and migrate across [`OSWorker`]s.
-//!   - Guarded per-[`bex2_abi::Runtime`] via `static_init_done: AtomicBool`
-//!     (NEVER a `.bss` process-global static). Once static init succeeds,
-//!     `baml_rt_program_init_once` and `baml_rt_pkg_init_begin` for any
-//!     `pkg_id < static_pkg_count` return immediately with **zero locks**.
-//!   - If a second [`BexTask`] races while static init is in flight, it awaits
-//!     the static init [`bex2_heap_types::FutureObject`] without blocking its
-//!     [`OSWorker`]. If static init throws an exception, the failure is recorded
-//!     in `Failed { error, context }` (GC-rooted!) and propagated to all waiters
-//!     and subsequent callers.
-//! - **Tier 2 (Dynamic Loading / Grafting `PackageInitTable`)**:
-//!   - Tracks dynamic packages (`pkg_id >= static_pkg_count`) in an append-only
-//!     vector completely separate from `Runtime.globals_ptr`, so Cheney GC never
-//!     scans finished (`Done`) or uninitialized (`Uninit`) guards.
-//!   - Only active `Initializing { future }` and `Failed { error, context }`
-//!     [`Value`]s are visited by the Stop-The-World `ExtraRootVisitorFn` (both
-//!     pointer forwarding in pass 1 and `StringSliceObject` flattening in pass 2).
-//!   - Tracks `owner_task: *mut BexTask` (NOT `worker_id`), so cycle detection
-//!     remains exact even when a [`BexTask`] suspends and migrates across
-//!     [`OSWorker`]s mid-initialization.
-//!   - Zero-alloc-under-lock STW invariant: the internal mutex is NEVER held
-//!     across heap allocation, GC safepoints, or task suspension.
-
 use std::{
     sync::{
         Mutex,
@@ -46,63 +16,26 @@ use crate::{
     task::{BexTask, BexTaskRef, BexTaskSlab},
 };
 
-// ============================================================================
-// C-ABI Status Codes Returned by `baml_rt_pkg_init_begin`
-// ============================================================================
-
-/// Package is already initialized (`Done`), covered by completed static init,
-/// or re-entered on the same [`BexTask`] through a passthrough (`has_own_init == false`)
-/// prelude cycle. Caller should skip running `$init`.
 pub const PKG_INIT_SKIP: u8 = 0;
 
-/// Caller atomically claimed `Uninit -> Initializing` for this package and MUST
-/// initialize its dependencies, run its own `$init` body (if any), and finish by
-/// calling [`baml_rt_pkg_init_end`].
 pub const PKG_INIT_RUN: u8 = 1;
 
-/// Another [`BexTask`] (`owner_task != current_task`) is currently initializing
-/// this package. The active [`bex2_heap_types::FutureObject`] has been written
-/// into `*out_wait_future`; caller should await it via `baml_rt_await_slow`
-/// without blocking its [`OSWorker`].
 pub const PKG_INIT_WAIT: u8 = 2;
 
-/// Initialization failed due to a real `InitCycle` (`owner_task == current_task`
-/// with `has_own_init == true`), a prior `Failed` initialization, or an unrun
-/// static package dependency. The exception has been stored on `worker`.
 pub const PKG_INIT_ERROR: u8 = 3;
 
-// ============================================================================
-// PackageInitState & Per-Runtime PackageInitTable
-// ============================================================================
-
-/// Lifecycle state of static program init or a single dynamically loaded package.
 #[derive(Debug, Clone, Copy)]
 pub enum PackageInitState {
-    /// Not yet initialized.
     Uninit,
-    /// Currently initializing on `owner_task` (or `owner_thread` when outside a `BexTask`).
     Initializing {
-        /// Owning [`BexTaskRef`] (`(task_ptr, generation)` — ABA-safe and migration-safe).
-        /// [`BexTaskRef::NONE`] only when started on a raw OS thread outside any `BexTask`.
         owner_task: BexTaskRef,
-        /// Owning OS thread ID (used for cycle detection ONLY when `owner_task` is null,
-        /// preventing `null == null` false cycle classification across concurrent non-task threads).
         owner_thread: ThreadId,
-        /// `false` for passthrough/prelude packages (re-entry cycles are legal);
-        /// `true` for packages with their own `$init` logic (re-entry is a cycle error).
         has_own_init: bool,
-        /// Pending [`bex2_heap_types::FutureObject`] awaited by racing [`BexTask`]s
-        /// (GC-rooted while `Initializing`).
         future: Value,
     },
-    /// Successfully initialized; zero heap references retained.
     Done,
-    /// Initialization threw an exception; error and context stay GC-rooted for
-    /// propagation to all subsequent callers.
     Failed {
-        /// Thrown error [`Value`] (GC-rooted).
         error: Value,
-        /// Thrown exception context [`Value`] (GC-rooted).
         context: Value,
     },
 }
@@ -110,12 +43,9 @@ pub enum PackageInitState {
 unsafe impl Send for PackageInitState {}
 unsafe impl Sync for PackageInitState {}
 
-/// One dynamic package entry (`pkg_id >= static_pkg_count`).
 #[derive(Debug, Clone, Copy)]
 pub struct DynamicPackageSlot {
-    /// Default `has_own_init` recorded when allocated via [`allocate_dynamic_package_id`].
     pub default_has_own_init: bool,
-    /// Current initialization state of this dynamic package.
     pub state: PackageInitState,
 }
 
@@ -124,20 +54,9 @@ struct PackageInitInner {
     dynamic_entries: Vec<DynamicPackageSlot>,
 }
 
-/// Per-[`bex2_abi::Runtime`] two-tier package `$init` coordinator owned by [`Scheduler`].
-///
-/// Completely separate from `Runtime.globals_ptr` so Cheney GC never scans
-/// completed guards and only visits active `Initializing.future` and
-/// `Failed.{error, context}` [`Value`]s.
 pub struct PackageInitTable {
-    /// Fast-path lock-free flag set (`Release`) ONLY once static `baml_program_init`
-    /// completes without throwing an exception.
     static_init_done: AtomicBool,
-    /// Count of statically compiled packages (`0..static_pkg_count`) covered by
-    /// `baml_program_init`.
     static_pkg_count: AtomicU32,
-    /// Cold-path state protected by a short-lived mutex that is NEVER held across
-    /// heap allocation, Stop-The-World GC safepoints, or task suspension.
     state: Mutex<PackageInitInner>,
 }
 
@@ -145,7 +64,6 @@ unsafe impl Send for PackageInitTable {}
 unsafe impl Sync for PackageInitTable {}
 
 impl PackageInitTable {
-    /// Creates an empty [`PackageInitTable`] with `static_pkg_count == 0`.
     pub fn new() -> Self {
         Self {
             static_init_done: AtomicBool::new(false),
@@ -157,22 +75,16 @@ impl PackageInitTable {
         }
     }
 
-    /// Lock-free fast-path check: returns `true` iff Tier-1 static
-    /// `baml_program_init` has completed successfully on this [`bex2_abi::Runtime`].
     #[inline]
     pub fn is_static_init_done(&self) -> bool {
         self.static_init_done.load(Ordering::Acquire)
     }
 
-    /// Returns the configured number of statically compiled packages
-    /// (`0..static_pkg_count`).
     #[inline]
     pub fn static_pkg_count(&self) -> u32 {
         self.static_pkg_count.load(Ordering::Acquire)
     }
 
-    /// Configures the number of statically compiled packages covered by
-    /// `baml_program_init`. Should be called before allocating dynamic package IDs.
     pub fn set_static_pkg_count(&self, count: u32) {
         let guard = self.state.lock().unwrap();
         debug_assert!(
@@ -183,8 +95,6 @@ impl PackageInitTable {
         drop(guard);
     }
 
-    /// Appends a new `Uninit` dynamic package slot and returns its assigned
-    /// `pkg_id` (`static_pkg_count + index`).
     pub fn allocate_dynamic_package_id(&self, has_own_init: bool) -> u32 {
         let mut guard = self.state.lock().unwrap();
         let static_count = self.static_pkg_count.load(Ordering::Acquire);
@@ -200,20 +110,11 @@ impl PackageInitTable {
         pkg_id
     }
 
-    /// Returns the number of allocated dynamic package slots.
     pub fn dynamic_package_count(&self) -> usize {
         self.state.lock().unwrap().dynamic_entries.len()
     }
 
-    /// Visits every active `Initializing.future` and `Failed.{error, context}`
-    /// [`Value`] during Stop-The-World Cheney GC (both pass-1 pointer forwarding
-    /// and pass-2 `StringSliceObject` flattening).
-    ///
-    /// # Safety
-    /// Must ONLY be called during Stop-The-World GC while all [`OSWorker`]s are stopped.
     pub unsafe fn visit_gc_roots(&self, visitor: &mut dyn RootVisitor) {
-        // Safe to lock during STW: no OSWorker holds `self.state` across heap
-        // allocation, safepoints, or task suspension.
         let mut guard = self.state.lock().unwrap();
         unsafe { visit_init_state(&mut guard.static_state, visitor) };
         for slot in &mut guard.dynamic_entries {
@@ -221,13 +122,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Claims Tier-1 static initialization on behalf of a fresh root [`BexTask`]
-    /// so [`Scheduler::run_program_init_once`] can execute `baml_program_init` on
-    /// a completely clean `BexTaskStack` with zero Rust frames.
-    ///
-    /// Returns `Some(root_task)` iff this call transitioned `Uninit -> Initializing`.
-    /// Returns `None` if static init is already `Done` or `Failed` (setting any
-    /// failure exception on `worker`), or after waiting for another owner to finish.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) unsafe fn claim_static_init_for_root(
         &self,
@@ -307,8 +201,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Finalizes Tier-1 static initialization started via [`Self::claim_static_init_for_root`],
-    /// transitioning `Initializing -> Done | Failed` and settling the waiter future.
     pub(crate) unsafe fn complete_static_init_for_root(
         &self,
         scheduler: &Scheduler,
@@ -360,7 +252,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Tier-2 `begin` state transition for [`baml_rt_pkg_init_begin`].
     unsafe fn begin_pkg_init(
         &self,
         worker: *mut OSWorker,
@@ -379,7 +270,6 @@ impl PackageInitTable {
 
         let static_count = self.static_pkg_count.load(Ordering::Acquire);
         if pkg_id < static_count {
-            // Fast path: 0 locks once static init completed!
             if self.static_init_done.load(Ordering::Acquire) {
                 return PKG_INIT_SKIP;
             }
@@ -428,7 +318,6 @@ impl PackageInitTable {
                     } => {
                         if is_same_init_owner(owner_task, owner_thread, current_ref) {
                             if !slot_has_own_init {
-                                // Harmless prelude passthrough cycle!
                                 DynBegin::Skip
                             } else {
                                 DynBegin::CycleError
@@ -443,7 +332,6 @@ impl PackageInitTable {
 
             match action {
                 DynBegin::NeedAlloc => {
-                    // Allocate FutureObject OUTSIDE `self.state` mutex (STW GC safe!).
                     let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
@@ -468,7 +356,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Slow path when `pkg_id < static_pkg_count` and `static_init_done == false`.
     unsafe fn begin_static_pkg_slow(
         &self,
         worker: *mut OSWorker,
@@ -541,7 +428,6 @@ impl PackageInitTable {
         }
     }
 
-    /// Tier-2 `end` state transition for [`baml_rt_pkg_init_end`].
     unsafe fn end_pkg_init(&self, worker: *mut OSWorker, scheduler: &Scheduler, pkg_id: u32) {
         let static_count = self.static_pkg_count.load(Ordering::Acquire);
         if pkg_id < static_count {
@@ -636,26 +522,10 @@ fn is_same_init_owner(
     }
 }
 
-// ============================================================================
-// Public Rust & C-ABI Exports
-// ============================================================================
-
-/// Allocates a fresh dynamic package ID (`static_pkg_count + idx`) in `Uninit` state
-/// on `scheduler`'s per-[`bex2_abi::Runtime`] [`PackageInitTable`].
 pub fn allocate_dynamic_package_id(scheduler: &Scheduler, has_own_init: bool) -> u32 {
     scheduler.pkg_init.allocate_dynamic_package_id(has_own_init)
 }
 
-/// Tier-2 dynamic package initialization guard entry.
-///
-/// Returns one of [`PKG_INIT_SKIP`], [`PKG_INIT_RUN`], [`PKG_INIT_WAIT`], or
-/// [`PKG_INIT_ERROR`].
-///
-/// - When returning [`PKG_INIT_WAIT`], writes the active [`bex2_heap_types::FutureObject`]
-///   [`Value`] into `*out_wait_future` so the caller can await it cleanly without
-///   blocking its [`OSWorker`].
-/// - When returning [`PKG_INIT_ERROR`], stores the cycle or prior failure exception
-///   on `worker`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_pkg_init_begin(
     worker: *mut OSWorkerHeader,
@@ -678,15 +548,6 @@ pub unsafe extern "C" fn baml_rt_pkg_init_begin(
     }
 }
 
-/// Tier-2 dynamic package initialization guard exit.
-///
-/// Inspects `worker.has_exception`:
-/// - `0`: transitions `Initializing -> Done` and settles the package's
-///   [`bex2_heap_types::FutureObject`] as `Ready(Value::NULL)`, waking all waiting
-///   [`BexTask`]s.
-/// - non-zero: transitions `Initializing -> Failed { error, context }` (GC-rooted)
-///   and settles the package's [`bex2_heap_types::FutureObject`] as
-///   `Error(error, context)`, waking all waiting [`BexTask`]s with the exact failure.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_pkg_init_end(worker: *mut OSWorkerHeader, pkg_id: u32) {
     if worker.is_null() {
@@ -704,29 +565,14 @@ pub unsafe extern "C" fn baml_rt_pkg_init_end(worker: *mut OSWorkerHeader, pkg_i
     }
 }
 
-// ============================================================================
-// High-Level Dynamic Dependency-Graph Runner (for Dynamic Loaders / Grafters)
-// ============================================================================
-
-/// Descriptor for one dynamically loaded / grafted package supplied to
-/// [`ensure_package_initialized`].
 #[derive(Clone, Copy)]
 pub struct DynamicPackageDesc<'a> {
-    /// Package ID (`>= static_pkg_count`, allocated via [`allocate_dynamic_package_id`]).
     pub pkg_id: u32,
-    /// `true` if this package has its own `$init` body (re-entering it on the same
-    /// [`BexTask`] raises `InitCycle`); `false` for passthrough/prelude packages.
     pub has_own_init: bool,
-    /// Direct dependency package IDs. Any `dep < static_pkg_count` short-circuits
-    /// at zero cost once static init has completed.
     pub dependencies: &'a [u32],
-    /// Optional `$init` routine executed once all `dependencies` are initialized.
     pub init_fn: Option<ProgramInitFn>,
 }
 
-/// Helper for Rust-written child [`BexTask`] trampolines: executes `f(worker, args, arg_count, out)`
-/// returning the live post-migration `*mut OSWorker`, and updates the pinned worker
-/// register (`x21` / `r15`) before returning to `baml_rt_task_boot_trampoline`.
 pub type RustTaskTrampolineFn = unsafe extern "C" fn(
     worker: *mut OSWorker,
     args: *const Value,
@@ -748,8 +594,6 @@ mod stackful {
     use super::PackageInitTable;
 
     impl PackageInitTable {
-        /// The stackless model never blocks the host: a caller outside any task
-        /// that finds static init still running gets an error instead.
         #[allow(clippy::unused_self)]
         pub(super) unsafe fn wait_static_outside_task(&self, worker: *mut OSWorker) {
             let worker_ref = unsafe { &mut *worker };

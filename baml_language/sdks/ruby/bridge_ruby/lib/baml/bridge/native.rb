@@ -226,8 +226,6 @@ module Baml
         end
       end
 
-      # Owns an FFI callback and copies borrowed bytes before invoking Ruby.
-      # Every exception is retained for the Ruby caller instead of crossing C.
       class BorrowedBytesCallback
         attr_reader :function
 
@@ -252,8 +250,6 @@ module Baml
           end
         end
 
-        # The generated call layer will drain this queue after callbacks and
-        # surface errors on the caller's Ruby thread.
         def pop_error
           @errors.pop(true)
         rescue ThreadError

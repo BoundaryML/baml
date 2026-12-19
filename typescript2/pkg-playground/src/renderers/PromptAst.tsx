@@ -1,7 +1,3 @@
-/**
- * Renders a $prompt_ast value — shows chat messages with roles and content.
- */
-
 import type { FC } from 'react';
 import type {
   BamlJsPromptAst,

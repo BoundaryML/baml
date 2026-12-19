@@ -1,10 +1,3 @@
-//! Sets `cfg(stackless)` for the stackless execution model.
-//!
-//! The stackless model is used on every wasm target and, for testing, on native
-//! targets built with `RUSTFLAGS="--cfg baml_stackless"`. Code that depends on
-//! the execution model tests `cfg(stackless)`; code that is genuinely
-//! wasm-specific tests `target_family = "wasm"`.
-
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(stackless)");
     println!("cargo::rerun-if-changed=build.rs");

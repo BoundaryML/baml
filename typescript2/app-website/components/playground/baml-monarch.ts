@@ -1,16 +1,10 @@
 import type { Monaco } from '@monaco-editor/react';
 import { CODE } from './code-palette';
 
-/** The Monaco theme id registered below. */
 export const BAML_THEME = 'baml-dark';
 
-/**
- * Registers a compact BAML language for Monaco: a Monarch tokenizer + the
- * brand's dark theme (`baml-dark`). Idempotent (safe to call on every mount).
- */
 let registered = false;
 
-/** Registers the BAML language and the `baml-dark` theme with Monaco, once. */
 export function registerBaml(monaco: Monaco) {
   if (registered) return;
   registered = true;
@@ -247,9 +241,6 @@ export function registerBaml(monaco: Monaco) {
         { include: '@comments' },
         { include: '@strings' },
         { include: '@attributes' },
-        // The interface view `x.upcast<T>()`: closed type arguments, then
-        // `(`. Without them `upcast` is a member (`x.upcast < n`,
-        // `x.upcast()`) and takes the rules below.
         [
           /(\.)(\s*)(upcast)(\s*)(?=<(?:[^(){};&+*\/!%^~]|\([^(){};]*\))*>\s*\()/,
           ['operator', '', 'keyword.operator.upcast', ''],
@@ -711,8 +702,6 @@ export function registerBaml(monaco: Monaco) {
     ],
   });
 
-  // The brand's dark code theme (see code-palette.ts).
-  // Red is reserved for diagnostics, so nothing healthy reads as an error.
   monaco.editor.defineTheme(BAML_THEME, {
     base: 'vs-dark',
     colors: {
@@ -722,7 +711,6 @@ export function registerBaml(monaco: Monaco) {
       'editor.lineHighlightBackground': CODE.lineHi,
       'editor.lineHighlightBorder': '#00000000',
       'editor.selectionBackground': `${CODE.keyword}40`,
-      // Bracket-pair colours would add a rainbow the palette doesn't have.
       'editorBracketHighlight.foreground1': CODE.base,
       'editorBracketHighlight.foreground2': CODE.base,
       'editorBracketHighlight.foreground3': CODE.base,
@@ -781,7 +769,6 @@ export function registerBaml(monaco: Monaco) {
   });
 }
 
-/** Monaco token rules take a hex colour without the leading `#`. */
 function hex(color: string): string {
   return color.slice(1);
 }

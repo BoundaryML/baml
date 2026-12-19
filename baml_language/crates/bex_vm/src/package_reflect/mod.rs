@@ -1,8 +1,3 @@
-//! Native implementations for the root `reflect` stdlib package.
-//!
-//! The generated trait hierarchy is built from `baml_std/reflect`, so every
-//! `rust function` declared by the package requires a Rust implementation.
-
 pub(crate) mod graft;
 pub(crate) mod reflect;
 pub(crate) mod runtime_class_builder;
@@ -47,5 +42,4 @@ mod generated {
 }
 pub use generated::*;
 
-/// The VM's native implementations for the `reflect` package.
 pub struct PackageReflectImpl;

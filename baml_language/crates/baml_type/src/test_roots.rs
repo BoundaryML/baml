@@ -1,11 +1,3 @@
-//! Test-only source roots, so unit tests can build compile-time heads
-//! ([`DeclName`]) without a compiler database.
-//!
-//! One process-wide salsa database owns the roots. The common package
-//! spellings are created up front in alphabetical order, so their ids — and
-//! therefore the canonical order of heads across packages — match the wire's
-//! name order that the tests were written against.
-
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -20,7 +12,6 @@ struct World {
     roots: HashMap<String, SourceRoot>,
 }
 
-/// Spellings every test may use, created in this (alphabetical) order.
 const PRELUDE: [&str; 8] = ["ai", "app", "baml", "dep", "me", "other", "reflect", "user"];
 
 static WORLD: LazyLock<Mutex<World>> = LazyLock::new(|| {
@@ -53,8 +44,6 @@ fn create(world: &mut World, package: &str) -> SourceRoot {
     root
 }
 
-/// The test root spelled `package`, created on first use and stable for the
-/// rest of the process.
 pub(crate) fn root(package: &str) -> SourceRoot {
     let mut world = WORLD
         .lock()
@@ -65,19 +54,14 @@ pub(crate) fn root(package: &str) -> SourceRoot {
     create(&mut world, package)
 }
 
-/// A head at the root namespace of the nameless workspace root — the
-/// compile-time counterpart of the wire's `TypeName::local`.
 pub(crate) fn local(name: Name) -> DeclName {
     DeclName::in_root(root("user"), Vec::new(), name)
 }
 
-/// The shape of the wire constructor `QualifiedTypeName::new(pkg, ns, name)`,
-/// so a test written against it reads the same with a test root.
 pub(crate) fn new(package: Name, namespace: Vec<Name>, name: Name) -> DeclName {
     DeclName::in_root(root(package.as_str()), namespace, name)
 }
 
-/// The language-root table over the test roots.
 pub(crate) fn lang() -> LangRoots {
     LangPackage::ALL
         .into_iter()
@@ -86,17 +70,14 @@ pub(crate) fn lang() -> LangRoots {
         })
 }
 
-/// `Class(name)` at the nameless workspace root, no type args.
 pub(crate) fn class(name: &str) -> Ty {
     Ty::Class(local(Name::new(name)), Box::new([]))
 }
 
-/// `Class(name, args)` at the nameless workspace root.
 pub(crate) fn class_with_args(name: &str, args: Vec<Ty>) -> Ty {
     Ty::Class(local(Name::new(name)), args.into())
 }
 
-/// The alias-equivalence context over `aliases` with the test language roots.
 pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> AliasEquivCtx<'_> {
     AliasEquivCtx {
         aliases,

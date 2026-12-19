@@ -1,5 +1,3 @@
-//! Data-only projections used by every generated invocation and trace facade.
-
 use bex_project::{TaggedHeapHandleKind, TraceControl};
 use bridge_ctypes::{
     CffiHandleTableEntry, HANDLE_TABLE, TableKey, TraceReservationHandle, WireHandle,
@@ -18,9 +16,6 @@ fn invalid(message: &str) -> BridgeError {
     BridgeError::InvocationProtocol(message.into())
 }
 
-/// The trace control the engine reference keyed `key` names, as a reference
-/// to an object of `runtime`: the reference carries the control's payload, so
-/// this reads no heap and never waits. `what` names the control for refusals.
 pub(crate) fn trace_control(
     runtime: &dyn bex_project::Bex,
     key: u64,
@@ -46,8 +41,6 @@ pub(crate) fn trace_control(
 }
 
 pub fn trace_selection(call_id: u64, key: u64) -> Result<(Vec<u8>, Option<u64>), BridgeError> {
-    // Read through the call's own runtime: a reservation belongs to the
-    // recording scope it was made in.
     let owner = crate::CALL_ALLOCATIONS.owner(call_id)?;
     let reservation = match trace_control(&*owner, key, "a generated trace selection")? {
         TraceControl::Options(options) => {
@@ -87,8 +80,6 @@ pub fn trace_selection(call_id: u64, key: u64) -> Result<(Vec<u8>, Option<u64>),
         }
         TraceControl::Reservation(reservation) => reservation,
     };
-    // The typed capability pins the owner during preparation. The engine also
-    // validates the reservation's original recording scope before admission.
     let key = HANDLE_TABLE
         .insert(CffiHandleTableEntry::TraceReservation(
             TraceReservationHandle { owner, reservation },
@@ -154,14 +145,12 @@ pub fn invocation_context(key: u64) -> Result<Vec<u8>, BridgeError> {
     .encode_to_vec())
 }
 
-/// Clone each owned occurrence before a generated token escapes its dispatch.
 pub fn clone_outbound(value: &BamlOutboundValue) -> Result<BamlOutboundValue, BridgeError> {
     fn clone_refs(
         value: &mut BamlOutboundValue,
         owned: &mut Vec<TableKey>,
     ) -> Result<(), BridgeError> {
         match value.value.as_mut() {
-            // A host value is the engine's reference; the token borrows nothing of it.
             Some(Value::HandleValue(handle)) => match WireHandle::try_from(&*handle) {
                 Ok(WireHandle::Engine(key)) => {
                     let cloned = HANDLE_TABLE

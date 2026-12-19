@@ -1,20 +1,3 @@
-// Boot the app in a real browser and sit a short practice sitting.
-//
-// Everything else in this app is checked by the compiler or by the quiz's own
-// BAML suite. What neither can tell us is whether the two WebAssembly modules
-// actually load in a page and talk to each other, whether what crosses the
-// bridge comes back whole, and whether a sitting survives a reload -- the
-// parts most likely to break and the least likely to break loudly.
-//
-// It drives the dev server rather than a built bundle, because the dev server
-// is what a person runs and it is the stricter of the two: only it enforces
-// which paths outside the app root may be served, and the bridge's
-// WebAssembly is one of them.
-//
-// The sitting is asked for by session, so it is the same sitting every run:
-// the same questions in the same order, of both kinds, and a failure here is
-// a change in the quiz rather than a roll of the dice.
-
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
@@ -25,28 +8,17 @@ const CASES = 8;
 const URL = `http://localhost:${PORT}/?session=${SESSION}`;
 const WAIT = { timeout: 120000 };
 
-/**
- * Start the dev server. It is handed back as soon as it is spawned, before
- * anything waits on it, because a server that never says it is ready is
- * still running and still has to be stopped.
- */
 function startServer() {
   return spawn(
     'pnpm',
     ['exec', 'vite', '--port', String(PORT), '--strictPort'],
     {
-      // Its own process group. `vite` spawns esbuild, and signalling only the
-      // process we spawned leaves those children alive holding the stdio
-      // pipes we opened, which keeps node's event loop alive long after the
-      // run is over: CI cancelled a job thirty-two minutes after this script
-      // had printed its success line.
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
 }
 
-/** Wait until `server` is listening, or fail saying why it is not. */
 function listening(server) {
   const said = [];
   server.stderr.on('data', (chunk) => said.push(String(chunk)));
@@ -65,7 +37,6 @@ function listening(server) {
         resolve();
       }
     });
-    // A command that cannot be run at all is reported here, not by `exit`.
     server.on('error', fail);
     server.on('exit', (code) =>
       fail(new Error(`vite exited with ${code}: ${said.join('')}`)),
@@ -73,17 +44,13 @@ function listening(server) {
   });
 }
 
-/** Stop the server and everything it started. */
 function stopServer(server) {
-  // No pid: it was never spawned, or spawning it failed, so nothing is running.
   if (server?.pid === undefined) {
     return;
   }
   try {
-    // The negated pid is the process group: vite, esbuild, and the launcher.
     process.kill(-server.pid, 'SIGTERM');
   } catch {
-    // Already gone, which is the same outcome.
   }
 }
 
@@ -93,12 +60,10 @@ function expect(condition, message) {
   }
 }
 
-/** The text of the first element matching `selector`, trimmed. */
 async function text(page, selector) {
   return ((await page.textContent(selector)) ?? '').trim();
 }
 
-/** Wait until the progress line reads exactly `wanted`. */
 async function progress(page, wanted) {
   await page.waitForFunction(
     (w) => document.querySelector('.progress')?.textContent?.trim() === w,
@@ -107,7 +72,6 @@ async function progress(page, wanted) {
   );
 }
 
-/** The points rule as shown, so every reveal is checked against it. */
 async function ruleShown(page) {
   const line = await text(page, '.rule-line');
   const found = line.match(/^Right (\S+) · wrong (\S+) · not sure (\S+)$/);
@@ -115,7 +79,6 @@ async function ruleShown(page) {
   return { right: found[1], unsure: found[3], wrong: found[2] };
 }
 
-/** The question on screen: how many programs, and what may be said about them. */
 async function question(page) {
   await page.waitForSelector('pre.case', WAIT);
   const programs = await page.locator('.program').count();
@@ -146,21 +109,11 @@ async function question(page) {
   return { buttons: wanted, programs };
 }
 
-/**
- * Check a reveal against itself. The mark and the outcome are worked out
- * separately -- the mark by judging the answer against the case's key, the
- * outcome by asking the compiler -- so their agreement is what catches a
- * boundary that quietly loses the answer, which is how every answer once
- * read wrong. The points must follow the mark under the rule shown.
- */
 async function reveal(page, asked, said, rule) {
   await page.waitForSelector('.reveal', WAIT);
   const verdict = await text(page, '.mark');
   const points = await text(page, '.mark .points');
 
-  // Which program the compiler accepts, said two ways: the sentence, and the
-  // label on each program. For one program the label is not shown, so the
-  // sentence stands alone.
   const labels = await page.locator('.program .label').allTextContents();
   let accepted = null;
   if (asked.programs > 1) {
@@ -179,7 +132,6 @@ async function reveal(page, asked, said, rule) {
       verdict.includes(`accepts ${named}`),
       `the labels say ${named} compiles, but the reveal says: ${verdict}`,
     );
-    // The compiler's own words appear under the one it rejects.
     const panels = await page.locator('.program .compiler').allTextContents();
     expect(
       panels.length === 2,
@@ -211,8 +163,6 @@ async function reveal(page, asked, said, rule) {
     marked || verdict.startsWith('Wrong.'),
     `the reveal does not mark the answer: ${verdict}`,
   );
-  // `accepted` is the index of the program the compiler accepts, or -1 when
-  // the one program shown is rejected; the buttons are in the same order.
   const chose = asked.buttons.indexOf(said);
   const agreed =
     asked.programs > 1
@@ -236,10 +186,6 @@ async function reveal(page, asked, said, rule) {
 const complaints = [];
 let browser = null;
 let failure = null;
-// Held by the guarded region from the moment it is spawned, so every way out
-// of the region stops it -- including a server that never says it is ready.
-// One left running keeps the port, and the next run fails on it and blames
-// the app.
 let server = null;
 try {
   server = startServer();
@@ -255,8 +201,6 @@ try {
 
   await page.goto(URL, { waitUntil: 'load' });
 
-  // Three empty slots; start a practice sitting in the first, with every
-  // case that can be shown beside its opposite shown that way.
   await page.waitForSelector('button:has-text("New sitting")', WAIT);
   expect(
     (await page.locator('.slot').count()) === 3,
@@ -270,7 +214,6 @@ try {
     'label:has-text("Show two programs") select',
     String(1),
   );
-  // The button says "Loading…" until the formatter has instantiated.
   await page.waitForSelector('button:has-text("Start")', WAIT);
   await page.click('button:has-text("Start")');
 
@@ -292,7 +235,6 @@ try {
     } else {
       seen.verdicts += 1;
     }
-    // Hold back on the third, to see an abstention through to the transcript.
     const said = at === 3 ? 'Not sure' : asked.buttons[0];
     if (at === 3) {
       seen.held += 1;
@@ -300,8 +242,6 @@ try {
     await page.click(`.question .choices button:text-is("${said}")`);
     await reveal(page, asked, said, shown);
 
-    // Leave mid-sitting and come back once: the slot holds what was
-    // answered and the next case is offered again from where it stood.
     if (at === CASES - 1) {
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('button:has-text("Continue")', WAIT);
@@ -325,7 +265,6 @@ try {
     `a sitting of ${CASES} should ask both kinds of question, got ${JSON.stringify(seen)}`,
   );
 
-  // The readout, and the download it comes with.
   await page.waitForSelector('.done', WAIT);
   const readout = await text(page, '.readout');
   expect(
@@ -350,8 +289,6 @@ try {
     transcript.learner !== null && transcript.learner.knobs.practice === true,
     'the transcript does not carry what the model concluded',
   );
-  // Stamped with the commit the bridge and SDK were built from, so a file
-  // that comes back later says which bank made its cases.
   expect(
     typeof transcript.built === 'string' &&
       /^[0-9a-f]{40}$/.test(transcript.built),
@@ -370,7 +307,6 @@ try {
     `${seen.choices} questions showed two programs but the transcript records ${chosen.length}`,
   );
 
-  // A mastery sitting shows no meter: the case number, and no total.
   await page.click('button:has-text("Back to the slots")');
   await page.waitForSelector('button:has-text("New sitting")', WAIT);
   await page.locator('button:has-text("New sitting")').first().click();
@@ -386,13 +322,6 @@ try {
     `the second slot does not hold the mastery sitting: ${second}`,
   );
 
-  // Who marks the reasoning. A key is kept in session storage, which is the
-  // tab, so these seed and clear it there. With no key the learner marks their own, which
-  // is the fallback; with one set, the sitting asks for reasons and says the
-  // judge will read them. The judgement itself is a call on a real key, so it
-  // is not made here: what is checked is that the page asks the right marker,
-  // that a key typed in is taken as one, and that a key stored under the
-  // older single-key shape still counts.
   await page.locator('button:has-text("New sitting")').first().click();
   await page.waitForSelector('button:has-text("Start")', WAIT);
   const asks = page.locator('label.check:has-text("Ask why")');
@@ -405,8 +334,6 @@ try {
     "with no key, asking why should be the learner's to turn on",
   );
 
-  // Typing a key is enough: the marker changes, and asking why follows it
-  // rather than having been settled before the key arrived.
   await page.click('details:has-text("Judge") summary');
   await page.fill('label:has-text("API key") input', 'sk-ant-not-a-key');
   await page.waitForFunction(
@@ -421,8 +348,6 @@ try {
     await asks.locator('input').isChecked(),
     'a key should turn on asking why, since reasons are what it reads',
   );
-  // The key is held under the provider that issued it, and the field follows
-  // the model: switching to the other provider asks for its own key.
   const anthropic = await page.evaluate(() =>
     JSON.parse(window.sessionStorage.getItem('type-quiz/judge') ?? '{}'),
   );
@@ -440,8 +365,6 @@ try {
     "the other provider's key is being shown for OpenAI",
   );
 
-  // Settings written before there was more than one provider held one key,
-  // under the model chosen then; they still count.
   await page.evaluate(() =>
     window.sessionStorage.setItem(
       'type-quiz/judge',
@@ -462,10 +385,6 @@ try {
     'a key saved in the older shape should turn on asking why',
   );
 
-  // Back to no key, and sit two cases the whole way: reasons asked for after
-  // the answer and only where there is one to give, skipped on the first and
-  // given on the second. A reason that was typed and then skipped is not a
-  // reason: nothing is marked, and nothing was sent anywhere.
   await page.evaluate(() =>
     window.sessionStorage.removeItem('type-quiz/judge'),
   );
@@ -474,8 +393,6 @@ try {
   await page.locator('button:has-text("New sitting")').first().click();
   await page.waitForSelector('button:has-text("Start")', WAIT);
   await page.click('label:has-text("Practice") input[type=radio]');
-  // A number field hands back whatever was typed. What reaches the engine is
-  // a whole number of cases inside the bounds the field advertises.
   await page.fill('label:has-text("Practice") input.count', '1.5');
   expect(
     (await page.inputValue('label:has-text("Practice") input.count')) === '1',
@@ -494,9 +411,6 @@ try {
     const skipping = at === 1;
     await progress(page, `Case ${at} of 2`);
     const one = await question(page);
-    // A reason is asked for only where there is one to give: on a rejection,
-    // or on either program of a pair. Saying a lone program compiles is asked
-    // nothing, so the answer here is the one that leads to the box.
     const explains = one.programs > 1 ? one.buttons[0] : 'It is rejected';
     await page.click(`.question .choices button:text-is("${explains}")`);
     await page.waitForSelector('.why textarea', WAIT);
@@ -540,9 +454,6 @@ try {
   }
   await page.waitForSelector('.done', WAIT);
 
-  // A browser that cannot start the quiz should say so. Both of these used to
-  // render nothing at all: the page hangs off a WebAssembly module fetched
-  // behind a top-level await, and it read `localStorage` while loading.
   const blocked = await browser.newPage();
   await blocked.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', {
@@ -554,19 +465,12 @@ try {
   });
   await blocked.goto(URL, { waitUntil: 'load' });
   await blocked.waitForSelector('button:has-text("New sitting")', WAIT);
-  // Every slot is empty, though this browser holds three sittings: the page
-  // is running on the in-memory store, not on a localStorage that worked
-  // after all.
   expect(
     (await blocked.locator('button:has-text("New sitting")').count()) === 3,
     'storage was not actually blocked, so this proves nothing',
   );
   await blocked.close();
 
-  // A browser whose session storage is unavailable keeps a judge's key in
-  // memory. It has to be ONE memory: were a fresh store made per call, the
-  // key saved from the field would be missing when the panel is next drawn,
-  // and a configured judge would silently turn into marking by hand.
   const sessionless = await browser.newPage();
   await sessionless.addInitScript(() => {
     Object.defineProperty(window, 'sessionStorage', {
@@ -593,10 +497,6 @@ try {
   );
   await sessionless.close();
 
-  // A browser that stops accepting writes part-way through a sitting keeps
-  // the sitting in memory. A slot reset after that has to be gone from the
-  // browser too: removing frees space, so the browser takes it, and a reset
-  // that only reached memory would bring the slot back on the next visit.
   const full = await browser.newPage();
   await full.addInitScript(() => {
     const write = Storage.prototype.setItem;
@@ -604,8 +504,6 @@ try {
     Storage.prototype.setItem = function (key, value) {
       if (this === window.localStorage && key.startsWith('type-quiz/slot/')) {
         slotWrites += 1;
-        // The first write, as the sitting starts, lands; every later one
-        // meets a full quota.
         if (slotWrites > 1) {
           throw new DOMException(
             'The quota has been exceeded.',
@@ -633,7 +531,6 @@ try {
     ),
     'a write the browser refused was not reported to the learner',
   );
-  // The sitting carries on rather than breaking.
   await full.click('.reveal .choices button:text-is("Next")');
   await progress(full, 'Case 2 of 3');
   await full.click('button:has-text("Leave")');
@@ -682,8 +579,6 @@ try {
 } catch (error) {
   failure = error;
 } finally {
-  // The browser first, so a page does not log the server going away; the
-  // server whatever closing the browser does.
   try {
     await browser?.close();
   } finally {
@@ -704,8 +599,4 @@ if (failure !== null) {
 if (complaints.length > 0) {
   process.exit(1);
 }
-// Explicitly, rather than by running out of work: anything still holding a
-// handle — a child that outlived its group, a socket the browser left — would
-// otherwise keep this alive until CI's own timeout, and a hang costs the
-// whole job's budget where a failure costs a minute.
 process.exit(0);

@@ -1,27 +1,3 @@
-//! C++ SDK emitter, scoped to the packaging/publishing slice (bridge-week
-//! steps 1-8): the single-header layout, namespace routing, free functions
-//! with required + optional arguments (per-function opts structs, spec D4),
-//! classes + enums with generated `codec<T>` specializations, transparent
-//! and recursive type aliases, and recursion via `baml::Box` cycle-breaking;
-//! multi-member unions as order-canonical `::baml::variant` aliases, and
-//! typed error unions via `BamlThrown`.
-//! Post-step-8 features (async, methods, callbacks, generics, streaming
-//! media/handles) are skipped and reported in a trailing
-//! header comment (no silent caps); the full implementation is preserved on
-//! the avery/bridge-cpp-full branch.
-//!
-//! Every emitted identifier comes from the typed naming system in the
-//! `naming` module: a request-collection pass walks the pool up front,
-//! `naming::CppNames::allocate` resolves projections, collisions, and
-//! generator-ident reservations once, and the emit passes carry
-//! `naming::CppName` values whose canonical C++ spelling and BAML wire
-//! identity stay paired.
-//!
-//! Output layout (spec D1):
-//!   `include/baml_sdk.h`   - the typed surface
-//!   `src/bindings.cc`      - definitions over `::baml::detail`
-//!   `src/_inlinedbaml.cc`  - embedded BAML bytecode + lazy runtime init
-
 mod naming;
 
 use std::{
@@ -37,13 +13,8 @@ use baml_sdkgen_types::{
 
 use crate::naming::{BamlFqn, CppName, CppNameKind, CppNames, GeneratorIdent, NameRequest};
 
-/// A user BAML source path as it should appear in the emitter's
-/// inlined-baml output, relative to the `baml_src/` root. Only the path is
-/// embedded (as a reference comment); the runtime payload is bytecode.
 pub type UserBamlFile = PathBuf;
 
-/// Build the C++ SDK output tree for `pool`. Returned paths are relative to
-/// the `baml_sdk/` output root.
 pub fn to_source_code_with_bytecode(
     pool: &SymbolPool,
     user_baml_files: &[UserBamlFile],
@@ -74,15 +45,11 @@ fn to_source_code_with_optional_metadata(
 ) -> HashMap<PathBuf, String> {
     let mut skipped: Vec<String> = Vec::new();
 
-    // Every identifier the output can contain is requested and allocated
-    // before any emission: collisions and reservations resolve over the
-    // full request set, so no pass can destabilize another pass's names.
     let names = CppNames::allocate(&collect_requests(pool));
 
     let mut pool_names: Vec<_> = pool.keys().collect();
     pool_names.sort();
 
-    // Pass 1: enums (no dependencies).
     let mut enums: Vec<EmittedEnum> = Vec::new();
     let mut emitted_types: BTreeSet<Name> = BTreeSet::new();
     for name in &pool_names {
@@ -95,9 +62,6 @@ fn to_source_code_with_optional_metadata(
         }
     }
 
-    // Pass 2: classes, recursive-alias wrapper structs, and `using`
-    // aliases, to a fixed point so declaration dependencies resolve in
-    // emission (= declaration) order.
     let emit_type = |name: &Name,
                      emitted_types: &BTreeSet<Name>,
                      boxed: &BTreeSet<Name>|
@@ -161,26 +125,9 @@ fn to_source_code_with_optional_metadata(
             break;
         }
     }
-    // Leftovers are cycles (or depend on one): every class in the set counts
-    // as available, and in-cycle class references are boxed (baml::Box needs
-    // only a forward declaration). Classes that still fail depend on a
-    // genuinely skipped type and are reported.
     if !pending.is_empty() {
-        // A member that fails to emit invalidates the Box references other
-        // cycle members already resolved against it, so survivors re-emit
-        // from scratch until a round completes with no failures.
         let mut cycle_set: BTreeSet<Name> = pending.iter().map(|n| (*n).clone()).collect();
         loop {
-            // Only forward-declarable members may be assumed available: a
-            // struct (and a recursive alias's wrapper struct) can be named
-            // through `baml::box` ahead of its definition. A NON-recursive
-            // alias emits a `using`, which cannot be forward-declared, so it
-            // has to be declared before anything that names it. Seeding it
-            // here let a struct that names it win `cycle_set`'s alphabetical
-            // order (`ChatMessage` sorts before `ChatMessageContent`) and
-            // emit a use of an undeclared alias. Instead the plain aliases
-            // stay unavailable and the inner loop below settles the real
-            // order.
             for name in &cycle_set {
                 if is_plain_alias(pool, name) {
                     emitted_types.remove(name);
@@ -190,8 +137,6 @@ fn to_source_code_with_optional_metadata(
             }
             let mut round = Vec::new();
             let mut failed = Vec::new();
-            // Inner fixed point: `using` declarations (and whatever names
-            // them) land in dependency order rather than name order.
             let mut cycle_pending: Vec<&Name> = cycle_set.iter().collect();
             loop {
                 let mut progressed = false;
@@ -231,15 +176,6 @@ fn to_source_code_with_optional_metadata(
         }
     }
 
-    // Pass 3: methods, against the final emitted type set. Structs may be
-    // referenced before their definitions thanks to the forward-declaration
-    // block, but aliases cannot be forward-declared and standard-library
-    // containers generally require their element types to be complete.
-    //
-    // Track definitions in the exact order render_header uses. A method that
-    // would store an incomplete type in its nested opts struct (or name a
-    // later alias) is omitted rather than making the entire generated SDK
-    // ill-formed.
     let mut complete_types = BTreeSet::new();
     for emitted in &mut classes {
         let EmittedType::Class(class) = emitted else {
@@ -305,7 +241,6 @@ fn to_source_code_with_optional_metadata(
         complete_types.insert(class.pool_name.clone());
     }
 
-    // Pass 4: free functions over the emitted type set.
     let mut fns_by_namespace: BTreeMap<Vec<String>, Vec<EmittedFn>> = BTreeMap::new();
     for name in &pool_names {
         let Symbol::Function(function) = &pool[*name] else {
@@ -358,10 +293,6 @@ fn to_source_code_with_optional_metadata(
     out
 }
 
-/// `CMake` integration: consumers `add_subdirectory(baml_sdk)` and link
-/// `baml::sdk`. Static content -- the generated source layout never varies.
-/// `CMake` is optional; any build system that passes one include path and
-/// compiles the two sources works (see `sdks/cpp/README.md`).
 const CMAKE_LISTS: &str = "\
 # Generated by sdkgen_cpp - do not edit.
 # Usage: add_subdirectory(baml_sdk) then target_link_libraries(app baml::sdk).
@@ -393,9 +324,6 @@ target_link_libraries(baml_sdk
   PUBLIC protobuf::libprotobuf-lite Threads::Threads ${CMAKE_DL_LIBS})
 ";
 
-/// The generated protobuf sources for the CFFI wire schema, vendored into
-/// every generated SDK. Embedded gzipped (see build.rs): the plain text is
-/// ~1.9 MB and `baml-cli` carries every generator under a size gate.
 const PB_SOURCES: &[(&str, &[u8])] = &[
     (
         "include/baml_bridge/cffi/v1/baml_handle.pb.h",
@@ -440,11 +368,6 @@ fn gunzip(name: &str, gz: &[u8]) -> String {
     out
 }
 
-/// The bridge runtime headers, vendored verbatim into every generated SDK
-/// (embedded at emitter build time, so headers and generator are the same
-/// version by construction). The generated tree is self-contained source;
-/// the only external artifact is the shared runtime library the bridge
-/// dlopens at first use.
 const BRIDGE_HEADERS: &[(&str, &str)] = &[
     (
         "cmake/fetch_protobuf.cmake",
@@ -536,26 +459,13 @@ const BRIDGE_HEADERS: &[(&str, &str)] = &[
     ),
 ];
 
-// ---------------------------------------------------------------------------
-// Name requests
-// ---------------------------------------------------------------------------
-
-/// Member name of the synthesized per-callable opts struct within its
-/// callable's identity.
 const OPTS_MEMBER: &str = "opts";
 
-/// Member name of the synthesized async sibling within its callable's
-/// identity.
 const ASYNC_MEMBER: &str = "async";
 
-/// One typed request per identifier any emit pass may need. Mirrors the
-/// pool-level skip filters (`pkg`, legacy `$` companions); symbols that
-/// only emission can rule out (unsupported field types, broken cycles) still
-/// get allocations, which are simply never rendered.
 fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
     let mut requests = BTreeSet::new();
     for (name, symbol) in pool {
-        // Post-step-8 symbols never allocate names.
         if skip_symbol(name) {
             continue;
         }
@@ -572,7 +482,7 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
             }
             Symbol::Class(class_def) => {
                 if !class_def.generic_params.is_empty() {
-                    continue; // generics disabled (post-step-8)
+                    continue;
                 }
                 request_namespace_segments(&mut requests, name);
                 requests.insert(NameRequest::new(BamlFqn::symbol(name), CppNameKind::Class));
@@ -596,7 +506,7 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
                     .chain(&class_def.instance_methods)
                 {
                     if !method.generic_params.is_empty() {
-                        continue; // generic methods (post-step-8)
+                        continue;
                     }
                     let method_fqn = BamlFqn::member(name, method.name.as_str());
                     requests.insert(NameRequest::new(method_fqn.clone(), CppNameKind::Method));
@@ -606,7 +516,7 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
             }
             Symbol::Function(function) => {
                 if !function.generic_params.is_empty() {
-                    continue; // generics disabled (post-step-8)
+                    continue;
                 }
                 request_namespace_segments(&mut requests, name);
                 let fqn = BamlFqn::symbol(name);
@@ -614,9 +524,6 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
                 requests.insert(async_request(&fqn, function));
                 request_callable_members(&mut requests, &fqn, function);
             }
-            // Non-recursive aliases emit a `using` declaration; recursive
-            // aliases emit a named wrapper struct that breaks the type
-            // recursion (an alias-declaration cannot reference itself).
             Symbol::TypeAlias(alias) => {
                 request_namespace_segments(&mut requests, name);
                 if alias.recursive {
@@ -634,11 +541,6 @@ fn collect_requests(pool: &SymbolPool) -> BTreeSet<NameRequest> {
     requests
 }
 
-/// One request per namespace segment, each scoped by its parent path, so
-/// segment names allocate top-down. Segments come from the pkg-aware source
-/// path (`baml`/`vendor/<pkg>` prefixes included) and are
-/// anchored in the `user` package so identical C++ scopes dedupe across
-/// packages.
 fn request_namespace_segments(requests: &mut BTreeSet<NameRequest>, name: &Name) {
     let segments = naming::source_ns(name);
     for depth in 0..segments.len() {
@@ -657,8 +559,6 @@ fn request_namespace_segments(requests: &mut BTreeSet<NameRequest>, name: &Name)
     }
 }
 
-/// Parameters and (when optional parameters exist) the synthesized opts
-/// struct + setters of one callable.
 fn request_callable_members(
     requests: &mut BTreeSet<NameRequest>,
     fqn: &BamlFqn,
@@ -725,8 +625,6 @@ mod injected_argument_tests {
 
     #[test]
     fn unit_return_is_a_void_function() {
-        // A function returning the unit type (`null`, also spelled `void`) is
-        // a C++ `void` function, never one returning `std::monostate`.
         let unit = Ty::Null;
         let name = Name::new(BaseName::new("user"), vec![], BaseName::new("settle"));
         let function = Function {
@@ -815,11 +713,6 @@ mod injected_argument_tests {
     }
 }
 
-/// Legacy `$`-suffixed companion functions are not part of the host surface;
-/// callable `@spec`/`@stream` companions continue to ordinary function
-/// emission.
-/// Whether the class `name` is a host's own value, which crosses as the
-/// host's handle to it: an instance is the runtime's `::baml::host_value`.
 fn is_host_value(pool: &SymbolPool, name: &Name) -> bool {
     match pool.get(name) {
         Some(Symbol::Class(class_def)) => match class_def.crossing {
@@ -839,45 +732,26 @@ fn skip_symbol(name: &Name) -> bool {
     name.name().as_str().contains('$')
 }
 
-/// Whether `name` is a NON-recursive type alias, i.e. one that emits a
-/// `using` declaration. Unlike a struct (or a recursive alias's wrapper
-/// struct) a `using` cannot be forward-declared, so every use of it must
-/// follow its declaration.
 fn is_plain_alias(pool: &SymbolPool, name: &Name) -> bool {
     matches!(pool.get(name), Some(Symbol::TypeAlias(alias)) if !alias.recursive)
 }
 
-/// The name request for a free function. Shared between collection and
-/// emission so the lookup key cannot drift.
 fn function_request(name: &Name) -> NameRequest {
     NameRequest::new(BamlFqn::symbol(name), CppNameKind::Function)
 }
 
-/// The synthesized `value` field request of a recursive-alias wrapper
-/// struct. Shared between collection and emission so the lookup key cannot
-/// drift.
 fn alias_value_field_request(alias: &Name) -> NameRequest {
     NameRequest::synthesized(BamlFqn::member(alias, "value"), CppNameKind::Field, "value")
 }
 
-/// The request for a callable's synthesized opts struct. Shared between
-/// collection and emission so the lookup key cannot drift.
 fn opts_request(callable: &BamlFqn, function: &Function) -> NameRequest {
     NameRequest::synthesized(
         callable.child(OPTS_MEMBER),
         CppNameKind::OptsStruct,
-        // Verbatim source spelling + "Opts" (probe -> probeOpts): the other
-        // bridges never re-case user names (Python kwargs and TS's inline
-        // $opts never even mint a type); C++ needs a name only because the
-        // struct must be constructible.
         &format!("{}_opts", function.name.as_str()),
     )
 }
 
-/// The request for a callable's async sibling. Shared between collection
-/// and emission so the lookup key cannot drift. Verbatim source spelling +
-/// "Async" (probe -> probeAsync), following the opts-struct convention:
-/// user names are never re-cased, only suffixed.
 fn async_request(callable: &BamlFqn, function: &Function) -> NameRequest {
     NameRequest::synthesized(
         callable.child(ASYNC_MEMBER),
@@ -886,8 +760,6 @@ fn async_request(callable: &BamlFqn, function: &Function) -> NameRequest {
     )
 }
 
-/// The request for one opts-struct setter. Shared between collection and
-/// emission so the lookup key cannot drift.
 fn setter_request(callable: &BamlFqn, param: &str) -> NameRequest {
     NameRequest::synthesized(
         callable.child(OPTS_MEMBER).child(param),
@@ -896,8 +768,6 @@ fn setter_request(callable: &BamlFqn, param: &str) -> NameRequest {
     )
 }
 
-/// The allocated C++ namespace path for a symbol, as owned segments for the
-/// namespace open/close renderers and the free-function grouping key.
 fn allocated_namespace(names: &CppNames, name: &Name) -> Vec<String> {
     let source: Vec<Box<str>> = naming::source_ns(name);
     names
@@ -907,10 +777,6 @@ fn allocated_namespace(names: &CppNames, name: &Name) -> Vec<String> {
         .collect()
 }
 
-/// Doc rollup shared by classes and enums: summary, then an
-/// `Attributes:`/`Members:` section listing every member when at least one
-/// member carries a doc (documented as `name: doc`, undocumented bare).
-/// Member names are BAML source names — docs describe the BAML surface.
 fn compose_doc(
     summary: Option<&String>,
     section: &str,
@@ -937,17 +803,10 @@ fn compose_doc(
     if doc.is_empty() { None } else { Some(doc) }
 }
 
-// ---------------------------------------------------------------------------
-// Enums
-// ---------------------------------------------------------------------------
-
 struct EmittedEnum {
     ns: Vec<String>,
     name: CppName,
     doc: Option<String>,
-    /// (allocated enumerator, BAML variant *value* on the wire). The wire
-    /// value comes from the pool's `EnumVariant.value`, not from the variant
-    /// name the enumerator was allocated from.
     variants: Vec<(CppName, String)>,
 }
 
@@ -984,29 +843,11 @@ fn emit_enum(names: &CppNames, name: &Name, enum_def: &Enum) -> EmittedEnum {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Classes
-// ---------------------------------------------------------------------------
-
-/// How a class's instances appear to a host, decided by the class's
-/// [`ClassCrossing`].
 enum ClassForm<'a> {
-    /// Plain data, read and built by these fields.
     Fields(&'a [ClassProperty]),
-    /// The engine's instance, held by reference: the declared fields are the
-    /// runtime's own internals and never reach the host.
     Opaque,
-    /// A value carried by a wire arm of its own (media, a prompt): an
-    /// instance is the runtime's value type ([`translate_ty`] names it), so
-    /// the class contributes only a scope for its static methods.
     Carried,
-    /// A live capability (`ai.stream.Stream`, `ai.FunctionSpec`): an
-    /// instance is the runtime's generic proxy ([`translate_ty`] names it),
-    /// and the class contributes nothing.
     Proxied,
-    /// A host's own value (`baml.host.Value`): an instance is the host's
-    /// handle to it, the runtime's `::baml::host_value` ([`translate_ty`]
-    /// names it), and the class contributes nothing.
     Handle,
 }
 
@@ -1025,28 +866,14 @@ struct EmittedField {
     ty: String,
 }
 
-/// What an emitted struct holds, which decides its equality and its codec.
 enum EmittedShape {
-    /// A class crossing by its fields: public fields, structural equality,
-    /// and a field-by-field `class_value` codec.
     Fields(Vec<EmittedField>),
-    /// A recursive-alias wrapper struct: one `value` field holding the
-    /// alias's resolved type, structural codec (aliases have no wire
-    /// identity), no methods.
     AliasWrapper(EmittedField),
-    /// The engine's instance, held by reference: a private engine handle, no
-    /// public constructor and no fields, equality by instance (the handle's
-    /// key), and a codec that carries the handle (`ADT_RUNTIME_VALUE`).
     Opaque,
-    /// A class carried by a wire arm of its own: a scope for its static
-    /// methods, with no fields, no instances, no equality and no codec (its
-    /// values are the runtime's own value type).
     Carried,
 }
 
 struct EmittedClass {
-    /// The pool symbol this class was emitted from (pass 3 looks methods
-    /// back up by it).
     pool_name: Name,
     ns: Vec<String>,
     name: CppName,
@@ -1057,13 +884,10 @@ struct EmittedClass {
 }
 
 impl EmittedClass {
-    /// The receiver's C++ spelling inside its own scope (no templates this
-    /// slice, so just the bare class name).
     fn self_type(&self) -> &str {
         self.name.declared()
     }
 
-    /// The struct's public data members, in declaration order.
     fn fields(&self) -> &[EmittedField] {
         match &self.shape {
             EmittedShape::Fields(fields) => fields,
@@ -1073,8 +897,6 @@ impl EmittedClass {
     }
 }
 
-/// Ok(None) = not emittable *yet* (a field references a class not emitted so
-/// far); the fixed-point loop retries. Err = never emittable in this slice.
 fn emit_class(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1083,7 +905,6 @@ fn emit_class(
     emitted_types: &BTreeSet<Name>,
     boxed: &BTreeSet<Name>,
 ) -> Result<Option<EmittedClass>, String> {
-    // The properties a host sees, which are also the ones documented.
     let (shape, properties) = match class_form(class_def) {
         ClassForm::Fields(properties) => {
             let mut fields = Vec::new();
@@ -1117,12 +938,6 @@ fn emit_class(
             return Err("crosses as the runtime's handle type, never as a struct".to_string());
         }
     };
-    // Method optional params become arg<T> fields on opts structs nested in
-    // this class's body, so their types must be complete (= defined
-    // earlier) too. Delay the class while such a dep is merely
-    // not-yet-emitted; once the cycle pass runs (boxed non-empty), stop
-    // blocking -- a dep that still cannot resolve there means pass 3 skips
-    // that method, so no opts struct references it.
     if boxed.is_empty() {
         for method in class_def
             .static_methods
@@ -1157,12 +972,6 @@ fn emit_class(
     }))
 }
 
-/// A recursive type alias as a named wrapper struct: `type RecList = int |
-/// RecList[]` becomes `struct RecList { variant<int64_t,
-/// vector<Box<RecList>>> value; }`. Self-references (and any in-cycle
-/// references) are boxed by the same cycle machinery classes use; the
-/// codec is structural (encode/decode the resolved type, wrapping and
-/// unwrapping `value`) because aliases carry no wire identity.
 fn emit_alias_wrapper(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1194,15 +1003,11 @@ fn emit_alias_wrapper(
     }))
 }
 
-/// A named type as it interleaves in declaration order: a struct (class or
-/// recursive-alias wrapper) or a `using` declaration.
 enum EmittedType {
     Class(EmittedClass),
     Using(EmittedUsing),
 }
 
-/// A non-recursive type alias as a `using` declaration. A `using` is a pure
-/// synonym, so no codec is emitted: `codec<Alias>` *is* `codec<Target>`.
 struct EmittedUsing {
     pool_name: Name,
     ns: Vec<String>,
@@ -1210,9 +1015,6 @@ struct EmittedUsing {
     target: String,
 }
 
-/// A non-recursive type alias: `type StringList = string[]` becomes
-/// `using StringList = std::vector<std::string>;`. It joins the class
-/// fixed point so the declaration lands after the types its target names.
 fn emit_alias_using(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1241,55 +1043,33 @@ fn emit_alias_using(
     }))
 }
 
-// ---------------------------------------------------------------------------
-// Callables (free functions)
-// ---------------------------------------------------------------------------
-
 struct EmittedParam {
     name: CppName,
     ty: String,
-    /// For a callable-typed parameter, what its binding registers the host
-    /// callable with (`encode_callable` instead of a codec).
     callable: Option<EmittedCallable>,
 }
 
-/// What a callable-typed parameter's binding states about the host callable
-/// it registers.
 struct EmittedCallable {
-    /// The callable's declared BAML param names in declared order ("" for
-    /// unnamed required params); keys supplied optional args on dispatch.
     names: Vec<String>,
-    /// The C++ expression of the callable's throws type, stated beside its
-    /// handle: `unknown` for a throws clause the declaration left open (an
-    /// implicit effect parameter; a host callable may throw anything).
     throws: String,
 }
 
-/// An optional parameter, rendered as an `Arg<type>` field on the opts
-/// struct together with its synthesized setter.
 struct EmittedOptParam {
     name: CppName,
-    /// Normalized C++ type (the `Arg<...>` wrapper is added at render time).
     ty: String,
     setter: CppName,
 }
 
 struct EmittedFn {
     name: CppName,
-    /// The async sibling's allocated name (`{name}Async`).
     async_name: CppName,
-    /// The BAML FQN the runtime call dispatches on (the wire symbol);
-    /// never derived from C++ spellings.
     call_fqn: String,
     ret: String,
     params: Vec<EmittedParam>,
     opt_params: Vec<EmittedOptParam>,
-    /// Opts struct name, when `opt_params` is non-empty.
     opts_name: Option<CppName>,
     doc: Option<String>,
     raises: Vec<String>,
-    /// The declared throws set as a `::baml::variant<...>` spelling, when
-    /// every member translates; `None` uses the untyped `error` path.
     thrown: Option<String>,
 }
 
@@ -1306,10 +1086,6 @@ fn emit_callable(
     let mut params = Vec::new();
     let mut opt_params = Vec::new();
     for arg in function.arguments.iter().filter(|arg| !arg.injected) {
-        // Top-level callable parameters cross as host callables
-        // (std::function), receiving any closure argument as a
-        // ::baml::function; callables nested in other types stay
-        // unsupported (translate_ty rejects them).
         let mut callable = None;
         let ty = if let Ty::Function {
             params: callable_params,
@@ -1412,11 +1188,6 @@ fn emit_callable(
         Some(ty) => vec![unqualified_leaf_name(ty)],
     };
 
-    // The declared throws set as a C++ type for the typed error path:
-    // always spelled as a ::baml::variant (a single thrown type wraps into a
-    // one-alternative Union) so every catch site reads uniformly via
-    // baml::match. A throws set this slice cannot translate falls back to
-    // the untyped untyped error path (None -> call_sync's ThrownU = void).
     let thrown = function.throws.as_ref().and_then(|ty| {
         match translate_ty(pool, names, ty, emitted_types, &BTreeSet::new()) {
             Translated::Cpp(t) => {
@@ -1436,9 +1207,6 @@ fn emit_callable(
         Some(names.get(&opts_request(fqn, function)).clone())
     };
 
-    // The runtime dispatches on the BAML FQN: for methods that is the
-    // class's wire symbol plus the method's source member token, never a
-    // C++ name.
     let call_fqn = if kind == CppNameKind::Method {
         let member = fqn.members.last().expect("method identity has a member");
         format!("{}.{member}", name.wire())
@@ -1460,12 +1228,6 @@ fn emit_callable(
     })
 }
 
-/// A callable-typed parameter as `std::function<Ret(Slots...)>` plus its
-/// declared BAML param names ("" for unnamed). Optional callable params
-/// (`y?: int`) become `arg` slots, so an argument BAML omits materializes
-/// as an unset `arg` and the host's own default applies. A function-typed
-/// param is a BAML closure the callback receives, spelled as
-/// [`translate_received_function_ty`] gives it.
 fn translate_callable_ty(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1514,11 +1276,6 @@ fn translate_callable_ty(
     ))
 }
 
-/// A BAML closure the host receives, as `::baml::function<Ret(Args...)>`:
-/// one a BAML function returns, or one BAML hands a host callback as an
-/// argument. Calling it sends its arguments back to BAML, so each parameter
-/// must be a required value the codecs encode; a function-typed or optional
-/// parameter is unsupported.
 fn translate_received_function_ty(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1561,14 +1318,6 @@ fn unqualified_leaf_name(ty: &Ty) -> String {
     }
 }
 
-/// Returns why `function` cannot be declared inside a class at its current
-/// point in the generated header.
-///
-/// Ordinary parameters and returns only declare functions; their bodies and
-/// codec instantiations are emitted after every class definition. Optional
-/// arguments are different: each is stored as `arg<T>` in an in-class opts
-/// struct, so completeness-sensitive outer types must be rejected there.
-/// C++ `using` aliases also have no forward-declaration syntax in any context.
 fn in_class_declaration_issue(
     pool: &SymbolPool,
     function: &Function,
@@ -1637,20 +1386,12 @@ fn undeclared_alias_issue(
     }
 }
 
-/// Returns the incomplete nominal type that prevents `ty` from being stored
-/// as `arg<ty>` in an in-class opts struct.
-///
-/// Propagating through every BAML container is deliberately conservative
-/// across libstdc++, libc++, and MSVC: opts structs are concrete data members,
-/// not mere function declarations, and must be valid at the point rendered.
 fn incomplete_stored_type_issue(
     pool: &SymbolPool,
     ty: &Ty,
     complete_types: &BTreeSet<Name>,
 ) -> Option<String> {
     match ty {
-        // A host's own value is the runtime's `::baml::host_value`, which is
-        // always complete.
         Ty::Class(name, _) if !complete_types.contains(name) && !is_host_value(pool, name) => {
             Some(format!("stores incomplete class `{name}`"))
         }
@@ -1676,21 +1417,12 @@ fn incomplete_stored_type_issue(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Type translation
-// ---------------------------------------------------------------------------
-
 enum Translated {
     Cpp(String),
-    /// References a class that has not been emitted (yet) — retry later.
     NotYet,
     Unsupported(String),
 }
 
-/// The step-8 type table: primitives, containers, null-normalized
-/// optionals, emitted classes/enums, named aliases, and boxed cycle
-/// references. Everything else is unsupported here and the surrounding
-/// symbol is skipped (reported, not silently dropped).
 fn translate_ty(
     pool: &SymbolPool,
     names: &CppNames,
@@ -1708,11 +1440,6 @@ fn translate_ty(
         Ty::Bigint => "::baml::bigint".to_string(),
         Ty::Media(kind) => media_cpp_type(*kind).to_string(),
         Ty::Literal(lit, ..) => {
-            // Literal types are singleton ::baml::lit types (each distinct
-            // value a distinct C++ type), spelled as char packs / typed
-            // scalars directly -- the BAML_LIT macro family is user-side
-            // sugar only. Float literals stay widened: float NTTPs are
-            // C++20 and BAML has no float literal types in practice.
             match lit {
                 baml_base::Literal::Int(v) => format!("::baml::lit<{}>", lit_int_spelling(*v)),
                 baml_base::Literal::Bigint(_) => "::baml::bigint".to_string(),
@@ -1728,12 +1455,6 @@ fn translate_ty(
             return Translated::Unsupported(format!("TypeVar {name} (generics post-step-8)"));
         }
         Ty::TypeAlias(name) => {
-            // Aliases render by name once declared: recursive aliases
-            // reference their wrapper struct like a class (boxed inside
-            // their own cycle, since the box needs only the forward
-            // declaration); non-recursive aliases reference their `using`
-            // declaration, which cannot be forward-declared, so uses wait
-            // for the declaration itself.
             let Some(Symbol::TypeAlias(alias)) = pool.get(name) else {
                 return Translated::Unsupported(format!("unresolved alias {name}"));
             };
@@ -1776,9 +1497,6 @@ fn translate_ty(
                 Translated::NotYet
             };
         }
-        // An enum-variant type (`Sentiment.Positive`) is a singleton Lit
-        // over the enum value, so unions of variants dispatch and match
-        // per-variant at compile time.
         Ty::EnumVariant(name, variant) => {
             return if emitted_types.contains(name) {
                 let enum_path = names
@@ -1800,8 +1518,6 @@ fn translate_ty(
             let Some(Symbol::Class(class_def)) = pool.get(name) else {
                 return Translated::Unsupported(format!("unresolved class {name}"));
             };
-            // A class whose values cross by a rule of their own is the
-            // runtime's type for that rule, whatever the class is named.
             let proxied = |proxy: &str| match args.as_ref() {
                 [arg] => match translate_ty(pool, names, arg, emitted_types, boxed) {
                     Translated::Cpp(ty) => Translated::Cpp(format!("::baml::{proxy}<{ty}>")),
@@ -1818,19 +1534,14 @@ fn translate_ty(
                 ClassCrossing::Media(kind) => return carried(media_cpp_type(kind.into())),
                 ClassCrossing::FunctionSpec => return proxied("function_spec"),
                 ClassCrossing::Stream => return proxied("stream"),
-                // A host's own value is the host's handle to it.
                 ClassCrossing::HostValue => return carried("::baml::host_value"),
                 ClassCrossing::Fields | ClassCrossing::Opaque => {}
             }
-            // Type args occur only on generic-class instantiations, and
-            // generic classes never emit this slice.
             if !args.is_empty() {
                 return Translated::Unsupported(
                     "generic class instantiation (post-step-8)".to_string(),
                 );
             }
-            // Cycle members box their in-cycle class references: a Box only
-            // needs the forward declaration, so no ordering constraint.
             let base = if boxed.contains(name) || emitted_types.contains(name) {
                 names
                     .get(&NameRequest::new(BamlFqn::symbol(name), CppNameKind::Class))
@@ -1861,10 +1572,6 @@ fn translate_ty(
             return Translated::Unsupported("nested callable type".to_string());
         }
         Ty::Union(items) => {
-            // Null-normalization (spec D-unions v2): strip the null member,
-            // dedup alternatives that map to the same C++ type, emit a
-            // variant (or the bare type when one alternative remains), and
-            // wrap in optional when null was a member.
             let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
             let had_null = non_null.len() != items.len();
             let mut alternatives: Vec<String> = Vec::new();
@@ -1878,11 +1585,6 @@ fn translate_ty(
                     other => return other,
                 }
             }
-            // Multi-member unions spell ::baml::variant<...>, an
-            // order-canonical std::variant alias: the C++ type system
-            // dedups spellings (Union<A, B> == Union<B, A>), so
-            // declaration order is fine here; sorting the rendered text
-            // just keeps regenerated headers byte-stable.
             alternatives.sort();
             let inner = match alternatives.as_slice() {
                 [] => return Translated::Unsupported("empty union".to_string()),
@@ -1890,9 +1592,6 @@ fn translate_ty(
                 many => format!("::baml::variant<{}>", many.join(", ")),
             };
             if had_null {
-                // A nullable boxed recursive edge cannot be optional<Box<T>>
-                // (std::optional needs a complete T at instantiation);
-                // OptionalBox folds the null into the box itself.
                 if let Some(boxed_inner) = inner
                     .strip_prefix("::baml::box<")
                     .and_then(|rest| rest.strip_suffix('>'))
@@ -1920,7 +1619,6 @@ fn translate_ty(
     Translated::Cpp(translated)
 }
 
-/// The runtime's C++ type for a media value of `kind`.
 fn media_cpp_type(kind: baml_base::MediaKind) -> &'static str {
     match kind {
         baml_base::MediaKind::Image => "::baml::image",
@@ -1931,14 +1629,6 @@ fn media_cpp_type(kind: baml_base::MediaKind) -> &'static str {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-/// How a callable renders: a free-function declaration (defaulted opts
-/// parameter) or definition, an in-class method declaration, or an
-/// out-of-line method definition in bindings.cc (owner-qualified, no
-/// default repeated).
 #[derive(Clone, Copy)]
 enum RenderPos<'a> {
     Decl,
@@ -1949,8 +1639,6 @@ enum RenderPos<'a> {
     InstanceDef { class: &'a EmittedClass },
 }
 
-/// Which spelling of a callable renders: the synchronous form or the
-/// `{name}Async` sibling returning a `baml::Future`.
 #[derive(Clone, Copy)]
 enum FnVariant {
     Sync,
@@ -1959,9 +1647,6 @@ enum FnVariant {
 
 const FN_VARIANTS: [FnVariant; 2] = [FnVariant::Sync, FnVariant::Async];
 
-/// The async sibling's return type: the sync return wrapped in
-/// `baml::Future`, with the declared throws union as the second parameter
-/// when the function has a typed throws set.
 fn future_ret(f: &EmittedFn) -> String {
     match &f.thrown {
         Some(u) => format!("::baml::future<{}, {}>", f.ret, u),
@@ -1997,7 +1682,6 @@ fn close_namespaces(buf: &mut String, ns: &[String]) {
 }
 
 fn by_value_or_cref(ty: &str) -> String {
-    // Lit types are empty unit structs: by value.
     if ty.starts_with("::baml::lit<") {
         return ty.to_string();
     }
@@ -2007,10 +1691,6 @@ fn by_value_or_cref(ty: &str) -> String {
     }
 }
 
-/// Spells one byte of a BAML string literal as a C++ char literal for a
-/// `::baml::lit` char pack. Bytes, not code points: the pack mirrors the
-/// literal's UTF-8 encoding, matching what `BAML_LIT`'s sizeof-based
-/// expansion produces.
 fn lit_char_spelling(b: u8) -> String {
     match b {
         b'\'' => "'\\''".to_string(),
@@ -2023,9 +1703,6 @@ fn lit_char_spelling(b: u8) -> String {
     }
 }
 
-/// Spells an int literal's value as the canonical `int64_t{...}` template
-/// argument. `i64::MIN` has no valid literal spelling (the unary minus
-/// applies after the out-of-range positive literal), hence the subtraction.
 fn lit_int_spelling(v: i64) -> String {
     if v == i64::MIN {
         return "int64_t{-9223372036854775807 - 1}".to_string();
@@ -2044,7 +1721,6 @@ fn signature(f: &EmittedFn, pos: RenderPos, variant: FnVariant) -> String {
             RenderPos::Def | RenderPos::StaticDef { .. } | RenderPos::InstanceDef { .. } => "",
             RenderPos::Decl | RenderPos::StaticDecl | RenderPos::InstanceDecl => " = {}",
         };
-        // Out-of-line method definitions must qualify the nested opts type.
         let opts_ty = match pos {
             RenderPos::StaticDef { class } | RenderPos::InstanceDef { class } => {
                 format!("{}::{}", class.self_type(), opts_name.declared())
@@ -2111,11 +1787,6 @@ fn render_opts_struct(buf: &mut String, indent: &str, f: &EmittedFn) {
     let _ = writeln!(buf, "{indent}}};");
 }
 
-/// Emits one binding body: runtime init, self (for instance methods),
-/// required args, set optional args, then the call (blocking `call_sync`,
-/// or `start_call` returning the in-flight `baml::future` for the async
-/// sibling). `self_type` is the receiver's C++ spelling for instance
-/// methods.
 fn render_body(
     buf: &mut String,
     indent: &str,
@@ -2249,8 +1920,6 @@ fn render_header(
     let _ = writeln!(buf, "void {}();", GeneratorIdent::EnsureRuntime.token());
     let _ = writeln!(buf, "}}  // namespace {detail}");
 
-    // Forward declarations for the structs (`using` declarations cannot be
-    // forward-declared; alias uses wait for the declaration itself).
     let classes: Vec<&EmittedClass> = types
         .iter()
         .filter_map(|t| match t {
@@ -2273,18 +1942,12 @@ fn render_header(
         buf.push('\n');
         open_namespaces(&mut buf, &e.ns);
         push_doc(&mut buf, "", e.doc.as_ref(), &[]);
-        // Hash-valued enumerators: the value derives from the wire value, so
-        // it is stable across variant reordering and regeneration. The wire
-        // still carries names; the ordinal is identity only.
         buf.push_str("// Enumerator values: FNV-1a-64 of the wire value (reorder-stable).\n");
         let _ = writeln!(buf, "enum class {} : uint64_t {{", e.name.declared());
         let mut seen: HashMap<u64, &str> = HashMap::new();
         for (variant, value) in &e.variants {
             let hash = naming::fnv1a64(value);
             if let Some(other) = seen.insert(hash, value) {
-                // ~2^-64 within one enum; equal enumerator values would make
-                // the two variants compare equal, so this must be loud, not
-                // a suffix.
                 panic!(
                     "enum {}: FNV-1a-64 collision between variant values \
                      '{other}' and '{value}'",
@@ -2297,7 +1960,6 @@ fn render_header(
         close_namespaces(&mut buf, &e.ns);
     }
 
-    // Types are already in dependency order from the fixed-point loop.
     for t in types {
         let c = match t {
             EmittedType::Class(c) => c,
@@ -2319,7 +1981,6 @@ fn render_header(
         for f in c.static_methods.iter().chain(&c.instance_methods) {
             render_opts_struct(&mut buf, "  ", f);
         }
-        // Declarations only; the bodies live out-of-line in bindings.cc.
         for (methods, decl_pos) in [
             (&c.static_methods, RenderPos::StaticDecl),
             (&c.instance_methods, RenderPos::InstanceDecl),
@@ -2348,10 +2009,6 @@ fn render_header(
                     eq_terms.join(" && ")
                 })
             }
-            // The engine keys one instance by one handle while any reference
-            // to it is held, so two references name one instance exactly when
-            // they hold the same key. A moved-from reference holds none and
-            // equals only another that holds none.
             EmittedShape::Opaque => Some(format!(
                 "a.{state} && b.{state} ? a.{state}->key == b.{state}->key \
                  : a.{state} == b.{state}"
@@ -2369,8 +2026,6 @@ fn render_header(
         }
         match &c.shape {
             EmittedShape::Fields(_) | EmittedShape::AliasWrapper(_) => {}
-            // Only the engine mints an instance: the codec, decoding the
-            // handle it was sent, is the sole constructor.
             EmittedShape::Opaque => {
                 let _ = writeln!(
                     buf,
@@ -2382,8 +2037,6 @@ fn render_header(
                     n = c.name.declared()
                 );
             }
-            // Its values are the runtime's value type; the struct is never
-            // instantiated.
             EmittedShape::Carried => {
                 let _ = writeln!(buf, "  {}() = delete;", c.name.declared());
             }
@@ -2467,8 +2120,6 @@ fn render_invocation_definitions(buf: &mut String, classes: &[&EmittedClass]) {
     );
 }
 
-/// codec<T> specializations for the generated enums and classes. Emitted in
-/// the header (inline) so they are visible from any translation unit.
 fn render_codecs(buf: &mut String, enums: &[EmittedEnum], classes: &[&EmittedClass]) {
     buf.push_str("\nnamespace baml {\n");
 
@@ -2525,10 +2176,6 @@ fn render_codecs(buf: &mut String, enums: &[EmittedEnum], classes: &[&EmittedCla
         let fields = match &c.shape {
             EmittedShape::Fields(fields) => fields,
             EmittedShape::AliasWrapper(value) => {
-                // Structural codec: aliases have no wire identity, so the
-                // wrapper encodes/decodes its resolved type directly, wrapping
-                // and unwrapping `value`. No Ty<> specialization (an alias is
-                // not a nominal type the engine can bind a TypeVar to).
                 let inner = &value.ty;
                 let field = value.name.identifier();
                 let fqn = c.name.wire();
@@ -2547,12 +2194,7 @@ fn render_codecs(buf: &mut String, enums: &[EmittedEnum], classes: &[&EmittedCla
                 );
                 continue;
             }
-            // Its values cross as the runtime's value type, whose codec the
-            // bridge owns.
             EmittedShape::Carried => continue,
-            // The instance crosses as the engine's handle both ways: decoded
-            // from the `ADT_RUNTIME_VALUE` handle the engine sends, sent back
-            // as a clone of it.
             EmittedShape::Opaque => {
                 let fqn = c.name.wire();
                 let state = GeneratorIdent::OpaqueState.token();
@@ -2605,10 +2247,6 @@ fn render_codecs(buf: &mut String, enums: &[EmittedEnum], classes: &[&EmittedCla
             buf,
             "    value_msg.mutable_value_type()->mutable_class_ty()->set_name(\"{fqn}\");\n  }}",
         );
-        // Decode: strict field mapping (extra field or missing field = error,
-        // pydantic extra="forbid" parity), FQN-checked for precise
-        // variant-of-class dispatch. Fields land in optional locals so
-        // non-default-constructible field types (baml::Box) work.
         let _ = writeln!(
             buf,
             "  static {q} decode(const detail::pb::BamlOutboundValue& raw) {{\n    \
@@ -2685,8 +2323,6 @@ fn render_bindings(
          namespace baml_sdk {\n",
     );
 
-    // Out-of-line method definitions, owner-qualified inside the class's
-    // namespace.
     for t in types {
         let EmittedType::Class(c) = t else { continue };
         if c.static_methods.is_empty() && c.instance_methods.is_empty() {
@@ -2728,15 +2364,8 @@ fn render_bindings(
     buf
 }
 
-/// Payload bytes per generated string-literal chunk. Worst-case escaping
-/// (all octal, 4 chars/byte) keeps a chunk's literal under 33 KB -- half of
-/// MSVC's 65,535-byte string-literal cap.
 const BYTECODE_CHUNK_BYTES: usize = 8192;
 
-/// Escapes bytes into C string-literal form, protobuf-style: printable
-/// ASCII stays raw; quote, backslash, and `?` (trigraph paranoia) escape;
-/// everything else is a fixed three-digit octal escape, so a following
-/// digit can never extend it.
 fn escape_bytecode(out: &mut String, bytes: &[u8]) {
     use std::fmt::Write as _;
     for &b in bytes {
@@ -2778,13 +2407,6 @@ fn render_inlinedbaml(
         let path = rel_path.to_string_lossy().replace('\\', "/");
         let _ = writeln!(buf, "// source: {path}");
     }
-    // Bytecode as string-literal chunks (protobuf's descriptor-embedding
-    // technique): string literals lex as single tokens, so multi-megabyte
-    // payloads compile in near-linear time, where per-byte initializer
-    // lists are pathological (and blow memory on MSVC). Each chunk holds
-    // at most BYTECODE_CHUNK_BYTES payload bytes; worst-case octal
-    // escaping quadruples that, staying far under MSVC's 65,535-byte
-    // string-literal cap.
     buf.push_str("\nnamespace {\n");
     let chunks: Vec<&[u8]> = baml_bytecode.chunks(BYTECODE_CHUNK_BYTES).collect();
     for (i, chunk) in chunks.iter().enumerate() {
@@ -2821,8 +2443,6 @@ fn render_inlinedbaml(
         buf.push_str("    ;\n");
     }
     let _ = writeln!(buf, "\nvoid {}() {{", GeneratorIdent::EnsureRuntime.token());
-    // The canonical version stamped at generation time: register_bridge
-    // requires exact equality with the loaded runtime.
     let _ = writeln!(
         buf,
         "  static std::once_flag once;\n  \
@@ -2902,8 +2522,6 @@ mod bytecode_escape_tests {
 
     #[test]
     fn octal_is_fixed_width_so_digits_cannot_extend_it() {
-        // 0x01 followed by ASCII '7': a variable-width octal escape would
-        // lex as \017; three fixed digits keep them distinct.
         assert_eq!(escaped(&[0x01, b'7']), "\\0017");
         assert_eq!(escaped(&[0xff, 0x00]), "\\377\\000");
     }
@@ -3010,9 +2628,6 @@ mod opaque_class_tests {
         }
     }
 
-    /// A pool holding `reflect.Package` (declared with the runtime's
-    /// `_inner: unknown` field and one instance method) under `crossing`,
-    /// plus a free function that takes and returns one.
     fn generate(crossing: ClassCrossing) -> (String, String) {
         let package = Name::new(
             BaseName::new("user"),
@@ -3068,10 +2683,7 @@ mod opaque_class_tests {
     fn opaque_class_is_a_private_engine_handle() {
         let (header, bindings) = generate(ClassCrossing::Opaque);
 
-        // No fields, not even in the docs: they are the runtime's internals.
         assert!(!header.contains("_inner"), "{header}");
-        // The engine handle is private, and the codec, decoding the handle the
-        // engine sent, is the only constructor.
         assert!(
             header.contains(
                 " private:\n  explicit Package(std::shared_ptr<::baml::detail::capability_state> \
@@ -3081,7 +2693,6 @@ mod opaque_class_tests {
             ),
             "{header}"
         );
-        // Equal when both reference one engine instance: one key.
         assert!(
             header.contains(
                 "return a.state_ && b.state_ ? a.state_->key == b.state_->key \
@@ -3089,7 +2700,6 @@ mod opaque_class_tests {
             ),
             "{header}"
         );
-        // It crosses as the handle both ways, never as a `class_value`.
         assert!(
             header.contains("detail::encode_capability(value_msg, *v.state_);"),
             "{header}"
@@ -3102,7 +2712,6 @@ mod opaque_class_tests {
             "{header}"
         );
         assert!(!header.contains("mutable_class_value"), "{header}");
-        // Methods send it as the receiver; typed positions take and return it.
         assert!(
             bindings.contains("::baml::codec<Package>::encode(w, *this);"),
             "{bindings}"
@@ -3115,10 +2724,6 @@ mod opaque_class_tests {
         );
     }
 
-    /// A class carried by a wire arm of its own is the runtime's value type
-    /// wherever it is named, decided by its crossing rather than its name:
-    /// the struct only scopes static methods, and an instance method, which
-    /// would need a struct receiver, is reported instead.
     #[test]
     fn a_carried_class_is_the_runtimes_value_type() {
         for (crossing, value_type) in [
@@ -3152,8 +2757,6 @@ mod opaque_class_tests {
         }
     }
 
-    /// A host's own value is the runtime's handle type, `::baml::host_value`, in
-    /// every position a type names it, and its class emits nothing.
     #[test]
     fn host_value_class_is_the_host_value_handle() {
         let host_value = Name::new(
@@ -3240,7 +2843,6 @@ mod opaque_class_tests {
             "{}",
             host_value[&header]
         );
-        // The class is reported, as every class without a definition is.
         let skipped = "\n// Symbols not yet emitted by this sdkgen_cpp slice:\n\
                        //   baml.host.Value: crosses as the runtime's handle type, never as a \
                        struct\n";
@@ -3251,8 +2853,6 @@ mod opaque_class_tests {
         );
     }
 
-    /// Negative control: the same declaration crossing by its fields is a
-    /// plain struct, so the crossing alone selects the opaque shape.
     #[test]
     fn the_crossing_selects_the_opaque_shape() {
         let (header, _) = generate(ClassCrossing::Fields);

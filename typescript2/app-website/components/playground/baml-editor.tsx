@@ -12,32 +12,19 @@ import {
   shortName,
 } from './runtime';
 
-// A live BAML editor: the code is checked by the real compiler as you type, with its errors after
-// the lines they are on, hovers, inlay hints, and completions, and Run executes it in the page.
-// Each editor has its own runtime (./runtime.ts), a worker, so a page keeps awake only the editors
-// near the window (./live-code.tsx). An editor that is asleep keeps its code and its output, and
-// shows no new diagnostics until it wakes.
-//
-// Restored from the previous site's learn2/_editor/baml-editor.tsx, in this site's colours. What
-// changed: Run also calls `main` and shows what it returned, where the old editor ran tests only.
-
 type EditorInstance = Parameters<OnMount>[0];
 type MonacoNs = Parameters<OnMount>[1];
 type Decorations = ReturnType<EditorInstance['createDecorationsCollection']>;
 type TextModel = NonNullable<ReturnType<EditorInstance['getModel']>>;
-/** A position in Monaco's terms, which count lines and columns from 1. */
 type Caret = { lineNumber: number; column: number };
 
 type Status = 'running' | 'pass' | 'fail' | 'error';
-/** One line of output under the editor: a call to `main`, or a test. */
 interface Line {
   id: number;
   name: string;
   status: Status;
-  /** What `main` returned, printed. */
   value?: string;
   detail?: string;
-  /** A testset's tests, each with whether it passed. */
   tests?: { name: string; passed: boolean }[];
 }
 interface Output {
@@ -45,8 +32,6 @@ interface Output {
   finish(id: number, line: Partial<Line>): void;
 }
 
-// Monaco's providers and its Run command are registered once for the language, so each looks up
-// the cell, and the output, that belong to the model it was called for.
 const byModel = new Map<
   unknown,
   { handle: CellHandle | null; output: Output }
@@ -63,7 +48,6 @@ const kind = (severity?: number): 'error' | 'warning' | 'info' =>
       ? 'info'
       : 'error';
 
-/** An LSP hover's contents as Markdown, whichever of its shapes it came in. */
 function markdown(contents: unknown): string {
   if (contents == null) return '';
   if (typeof contents === 'string') return contents;
@@ -75,7 +59,6 @@ function markdown(contents: unknown): string {
   return c.language ? `\`\`\`${c.language}\n${c.value}\n\`\`\`` : c.value;
 }
 
-/** A returned value, printed as BAML's own literals would read. */
 function print(value: unknown, depth = 0): string {
   const pad = '  '.repeat(depth + 1);
   const end = '  '.repeat(depth);
@@ -93,7 +76,6 @@ function print(value: unknown, depth = 0): string {
     value instanceof Map
       ? [...value.entries()]
       : Object.entries(value as Record<string, unknown>);
-  // `$baml` carries the value's type: a class is printed with its name.
   const tag = entries.find(([k]) => k === '$baml')?.[1] as
     | { type?: string }
     | undefined;
@@ -103,7 +85,6 @@ function print(value: unknown, depth = 0): string {
   return `${name}{\n${fields.map(([k, v]) => `${pad}${String(k)}: ${print(v, depth + 1)},`).join('\n')}\n${end}}`;
 }
 
-/** A test's or testset's report, as an output line. */
 function report(result: RunResult): Partial<Line> {
   if (!result.ok && result.value == null) {
     return { detail: result.error, status: 'error' };
@@ -130,14 +111,11 @@ function report(result: RunResult): Partial<Line> {
   return { status: failed ? 'fail' : 'pass' };
 }
 
-/** The name a code lens runs: tests and testsets carry it under different keys. */
 function lensName(argument: unknown): string | undefined {
   const a = (argument ?? {}) as Record<string, string | undefined>;
   return a.functionName ?? a.testsetName ?? a.testName ?? a.name;
 }
 
-/** Registers the language's providers with Monaco, once: the Run lenses, hovers, inlay hints, and
- *  completions, each answered by the cell that owns the model. */
 function registerProviders(monaco: MonacoNs) {
   if (registered) return;
   registered = true;
@@ -156,8 +134,6 @@ function registerProviders(monaco: MonacoNs) {
     },
   );
 
-  // Monaco asks for a model's lenses when it opens, which is before its cell has compiled
-  // anything. This tells it to ask again once the compiler has answered.
   const lensesChanged = new monaco.Emitter<void>();
   refreshLenses = () => lensesChanged.fire();
   monaco.languages.registerCodeLensProvider('baml', {
@@ -168,13 +144,9 @@ function registerProviders(monaco: MonacoNs) {
       return {
         dispose() {},
         lenses: lenses
-          // The runtime also offers to open its playground on every function. There is no
-          // playground here, so only the lenses that run a test are kept.
           .filter((l) => l.command && !/playground/i.test(l.command.title))
           .map((l, i) => ({
             command: {
-              // Every cell's project has the same path, so the lens also says which editor's
-              // model it is in.
               arguments: [l.command?.arguments?.[0], model.uri.toString()],
               id: RUN,
               title: l.command?.title ?? '',
@@ -219,7 +191,6 @@ function registerProviders(monaco: MonacoNs) {
     provideInlayHints: async (model: TextModel) => {
       const handle = byModel.get(model)?.handle;
       if (!handle) return { dispose() {}, hints: [] };
-      // The whole document is asked for, so a short editor's hints are never filtered out.
       const last = model.getLineCount();
       const hints = await handle.inlayHints({
         end: { character: model.getLineMaxColumn(last) - 1, line: last - 1 },
@@ -243,7 +214,6 @@ function registerProviders(monaco: MonacoNs) {
     },
   });
 
-  // LSP completion kinds, by number, as Monaco names them.
   const K = monaco.languages.CompletionItemKind;
   const kinds: Record<number, number> = {
     2: K.Method,
@@ -310,20 +280,13 @@ const MARK: Record<Status, { sign: string; tone: string }> = {
 };
 
 export interface BamlEditorProps {
-  /** The code the editor starts with. */
   code: string;
-  /** The name shown above the code, such as "errors.baml". */
   filename?: string;
-  /** Whether the sample can be run here. A sample that calls a model can't: it needs an API key. */
   runnable?: boolean;
-  /** The tallest the editor grows before its code scrolls inside it, in pixels. */
   maxHeight?: number;
-  /** Whether the editor's runtime is running. Asleep, it has no worker: its code and output stay,
-   *  and it is checked again when it wakes. */
   awake?: boolean;
 }
 
-/** A live BAML editor with its output under it. */
 export default function BamlEditor({
   code,
   filename,
@@ -333,8 +296,6 @@ export default function BamlEditor({
 }: BamlEditorProps) {
   const [lines, setLines] = useState<Line[]>([]);
   const [running, setRunning] = useState(false);
-  // The editor is as tall as its code. The first height is worked out from the line count, so the
-  // page barely moves when Monaco reports the real one.
   const [height, setHeight] = useState(() =>
     Math.min(maxHeight, code.split('\n').length * 20 + 24),
   );
@@ -362,7 +323,6 @@ export default function BamlEditor({
     },
   });
 
-  /** Runs the sample: `main`, if it has one, and then each of its tests. */
   const run = useCallback(async () => {
     const cell = handle.current;
     if (!cell || busy.current) return;
@@ -371,7 +331,6 @@ export default function BamlEditor({
     setLines([]);
     const out = output.current;
     try {
-      // An edit still waiting out its 200ms is sent now, so Run never executes the code before it.
       if (timer.current) {
         clearTimeout(timer.current);
         timer.current = null;
@@ -405,7 +364,6 @@ export default function BamlEditor({
     }
   }, []);
 
-  /** Draws the compiler's diagnostics: a squiggle with a hover, and the message after the line. */
   const showDiagnostics = useCallback((diagnostics: LspDiagnostic[]) => {
     const editor = editorRef.current;
     const monaco = monacoRef.current;
@@ -433,7 +391,6 @@ export default function BamlEditor({
       diagnostics.map((d) => {
         const line = Math.min(d.range.start.line + 1, model.getLineCount());
         const k = kind(d.severity);
-        // The message after the line is cut short. The hover has all of it.
         const text =
           d.message.length > 100 ? `${d.message.slice(0, 100)}…` : d.message;
         return {
@@ -449,13 +406,11 @@ export default function BamlEditor({
         };
       }),
     );
-    // The project was rechecked, so hints that were empty before its types were known can fill in.
     refreshInlayHints?.();
     refreshLenses?.();
   }, []);
 
   const wanted = useRef(awake);
-  /** Starts the editor's runtime on its code as it is now. */
   const wake = useCallback(() => {
     const model = editorRef.current?.getModel();
     if (!model || handle.current) return;
@@ -464,7 +419,6 @@ export default function BamlEditor({
     cell.onDiagnostics(showDiagnostics);
     byModel.set(model, { handle: cell, output: output.current });
   }, [showDiagnostics]);
-  /** Ends the editor's runtime. The editor, its code, and its output stay. */
   const sleep = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -493,8 +447,6 @@ export default function BamlEditor({
     [maxHeight, wake],
   );
 
-  // The runtime follows `awake`: started when the editor comes near the window, ended when it
-  // has gone well past.
   useEffect(() => {
     wanted.current = awake;
     if (awake) wake();
@@ -504,14 +456,12 @@ export default function BamlEditor({
   const onChange = useCallback((value?: string) => {
     latest.current = value ?? '';
     if (timer.current) clearTimeout(timer.current);
-    // Edits are sent 200ms after the last keystroke, so the compiler sees a burst of typing once.
     timer.current = setTimeout(() => {
       timer.current = null;
       handle.current?.update(latest.current);
     }, 200);
   }, []);
 
-  /** On unmount, the cell's worker ends. */
   const root = useCallback((node: HTMLDivElement | null) => {
     if (!node) return undefined;
     return () => {
@@ -558,7 +508,6 @@ export default function BamlEditor({
           options={{
             automaticLayout: true,
             codeLens: runnable,
-            // Hovers and completions are drawn over the page, not clipped by the frame.
             fixedOverflowWidgets: true,
             fontFamily: MONO_FONT,
             fontSize: 13,
@@ -567,8 +516,6 @@ export default function BamlEditor({
             hover: { above: false },
             inlayHints: { enabled: 'on' },
             lineDecorationsWidth: 16,
-            // Twenty pixels a line, which is what the block is drawn at before the editor loads
-            // (./live-code.tsx).
             lineHeight: 20,
             lineNumbers: 'off',
             minimap: { enabled: false },
@@ -577,7 +524,6 @@ export default function BamlEditor({
             renderLineHighlight: 'none',
             scrollBeyondLastLine: false,
             scrollbar: {
-              // The page keeps scrolling when the pointer rests on the editor.
               alwaysConsumeMouseWheel: false,
               horizontalSliderSize: 6,
               verticalSliderSize: 6,

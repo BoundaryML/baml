@@ -1,19 +1,7 @@
-//! Playground control-flow graphs: build one function's (or test's) graph
-//! from its HIR body and inline user-function callees rustdoc-style.
-//!
-//! Salvaged from the pre-rework `ProjectDatabase` methods; every `self`
-//! became `db: &dyn baml_compiler2_hir::Db` plus the compiler-visible `files` slice the
-//! old `file_map` walks iterated. Consumed by the playground host
-//! (`requestControlFlowGraph`, run-overlay pinning).
-
 use std::collections::{HashMap, HashSet};
 
 use baml_base::SourceFile;
 
-/// Cap on the total node count of a fully-inlined control-flow graph. Callee
-/// graphs are copied into every call site, so an uncapped graph grows as
-/// `fan_out^depth` on deep call chains; once the budget is reached remaining
-/// calls stay plain call nodes.
 const CFG_EXPANSION_NODE_BUDGET: usize = 5_000;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -22,14 +10,9 @@ struct CfgExpansionCacheKey {
     active_expansions: Vec<String>,
 }
 
-/// State threaded through one top-level [`ProjectDatabase::ast_control_flow_graph`] build.
 #[derive(Default)]
 struct CfgExpansionCtx {
-    /// Functions currently being expanded (cycle guard).
     expanding: HashSet<String>,
-    /// Fully-expanded callee graphs keyed by the active expansion context.
-    /// `None` records callees with no buildable graph so they are not retried
-    /// per equivalent site.
     cache: HashMap<
         CfgExpansionCacheKey,
         Option<std::sync::Arc<baml_compiler2_visualization::control_flow::ControlFlowGraph>>,
@@ -49,8 +32,6 @@ enum CfgCallTarget<'db> {
 
 impl CfgExpansionCtx {
     fn cache_key(&self, callee_name: String) -> CfgExpansionCacheKey {
-        // The recursion guard depends on membership in `expanding`, not call
-        // order, so a sorted active set is the safe memoization context.
         let mut active_expansions = self.expanding.iter().cloned().collect::<Vec<_>>();
         active_expansions.sort();
         CfgExpansionCacheKey {
@@ -70,12 +51,6 @@ pub fn ast_control_flow_graph(
         .or_else(|| ast_test_control_flow_graph_impl(db, files, function_name, &mut ctx))
 }
 
-/// Build a graph for a statically named top-level `test "..." { ... }`
-/// declaration. New-style tests are lowered into lambdas passed to the
-/// per-file `$init_test_*` function, so they do not appear in
-/// `file_functions`. The test registry exposes their canonical names to
-/// the playground (`root[.namespace]::name`); recover the matching lambda
-/// from that synthesized registration and graph its body directly.
 fn ast_test_control_flow_graph_impl(
     db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
@@ -138,8 +113,6 @@ fn ast_test_control_flow_graph_impl(
                 };
                 let Expr::Literal(Literal::String(name)) = &registration_body.exprs[args[1].expr]
                 else {
-                    // Runtime-computed test names cannot be identified
-                    // statically from the canonical registry name.
                     continue;
                 };
                 let canonical_base = format!("{owner}::{name}");
@@ -159,8 +132,6 @@ fn ast_test_control_flow_graph_impl(
                 let Expr::Lambda(test_lambda) = &registration_body.exprs[args[2].expr] else {
                     continue;
                 };
-                // The test body is an expression in the registration body's
-                // own arena, so it shares that body's source map.
                 let test_body = registration_body;
                 let mut graph =
                     build_control_flow_graph_from_expr(test_name, test_body, test_lambda.body);
@@ -234,9 +205,6 @@ fn ast_control_flow_graph_for_loc<'db>(
     let func_span = baml_compiler2_hir::item_data::function_source_map(db, func_loc).span;
     let body = baml_compiler2_hir::body::function_body(db, func_loc);
 
-    // LLM functions desugar to Expr bodies, so it is `declarative_meta`
-    // (surfaced span-free by `function_llm_meta`) — not the body variant —
-    // that marks them.
     let result =
         if let Some(llm_meta) = baml_compiler2_hir::item_data::function_llm_meta(db, func_loc) {
             let client_name = llm_meta
@@ -260,10 +228,6 @@ fn ast_control_flow_graph_for_loc<'db>(
                     {
                         attach_source_spans_to_graph(db, &mut graph, source_file, &source_map);
                     }
-                    // The FunctionRoot node has no `source_expr`, so
-                    // `attach_source_spans_to_graph` skips it. Point it at the
-                    // whole function declaration so clicking the root in the
-                    // playground selects the function (mirrors the LLM path above).
                     if let Some(root_span) = source_span_for_range(db, source_file, func_span) {
                         if let Some(root) = graph.nodes.values_mut().find(|node| {
                             node.node_type
@@ -359,17 +323,11 @@ fn expand_user_function_calls_in_graph<'db>(
             }
         };
 
-        // Recursion is cut at the call node rather than cached: a graph
-        // truncated by the cycle guard must not be reused at sites where
-        // the callee is not part of the active expansion chain.
         let Some(callee_graph) = callee_graph else {
             continue;
         };
 
         if is_single_llm_graph(&callee_graph) {
-            // Calls to LLM functions always render. Mark the call node so
-            // the visualization prep keeps it (and styles it as an LLM
-            // call) instead of pruning it like a plain function call.
             let client_name = callee_graph
                 .nodes
                 .values()
@@ -384,9 +342,6 @@ fn expand_user_function_calls_in_graph<'db>(
             continue;
         }
 
-        // A `//#` header directly above the callee's declaration names the
-        // call node: `//# process stuff` above `function somefunc()` makes
-        // every `somefunc()` call render as a "process stuff" node.
         if let Some(title) = callee_header {
             if let Some(node) = graph.nodes.get_mut(&call_node_id) {
                 node.label = title;
@@ -396,10 +351,6 @@ fn expand_user_function_calls_in_graph<'db>(
             }
         }
 
-        // Even with per-callee memoization the merged output copies the
-        // callee graph at every call site, so deep chains still multiply
-        // node counts. Stop inlining once the graph reaches the budget;
-        // remaining calls render as plain call nodes.
         if graph.nodes.len() + callee_graph.nodes.len() > CFG_EXPANSION_NODE_BUDGET {
             continue;
         }
@@ -407,9 +358,6 @@ fn expand_user_function_calls_in_graph<'db>(
     }
 }
 
-/// The `//#` title of the function `function_name` names, read from its
-/// item data. If several same-named declarations carry different titles,
-/// do not guess which one a name-only call resolved to.
 fn function_header_title(
     db: &dyn baml_compiler2_hir::Db,
     files: &[SourceFile],
@@ -486,8 +434,6 @@ fn function_display_name(
             format!("{}.{}", iface.name, data.name)
         }
         Some(MethodOwner::Impl(block)) => {
-            // The impl's for-target is the subject a reader knows the method
-            // by, spelled canonically: a playground name has no reader.
             match baml_compiler2_hir_ty::impls::impl_facts(db, block)
                 .resolved()
                 .map(|facts| crate::render::display_owner_ty(db, &facts.for_ty_pattern.to_plain()))
@@ -678,7 +624,6 @@ fn resolved_call_function<'db>(
             let concrete = dispatch_bindings.get(receiver)?;
             interface_method_impl_loc(db, viewer, concrete, *interface, method)
         }
-        // A served package's callee has no body in this database: no edge.
         Some(
             MemberResolution::Free {
                 func: DeclRef::External(_),
@@ -721,11 +666,6 @@ fn dispatch_bindings_for_call(
         _ => None,
     };
     let resolution = callee_expr.and_then(|callee_expr| inference.callee_resolution(callee_expr));
-    // Call plans index only the arguments provided by the caller. A BOUND
-    // access's declared `self` parameter is implicit, so shift those
-    // indices back into the declaration's full parameter list; an unbound
-    // access (`I.m(recv, ..)`) writes `self` as its first argument, so its
-    // plan already indexes the full list.
     let implicit_self = usize::from(matches!(
         resolution,
         Some(MemberResolution::Method {
@@ -765,8 +705,6 @@ fn dispatch_bindings_for_call(
     bindings
 }
 
-/// `viewer` is the calling function's package: the impl providing the
-/// method is looked up among the impls that package can see.
 fn interface_method_impl_loc<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
@@ -789,8 +727,6 @@ fn interface_method_impl_loc<'db>(
                 .is_ok_and(|data| data.interface == iface_loc)
         })
         .filter_map(|block| {
-            // The impl's own override wins; an inherited interface
-            // default method fills the slot otherwise.
             baml_compiler2_hir_ty::interfaces::impl_data(db, block)
                 .as_ref()
                 .ok()
@@ -990,8 +926,6 @@ mod tests {
 
     use super::*;
 
-    /// A workspace at `/tmp` on the source-root API, mirroring the old
-    /// single-root fixture the salvaged tests were written against.
     fn test_db() -> (ProjectDatabase, baml_db::SourceRoot) {
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
@@ -1053,8 +987,6 @@ function Top(input: string) -> string {
         let leaf = build_graph(&db, "Leaf").unwrap();
         let mid = build_graph(&db, "Mid").unwrap();
         let top = build_graph(&db, "Top").unwrap();
-        // Memoization must not change the inlined-output shape: every call
-        // site still receives its own copy of the callee graph.
         assert!(
             mid.nodes.len() > leaf.nodes.len(),
             "Mid should contain inlined copies of Leaf ({} vs {})",
@@ -1149,11 +1081,6 @@ function observe_an_agent() -> string throws never {
         );
     }
 
-    /// An UNBOUND method call (`Task.run(task, runner)`) writes `self` as
-    /// its first argument, so its plan already indexes the full parameter
-    /// list; only a BOUND access's implicit receiver shifts the indices.
-    /// Mapping `runner` correctly is what lets the concrete `Agent.run`
-    /// body inline through the generic dispatch.
     #[test]
     fn unbound_method_calls_map_arguments_without_a_phantom_self() {
         let (mut db, root) = test_db();
@@ -1259,9 +1186,6 @@ function Top(input: string) -> string {
     #[test]
     fn deep_call_chains_are_capped_not_exponential() {
         let (mut db, root) = test_db();
-        // Depth 12, fan-out 3: fully inlined and uncapped this is 3^12 ≈ 531k
-        // nodes per top-level function (and exponential build time without
-        // per-callee memoization).
         let mut src = String::from(
             "function F12(input: string) -> string {\n  //# leaf\n  let a = input;\n  a\n}\n",
         );
@@ -1304,9 +1228,6 @@ function classify(text: string) -> string {
         .unwrap();
         let graph = build_graph(&db, "classify").unwrap();
         let prepared = prepare_control_flow_graph_for_visualization(&graph);
-        // The `//# check sentiment` header sits directly above the if, so the
-        // whole branch group and both arms must survive pruning, even though
-        // neither arm holds its own anchor (header / LLM call).
         let arms = prepared
             .nodes
             .values()
@@ -1330,8 +1251,6 @@ function classify(text: string) -> string {
         use baml_compiler2_visualization::control_flow::NodeType;
 
         let (mut db, root) = test_db();
-        // Use header comments (//#) inside the function body — these produce
-        // HeaderContextEnter nodes which survive the flattening pipeline.
         db.add_or_update_file_in(
             root,
             std::path::Path::new("/cfg-test/workflow.baml"),
@@ -1353,23 +1272,18 @@ if (true) { x } else { "fallback" }
         );
         let graph = graph.unwrap();
 
-        // Should have at least: FunctionRoot + two HeaderContextEnter nodes.
         assert!(
             graph.nodes.len() >= 3,
             "expected at least 3 nodes (root + 2 headers), got {}",
             graph.nodes.len()
         );
 
-        // The root node should have FunctionRoot type.
         let root = graph.nodes.values().next().unwrap();
         assert!(
             matches!(root.node_type, NodeType::FunctionRoot),
             "first node should be FunctionRoot, got {:?}",
             root.node_type
         );
-        // The root carries the function's declaration span so clicking it in
-        // the playground selects the function (it has no `source_expr`, so this
-        // is attached explicitly rather than via the source map).
         let root_span = root
             .source_span
             .as_ref()
@@ -1379,7 +1293,6 @@ if (true) { x } else { "fallback" }
             "FunctionRoot span should be non-empty"
         );
 
-        // There should be at least two HeaderContextEnter nodes.
         let header_count = graph
             .nodes
             .values()
@@ -1398,7 +1311,6 @@ if (true) { x } else { "fallback" }
             "header graph nodes should include source spans"
         );
 
-        // Edges should be non-empty.
         assert!(!graph.edges_by_src.is_empty(), "graph should have edges");
     }
 
@@ -1436,7 +1348,7 @@ if (true) { x } else { "fallback" }
     }
 
     #[test]
-    #[allow(clippy::cast_possible_truncation)] // tiny test fixtures fit in u32
+    #[allow(clippy::cast_possible_truncation)]
     fn cursor_in_header_region_selects_governing_header() {
         use baml_compiler2_visualization::control_flow::{NodeType, STMT_SOURCE_EXPR_TAG};
 
@@ -1456,7 +1368,6 @@ if (input == "go") {
         db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/wf.baml"), src)
             .unwrap();
 
-        // The "Process" header node's tagged source_expr.
         let graph = build_graph(&db, "Workflow").unwrap();
         let process_expr = graph
             .nodes
@@ -1466,8 +1377,6 @@ if (input == "go") {
             .expect("Process header should exist with a source_expr");
         assert!(process_expr & STMT_SOURCE_EXPR_TAG != 0);
 
-        // Cursor inside the if-arm (`"yes"`) — that arm is not itself a rendered
-        // node, but it lives in the region governed by "//# Process".
         let offset = (src.find("\"yes\"").unwrap() as u32) + 1;
         let ctx = build_cursor_context(&db, "/cfg-test/wf.baml", offset);
         assert!(
@@ -1476,8 +1385,6 @@ if (input == "go") {
             ctx.source_expr_candidates
         );
 
-        // Cursor on the `let x = input;` line is governed by "//# Prepare", not
-        // "//# Process" (the later header only governs from its own line down).
         let prepare_expr = graph
             .nodes
             .values()
@@ -1507,7 +1414,6 @@ if (input == "go") {
         )
         .unwrap();
 
-        // Non-existent function should return None.
         let graph = build_graph(&db, "DoesNotExist");
         assert!(graph.is_none(), "should return None for unknown function");
     }
@@ -1712,8 +1618,6 @@ x
         );
         assert_eq!(call_node.llm_client.as_deref(), Some("GPT4"));
 
-        // Even with no //# headers anywhere, the LLM call must survive
-        // visualization prep.
         let prepared = prepare_control_flow_graph_for_visualization(&graph);
         assert!(
             prepared.nodes.contains_key(&call_node.id),
@@ -1855,7 +1759,6 @@ b
             somefunc_node.node_type,
             NodeType::HeaderContextEnter
         ));
-        // The callee's body headers nest under the relabeled call node.
         assert!(
             graph
                 .nodes

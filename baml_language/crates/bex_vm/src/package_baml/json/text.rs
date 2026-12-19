@@ -1,15 +1,3 @@
-//! Reading JSON text: the scanner every text path shares, and `parse`, which
-//! builds `json` values from the text in one pass.
-//!
-//! The scanner accepts exactly what `serde_json::from_str` accepts (RFC 8259,
-//! with `serde_json`'s nesting limit), and on top of that rejects an integral
-//! number past the bigint limit, as `parse` always has, and a number with a
-//! fraction or exponent past `f64` (`1e400`), which JSON cannot mean as a
-//! finite number. A scan that fails reports only that it failed: the error
-//! message is recovered by [`syntax_error`], which re-reads the text with
-//! `serde_json` so the message (and its line and column) stays the one
-//! `parse` has always given.
-
 use std::{borrow::Cow, sync::Arc};
 
 use bex_heap::TlabHolder;
@@ -21,51 +9,38 @@ use rustc_hash::FxHashMap;
 
 use crate::{BexVm, errors::VmRustFnError};
 
-/// How deep arrays and objects may nest: an array or object 128 levels deep is
-/// a syntax error. `serde_json`'s limit, which `parse` has always had.
 const MAX_DEPTH: u32 = 128;
 
-/// A decimal integer with at most this many digits always fits the bigint
-/// limit (a decimal digit needs fewer than 4 bits), so only longer ones are
-/// checked by parsing.
 const BIGINT_SAFE_DIGITS: usize = (baml_type::MAX_BIGINT_BITS / 4) as usize;
 
-/// The text is not valid JSON, or does not fit what the reader was asked for.
 #[derive(Debug)]
 pub(super) struct Stop;
 
-/// A position to come back to: where a union member that did not match began.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
     pos: usize,
     depth: u32,
 }
 
-/// A cursor over JSON text.
 pub(super) struct Reader<'a> {
     src: &'a str,
     pos: usize,
     depth: u32,
-    /// The decoded text of the last string that held an escape.
     scratch: String,
 }
 
-/// A number token, as written.
 #[derive(Clone, Copy)]
 pub(super) struct Number<'a> {
     pub(super) text: &'a str,
-    /// No fraction and no exponent.
     pub(super) integral: bool,
 }
 
 impl Number<'_> {
-    /// The integer the token writes, when it is integral and fits `i64`.
     pub(super) fn as_i64(self) -> Option<i64> {
         if !self.integral {
             return None;
         }
         let digits = self.text.strip_prefix('-').unwrap_or(self.text);
-        // Up to 18 digits always fit, so they skip the checked parse.
         if digits.len() <= 18 {
             let magnitude = digits
                 .bytes()
@@ -79,7 +54,6 @@ impl Number<'_> {
         self.text.parse().ok()
     }
 
-    /// The number as a finite `f64`, or `None` when it overflows.
     pub(super) fn as_f64(self) -> Option<f64> {
         self.text
             .parse::<f64>()
@@ -87,8 +61,6 @@ impl Number<'_> {
             .filter(|float| float.is_finite())
     }
 
-    /// The integer the token writes as a bigint, when it is integral and
-    /// within the bigint limit.
     pub(super) fn as_bigint(self) -> Option<num_bigint::BigInt> {
         if !self.integral {
             return None;
@@ -99,8 +71,6 @@ impl Number<'_> {
         }
     }
 
-    /// Whether `parse` accepts the token: an integral one must fit the bigint
-    /// limit, and any other must be a finite `f64`.
     fn within_limits(self) -> bool {
         if !self.integral {
             return self.as_f64().is_some();
@@ -142,13 +112,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The next byte after whitespace, not consumed.
     pub(super) fn peek(&mut self) -> Option<u8> {
         self.skip_ws();
         self.bytes().get(self.pos).copied()
     }
 
-    /// The end of the document: only whitespace may follow.
     pub(super) fn finish(&mut self) -> Result<(), Stop> {
         self.skip_ws();
         if self.pos == self.src.len() {
@@ -158,7 +126,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Consume `word` (`true`, `false`, or `null`) at the cursor.
     fn literal(&mut self, word: &str) -> Result<(), Stop> {
         if self.src[self.pos..].starts_with(word) {
             self.pos += word.len();
@@ -183,7 +150,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Consume the `[` or `{` at the cursor.
     fn open(&mut self) -> Result<(), Stop> {
         self.depth += 1;
         if self.depth >= MAX_DEPTH {
@@ -193,7 +159,6 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Consume the `[` that opens an array.
     pub(super) fn open_array(&mut self) -> Result<(), Stop> {
         match self.peek() {
             Some(b'[') => self.open(),
@@ -201,8 +166,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Whether another element follows, consuming the `,` before it or the
-    /// closing `]`. `first` is whether no element has been read yet.
     pub(super) fn next_element(&mut self, first: bool) -> Result<bool, Stop> {
         match self.peek() {
             Some(b']') => {
@@ -219,7 +182,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Consume the `{` that opens an object.
     pub(super) fn open_object(&mut self) -> Result<(), Stop> {
         match self.peek() {
             Some(b'{') => self.open(),
@@ -227,8 +189,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The next key and its `:`, or `None` at the closing `}`. `first` is
-    /// whether no entry has been read yet.
     pub(super) fn next_key(&mut self, first: bool) -> Result<Option<&str>, Stop> {
         match self.peek() {
             Some(b'}') => {
@@ -251,7 +211,6 @@ impl<'a> Reader<'a> {
         Ok(Some(self.span_str(start)))
     }
 
-    /// The string at the cursor, decoded.
     pub(super) fn string(&mut self) -> Result<&str, Stop> {
         if self.peek() != Some(b'"') {
             return Err(Stop);
@@ -260,9 +219,6 @@ impl<'a> Reader<'a> {
         Ok(self.span_str(start))
     }
 
-    /// Consume the string at the cursor (its opening quote is at the cursor).
-    /// Returns where its text began, or `None` when it held an escape and its
-    /// decoded text is in `scratch`.
     fn string_span(&mut self) -> Result<Option<(usize, usize)>, Stop> {
         let bytes = self.bytes();
         self.pos += 1;
@@ -311,7 +267,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Decode the escape after a `\`.
     fn escape(&mut self) -> Result<(), Stop> {
         let byte = *self.bytes().get(self.pos).ok_or(Stop)?;
         self.pos += 1;
@@ -356,7 +311,6 @@ impl<'a> Reader<'a> {
         Ok(code)
     }
 
-    /// The number at the cursor.
     pub(super) fn number(&mut self) -> Result<Number<'a>, Stop> {
         self.skip_ws();
         let bytes = self.bytes();
@@ -374,7 +328,6 @@ impl<'a> Reader<'a> {
         match bytes.get(self.pos) {
             Some(b'0') => {
                 self.pos += 1;
-                // One leading zero, and only alone.
                 if let Some(b'0'..=b'9') = bytes.get(self.pos) {
                     return Err(Stop);
                 }
@@ -408,8 +361,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The keys of the object at the cursor, sorted and without repeats, its
-    /// values checked and skipped.
     pub(super) fn object_keys(&mut self) -> Result<Vec<String>, Stop> {
         self.open_object()?;
         let mut keys = Vec::new();
@@ -422,7 +373,6 @@ impl<'a> Reader<'a> {
         Ok(keys)
     }
 
-    /// Consume one value without building it, checking it as `parse` would.
     pub(super) fn skip_value(&mut self) -> Result<(), Stop> {
         match self.peek().ok_or(Stop)? {
             b'"' => {
@@ -457,12 +407,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-// ─── parse ───────────────────────────────────────────────────────────────────
-
-/// Normalize the tuple spelling accepted by typed decoding to JSON arrays.
-/// Strings are scanned as strings, and all other JSON grammar stays strict.
-/// Replacing punctuation (and a trailing tuple comma with a space) preserves
-/// byte offsets for the ordinary parser's diagnostics.
 pub(super) fn normalize_tuples(text: &str) -> Result<Cow<'_, str>, Stop> {
     fn value(reader: &mut Reader<'_>, normalized: &mut [u8]) -> Result<(), Stop> {
         match reader.peek().ok_or(Stop)? {
@@ -472,8 +416,6 @@ pub(super) fn normalize_tuples(text: &str) -> Result<Cow<'_, str>, Stop> {
                 let mut count = 0;
                 loop {
                     if reader.peek() == Some(b')') {
-                        // A singleton needs its comma; empty internal tuples
-                        // and trailing commas on larger tuples are valid.
                         break;
                     }
                     value(reader, normalized)?;
@@ -537,8 +479,6 @@ pub(super) fn normalize_tuples(text: &str) -> Result<Cow<'_, str>, Stop> {
     )))
 }
 
-/// Build the `json` value `text` holds, or [`Stop`] when it is not valid JSON
-/// (see [`syntax_error`] for the message).
 pub(super) fn parse(vm: &mut BexVm, text: &str) -> Result<Value, Stop> {
     let mut parser = Parser {
         reader: Reader::new(text),
@@ -549,16 +489,12 @@ pub(super) fn parse(vm: &mut BexVm, text: &str) -> Result<Value, Stop> {
     Ok(value)
 }
 
-/// Builds `json` values. Nothing it allocates can move until the native
-/// returns: the collector only runs while every VM is yielded.
 pub(super) struct Parser<'a> {
     pub(super) reader: Reader<'a>,
-    /// The `json` alias, the element and value type of every container built.
     pub(super) json: RealizedTy,
 }
 
 impl Parser<'_> {
-    /// The value at the cursor.
     pub(super) fn value(&mut self, vm: &mut BexVm) -> Result<Value, Stop> {
         let reader = &mut self.reader;
         match reader.peek().ok_or(Stop)? {
@@ -597,10 +533,6 @@ impl Parser<'_> {
     }
 }
 
-/// A number token as an untyped `json` value: an `int` when it is integral
-/// and fits BAML's 64-bit `int`, a `bigint` when it is integral and larger, a
-/// `float` otherwise. A float past `f64`, and an integral token past the
-/// bigint limit, are [`Stop`].
 pub(super) fn number_value(vm: &mut BexVm, number: Number<'_>) -> Result<Value, Stop> {
     if !number.integral {
         let float = number.as_f64().ok_or(Stop)?;
@@ -613,17 +545,12 @@ pub(super) fn number_value(vm: &mut BexVm, number: Number<'_>) -> Result<Value, 
     Ok(Value::object(vm.alloc(Object::Bigint(Arc::new(bigint)))))
 }
 
-/// The entries of a JSON object being built, keyed by text: a repeated key
-/// keeps its first position and takes its last value, as it always has.
 #[derive(Default)]
 pub(super) struct Entries {
     entries: Vec<(u64, bex_vm_types::BexStr, Value)>,
-    /// Positions by key hash, once there are enough entries that a scan for
-    /// a repeated key costs more than the index.
     index: Option<FxHashMap<u64, Vec<usize>>>,
 }
 
-/// Entries an object holds before repeated keys are found through an index.
 const ENTRIES_SCANNED: usize = 32;
 
 impl Entries {
@@ -658,7 +585,6 @@ impl Entries {
         }
     }
 
-    /// The map of these entries, typed `map<key, value>`.
     pub(super) fn alloc(self, vm: &mut BexVm, key: RealizedTy, value: RealizedTy) -> Value {
         let mut data = MapData::new();
         for (hash, key, value) in self.entries {
@@ -669,11 +595,6 @@ impl Entries {
     }
 }
 
-// ─── Errors ──────────────────────────────────────────────────────────────────
-
-/// The `ParseError` for `text`, which a scan refused. The message is
-/// `serde_json`'s (`expected value at line 1 column 3`), or names the number
-/// past a limit when that is all that is wrong.
 pub(super) fn syntax_error(vm: &mut BexVm, text: &str) -> VmRustFnError {
     let message = match refusal(text) {
         Refusal::Syntax(message) | Refusal::OutOfRange(message) => message,
@@ -682,24 +603,16 @@ pub(super) fn syntax_error(vm: &mut BexVm, text: &str) -> VmRustFnError {
     VmRustFnError::thrown_fresh(super::throw_json_parse_error(vm, message))
 }
 
-/// Why a scan refused some text.
 pub(super) enum Refusal {
-    /// It is not JSON: `serde_json`'s message.
     Syntax(String),
-    /// An integral number is past the bigint limit.
     BigintLimit,
-    /// A number with a fraction or exponent is past `f64`: the message, with
-    /// its line and column.
     OutOfRange(String),
 }
 
-/// Why a scan refused `text`.
 pub(super) fn refusal(text: &str) -> Refusal {
     if let Err(message) = check(text) {
         return Refusal::Syntax(message);
     }
-    // The text is JSON, so a number past a limit stopped the scan, right
-    // after its token.
     let mut reader = Reader::new(text);
     if reader.skip_value().is_ok() {
         return Refusal::BigintLimit;
@@ -719,14 +632,12 @@ pub(super) fn refusal(text: &str) -> Refusal {
     ))
 }
 
-/// `serde_json`'s message for the first syntax error in `text`, if it has one.
 pub(super) fn check(text: &str) -> Result<(), String> {
     serde_json::from_str::<Check>(text)
         .map(|Check| ())
         .map_err(|error| error.to_string())
 }
 
-/// The message for an integral number past the bigint limit.
 pub(super) fn bigint_limit_message() -> String {
     format!(
         "integral JSON number exceeds the {}-bit bigint limit",
@@ -734,8 +645,6 @@ pub(super) fn bigint_limit_message() -> String {
     )
 }
 
-/// Reads a document and keeps nothing, so `serde_json` reports its first syntax
-/// error (and its nesting limit) without building a tree.
 struct Check;
 
 impl<'de> serde::Deserialize<'de> for Check {
@@ -836,14 +745,11 @@ mod tests {
         assert!(normalize_tuples(&deep).is_err());
     }
 
-    /// Whether the scanner accepts `text` as one JSON document.
     fn scans(text: &str) -> bool {
         let mut reader = Reader::new(text);
         reader.skip_value().is_ok() && reader.finish().is_ok()
     }
 
-    /// Whether every number in `value` with a fraction or exponent is a
-    /// finite `f64`: what the scanner asks on top of `serde_json`.
     fn finite(value: &serde_json::Value) -> bool {
         match value {
             serde_json::Value::Number(number) => {
@@ -886,7 +792,6 @@ mod tests {
                 _ => panic!("{text:?} is out of range"),
             }
         }
-        // A tiny number is zero, and a huge integral one is a bigint.
         assert!(scans("1e-400"));
         assert!(scans(&"9".repeat(400)));
         assert!(matches!(refusal(&"9".repeat(2000)), Refusal::BigintLimit));
@@ -993,7 +898,6 @@ mod tests {
         }
     }
 
-    /// Random documents and their one-byte mutations, from a seeded LCG.
     #[test]
     fn agrees_on_generated_documents() {
         const PIECES: &[&str] = &[
@@ -1055,8 +959,6 @@ mod tests {
         }
     }
 
-    /// The scanner reads a number token as `serde_json`'s arbitrary-precision
-    /// `Number` does.
     #[test]
     fn numbers_read_as_serde_json_reads_them() {
         let tokens = [

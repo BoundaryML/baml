@@ -227,7 +227,6 @@ function SingleComment({
 
   const replyCount = replies?.length ?? 0;
 
-  // Cap indentation at depth 4 to prevent content from becoming too narrow
   const effectiveDepth = Math.min(depth, 4);
 
   return (
@@ -235,7 +234,6 @@ function SingleComment({
       <div className="flex gap-3" style={effectiveDepth > 0 ? { marginLeft: `${effectiveDepth * 1.5}rem` } : undefined}>
         <Avatar name={comment.authorName} size={depth > 0 ? "sm" : "md"} />
         <div className="flex-1 min-w-0">
-          {/* Header */}
           <div className="flex items-center gap-2 flex-wrap mb-1">
             <span className="font-medium text-sm">{comment.authorName}</span>
             <TypeBadge type={comment.type} />
@@ -247,12 +245,10 @@ function SingleComment({
             )}
           </div>
 
-          {/* Content - rendered as markdown */}
           <div className="prose prose-sm dark:prose-invert max-w-none" data-comment-id={comment._id}>
             <BepContent content={comment.content} linkContext={linkContext} />
           </div>
 
-          {/* Linked Issues/Decisions */}
           {linkedItems && (linkedItems.issues.length > 0 || linkedItems.decisions.length > 0) && (
             <div className="mt-2">
               <CommentLinkedBadges
@@ -264,7 +260,6 @@ function SingleComment({
             </div>
           )}
 
-          {/* Actions */}
           <div className="flex items-center gap-1 mt-2">
             <Button
               variant="ghost"
@@ -355,7 +350,6 @@ function SingleComment({
             )}
           </div>
 
-          {/* Reply form with MDX editor */}
           {showReplyForm && !readOnly && (
             <div className="mt-3 flex gap-2">
               <Avatar name={user?.name ?? "You"} size="sm" />
@@ -384,7 +378,6 @@ function SingleComment({
         </div>
       </div>
 
-      {/* Replies */}
       {replyCount > 0 && (
         <div className="mt-3">
           {!showReplies ? (
@@ -501,7 +494,6 @@ export function CommentThread({
     );
   }
 
-  // Filter to only top-level, non-inline comments
   const topLevelComments = comments.filter((c) => !c.parentId && !c.anchor);
   const unresolvedComments = topLevelComments.filter((c) => !c.resolved);
   const resolvedComments = topLevelComments.filter((c) => c.resolved);
@@ -514,7 +506,6 @@ export function CommentThread({
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <MessageSquare className="h-5 w-5 text-muted-foreground" />
@@ -541,7 +532,6 @@ export function CommentThread({
         )}
       </div>
 
-      {/* New comment form with MDX editor */}
       {!readOnly && (
         <div className="flex gap-3">
           <Avatar name={user?.name ?? "You"} />
@@ -602,7 +592,6 @@ export function CommentThread({
         </div>
       )}
 
-      {/* Comments list */}
       {displayedComments.length > 0 ? (
         <div className="space-y-6">
           {displayedComments.map((comment) => (

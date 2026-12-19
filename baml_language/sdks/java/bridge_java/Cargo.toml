@@ -6,14 +6,9 @@ authors.workspace = true
 license.workspace = true
 
 [lib]
-# Produces `libbridge_java.so` / `.dylib` / `bridge_java.dll`. Loaded by the
-# JVM via `System.load(BAML_BRIDGE_PATH)` (see sdks/java/baml_bridge).
 name = "bridge_java"
 crate-type = [ "cdylib" ]
 
-# Feature wiring mirrors `bridge_python` so the in-process engine is equally
-# capable: the JVM analog links the same bundled HTTP client + AWS crypto so a
-# generated SDK's LLM functions work, not just the pure-BAML primitives slice.
 [features]
 default = [ "bundle-http", "aws-crypto" ]
 bundle-http = [ "bridge_cffi/bundle-http" ]

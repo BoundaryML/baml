@@ -1,12 +1,3 @@
-//! What `for (let x in xs)` does, observed from a program: which elements a
-//! loop sees when its body changes the array, how often the iterated
-//! expression and an iterator's methods run, what a throwing or suspending
-//! body leaves behind, and the stack trace of an error that escapes.
-//!
-//! Each program runs at `OptLevel::One` and at `OptLevel::Two`, where the
-//! optimizer may put the iterator's code in the loop. Both must give the
-//! pinned answer.
-
 use baml_tests::engine::{OptLevel, run_test};
 use bex_external_types::BexExternalValue;
 use indexmap::IndexMap;
@@ -399,7 +390,6 @@ function suspend() -> string {
 }
 "#;
 
-/// Run `entry` at both levels and return what it gave, which must agree.
 async fn both(entry: &str) -> Result<BexExternalValue, String> {
     let at = |opt| async move {
         run_test(SOURCE, entry, IndexMap::new(), opt)
@@ -522,8 +512,6 @@ async fn an_escaping_error_reports_the_loop_and_what_it_called() {
     "#);
 }
 
-/// At `OptLevel::Two` a loop over an iterator whose class the loop's
-/// function builds asks that class directly: no interface call is left in it.
 #[tokio::test]
 async fn a_loop_over_an_iterator_it_builds_makes_no_interface_call() {
     let source = r#"

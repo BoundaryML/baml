@@ -1,5 +1,3 @@
-# The same request line as `template-request-line-10k`, built by joining a
-# 24-element array of strings with `join("")`, 10,000 times.
 def main():
     names = ["apple", "pear", "plum", "fig", "kiwi"]
     families = ["FR", "VG", "DY"]

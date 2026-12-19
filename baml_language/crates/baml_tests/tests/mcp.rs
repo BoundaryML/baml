@@ -1,10 +1,7 @@
-//! MCP connections own their subprocess pipes independently of the process handle.
-
 use baml_tests::baml_test;
 use bex_external_types::BexExternalValue;
 
 #[tokio::test]
-/// Retaining a closed connection must not retain usable process pipes.
 async fn closing_a_connection_releases_pipes_after_its_process_handle_is_closed() {
     let (program, args) = if cfg!(windows) {
         ("cmd", r#"["/c", "more"]"#)

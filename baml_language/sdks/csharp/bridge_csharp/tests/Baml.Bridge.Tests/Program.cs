@@ -39,13 +39,6 @@ internal static unsafe class Program
             return RunNativeChild(args);
         }
 
-        // BUG: run against the current native library, three sections fail
-        // independently of the host-callable work (at HEAD as well): the
-        // six-argument `RegisterProgram` no longer checks the generated
-        // version `VerifyGeneratedContract` expects to be refused, the fake
-        // table in `VerifyNativeAbiLayoutAndValidation` lacks `trace_selection`,
-        // and `VerifyCallPipeline` exhausts the function-call identifier
-        // space. The suite runs only from the Linux-only `verify.sh`.
         VerifyOptional();
         VerifyNullable();
         VerifyUnions();
@@ -789,7 +782,6 @@ internal static unsafe class Program
         Expect<BamlProtocolException>(() =>
             _ = stringRegistry.Encode(stringType, "\ud800"));
 
-        // A BAML int is 64-bit: every long crosses unchanged.
         Require(
             PrimitiveProtocol.Decode(new BamlOutboundValue { IntValue = long.MinValue }).ReadInt()
                 == long.MinValue,
@@ -1355,9 +1347,6 @@ internal static unsafe class Program
         Require(
             typeof(BamlException).Assembly.GetType("Baml.BamlTraceFrame") is null,
             "rendered traces grew fabricated frame structure");
-        // The one public constructor is the BAML error a host callback
-        // throws: it carries only a value, which the bridge holds to the
-        // callable's declared throws type.
         ConstructorInfo[] publicConstructors = typeof(BamlException).Assembly
             .GetExportedTypes()
             .Where(type => type.Name.StartsWith("Baml", StringComparison.Ordinal))
@@ -2079,7 +2068,6 @@ internal static unsafe class Program
         releasedHandles = 0;
         var original = new BamlSafeHandle(7, &CloneHandle, &ReleaseHandle);
         BamlSafeHandle clone = original.CloneOwned();
-        // The engine answers a clone with the key it already has for the object.
         Require(original.Key == 7 && clone.Key == 7, "handle clone identity changed");
         Require(clonedHandles == 1, "handle clone count changed");
         using (var lease = new BamlSafeHandleLease(original))
@@ -2554,8 +2542,6 @@ internal static unsafe class Program
                 && BamlValue.From(inlineImage).Kind == BamlValueKind.Media,
             "inline/dynamic media restoration changed");
 
-        // Media leaves as its portable value, read out of the managed payload:
-        // no native owner is created, cloned or released for it.
         clonedHandles = 0;
         releasedHandles = 0;
         BamlImage input = BamlImage.FromBytes(expectedBytes, "image/png");
@@ -2671,8 +2657,6 @@ internal static unsafe class Program
                 && rows.Type.Arguments[0].Kind == BamlTypeDescriptorKind.String,
             "generic opaque-resource descriptor arguments were dropped");
 
-        // A runtime declaration's instance is annotated by label only: it is
-        // held as a handle with no name.
         using Baml.BamlHandle anonymous = new BamlValue(
             PrimitiveProtocol.DecodeCallResult(
                 new BamlOutboundResult
@@ -2702,8 +2686,6 @@ internal static unsafe class Program
 
     private static void VerifyReflectedTypeRows(NativeApi api)
     {
-        // A reflected type holds one engine reference per `live` head; restating
-        // it transfers a fresh clone per occurrence and keeps its own.
         clonedHandles = 0;
         releasedHandles = 0;
         var liveType = new BamlTy
@@ -2751,10 +2733,6 @@ internal static unsafe class Program
         reflected.Dispose();
         Require(releasedHandles == 4, "a reflected type did not release its references exactly once");
 
-        // The engine keeps one key per declaration, so a value naming one
-        // runtime declaration twice (`W | W[]`, or two type values in a list)
-        // carries its key twice: each occurrence is one reference, owned and
-        // released on its own.
         var twice = new BamlTy
         {
             Union = new BamlTyUnion
@@ -3136,8 +3114,6 @@ internal static unsafe class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static BamlCffiStatus CloneHandle(ulong key, ulong* output)
     {
-        // As the engine does: one key per heap object, so a clone is the same key
-        // with one more reference behind it.
         Interlocked.Increment(ref clonedHandles);
         *output = key;
         return BamlCffiStatus.Ok;
@@ -3461,7 +3437,6 @@ internal static unsafe class Program
         }
     }
 
-    /// <summary>Invocation options that carry only the caller's cancellation token.</summary>
     private sealed class CallerOptions(CancellationToken cancellationToken) : IBamlInvocationOptions
     {
         public global::Baml.BamlHandle? TraceHandle => null;

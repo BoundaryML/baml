@@ -1,10 +1,5 @@
 import Foundation
 
-/// Portable bridge representation of `ai.Prompt`.
-///
-/// This value owns a copied prompt tree, never an engine handle. The generated
-/// stdlib facade can add rich `text()`/`messages()` helpers while using this
-/// type as its lossless transport and persistence layer.
 public struct BamlPrompt: Sendable, Equatable {
     private let value: BamlBridge_Cffi_V1_BamlValuePromptAst
 
@@ -12,7 +7,6 @@ public struct BamlPrompt: Sendable, Equatable {
         self.value = value
     }
 
-    /// Reconstruct a prompt from its canonical protobuf payload.
     public init(serializedData: Data) throws {
         let value = try BamlBridge_Cffi_V1_BamlValuePromptAst(serializedBytes: serializedData)
         guard value.value != nil else {
@@ -21,14 +15,10 @@ public struct BamlPrompt: Sendable, Equatable {
         self.value = value
     }
 
-    /// A detached payload suitable for persistence or another runtime.
     public func serializedData() throws -> Data {
         try value.serializedData()
     }
 
-    /// Render readable prompt text through the canonical `ai.Prompt` method.
-    /// The portable tree is copied back into the runtime on every call, so the
-    /// same value remains reusable after persistence or across runtimes.
     public func textSync() throws -> String {
         try BamlRuntime.shared.callSync("ai.Prompt.text", args: [BamlArgument("self", self, as: Self._bamlSlot)])
     }
@@ -37,7 +27,6 @@ public struct BamlPrompt: Sendable, Equatable {
         try await BamlRuntime.shared.call("ai.Prompt.text", args: [BamlArgument("self", self, as: Self._bamlSlot)])
     }
 
-    /// Return a portable structural view of the prompt's ordered messages.
     public func messagesSync() throws -> [BamlPromptMessage] {
         try BamlRuntime.shared.callSync("ai.Prompt.messages", args: [BamlArgument("self", self, as: Self._bamlSlot)])
     }
@@ -67,7 +56,6 @@ extension BamlPrompt: BamlDecodable {
     }
 }
 
-/// Portable media arm retained inside a rendered prompt part.
 public enum BamlPromptMedia: Sendable, Equatable {
     case image(BamlHandle)
     case audio(BamlHandle)
@@ -75,7 +63,6 @@ public enum BamlPromptMedia: Sendable, Equatable {
     case pdf(BamlHandle)
 }
 
-/// One structural part of a rendered prompt message.
 public enum BamlPromptPart: Sendable, Equatable, BamlDecodable {
     case text(String)
     case media(BamlPromptMedia)
@@ -106,7 +93,6 @@ public enum BamlPromptPart: Sendable, Equatable, BamlDecodable {
     }
 }
 
-/// JSON value used for per-message provider metadata.
 public indirect enum BamlPromptJSON: Sendable, Equatable, BamlDecodable {
     case null
     case string(String)
@@ -169,7 +155,6 @@ public indirect enum BamlPromptJSON: Sendable, Equatable, BamlDecodable {
     }
 }
 
-/// Structural view returned by `BamlPrompt.messages()`.
 public struct BamlPromptMessage: Sendable, Equatable, BamlDecodable {
     public let role: String
     public let content: String

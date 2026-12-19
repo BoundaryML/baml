@@ -1,4 +1,3 @@
-"""Private inheritable execution context; independent of execution lifetime."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -7,9 +6,6 @@ from .baml_py import _invocation_context
 from .cffi.v1 import baml_outbound_pb2
 
 _current_execution_context = ContextVar("baml_execution_context", default=None)
-# Python instrumentation supplies defaults for calls made by its body. Keep
-# this separate from runtime context: BAML context patches must still win on
-# callback reentry, and reservations must never become inheritable defaults.
 _current_trace_options = ContextVar("baml_python_trace_options", default=())
 
 
@@ -55,8 +51,6 @@ class _ExecutionContext:
         from .typemap import get_type_map
 
         if self._cancel is None:
-            # Primitive-only bridge callers do not need a generated typemap.
-            # Public facade access resolves the SDK's registered token class.
             if self._wire is None:
                 raise RuntimeError("effective cancellation token could not be decoded")
             wire, self._wire = self._wire, None
@@ -86,6 +80,5 @@ def current_context():
 
 
 def current_cancel_token():
-    """Return the effective token, or None outside a BAML execution context."""
     active = current()
     return active.cancel if active is not None else None

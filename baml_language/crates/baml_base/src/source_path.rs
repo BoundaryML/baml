@@ -1,20 +1,6 @@
-//! [`SourcePath`]: where a source file is within its package.
-
-/// A source file's path within its package: relative to the package's root,
-/// its parts separated by `/` on every platform.
-///
-/// This is the only path the compiler knows a file by. It says nothing about
-/// where the package is on disk, so nothing compiled from it can. Whoever
-/// loads the files keeps their locations (`baml_db::ProjectDatabase`).
-///
-/// No part is empty, `.` or `..`, none holds a `\`, and the first does not
-/// start like a Windows drive (`C:`): a path cannot leave its package, and one
-/// file has one spelling, on every platform. A package registry asks for
-/// more of a name than this does.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourcePath(String);
 
-/// A path that is no [`SourcePath`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidSourcePath(pub String);
 
@@ -32,9 +18,6 @@ impl std::fmt::Display for InvalidSourcePath {
 impl std::error::Error for InvalidSourcePath {}
 
 impl SourcePath {
-    /// # Errors
-    ///
-    /// [`InvalidSourcePath`] when `path` breaks a rule of the type.
     pub fn new(path: impl Into<String>) -> Result<Self, InvalidSourcePath> {
         let path = path.into();
         let has_drive = matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic());
@@ -49,12 +32,6 @@ impl SourcePath {
         }
     }
 
-    /// The path `relative` spells with the platform's separators.
-    ///
-    /// # Errors
-    ///
-    /// [`InvalidSourcePath`] when `relative` is absolute or empty, climbs
-    /// with `..`, or is not Unicode.
     pub fn from_relative(relative: &std::path::Path) -> Result<Self, InvalidSourcePath> {
         use std::path::Component;
         let invalid = || InvalidSourcePath(relative.to_string_lossy().into_owned());
@@ -75,7 +52,6 @@ impl SourcePath {
         &self.0
     }
 
-    /// The path as a [`Path`](std::path::Path), still relative.
     pub fn as_path(&self) -> &std::path::Path {
         std::path::Path::new(&self.0)
     }
@@ -85,7 +61,6 @@ impl SourcePath {
     }
 }
 
-/// Part by part, so a directory's files stay together.
 impl Ord for SourcePath {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.split('/').cmp(other.0.split('/'))
@@ -146,7 +121,6 @@ mod tests {
     #[test]
     fn paths_order_part_by_part() {
         let path = |path: &str| SourcePath::new(path).unwrap();
-        // `-` is below `/`, so the strings order the other way.
         assert!(path("a/b.baml") < path("a-b/c.baml"));
         assert!("a/b.baml" > "a-b/c.baml");
     }

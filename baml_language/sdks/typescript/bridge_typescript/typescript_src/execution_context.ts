@@ -1,4 +1,3 @@
-// Private retained execution context; independent of execution lifetime.
 import { BamlHandle, _invocationContext, _watchInvocationCancellation, _isInvocationCancelled } from './native.js';
 import { decodeOutboundValue } from './proto.js';
 import { getCurrentExecutionContext, runWithExecutionContext } from './platform.js';
@@ -7,7 +6,6 @@ export class ExecutionContext {
     readonly state: BamlHandle;
     readonly cancel: unknown;
     readonly signal: AbortSignal;
-    // Both JS and native owners live exactly as long as this captured frame.
     private readonly watcher: object;
     private readonly notify: () => void;
 
@@ -35,5 +33,4 @@ export function withExecutionContext<A extends unknown[], R>(body: (active: Exec
     };
 }
 
-/** Returns the effective token, or null outside a BAML execution context. */
 export function currentCancelToken(): unknown | null { return current()?.cancel ?? null; }

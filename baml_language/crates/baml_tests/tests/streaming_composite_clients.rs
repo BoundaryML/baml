@@ -1,9 +1,3 @@
-//! End-to-end reliability tests through the real OpenAI Responses client and a
-//! replay server. The BAML unit corpus pins the policy itself; these tests prove
-//! failures from a strict SSE transport, and member deadlines from the real HTTP
-//! layer, reach that policy at the correct boundary. A deadline needs a server
-//! that holds its response past wall-clock time, which BAML source cannot fake.
-
 use std::{
     sync::{
         Arc,
@@ -32,9 +26,7 @@ fn truncated_sse(text: &str) -> String {
     format!("data: {{\"type\":\"response.output_text.delta\",\"delta\":{delta}}}\n\n")
 }
 
-/// How long a stalled member holds its response: far past `MEMBER_TIMEOUT_MS`.
 const STALLED_RESPONSE: Duration = Duration::from_secs(3);
-/// The member's own request deadline under test.
 const MEMBER_TIMEOUT_MS: u64 = 200;
 
 fn completed_json(text: &str) -> String {
@@ -50,7 +42,6 @@ fn response_client(name: &str, model: &str, base_url: &str) -> String {
     response_client_with_options(name, model, base_url, "")
 }
 
-/// A Responses client whose own request deadline is `MEMBER_TIMEOUT_MS`.
 fn timed_response_client(name: &str, model: &str, base_url: &str) -> String {
     response_client_with_options(
         name,

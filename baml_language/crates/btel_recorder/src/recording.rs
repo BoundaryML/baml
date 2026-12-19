@@ -1,4 +1,3 @@
-//! Size/time-triggered append/merge buffers and immutable file sealing for one sink.
 use std::{fmt, num::NonZeroU64};
 
 use btel_processor::{AggregateDelta, Publisher};
@@ -18,7 +17,6 @@ pub enum RecordingError {
     InvalidConfig,
     EncodingTooLarge,
     SequenceExhausted,
-    /// Input arrived after `RecordingBuilder::end_recording`.
     InputAfterEnd,
 }
 impl fmt::Display for RecordingError {
@@ -28,7 +26,6 @@ impl fmt::Display for RecordingError {
 }
 impl std::error::Error for RecordingError {}
 
-/// A completed file has one owner and is moved to the recording's sole sink.
 pub struct SealedFile {
     id: RecordingId,
     sequence: NonZeroU64,
@@ -49,14 +46,10 @@ impl SealedFile {
         std::mem::size_of::<Self>().saturating_add(self.bytes.capacity())
     }
 
-    /// Encoded definitions and clock states introduced by this file, without events.
-    /// Empty unless the builder enabled metadata replay.
     pub fn metadata_bytes(&self) -> &[u8] {
         &self.bytes[self.metadata.clone()]
     }
 
-    /// Prepend older metadata from this recording before its newer definitions.
-    /// Call before preparing uploads: the resulting bytes must remain immutable.
     pub fn prepend_metadata<'a>(&mut self, segments: impl Iterator<Item = &'a [u8]> + Clone) {
         let prefix_len: usize = segments.clone().map(<[u8]>::len).sum();
         if prefix_len == 0 {
@@ -73,17 +66,12 @@ impl SealedFile {
     }
 }
 
-/// What a host tells a recording about its process.
 pub struct ProcessRecording {
     pub info: btel_types::ProcessInfo,
-    /// The project's sources, a `map<path, content>` snapshot.
     pub sources: Option<Snapshot>,
-    /// Canonical launch context snapshot; absence means unavailable.
     pub context: Option<Snapshot>,
     pub exit: std::sync::Arc<btel_types::ProcessExitSlot>,
-    /// The linked program the engine runs.
     pub program_id: Option<[u8; 16]>,
-    /// The build of the program's own package.
     pub build: Option<btel_types::BuildRecord>,
 }
 
@@ -96,12 +84,6 @@ struct ProcessHeader {
     build: Option<proto::Build>,
 }
 
-/// Sink-independent encoding, capture deduplication and recording sequencing.
-/// Drain snapshots after input chunk recycling and before delivering sealed files.
-/// Size/time sealing and `flush_recording` never claim `RecordingEnd`; only
-/// `end_recording` does, once no further input can arrive and every observed
-/// clock epoch is final.
-/// Encoding errors are terminal; discard this builder rather than retrying.
 pub struct RecordingBuilder {
     id: RecordingId,
     config: RecordingConfig,
@@ -141,22 +123,17 @@ impl RecordingBuilder {
             ended: false,
         })
     }
-    /// Expose essential metadata separately for a bounded best-effort cloud journal.
     #[must_use]
     pub fn with_metadata_replay(mut self) -> Self {
         self.metadata_replay = true;
         self
     }
 
-    /// Optional source fingerprint, fixed for this recording before processing.
     #[must_use]
     pub fn with_source_snapshot(mut self, source_snapshot_id: Option<[u8; 32]>) -> Self {
         self.source_snapshot_id = source_snapshot_id;
         self
     }
-    /// Owned metadata for functions known before execution. Each referenced
-    /// function's definition is published once per recording; other functions
-    /// keep `MetadataUnavailable` placeholders.
     #[must_use]
     pub fn with_function_metadata(
         mut self,
@@ -166,9 +143,6 @@ impl RecordingBuilder {
         self
     }
 
-    /// The process this engine runs in, written in every file header. The
-    /// sources snapshot goes to the CAS with the first drained captures. The
-    /// end marker reports `exit` when the host set it before shutdown.
     #[must_use]
     pub fn with_process(mut self, process: ProcessRecording) -> Self {
         let source = process.sources.as_ref().map(crate::cas_id);
@@ -190,8 +164,6 @@ impl RecordingBuilder {
         self
     }
 
-    // Reserve span storage once per chunk. The limit belongs to the encoder's
-    // u32 length representation, not a resident-memory budget or sealing policy.
     fn reserve_encoding(&mut self, additional: usize) -> Result<(), RecordingError> {
         let needed = self
             .buffer
@@ -213,8 +185,6 @@ impl RecordingBuilder {
     #[cold]
     #[inline(never)]
     fn admit_spans(&mut self) -> Result<(), RecordingError> {
-        // Delay allocation until the first span so a timing-only batch does not
-        // allocate a worst-case span buffer. Reserve once for the whole batch.
         let records = self.pending_span_reservation.max(1);
         let bytes = records
             .checked_mul(btel_core::recording::frame::MAX_EVENT_BYTES)
@@ -335,10 +305,8 @@ impl RecordingBuilder {
                     at_unix_ns: exit.at_unix_ns,
                 }),
             }),
-            // Appended below from its pre-encoded body.
             errors: None,
         };
-        // Absent without exceptions, so error-free files keep their bytes.
         let errors_len = if ready.errors.is_empty() {
             0
         } else {
@@ -381,14 +349,10 @@ impl RecordingBuilder {
             bytes,
             metadata,
         };
-        drop(file); // Release converted metadata before potentially blocking delivery.
+        drop(file);
         self.next_sequence = sequence.get().checked_add(1).and_then(NonZeroU64::new);
         Ok(Some(sealed))
     }
-    /// Drain every batch after input chunk recycling, regardless of file sealing.
-    /// Captures held here stopped counting against the VM's capture budget
-    /// when the processor took them; draining returns their storage sooner.
-    /// Dropping this iterator releases any remaining owners, including on unwind.
     pub fn take_snapshots(&mut self) -> impl Iterator<Item = Snapshot> + '_ {
         self.pending_captures.drain(..)
     }
@@ -397,7 +361,6 @@ impl RecordingBuilder {
             || self.buffer.encoded_size_hint() >= self.config.target_bytes.get()
             || self.deadline.is_some_and(|deadline| now >= deadline)
         {
-            // Final clock states ride on files sealed anyway.
             if !self.buffer.is_empty() {
                 self.buffer.observe_unsettled_clocks(false);
             }
@@ -407,8 +370,6 @@ impl RecordingBuilder {
         }
         Ok(None)
     }
-    /// Seal consumed input into a file even when nothing is pending, so that
-    /// a file exists to carry captures. Otherwise as `Self::flush_recording`.
     pub fn flush_carrier(&mut self) -> Result<Option<SealedFile>, RecordingError> {
         self.clear_batch();
         if !self.buffer.is_empty() {
@@ -418,25 +379,10 @@ impl RecordingBuilder {
         self.deadline = None;
         Ok(file)
     }
-    /// Seal consumed input now. Missing references do not block emission;
-    /// readers resolve them later. Not recording completion: subsequent input
-    /// continues the sequence. `None` when nothing is pending.
-    /// Callers using `Self::span` must drain `Self::take_snapshots` first, outside
-    /// borrowed input chunks. Callers using `Self::span_reference` may seal
-    /// during a chunk, but must defer sink delivery until the chunk is recycled.
     pub fn flush_recording(&mut self) -> Result<Option<SealedFile>, RecordingError> {
         self.service(Instant::now(), true)
     }
 
-    /// Call once input is exhausted. Seals pending input with `RecordingEnd`
-    /// only if every clock epoch this recording observed has settled; the file
-    /// then exists even when nothing else is pending, so an empty recording or
-    /// one whose last data was already sealed still ends. Otherwise it seals
-    /// pending input and each unsettled epoch's latest, non-final status
-    /// without an end, leaving the recording unsealed; a later call may end it.
-    /// After the end, repeated calls return `None` and any new input is
-    /// `InputAfterEnd`. Same snapshot and delivery ordering rules as
-    /// `Self::flush_recording`.
     pub fn end_recording(&mut self) -> Result<Option<SealedFile>, RecordingError> {
         if self.ended {
             return self.seal(Sealing::Pending);
@@ -457,16 +403,12 @@ impl RecordingBuilder {
     pub fn sysop_time(&mut self, path: btel_types::CallPathId, elapsed: btel_types::ClockDuration) {
         self.buffer.sysop_time(path, elapsed);
     }
-    /// Encode references without retaining captures. The caller owns capture
-    /// admission and must keep accepted owners until its sink consumes them.
     pub fn span_reference(&mut self, thread: TelemetryId, record: &SpanRecord<Snapshot, Snapshot>) {
         if self.span_credit == 0 {
             terminal(self.admit_spans());
         }
         let strings = string_bytes(record);
         if strings != 0 {
-            // Preserve the outstanding fixed-record reservation after
-            // variable-length strings; later completion writes use that credit.
             let bytes = self
                 .span_credit
                 .checked_mul(btel_core::recording::frame::MAX_EVENT_BYTES)
@@ -486,7 +428,6 @@ impl RecordingBuilder {
             }
         }
     }
-    /// Begin a non-sliding flush interval at the first event in the open file.
     pub fn start_deadline(&mut self, now: Instant) {
         self.deadline
             .get_or_insert(now + self.config.flush_interval_duration);
@@ -494,7 +435,6 @@ impl RecordingBuilder {
     pub fn encoded_size_hint(&self) -> usize {
         self.buffer.encoded_size_hint()
     }
-    /// Release all open-file allocations and capture owners after terminal failure.
     pub fn discard_pending(&mut self) {
         self.buffer = ConversionBuffer::default();
         self.pending_captures.clear();
@@ -521,14 +461,12 @@ impl RecordingBuilder {
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
-    /// Check the open file's size and fixed deadline without restarting its timer.
     pub fn flush_if_due(&mut self, now: Instant) -> Result<Option<SealedFile>, RecordingError> {
         self.clear_batch();
         self.service(now, false)
     }
 }
 
-/// Bytes of a record's strings, beyond the fixed per-event bound.
 fn string_bytes(record: &SpanRecord<Snapshot, Snapshot>) -> usize {
     match record {
         SpanRecord::Log {
@@ -547,15 +485,12 @@ fn terminal<T>(result: Result<T, RecordingError>) -> T {
     result.unwrap_or_else(|error| std::panic::panic_any(error))
 }
 
-/// Callback adapter for `Processor::with_publisher`. Callbacks execute after
-/// chunk recycling and can apply bounded delivery backpressure.
 pub struct RecordingPublisher<F, C = fn(Snapshot)> {
     builder: RecordingBuilder,
     receive: F,
     receive_snapshot: C,
 }
 impl<F: FnMut(SealedFile)> RecordingPublisher<F> {
-    /// Capture references are encoded, but their payloads are not persisted.
     pub fn new(
         id: RecordingId,
         config: RecordingConfig,
@@ -589,7 +524,6 @@ impl<F: FnMut(SealedFile), C: FnMut(Snapshot)> RecordingPublisher<F, C> {
         self
     }
 
-    /// Owned function definitions copied before execution, shared with the recording builder.
     #[must_use]
     pub fn with_function_metadata(
         mut self,
@@ -608,15 +542,12 @@ impl<F: FnMut(SealedFile), C: FnMut(Snapshot)> RecordingPublisher<F, C> {
             (self.receive)(file);
         }
     }
-    /// Forced flush; the recording continues.
     pub fn flush_recording(&mut self) -> Result<(), RecordingError> {
         self.snapshots();
         let file = self.builder.flush_recording()?;
         self.deliver(file);
         Ok(())
     }
-    /// Deliver the terminal file, or the unsealed remainder while clock epochs
-    /// are unsettled. See `RecordingBuilder::end_recording`.
     pub fn end_recording(&mut self) -> Result<(), RecordingError> {
         self.snapshots();
         let file = self.builder.end_recording()?;
@@ -661,20 +592,15 @@ impl<F: FnMut(SealedFile), C: FnMut(Snapshot)> Publisher<Snapshot, Snapshot>
     fn flush(&mut self) {
         terminal(self.flush_recording());
     }
-    /// Input is exhausted: the recording ends once its clock epochs settled.
     fn finish(&mut self) {
         terminal(self.end_recording());
     }
 }
 
-/// What a sealed file is for.
 #[derive(Clone, Copy)]
 enum Sealing {
-    /// Pending input; no file when there is none.
     Pending,
-    /// A file even with nothing pending, to carry captures.
     Carrier,
-    /// The terminal file, which exists even with nothing pending.
     End,
 }
 

@@ -1,4 +1,3 @@
-"""Validate, canonicalize, and extend the oncall schedule."""
 
 from __future__ import annotations
 

@@ -1,11 +1,3 @@
-//! Comprehensive unit tests for `baml_mir_linker`:
-//! 1. Multi-package link (Direct, Transitive, Prelude, prelude cycle, `$init` ordering,
-//!    cross-package types/methods/interfaces/impls/globals).
-//! 2. Negative error cases.
-//! 3. Post-link O2 passes (cross-package inlining, higher-order closure inlining,
-//!    cross-package concrete-class devirtualization + open-world safety).
-//! 4. Parallel determinism verification.
-
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
     BcuFileId, BcuMeta, BcuModuleTables, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
@@ -36,7 +28,6 @@ fn calls(body: &MirFunctionBody, callee: FuncId) -> bool {
         .any(|b| called_func(b.terminator.as_ref()) == Some(callee))
 }
 
-/// `fn(self: self_ty) -> int` returning `value`.
 fn method_returning(self_ty: RuntimeTy, value: Rvalue) -> MirFunction {
     bytecode(
         1,
@@ -48,33 +39,19 @@ fn int_fn(arity: usize, locals: Vec<LocalDecl>, blocks: Vec<BasicBlock>) -> MirF
     bytecode(arity, body(locals, blocks))
 }
 
-// ============================================================================
-// 1. Multi-package link test
-// ============================================================================
-
 #[test]
 fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
-    // Packages:
-    //   0: baml (Language(Baml), no $init, edge -> reflect)
-    //   1: reflect (Language(Reflect), no $init, edge -> baml) -- prelude cycle!
-    //   2: app (Ordinary, has $init, edge "lib" -> 3) -- placed BEFORE its deps to test init_order
-    //   3: lib (Ordinary, has $init, edge "core" -> 4)
-    //   4: core (Ordinary, has $init)
     let [baml_meta, reflect_meta, core_meta, lib_meta, app_meta] =
         ["baml", "reflect", "core", "lib", "app"].map(meta);
 
-    // ── baml prelude ────────────────────────────────────────────────────────
     let mut baml_mod = module(&baml_meta, &["baml/prelude.baml"]);
     baml_mod.funcs.push_local(func(
         free("answer"),
         bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(42)))),
     ));
 
-    // ── reflect prelude ─────────────────────────────────────────────────────
     let reflect_mod = module(&reflect_meta, &["reflect/reflect.baml"]);
 
-    // ── core package ────────────────────────────────────────────────────────
-    // Declares: Enum Color, Interface Show (with default method `fmt`), Global ANSWER + GlobalInit, $init
     let mut core_mod = module(&core_meta, &["core/types.baml"]);
     core_mod
         .type_defs
@@ -115,11 +92,8 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         .push((seed_init_fn, core_global_id));
     core_mod.init_func = Some(core_init_fn);
 
-    // ── lib package ─────────────────────────────────────────────────────────
-    // Depends directly on core. Declares Class Boxed + inherent method `get` + implements Show for Boxed.
     let mut lib_mod = module(&lib_meta, &["lib/boxed.baml"]);
     direct(&mut lib_mod.dependencies, "core", &core_meta);
-    // Local class Boxed at TypeDefId(0); imported core.Show at TypeDefId(1).
     let boxed_id = lib_mod.type_defs.push_local(type_def(
         "Boxed",
         LocalTypeDecl::Class(LocalClassDecl {
@@ -156,17 +130,11 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     let lib_init_fn = lib_mod.funcs.push_local(empty_init());
     lib_mod.init_func = Some(lib_init_fn);
 
-    // ── app package ─────────────────────────────────────────────────────────
-    // Dependencies:
-    //   DepSlot(1): Prelude(Baml)
-    //   DepSlot(2): Direct { edge: "lib", digest: lib_meta }
-    //   DepSlot(3): `core`, reached by `lib`'s edge `core`
     let mut app_mod = module(&app_meta, &["app/main.baml"]);
     app_mod.dependencies.add_language(LangPackage::Baml);
     let lib = direct(&mut app_mod.dependencies, "lib", &lib_meta);
     via(&mut app_mod.dependencies, lib, "core", &core_meta);
 
-    // Imports: lib.Boxed, core.Color, core.Show, core.SEED, baml.answer, Boxed.get, Impl(Show for Boxed).fmt
     let app_boxed = app_mod.type_defs.push_import(dep_type(2, "Boxed"));
     let app_color = app_mod.type_defs.push_import(dep_type(3, "Color"));
     let app_show = app_mod.type_defs.push_import(dep_type(3, "Show"));
@@ -174,7 +142,6 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         .globals
         .push_import(GlobalRef::new(dep_item(3, "SEED")));
 
-    // Local funcs first!
     let app_main_idx = FuncId::new(0);
     let app_init_idx = FuncId::new(1);
     let imp_baml_answer = FuncId::new(2);
@@ -268,18 +235,16 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     let program = link(&inputs, PackageIdx(2)).expect("multi-package link succeeds");
     program.validate().expect("linked MIR program validates");
 
-    // Verify init_order: core (4) -> lib (3) -> app (2); prelude cycle (0 <-> 1) allowed!
     assert_eq!(
         program.init_order,
         vec![PackageIdx(4), PackageIdx(3), PackageIdx(2)]
     );
     assert_eq!(program.root_package, PackageIdx(2));
     assert_eq!(program.files.len(), 5);
-    assert_eq!(program.type_defs.len(), 3); // Boxed (lib), Color (core), Show (core)
-    assert_eq!(program.globals.len(), 1); // SEED (core)
+    assert_eq!(program.type_defs.len(), 3);
+    assert_eq!(program.globals.len(), 1);
     assert_eq!(program.impl_rules.len(), 1);
 
-    // Check accessors and relocated cross-package call targets inside `app::main`.
     let app_pkg = program.package(PackageIdx(2));
     let main_id = FuncId::new(app_pkg.func_range.start);
     let (owner, main_func) = program.func(main_id);
@@ -289,7 +254,6 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         "app/main.baml"
     );
 
-    // bb0 calls baml.answer, bb1 Boxed.get, bb2 the ImplMethod fmt.
     let body = bytecode_body(&main_func.body);
     for (bb, owner) in [(0, 0), (1, 3), (2, 3)] {
         let callee = called_func(Some(body.blocks[bb].terminator.as_ref().expect("term")))
@@ -297,10 +261,6 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         assert_eq!(program.func(callee).0, PackageIdx(owner), "bb{bb}");
     }
 }
-
-// ============================================================================
-// 2. Negative tests
-// ============================================================================
 
 #[test]
 fn negative_link_errors() {
@@ -333,13 +293,11 @@ fn negative_link_errors() {
     let prelude_dep = with_deps(&app, &|table| {
         table.add_language(LangPackage::Baml);
     });
-    // pkg A (has $init) -> pkg M (no $init) -> pkg B (has $init) -> pkg A
     let (a_mod, m_mod, b_mod) = (with_init(&a), empty(&m), with_init(&b));
     let mut unresolved = with_deps(&app, &|table| {
         direct(table, "dep", &dep);
     });
     unresolved.funcs.push_import(dep_free(1, "nonexistent"));
-    // A stale digest for transitive dependency `leaf`.
     let leaf_mod = empty(&leaf);
     let mid_mod = with_deps(&mid, &|table| {
         direct(table, "leaf", &leaf);
@@ -348,8 +306,6 @@ fn negative_link_errors() {
         let mid = direct(table, "mid", &mid);
         table.add_via(mid, Name::new("leaf"), [0xEE; 32]);
     });
-    // The compile read `mid.leaf_a` and `mid.leaf_b` as one package. A link
-    // in which they are two, even two with one interface, is refused.
     let mid2_mod = with_deps(&mid, &|table| {
         direct(table, "leaf_a", &leaf);
         direct(table, "leaf_b", &leaf);
@@ -484,13 +440,8 @@ fn negative_link_errors() {
     }
 }
 
-// ============================================================================
-// 3. Post-link O2 tests: cross-package inlining, higher-order closure inlining, devirtualization
-// ============================================================================
-
 #[test]
 fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
-    // Package B defines `add_one(x: int) -> int { x + 1 }` in file `pkg_b/math.baml`
     let b_meta = meta("pkg_b");
     let mut b_mod = module(&b_meta, &["pkg_b/math.baml"]);
     let add = Statement {
@@ -506,7 +457,6 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
         ),
     ));
 
-    // Package A defines `caller(n: int) -> int { pkg_b.add_one(n) }` in `pkg_a/main.baml`
     let a_meta = meta("pkg_a");
     let mut a_mod = module(&a_meta, &["pkg_a/main.baml"]);
     direct(&mut a_mod.dependencies, "pkg_b", &b_meta);
@@ -556,14 +506,12 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     );
 
     let body = bytecode_body(caller);
-    // No `Call` terminators remain in `caller`.
     assert!(
         body.blocks
             .iter()
             .all(|b| !matches!(b.terminator, Some(Terminator::Call { .. }))),
         "call to pkg_b::add_one must be inlined"
     );
-    // Spliced block contains pkg_b's BinaryOp statement with pkg_b's global BcuSpan!
     let spliced_has_b_span = body.blocks.iter().any(|b| {
         b.inline.is_some()
             && b.statements.iter().any(|s| {
@@ -581,8 +529,6 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
 
 #[test]
 fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
-    // Stdlib `baml` package:
-    //   func 0: `apply_map(x: int, f: fn) -> int` — BAML higher-order function calling `f(x)` via `CallValue`
     let stdlib_meta = meta("baml");
     let mut stdlib_mod = module(&stdlib_meta, &["baml/array.baml"]);
     let call_f = Terminator::CallValue {
@@ -608,14 +554,10 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
         .funcs
         .push_local(func(free("apply_map"), apply_map));
 
-    // App package:
-    //   calls `baml.apply_map(x, |v| v + captured_k)` -> `apply_map` inlined,
-    //   then the closure is inlined too, and `captured_k` cell is released!
     let app_meta = meta("app");
     let mut app_mod = module(&app_meta, &["app/main.baml"]);
     app_mod.dependencies.add_language(LangPackage::Baml);
 
-    // Lambda 0: `|v| v + *capture[0]`
     let capture_0 = Operand::Copy(Place::Deref(CellId::Capture(0)));
     let mut lambda_body = returns(
         vec![tmp(RuntimeTy::Int), named("v", RuntimeTy::Int)],
@@ -683,7 +625,6 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     let run_id = FuncId::new(program.package(PackageIdx(1)).func_range.start);
     let run_fn = &program.func(run_id).1.body;
 
-    // Scope 0 must point at `baml.apply_map`.
     assert!(
         run_fn.inline_scopes.len() >= 2,
         "expected apply_map scope + nested closure scope, got {:?}",
@@ -693,7 +634,6 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
         run_fn.inline_scopes[0].callee,
         InlineCallee::Func(apply_map_id)
     );
-    // Scope 1 must be the inlined lambda whose parent is scope 0.
     assert!(matches!(
         run_fn.inline_scopes[1].callee,
         InlineCallee::Synthetic {
@@ -708,12 +648,10 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     );
 
     let body = bytecode_body(run_fn);
-    // Both the builtin Call and the closure CallValue must be gone!
     assert!(body.blocks.iter().all(|b| !matches!(
         b.terminator,
         Some(Terminator::Call { .. } | Terminator::CallValue { .. })
     )));
-    // Captured local `k` must have been released back to a plain local!
     assert!(
         body.locals.iter().all(|l| !l.is_captured),
         "expected dead closure cell to be released"
@@ -722,7 +660,6 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
 
 #[test]
 fn post_link_devirtualization_concrete_vs_open_world_generic() {
-    // Package A: defines `interface Show { field label: int; fn value(self) -> int }`
     let a_meta = meta("iface_pkg");
     let mut a_mod = module(&a_meta, &["a/show.baml"]);
     a_mod.type_defs.push_local(type_def(
@@ -733,8 +670,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         ),
     ));
 
-    // Package B: defines `class Widget { pad: int, label_slot: int }` and
-    // `implements Show for Widget` linking interface field 0 (`label`) -> class slot 1!
     let b_meta = meta("impl_pkg");
     let mut b_mod = module(&b_meta, &["b/widget.baml"]);
     direct(&mut b_mod.dependencies, "iface_pkg", &a_meta);
@@ -764,13 +699,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         &[1],
     ));
 
-    // Package C:
-    //   func 0: `concrete_caller()` — builds concrete `Widget`, reads VirtualFieldAccess("label"),
-    //           calls VirtualCall("value") -> MUST devirtualize!
-    //   func 1: `generic_caller<T>(x: T)` — calls VirtualCall("value") on TypeVar param `x` ->
-    //           MUST NOT devirtualize (open-world safety)!
-    //   func 2: `param_class_caller<T>()` — builds `Widget` with non-concrete `TypeArgRef(0)` ->
-    //           MUST NOT devirtualize!
     let c_meta = meta("app_pkg");
     let mut c_mod = module(&c_meta, &["c/app.baml"]);
     let impl_pkg = direct(&mut c_mod.dependencies, "impl_pkg", &b_meta);
@@ -849,7 +777,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         ("app_pkg", &[("impl_pkg", 1)], &c_meta, &c_mod),
     ];
 
-    // Check O1: devirtualizes concrete call & field read, leaves generic callers virtual.
     let mut prog_o1 = link_ordinary(&pkgs, 2).expect("link");
     optimize(&mut prog_o1, OptLevel::One);
     prog_o1.validate().expect("validated after O1");
@@ -876,7 +803,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         "VirtualFieldAccess must rewrite via field_links[0] = 1 to Place::Field {{ field: 1 }}"
     );
 
-    // Open-world safety: generic_caller and param_class_caller MUST remain VirtualCall!
     for offset in [1, 2] {
         assert!(matches!(
             func_body(&prog_o1, c_base + offset).blocks[0].terminator,
@@ -884,7 +810,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         ));
     }
 
-    // Check O2: concrete_caller also inlines the devirtualized Widget::value!
     let mut prog_o2 = link_ordinary(&pkgs, 2).expect("link");
     optimize(&mut prog_o2, OptLevel::Two);
     prog_o2.validate().expect("validated after O2");
@@ -899,10 +824,6 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         Some(Terminator::VirtualCall { .. })
     ));
 }
-
-// ============================================================================
-// 4. Determinism test across parallel runs
-// ============================================================================
 
 #[test]
 fn parallel_link_and_o2_are_deterministic() {
@@ -952,7 +873,6 @@ fn parallel_link_and_o2_are_deterministic() {
 
 #[test]
 fn post_link_o2_recursion_guard_and_generic_template_substitution() {
-    // Package B: func 0: `type_of<T>() -> Type { LoadType(TypeArgRef(0)) }`
     let b_meta = meta("pkg_b");
     let mut b_mod = module(&b_meta, &["b/lib.baml"]);
     let load_t = load_type(TyTemplate::TypeArgRef(0));
@@ -961,10 +881,6 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
         bytecode(0, returns(vec![tmp(RuntimeTy::Type)], load_t)),
     ));
 
-    // Package A:
-    //   func 0: `call_type_of()` -> calls `pkg_b.type_of<int>()`
-    //   func 1: `ping(x: int) -> int { pong(x) }`
-    //   func 2: `pong(x: int) -> int { ping(x) }`
     let a_meta = meta("pkg_a");
     let mut a_mod = module(&a_meta, &["a/main.baml"]);
     direct(&mut a_mod.dependencies, "pkg_b", &b_meta);
@@ -1010,7 +926,6 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     optimize(&mut program, OptLevel::Two);
     program.validate().expect("validated");
 
-    // 1. `call_type_of` must have inlined `type_of` and substituted `TypeArgRef(0)` -> `TyTemplate::Int`.
     let has_concrete_load_type = func_body(&program, 0).blocks.iter().any(|b| {
         b.inline.is_some()
             && b.statements.iter().any(|s| {
@@ -1031,7 +946,6 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
         "expected TypeArgRef(0) to be substituted with TyTemplate::Int"
     );
 
-    // 2. Mutual recursion `ping <-> pong`: `ping` inlines `pong` once, then stops at the call back to `ping`!
     let ping_fn = &program.func(FuncId::new(1)).1.body;
     assert_eq!(ping_fn.inline_scopes.len(), 1);
     assert!(
@@ -1045,8 +959,6 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // TypeDef 0: Interface Greet with default method `hi` = FuncId(0)
-    // TypeDef 1: Class Person implementing Greet with NO provided `hi`
     let greet_id = module.type_defs.push_local(type_def(
         "Greet",
         interface(
@@ -1070,7 +982,6 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     ));
     assert_eq!(default_hi, FuncId::new(0));
 
-    // ImplRule with empty `methods` -> adopts `Greet::hi` default!
     module
         .impl_rules
         .push(impl_rule(greet_id, class_ty(person_id), vec![], &[]));
@@ -1104,10 +1015,6 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     );
 }
 
-// ============================================================================
-// 5. Adversarial review regression tests (P0 & P1)
-// ============================================================================
-
 fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
     RuntimeSignature {
         param_names: vec![],
@@ -1126,12 +1033,6 @@ fn sig_with_type_params(names: &[&str]) -> RuntimeSignature {
 
 #[test]
 fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
-    // Callee 0: `[T@0, __effect_param_0@1, U@2, V@3]` compacted to
-    // `type_param_names = ["T", "U", "V"]`. Local `u_val` has `ParamTy(2, "U")` —
-    // must substitute to slot 1 (String), NOT slot 2 (Bool)!
-    // Callee 1: has `type_param_names = ["T"]` and a local with scoped
-    // `ParamTy(SCOPED_PARAM_BIT | 0, "T")` — must NOT bind to declared `T` and
-    // must refuse to inline!
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
@@ -1155,7 +1056,6 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     );
     scoped_fn.signature = Some(sig_with_type_params(&["T"]));
 
-    // Caller: calls `compacted_fn<int, string, bool>()` and `scoped_fn<int>()`.
     let caller = int_fn(
         0,
         vec![
@@ -1199,7 +1099,6 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(2)).1.body;
-    // Only `compacted` (FuncId(0)) was inlined; `scoped` (FuncId(1)) was NOT!
     assert_eq!(caller.inline_scopes.len(), 1);
     assert_eq!(
         caller.inline_scopes[0].callee,
@@ -1250,9 +1149,6 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     let call_val = || virtual_call(iface(show_id), "val", vec![copy(1)], 0, 2);
     let unknown = |name| named(name, RuntimeTy::Unknown);
 
-    // Case A: block 0 unwinds to handler block 1; block 0 also writes `Local(1) = Widget`,
-    // and `Local(1)` is a parameter (so `only_class` won't fire either). Walking across
-    // the unwind edge from block 1 back to block 0 would unsoundly see `Widget`!
     let mut b0_a = block(0, new_widget(), Terminator::Return);
     b0_a.unwind = Some(BlockId(1));
     let mut b1_a = block(1, vec![], call_val());
@@ -1271,9 +1167,6 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
         vec![b0_a, b1_a, ret(2)],
     );
 
-    // Case B: block 0 writes `Local(1) = Widget` and jumps normally to block 1,
-    // whose landing pad overwrites `error_local = Local(1)`. Tracing back across
-    // the landing pad must stop!
     let mut b1_b = block(1, vec![], call_val());
     b1_b.landing = Some(Landing {
         error_local: Local(1),
@@ -1303,7 +1196,6 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // Func 0: tiny helper
     module.funcs.push_local(func(
         free("helper"),
         bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)))),
@@ -1362,8 +1254,6 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
 
 #[test]
 fn p1_impl_key_union_and_assoc_order_canonicalization() {
-    // Package A exports ImplMethod with Union([A, B]) and bound.assoc [("Z", Int), ("A", String)].
-    // Package B imports ImplMethod with reversed Union([B, A]) and bound.assoc [("A", String), ("Z", Int)].
     let union_impl_key = |iface, bound, members: [_; 2], assoc: [(&str, TyTemplate); 2]| ImplKey {
         interface: iface,
         for_ty_pattern: TyTemplate::Union(Box::new(members.map(class_ty))),
@@ -1398,7 +1288,6 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
         bytecode(0, body(vec![tmp(RuntimeTy::Null)], vec![ret(0)])),
     ));
 
-    // Package B imports the exact same ImplMethod with reversed union & assoc orders!
     let b_meta = meta("pkg_b");
     let mut b_mod = module(&b_meta, &["b.baml"]);
     direct(&mut b_mod.dependencies, "pkg_a", &a_meta);
@@ -1439,14 +1328,10 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
     let [bag, empty_cls] =
         ["Bag", "Empty"].map(|n| module.type_defs.push_local(type_def(n, class(&[]))));
 
-    // `implements HasItem for Bag { type Item = string }`
     let mut item_rule = impl_rule(has_item, class_ty(bag), vec![], &[]);
     item_rule.interface_assoc = vec![(Name::new("Item"), TyTemplate::String)];
     module.impl_rules.push(item_rule);
 
-    // Callee 0: `f<T>()` has:
-    //   local `u`: `Union([TypeVar(T), Never, Union([Class(Bag), Never])])` -> normalizes to `Class(Bag)` when T = Bag!
-    //   local `proj`: `(TypeVar(T) as HasItem).Item` -> reduces to `String` when T = Bag, fails (bails out) when T = Empty!
     let type_var_t = || RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T")));
     let u = RuntimeTy::Union(Box::new([
         type_var_t(),
@@ -1479,8 +1364,6 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
     );
     callee_fn.signature = Some(sig_with_type_params(&["T"]));
 
-    // Caller 1: calls `f<Bag>()` -> inlines with normalized union `Class(Bag)` and reduced projection `String`!
-    // Caller 2: calls `f<Empty>()` -> ground projection unreducible -> refuses to inline!
     let make_caller = |ty: TyTemplate| {
         int_fn(
             0,
@@ -1507,14 +1390,12 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
     let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
-    // `call_bag` inlined `f`: `u` normalized to `Class(bag)`, `proj` reduced to `String`!
     let call_bag = &program.func(FuncId::new(1)).1.body;
     assert_eq!(call_bag.inline_scopes.len(), 1);
     let bag_body = bytecode_body(call_bag);
     assert_eq!(local_named(bag_body, "u").ty, class_rt(bag));
     assert_eq!(local_named(bag_body, "proj").ty, RuntimeTy::String);
 
-    // `call_empty` did NOT inline `f` because `(Empty as HasItem).Item` cannot reduce!
     let call_empty = &program.func(FuncId::new(2)).1.body;
     assert!(
         call_empty.inline_scopes.is_empty(),
@@ -1527,10 +1408,6 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
     let meta = meta("pkg");
     let mut module = module(&meta, &["main.baml"]);
 
-    // Func 0: `with_default(y: int = 42) -> int`
-    //   bb0: `_2 = IsOmitted(_1); Branch(_2, then=bb1, else=bb2)`
-    //   bb1 (omitted): `_0 = 42; Return`
-    //   bb2 (passed):  `_0 = Take(_1); Return`
     let opt_param = LocalDecl {
         maybe_omitted: true,
         ..named("y", RuntimeTy::Int)
@@ -1554,7 +1431,6 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
     );
     callee_fn.layout = CallLayout(vec![Some(Name::new("y"))]);
 
-    // Func 1: `caller() -> int { with_default(<omitted>) }`
     let omitted = Operand::Constant(Constant::OmittedArg);
     let caller = int_fn(
         0,
@@ -1576,14 +1452,12 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
     let caller = &program.func(FuncId::new(1)).1.body;
     assert_eq!(caller.inline_scopes.len(), 1);
     let body = bytecode_body(caller);
-    // Constant-bool Branch folded -> dead Take arm pruned!
     assert!(
         body.blocks
             .iter()
             .all(|b| !matches!(b.terminator, Some(Terminator::Branch { .. }))),
         "expected constant-bool Branch to fold into Goto"
     );
-    // The unassigned `y` local must not be read anywhere in surviving blocks!
     let y_local_idx = body
         .locals
         .iter()
@@ -1595,7 +1469,6 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
             "unassigned optional parameter must have zero reads after Take arm pruning"
         );
     }
-    // Surviving code assigns Int(42).
     assert!(body.blocks.iter().any(|b| {
         b.statements.iter().any(|s| {
             matches!(
@@ -1622,8 +1495,6 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     direct(&mut c_mod.dependencies, "d_from_c", &d_meta);
     c_mod.type_defs.push_import(dep_type(1, "Token"));
 
-    // Put the entry reached through `c` BEFORE `c`'s own, and give `b` no
-    // edge to `d` at all.
     let mut a_mod = module(&a_meta, &[]);
     let d = a_mod.dependencies.add_package(d_meta.payload_digest());
     direct(&mut a_mod.dependencies, "b", &b_meta);
@@ -1649,7 +1520,6 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     assert_eq!(program.type_defs.len(), 1);
 }
 
-/// The reason a link refused a package's dependency table.
 fn bind_error(error: &MirLinkError) -> Option<&BindError> {
     match error {
         MirLinkError::DependencyTable { source, .. } => Some(source),
@@ -1657,9 +1527,6 @@ fn bind_error(error: &MirLinkError) -> Option<&BindError> {
     }
 }
 
-/// `app` uses one of two packages that have the same interface. Their digests
-/// are equal, so only the routes tell them apart, and the link binds the one
-/// `app` was compiled against.
 #[test]
 fn packages_with_one_interface_are_told_apart_by_their_routes() {
     let [leaf, mid, app] = ["leaf", "mid", "app"].map(meta);
@@ -1702,7 +1569,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
     ));
     let pair_ty = class_rt(pair_id);
 
-    // Valid function: reading field 1 (`int`) into `_0: int`.
     let ok_fn = int_fn(
         1,
         vec![tmp(RuntimeTy::Int), named("p", pair_ty.clone())],
@@ -1717,7 +1583,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
     let mut program = link_ordinary(&[("pkg", &[], &meta, &m_ok)], 0).expect("valid link");
     program.validate().expect("valid field projection passes");
 
-    // 1. Out-of-bounds class field index (field 2 on 2-field class `Pair`) must fail.
     if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
         body.blocks[0].statements[0].kind = StatementKind::Assign {
             destination: local(0),
@@ -1732,7 +1597,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
         "unexpected error: {err}"
     );
 
-    // 2. PORT-22 class bug: reading `p.0` (`string`) into `_0: int` must fail!
     if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
         body.blocks[0].statements[0].kind = StatementKind::Assign {
             destination: local(0),
@@ -1747,7 +1611,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
         "unexpected error: {err}"
     );
 
-    // 3. Out-of-bounds tuple field projection must fail.
     if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
         body.locals[1].ty = RuntimeTy::Tuple(Box::new([RuntimeTy::String, RuntimeTy::Int]));
         body.blocks[0].statements[0].kind = StatementKind::Assign {
@@ -1764,8 +1627,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
         "unexpected error: {err}"
     );
 
-    // 4. Nested lambda out-of-bounds field projection must fail (even under a
-    // valid parent body or a builtin parent).
     let mut program = link_ordinary(&[("pkg", &[], &meta, &m_ok)], 0).expect("valid link");
     let bad_lambda = int_fn(
         1,
@@ -1785,7 +1646,6 @@ fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
         "unexpected error: {err}"
     );
 
-    // Also verify nested lambdas are still checked when the parent is a builtin.
     program.funcs[0].1.body.kind = baml_bcu::mir::MirFunctionKind::Builtin {
         kind: baml_bcu::mir::BuiltinKind::Vm,
         native_key__vm_only: None,

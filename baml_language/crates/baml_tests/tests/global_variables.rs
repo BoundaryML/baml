@@ -1,11 +1,3 @@
-//! Global variables at the engine boundary — what BAML source cannot observe
-//! about them, so these stay Rust tests: how a failing `$init` is reported to
-//! the host (the engine never exists for a test block to run in), the runtime
-//! check under the static initialization order, allocation pressure during
-//! `$init`, init order across files independent of load order, and a
-//! dependency package's globals. The language semantics live in the corpus
-//! (`baml_src/global_variables`).
-
 use std::{path::Path, sync::Arc};
 
 use baml_db::{CheckedWorld, OptLevel, ProjectDatabase};
@@ -44,9 +36,6 @@ fn init_failure(program: Program) -> String {
     }
 }
 
-/// A throw nothing catches (E0183 is only a warning) stops engine creation;
-/// the host sees which global failed and the thrown value rendered as BAML,
-/// with the traceback through the initializer — not a raw heap pointer.
 #[test]
 fn an_uncaught_initializer_throw_names_the_global_and_the_value() {
     let program = baml_tests::engine::compile_source_with_opt(
@@ -75,8 +64,6 @@ function main() -> int {
     assert!(message.contains("in user.load"), "{message}");
 }
 
-/// A global in a child namespace is named in full (`user.config.CONFIG`): its
-/// initializer helper's identity carries the namespace, not just the name.
 #[test]
 fn an_uncaught_initializer_throw_names_a_namespaced_global_in_full() {
     let mut db = ProjectDatabase::new();
@@ -105,11 +92,6 @@ const CONFIG = load();
     );
 }
 
-/// The static order follows calls the checker can resolve. A read through a
-/// virtual interface method is invisible to it, so `EARLY` (first in source
-/// order, with no edge to `LATE`) runs first and reads `LATE` before its
-/// initializer — which the engine reports by name instead of handing the
-/// initializer a placeholder `null` typed as an `int`.
 #[test]
 fn a_read_before_initialization_through_a_virtual_call_is_reported() {
     let program = baml_tests::engine::compile_source_with_opt(
@@ -150,9 +132,6 @@ function main() -> int {
     );
 }
 
-/// Reflection reads a global as a direct read does: before its initializer
-/// ran is the same named error. A lookup by name is no edge the static order
-/// could follow, so only this check catches it.
 #[test]
 fn reading_a_global_through_reflection_before_its_initializer_ran_is_reported() {
     let program = baml_tests::engine::compile_source_with_opt(
@@ -177,8 +156,6 @@ function main() -> int {
     );
 }
 
-/// `globals()` during `$init` lists the globals that have a value: one whose
-/// initializer has not run yet is left out rather than read as a placeholder.
 #[tokio::test]
 async fn globals_during_init_leave_out_uninitialized_globals() {
     let program = baml_tests::engine::compile_source_with_opt(
@@ -199,9 +176,6 @@ function main() -> bool {
     );
 }
 
-/// Enough allocation during `$init` to cross the collector's budget makes the
-/// VM offer a safe point (an early yield). No collector exists until `$init`
-/// finishes, so `$init` resumes past it instead of failing engine creation.
 #[tokio::test]
 async fn an_initializer_survives_allocation_pressure() {
     let program = baml_tests::engine::compile_source_with_opt(
@@ -229,14 +203,10 @@ function main() -> int {
     );
 }
 
-/// Independent globals initialize in source order — file path, then position
-/// — whatever order the files were loaded in. Initializers that append to a
-/// shared global make the order observable.
 #[tokio::test]
 async fn independent_globals_initialize_in_source_order_regardless_of_load_order() {
     let mut db = ProjectDatabase::new();
     let root = db.workspace(Path::new("/globals/order"));
-    // Loaded in reverse path order on purpose.
     db.file(
         "/globals/order/b.baml",
         "const B1 = record(\"b1\");\nconst B2 = record(\"b2\");\n",
@@ -268,10 +238,6 @@ function main() -> string {
     );
 }
 
-/// A dependency package's globals are initialized by its own `$init`, before
-/// its dependents', and a dependent reads them as `dep.NAME`, in an
-/// initializer and in a body alike — the same slot the dependency's own
-/// functions read.
 #[tokio::test]
 async fn a_dependency_packages_globals_are_read_through_its_name() {
     let mut db = ProjectDatabase::new();

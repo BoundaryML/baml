@@ -54,16 +54,12 @@ pub(crate) fn validate_proposal(request: &PrepareUploadsRequest) -> Result<(), D
     Ok(())
 }
 
-/// Upload targets may use plain HTTP only when the prepare base does, so an
-/// HTTPS base never sends payloads in the clear.
 pub(crate) fn checked_url(value: &str, base: &Url) -> Result<Url, DeliveryError> {
     let url = Url::parse(value).map_err(|_| DeliveryError::InvalidPlan)?;
     validate_url(&url, is_loopback_http(base))?;
     Ok(url)
 }
 
-/// Plain HTTP is accepted only for loopback hosts, so local development can
-/// reach a local data plane without TLS.
 pub(crate) fn is_loopback_http(url: &Url) -> bool {
     url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
 }

@@ -1,5 +1,3 @@
-//! The commands that act on several packages, in a workspace on disk.
-
 mod common;
 use std::{path::Path, process::Command};
 
@@ -11,8 +9,6 @@ fn write(dir: &Path, path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// `apps/desk` uses `packages/auth`, under another name that the workspace
-/// shares; `packages/search` uses nothing.
 fn create_workspace(dir: &Path) {
     write(
         dir,
@@ -57,8 +53,6 @@ fn create_workspace(dir: &Path) {
     write(dir, "docs/notes.md", "");
 }
 
-/// Runs in `from`, a folder of the workspace at `dir`: exit code, stdout and
-/// stderr.
 fn run(dir: &Path, from: &str, args: &[&str]) -> (i32, String, String) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -83,7 +77,6 @@ fn run(dir: &Path, from: &str, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-/// The tests `baml test --list` prints, as `package id`.
 fn listed(dir: &Path, from: &str, args: &[&str]) -> Vec<String> {
     let mut command = vec!["test", "--list"];
     command.extend(args);
@@ -131,7 +124,6 @@ fn a_profile_applies_where_it_exists() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
-    // `auth` has `ci`; the others run as they do without a profile.
     assert_eq!(
         listed(dir, "", &["--profile", "ci"]),
         [
@@ -140,7 +132,6 @@ fn a_profile_applies_where_it_exists() {
             "search root::same"
         ]
     );
-    // `desk` has none at all, and `auth` falls back to its default.
     write(
         dir,
         "packages/search/baml.toml",
@@ -209,7 +200,6 @@ fn since_covers_the_packages_a_package_uses() {
     git(dir, &["add", "."]);
     git(dir, &["commit", "--quiet", "-m", "base"]);
     let since = ["--since", "HEAD", "--incremental"];
-    // The tests of a package that uses others are never narrowed.
     assert_eq!(listed(dir, "", &since), ["desk root::same"]);
 
     write(
@@ -296,8 +286,6 @@ fn files_in_no_package_stop_every_command() {
 const PYTHON: &str = "[bridge.client]\nlanguage = \"python/pydantic\"\n\
                       naming_convention = \"preserve-case\"\n";
 
-/// Two packages that write to one folder would replace each other's client, so
-/// nothing is written, also when only one of them is generated.
 #[test]
 fn generate_refuses_two_packages_with_the_same_output_folder() {
     let tmp = tempfile::tempdir().unwrap();
@@ -335,7 +323,6 @@ fn generate_refuses_two_packages_with_the_same_output_folder() {
     assert!(dir.join("clients/api").is_dir() && dir.join("clients/auth_api").is_dir());
 }
 
-/// The client another package writes to the default folder is no leftover.
 #[test]
 fn generate_does_not_offer_to_delete_the_client_of_another_package() {
     let tmp = tempfile::tempdir().unwrap();
@@ -369,7 +356,6 @@ fn json_summary(dir: &Path, args: &[&str]) -> serde_json::Value {
     report["summary"].clone()
 }
 
-/// A package that doesn't compile fails the run, in the summary as well.
 #[test]
 fn the_summary_says_that_a_package_could_not_be_tested() {
     let tmp = tempfile::tempdir().unwrap();
@@ -389,8 +375,6 @@ fn the_summary_says_that_a_package_could_not_be_tested() {
     );
 }
 
-/// Stopping at the first failure leaves the tests of later packages out, and
-/// the summary doesn't claim to know how many there are.
 #[test]
 fn stopping_early_says_that_tests_were_skipped() {
     let tmp = tempfile::tempdir().unwrap();
@@ -407,7 +391,6 @@ fn stopping_early_says_that_tests_were_skipped() {
     assert_eq!(summary["skipped_unknown"], true, "{summary}");
 }
 
-/// `describe` needs no dependency of another package; `check` does.
 #[test]
 fn a_broken_dependency_elsewhere_does_not_stop_describe() {
     let tmp = tempfile::tempdir().unwrap();
@@ -439,8 +422,6 @@ fn choosing_a_package_outside_any_project_is_an_error() {
     }
 }
 
-/// A file that is named is never passed over, even when it is ignored or next
-/// to the folder the package reads.
 #[test]
 fn naming_a_file_the_package_does_not_read_is_an_error() {
     let tmp = tempfile::tempdir().unwrap();
@@ -466,8 +447,6 @@ fn naming_a_file_the_package_does_not_read_is_an_error() {
     assert_ne!(check("drafts").0, 0);
 }
 
-/// Boundary Cloud is asked without choosing a package; only recordings on this
-/// computer belong to one.
 #[test]
 fn only_local_recordings_need_a_package() {
     let tmp = tempfile::tempdir().unwrap();
@@ -481,8 +460,6 @@ fn only_local_recordings_need_a_package() {
     assert!(local.contains("`desk`"), "{local}");
 }
 
-/// Using a package without depending on it says what to add, and adding that
-/// makes it work.
 #[test]
 fn a_package_that_is_not_declared_says_what_to_add() {
     let tmp = tempfile::tempdir().unwrap();
@@ -509,7 +486,6 @@ fn a_package_that_is_not_declared_says_what_to_add() {
     let (code, _, stderr) = check();
     assert_eq!(code, 0, "{stderr}");
 
-    // Under another name.
     write(
         dir,
         "packages/search/baml.toml",
@@ -518,7 +494,6 @@ fn a_package_that_is_not_declared_says_what_to_add() {
     let (_, _, stderr) = check();
     assert!(stderr.contains("write `identity.` instead"), "{stderr}");
 
-    // The line for an app, and when the workspace shares the package.
     write(dir, "packages/search/baml.toml", manifest);
     write(dir, "apps/desk/baml.toml", "[package]\nname = \"desk\"\n");
     write(
@@ -540,7 +515,6 @@ fn a_package_that_is_not_declared_says_what_to_add() {
     let stderr = desk();
     assert!(stderr.contains("auth = { workspace = true }"), "{stderr}");
 
-    // Nothing can depend on an app, and other names stay as they are.
     uses("desk");
     let stderr = check().2;
     assert!(stderr.contains("nothing can depend on an app"), "{stderr}");
@@ -548,7 +522,6 @@ fn a_package_that_is_not_declared_says_what_to_add() {
     uses("nope");
     assert!(!check().2.contains("[dependencies]"));
 
-    // A type says it too, next to a name.
     write(
         dir,
         "packages/search/baml_src/index.baml",
@@ -563,8 +536,6 @@ fn a_package_that_is_not_declared_says_what_to_add() {
     );
 }
 
-/// The standard library is the same for every package, so only other names
-/// need one.
 #[test]
 fn describe_finds_the_standard_library_from_the_top() {
     let tmp = tempfile::tempdir().unwrap();
@@ -575,7 +546,6 @@ fn describe_finds_the_standard_library_from_the_top() {
         assert_eq!(code, 0, "{name}: {stderr}");
         assert!(!stdout.is_empty(), "{name}");
     }
-    // `message` is a parameter in the standard library.
     for args in [
         &["describe", "find"][..],
         &["describe", "message"],
@@ -607,7 +577,6 @@ fn codequality_and_generate_add_take_a_package() {
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("index.baml"), "{stdout}");
 
-    // A second bridge gets a folder of its own.
     let add = |args: &[&str]| {
         let (code, _, stderr) = run(dir, "", args);
         assert_eq!(code, 0, "{stderr}");
@@ -635,7 +604,6 @@ fn codequality_and_generate_add_take_a_package() {
     assert!(dir.join("packages/search/baml_sdk").is_dir());
     assert!(dir.join("packages/search/client2/baml_sdk").is_dir());
 
-    // Without it, one would replace the other's client.
     let shared = manifest.replace("destination = \"client2\"\n", "");
     write(dir, "packages/search/baml.toml", &shared);
     let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "search"]);
@@ -643,7 +611,6 @@ fn codequality_and_generate_add_take_a_package() {
     assert!(stderr.contains("one would replace the other"), "{stderr}");
 }
 
-/// Several packages can have the same mistake, so each one says where.
 #[test]
 fn generate_names_the_manifest_with_the_mistake() {
     let tmp = tempfile::tempdir().unwrap();
@@ -699,8 +666,6 @@ fn files_that_are_not_read_are_warned_about_once() {
     }
 }
 
-/// What every test run of a workspace would say is left out, and an error in a
-/// package that others use is printed once.
 #[test]
 fn test_output_has_no_repetition() {
     let tmp = tempfile::tempdir().unwrap();
@@ -715,7 +680,6 @@ fn test_output_has_no_repetition() {
     let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
     assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
 
-    // `search` has a `greet.baml` too, so both need their folders.
     write(dir, "packages/search/baml_src/oauth/greet.baml", "");
     write(
         dir,
@@ -732,7 +696,6 @@ fn test_output_has_no_repetition() {
     assert!(stderr.contains("`desk`, `auth`"), "{stderr}");
 }
 
-/// New packages all have a `main.baml`, so its name alone says nothing.
 #[test]
 fn errors_show_where_a_file_is_in_the_workspace() {
     let dir = tempfile::tempdir().unwrap();
@@ -756,7 +719,6 @@ fn errors_show_where_a_file_is_in_the_workspace() {
     }
 }
 
-/// The standard library can be read whatever is wrong with the packages.
 #[test]
 fn describe_finds_the_standard_library_in_a_broken_workspace() {
     let tmp = tempfile::tempdir().unwrap();
@@ -791,8 +753,6 @@ fn new_needs_the_name_of_a_folder() {
     assert!(!dir.join("baml.toml").exists());
 }
 
-/// The folder `generate add` chooses is free, whatever the generators are
-/// called.
 #[test]
 fn generate_add_chooses_a_free_folder() {
     let tmp = tempfile::tempdir().unwrap();

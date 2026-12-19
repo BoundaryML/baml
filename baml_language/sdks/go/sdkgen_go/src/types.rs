@@ -1,14 +1,3 @@
-//! The single semantic projection from compiler-owned [`CodegenTy`] values to
-//! Go types.
-//!
-//! Renderers, codecs, documentation, and support filtering consume this graph
-//! instead of independently interpreting BAML unions, aliases, literals, or
-//! containers. `CodegenTy::canonicalize` has already recursively flattened
-//! syntactic unions, removed exact duplicates, collapsed singletons, and moved
-//! null last. This layer adds the pool-aware invariants that are necessarily
-//! generator-specific: transparent alias expansion, attribute-free structural
-//! identity, order-independent union interning, and the typed/dynamic threshold.
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use baml_base::{ConcreteMediaKind, Literal, Name as BaseName, qualified_name::BAML_JSON_JSON};
@@ -17,7 +6,6 @@ use baml_sdkgen_types::{
     is_synthetic_effect_param,
 };
 
-/// A canonical, attribute-free Go type identity.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum GoTy {
     String,
@@ -28,38 +16,21 @@ pub(crate) enum GoTy {
     Null,
     Uint8Array,
     Media(ConcreteMediaKind),
-    /// The exact recursive stdlib alias `baml.json.json`. Its Go surface is
-    /// `any`, but unlike a dynamic union its wire decoder accepts only the
-    /// canonical JSON value algebra.
     Json,
-    /// A first-class reflected BAML type value (`type`). Its Go surface is the
-    /// opaque runtime descriptor `baml_go.BAMLType`.
     ReflectedType,
-    /// A host's own value (`baml.host.Value`): the Go value this process
-    /// sent, which BAML holds by reference.
     HostValue,
     FunctionSpec {
         output: Box<Self>,
     },
-    /// `ai.stream.Stream<T>`: partials and the settled value share `value`.
     Stream {
         value: Box<Self>,
     },
-    /// The class whose crossing is `Prompt` (`ai.Prompt`): a rendered prompt,
-    /// carried by its own wire arm. Its Go surface is `baml_go.Prompt`.
     Prompt(Name),
-    /// A class whose crossing is `Opaque` (`reflect.Package`,
-    /// `sap._ParseCache<T>`, ...) at its type arguments: an instance only the
-    /// engine builds, which Go holds as the reference it crossed as, in the
-    /// class's generated wrapper, and passes back.
     Opaque(Name, Box<[Self]>),
-    /// A Go type parameter projected from the compiler-owned BAML `TypeVar`.
     TypeVar(BaseName),
     Literal(GoLiteral),
     Class(Name, Box<[Self]>),
     Enum(Name),
-    /// A narrowed enum variant. It renders as the owning Go enum but remains
-    /// semantically distinct for descriptors and generic reifiability.
     EnumVariant(Name, BaseName),
     List(Box<Self>),
     Map {
@@ -70,7 +41,6 @@ pub(crate) enum GoTy {
     Function(GoFunctionKey),
     TypedUnion(GoUnionKey),
     Tuple(GoTupleKey),
-    /// Renders as `any`, but deliberately retains every canonical candidate.
     DynamicUnion {
         key: GoUnionKey,
         nullable: bool,
@@ -87,7 +57,6 @@ pub(crate) enum GoLiteral {
     Bool(bool),
 }
 
-/// The identity shared by every occurrence of one structural union shape.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoUnionKey(Box<[GoTy]>);
 
@@ -110,7 +79,6 @@ impl GoTupleKey {
     }
 }
 
-/// The structural identity of a callback exposed to Go.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoFunctionKey {
     params: Box<[GoFunctionParamKey]>,
@@ -118,44 +86,18 @@ pub(crate) struct GoFunctionKey {
     throws: GoCallbackThrows,
 }
 
-/// What a callback's declared return type becomes on the Go side.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum GoCallbackReturn {
-    /// The Go surface returns a value of this type.
     Value(Box<GoTy>),
-    /// Declared `null` or `void`: the Go surface returns nothing and the
-    /// adapter returns `null`.
     Null,
-    /// Declared `never`: the Go surface returns nothing, and a callback that
-    /// returns anyway broke its contract.
     Never,
 }
 
-/// What a callback's declared `throws` becomes on the Go side: the throws type
-/// its binding states and whether its Go surface returns an `error`.
-///
-/// Whatever the surface, the outcome of a failure is decided by what fails: a
-/// Go error or panic of the host's own is `raised` (the engine builds the
-/// `baml.errors.HostCallable` around it), a BAML error or panic the callback
-/// received and returns (or, without an `error` result, panics with) is
-/// `thrown` on, and the engine holds either to the stated throws type.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) enum GoCallbackThrows {
-    /// Declared `throws never`. The callback must not fail, so any failure is a
-    /// contract violation, exactly as the declaration says.
     Never,
-    /// The slot's throws is its open effect parameter, stated `unknown`. The
-    /// Go surface returns no `error`; a failure is an ordinary catchable BAML
-    /// error rather than a contract violation.
     Open,
-    /// The declared throws is `baml.errors.HostCallable`: a returned Go
-    /// `error` is raised, so the Go surface returns an `error`.
     HostCallable,
-    /// The declared throws names BAML values. The Go surface returns an
-    /// `error`; a callback throws a value of `thrown`, the declared throws
-    /// type less `baml.errors.HostCallable`, as `baml_go.Throw(value)`.
-    /// `host_callable` is whether the declaration also admits
-    /// `baml.errors.HostCallable`, so a raised Go error fits it.
     Values {
         thrown: Box<GoTy>,
         host_callable: bool,
@@ -163,7 +105,6 @@ pub(crate) enum GoCallbackThrows {
 }
 
 impl GoCallbackThrows {
-    /// Whether the Go surface of the callback returns an `error`.
     pub(crate) fn returns_error(&self) -> bool {
         match self {
             Self::HostCallable | Self::Values { .. } => true,
@@ -171,8 +112,6 @@ impl GoCallbackThrows {
         }
     }
 
-    /// The Go type a callback throws with `baml_go.Throw`, if its declaration
-    /// names BAML values.
     pub(crate) fn thrown(&self) -> Option<&GoTy> {
         match self {
             Self::Values { thrown, .. } => Some(thrown),
@@ -189,9 +128,6 @@ pub(crate) enum GoFunctionParamMode {
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct GoFunctionParamKey {
-    /// Required parameters are positional and deliberately carry no name in
-    /// structural identity. Optional parameters are dispatched by this exact
-    /// compiler-owned BAML name (or the VM's canonical `arg{index}` fallback).
     name: Option<BaseName>,
     ty: GoTy,
     mode: GoFunctionParamMode,
@@ -234,7 +170,6 @@ impl GoFunctionKey {
             .any(|param| param.mode == GoFunctionParamMode::Optional)
     }
 
-    /// The Go type the callback's surface returns, if it returns a value.
     pub(crate) fn ret(&self) -> Option<&GoTy> {
         match &self.returns {
             GoCallbackReturn::Value(ret) => Some(ret),
@@ -250,9 +185,6 @@ impl GoFunctionKey {
         &self.throws
     }
 
-    /// Every Go type the callback's surface spells: its parameters', its
-    /// result's and the type it throws with `baml_go.Throw`. Walks over a
-    /// callback visit these and nothing else.
     pub(crate) fn component_tys(&self) -> impl Iterator<Item = &GoTy> {
         self.params
             .iter()
@@ -265,8 +197,6 @@ impl GoFunctionKey {
 pub(crate) struct GoTypeProjection<'a> {
     pool: &'a SymbolPool,
     max_typed_union_arity: usize,
-    /// Typed unions used by each generated Go package. Placement is a usage
-    /// property; identity is exclusively [`GoUnionKey`].
     typed_unions: BTreeMap<BaseName, BTreeSet<GoUnionKey>>,
     typed_tuples: BTreeMap<BaseName, BTreeSet<GoTupleKey>>,
     callback_options: BTreeMap<BaseName, BTreeSet<GoFunctionKey>>,
@@ -370,9 +300,6 @@ impl<'a> GoTypeProjection<'a> {
         }
     }
 
-    /// How an instance of the class `name` crosses. A class the pool does not
-    /// declare has no crossing of its own, so it crosses by its fields (and
-    /// the support filter omits whatever names it).
     fn crossing(&self, name: &Name) -> ClassCrossing {
         match self.pool.get(name) {
             Some(Symbol::Class(class)) => class.crossing,
@@ -391,7 +318,6 @@ impl<'a> GoTypeProjection<'a> {
             Ty::Bool => GoTy::Bool,
             Ty::Null => GoTy::Null,
             Ty::Uint8Array => GoTy::Uint8Array,
-            // Go has no surface for the open `media` type yet.
             Ty::Media(kind) => kind.concrete().map_or(GoTy::Unsupported, GoTy::Media),
             Ty::Type => GoTy::ReflectedType,
             Ty::Literal(literal, ..) => GoTy::Literal(match literal {
@@ -406,8 +332,6 @@ impl<'a> GoTypeProjection<'a> {
                 [] => GoTy::ReflectedType,
                 [_, ..] => GoTy::Unsupported,
             },
-            // How an instance crosses is the compiler's decision, made once per
-            // declaration; the Go surface follows it.
             Ty::Class(name, arguments) => match (self.crossing(name), arguments.as_ref()) {
                 (ClassCrossing::FunctionSpec, [output]) => GoTy::FunctionSpec {
                     output: Box::new(self.project_inner(output, aliases)),
@@ -416,7 +340,6 @@ impl<'a> GoTypeProjection<'a> {
                     value: Box::new(self.project_inner(value, aliases)),
                 },
                 (ClassCrossing::Prompt, []) => GoTy::Prompt(name.clone()),
-                // A host's own value is the host's handle to it.
                 (ClassCrossing::HostValue, []) => GoTy::HostValue,
                 (ClassCrossing::Opaque, arguments) => GoTy::Opaque(
                     name.clone(),
@@ -551,11 +474,6 @@ impl<'a> GoTypeProjection<'a> {
         }
     }
 
-    /// Splits a declared throws type into the members a Go callback throws
-    /// with `baml_go.Throw` (`thrown`) and whether it admits
-    /// `baml.errors.HostCallable`, looking through unions and non-recursive
-    /// aliases of unions. Reports false for a declaration Go cannot split (a
-    /// recursive alias).
     fn split_host_callable(
         &self,
         ty: &Ty,
@@ -600,7 +518,6 @@ impl<'a> GoTypeProjection<'a> {
             return GoTy::Unsupported;
         }
 
-        // Go identity intentionally ignores BAML member order and attributes.
         projected.sort();
         projected.dedup();
         let nullable = projected
@@ -612,27 +529,13 @@ impl<'a> GoTypeProjection<'a> {
             })
             .unwrap_or(false);
 
-        // `baml.json.json` already contains null. Avoid projecting
-        // `baml.json.json | null` as `*any`, which would both lose the direct
-        // Go value surface and distinguish two semantically identical types.
         let nullable = nullable && !projected.contains(&GoTy::Json);
-        // Only a direct JSON arm requires the dynamic representation. Classes
-        // and containers still have finite selected-arm descriptors; their
-        // nested JSON values are validated by the registered class/container
-        // codecs and by BAML's assignability check. Looking through classes
-        // here would also make representation depend on implementation detail
-        // and can recurse forever through cyclic class graphs.
         let contains_json = projected.contains(&GoTy::Json);
         let contains_type_var = projected.iter().any(contains_type_var);
 
         let inner = match projected.len() {
             0 => GoTy::Null,
             1 => projected.pop().expect("one projected union member"),
-            // The recursive JSON alias has no finite selected-arm descriptor,
-            // so a union containing it cannot use the closed-union ABI even
-            // when its arity is below the configured threshold. Preserve the
-            // canonical candidate metadata but use the established dynamic
-            // `any` representation and let BAML validate assignability.
             arity
                 if arity <= self.max_typed_union_arity && !contains_json && !contains_type_var =>
             {
@@ -676,13 +579,6 @@ impl<'a> GoTypeProjection<'a> {
                     Symbol::TypeAlias(alias) if !alias.recursive => {
                         let start = projected.len();
                         self.project_union_member(&alias.resolves_to, aliases, projected);
-                        // A user alias that eventually names the recursive
-                        // stdlib JSON alias stays nominal in RuntimeTy. The
-                        // current dynamic-union ABI carries no alias resolver
-                        // or selected-arm descriptor, so generating this
-                        // composition would compile but fail every JSON call.
-                        // Omit it until the ABI can canonicalize recursive
-                        // alias identity across the boundary.
                         if projected[start..].contains(&GoTy::Json) {
                             projected.truncate(start);
                             projected.push(GoTy::Unsupported);
@@ -728,8 +624,6 @@ fn is_host_callable_error(name: &Name) -> bool {
 }
 
 fn is_baml_json(name: &Name) -> bool {
-    // Parse the canonical compiler-owned FQN into the typed identity rather
-    // than recognizing arbitrary recursive aliases by their expansion.
     name == &Name::from_dotted_path(BAML_JSON_JSON)
 }
 
@@ -743,7 +637,6 @@ fn collect_typed_unions(ty: &GoTy, found: &mut BTreeSet<GoUnionKey>) {
             }
         }
         GoTy::DynamicUnion { key, .. } => {
-            // A dynamic outer union may contain typed unions in container arms.
             for member in key.members() {
                 collect_typed_unions(member, found);
             }
@@ -878,17 +771,6 @@ fn contains_type_var(ty: &GoTy) -> bool {
     }
 }
 
-// BUG: a callback cannot receive a BAML closure. Any function type inside a
-// callback's parameters or result makes the whole callback `Unsupported`, so a
-// BAML function such as `hof(cb: (f: (x: int) -> int) -> int)` is omitted from
-// the Go SDK entirely. Rendering is direction-blind: a function value BAML
-// hands to the host must surface as `ReturnedFunction[...]` (the decoder the
-// callback adapter would already call), while one the host hands to BAML is a
-// plain Go `func`, and every nested function flips that direction. Lifting this
-// needs that direction threaded through `render_projected_go_type`, the
-// callback options structs, and `supported_go_type`.
-/// Type variables stay: the generated callback adapters are generic over
-/// them.
 fn callback_component_is_unsupported(ty: &GoTy) -> bool {
     contains_unsupported(ty) || contains_function(ty) || contains_dynamic_union(ty)
 }
@@ -1382,9 +1264,6 @@ mod tests {
                 Ty::String,
                 never(),
             ),
-            // Arity above the configured threshold projects dynamically as
-            // `any`, which cannot preserve selected-arm identity in a host
-            // callback adapter.
             callable(
                 vec![callable_param(
                     CodegenFunctionParamMode::Required,
@@ -1413,8 +1292,6 @@ mod tests {
             GoTy::Function(key) => key.throws().clone(),
             other => panic!("callback should project to a Go function, got {other:?}"),
         };
-        // A declared BAML error is a value the callback throws with
-        // `baml_go.Throw`; a raised Go error does not fit it.
         assert_eq!(
             throws_of(validation_error.clone()),
             GoCallbackThrows::Values {
@@ -1422,8 +1299,6 @@ mod tests {
                 host_callable: false,
             }
         );
-        // Beside `baml.errors.HostCallable`, both fit: the declaration is
-        // stated whole, and Go throws only the BAML members.
         assert_eq!(
             throws_of(union(vec![validation_error, host_callable_error()])),
             GoCallbackThrows::Values {
@@ -1526,8 +1401,6 @@ mod tests {
             other => panic!("callback should project to a Go function, got {other:?}"),
         };
 
-        // An omitted `throws` is an open effect parameter: a Go failure must stay
-        // catchable, so the binding states `unknown`, not `never`.
         assert_eq!(
             throws_of(Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
                 0,

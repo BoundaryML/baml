@@ -1,22 +1,12 @@
-//! A [`SysOpContext`]'s definitions as the JSON inhabitance analysis reads
-//! them ([`baml_type::json_inhabit`]).
-
 use baml_type::json_inhabit::{JsonClass, JsonDefs, JsonField, JsonStatus, JsonVariant};
 use sys_types::{DefKey, SapTy, SysOpContext};
 
-/// How a reader takes the types whose JSON form is its own call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Reader {
-    /// `baml.json.schema` and `ai.internal.reaches_media`: every type must
-    /// have a schema. `unknown`, an interface, a media type that does not
-    /// name its kind, and the forms the schema has no rule for are rejected.
     Schema,
-    /// The prompt renderer: takes every type as it is. A type it has no form
-    /// for fails when it is rendered.
     Render,
 }
 
-/// `ctx`'s definitions, as `reader` reads them.
 pub(crate) struct ContextDefs<'a> {
     pub ctx: &'a SysOpContext,
     pub reader: Reader,
@@ -46,9 +36,6 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
         let fields = fields
             .iter()
             .map(|field| {
-                // The renderer walks a field through its template, so a
-                // generic class reads at its arguments; the schema takes no
-                // generic class, so the declared type is the one to read.
                 let ty = match (&field.field_template, self.reader) {
                     (Some(template), Reader::Render) => template.substitute_symbolic(args),
                     (Some(template), Reader::Schema) if !args.is_empty() => {
@@ -96,8 +83,6 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
             .class_definitions
             .get(head)
             .and_then(|class| class.media)
-            // The schema describes another implementer by its fields, which
-            // is how `baml.json` writes it.
             .is_some_and(|kind| {
                 self.reader == Reader::Render || kind != baml_type::MediaKind::Generic
             })
@@ -129,8 +114,6 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
                 "json_schema: `{ty}` is a float literal type, which BAML does not have"
             )),
             SapTy::Map { key, .. } => map_keys(key).map(|_| ()),
-            // A generic class a model writes as its shape is described by
-            // the shape, never by a `$ref` to its own definition.
             SapTy::Class(_, args) if !args.is_empty() && llm_shape(self.ctx, ty).is_none() => Err(
                 format!("json_schema: generic class instance `{ty}` is not supported yet"),
             ),
@@ -154,15 +137,11 @@ impl JsonDefs<DefKey> for ContextDefs<'_> {
     }
 }
 
-/// What a model writes in place of `ty`, a class or enum type: the `Shape` of
-/// its `baml.FromLlmOutput` implementation, if it has one. Every reader of
-/// [`SysOpContext`] describes a model's answer, so each describes the shape.
 pub(crate) fn llm_shape<'a>(ctx: &'a SysOpContext, ty: &SapTy) -> Option<&'a SapTy> {
     if ctx.llm_shapes.is_empty() {
         return None;
     }
     match ty {
-        // The engine keys an instantiation with each argument's union flat.
         SapTy::Class(head, args) => {
             let key = SapTy::Class(
                 head.clone(),
@@ -175,8 +154,6 @@ pub(crate) fn llm_shape<'a>(ctx: &'a SysOpContext, ty: &SapTy) -> Option<&'a Sap
     }
 }
 
-/// The hint a model is shown for a type it writes as its `Shape`: the type's
-/// `@@description`, never its `///` docs, which are written for code.
 pub(crate) fn llm_shape_hint(ctx: &SysOpContext, ty: &SapTy) -> Option<String> {
     let description = match ty {
         SapTy::Class(head, _) => ctx.class_definitions.get(head)?.description.as_deref(),
@@ -187,9 +164,6 @@ pub(crate) fn llm_shape_hint(ctx: &SysOpContext, ty: &SapTy) -> Option<String> {
     (!description.is_empty()).then(|| description.to_string())
 }
 
-/// The keys a map's key type allows in a JSON object: `None` for every
-/// string, or the string literals it is a union of. Any other key type has no
-/// JSON object form.
 pub(crate) fn map_keys(key: &SapTy) -> Result<Option<Vec<String>>, String> {
     let members = key.union_members();
     let mut literals = Vec::new();

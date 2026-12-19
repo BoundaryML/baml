@@ -1,10 +1,3 @@
-//! Per-function signature queries.
-//!
-//! Reads from the `ItemTree` (full AST data stored in Phase 1) — no CST access
-//! needed. The semantic data (`TypeExpr`, no spans) and the source map (spans
-//! only) are split into separate queries for Salsa early-cutoff: whitespace
-//! changes re-run the source map query but NOT the signature query.
-
 use std::sync::Arc;
 
 use baml_base::Name;
@@ -14,36 +7,14 @@ use text_size::TextRange;
 
 use crate::{item_tree::DefaultExprRef, loc::FunctionLoc};
 
-/// Compiler2 function signature — param names + unresolved `ast::TypeExpr`.
-///
-/// The `SignatureSourceMap` twin holds the item-level spans. This struct is NOT
-/// span-free successor is [`crate::item_data::function_data`] over the
-/// `TypeRef` arena; this struct is retained until its consumers migrate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionSignature {
     pub name: baml_base::Name,
-    /// Parameter names paired with their unresolved type expressions.
     pub params: Vec<SignatureParam>,
-    /// Return type (None if omitted).
     pub return_type: Option<SignatureTypeExpr>,
-    /// Declared throws contract type (None if omitted).
     pub throws: Option<SignatureTypeExpr>,
 }
 
-/// A signature's written type, compared **including its spans**.
-///
-/// The signature queries are memoized, and consumers lower these types with a
-/// diagnostic sink that anchors on the spans inside them — including nested
-/// ones ([`SignatureSourceMap`] holds only the top-level spans, not the span of
-/// `Box` within `Box<int>`). [`TypeExpr`]'s own `PartialEq` ignores spans, so
-/// without this wrapper a signature whose types had merely *moved* would
-/// compare equal, Salsa would keep the older value, and every diagnostic
-/// anchored through it would point at a stale range.
-///
-/// Comparing spans costs this query its early cutoff across a whitespace edit,
-/// which is the honest price: a consumer that reads spans has to re-run when
-/// they move. Type-only consumers should move to the span-free
-/// [`crate::item_data::function_data`] instead.
 #[derive(Debug, Clone, Eq)]
 pub struct SignatureTypeExpr(TypeExpr);
 
@@ -82,10 +53,7 @@ pub struct SignatureParam {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionParameterDefaults {
-    /// One default-expression reference per parameter, parallel to
-    /// `FunctionSignature::params`.
     pub params: Vec<Option<DefaultExprRef>>,
-    /// The definition-local default expression arena and source map.
     pub defaults: FunctionDefaults,
 }
 
@@ -95,16 +63,6 @@ impl FunctionParameterDefaults {
     }
 }
 
-/// Canonical callable-signature view used by TIR.
-///
-/// This keeps the user-written top-level throws contract optional (inferred
-/// from the body, `TYPE_SYSTEM.md` rule 3). Callback parameter roots — the
-/// parameter type itself, or the function type reached through optionality
-/// (`T?` / `T | null`) — with omitted throws are opened to a fresh synthetic
-/// effect parameter
-/// (rule 4). Every other function type must declare its `throws` explicitly
-/// (rule 5) — an omitted clause is left as `None` here and rejected during TIR
-/// lowering (`FunctionTypeMissingThrows`, E0151).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElaboratedFunctionSignature {
     pub name: Name,
@@ -115,31 +73,15 @@ pub struct ElaboratedFunctionSignature {
     pub throws: Option<SignatureTypeExpr>,
 }
 
-/// Parallel span storage for a signature.
-///
-/// Kept separate from `FunctionSignature` so that whitespace-only source
-/// changes only invalidate `function_signature_source_map`, not
-/// `function_signature`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureSourceMap {
-    /// One span per parameter, parallel to `FunctionSignature::params`:
-    /// the whole `name: Type`, which is what a diagnostic underlines.
     pub param_spans: Vec<TextRange>,
-    /// One span per parameter's NAME token. Distinct from
-    /// [`Self::param_spans`] because a rename replaces an identifier and
-    /// go-to-definition should land on one, neither of which is the
-    /// annotated parameter.
     pub param_name_spans: Vec<TextRange>,
-    /// One span per parameter's type expression (just the type, not the name).
-    /// `None` when the parameter has no explicit type annotation.
     pub param_type_spans: Vec<Option<TextRange>>,
-    /// Span of the return type annotation, if present.
     pub return_type_span: Option<TextRange>,
-    /// Span of the throws type annotation, if present.
     pub throws_type_span: Option<TextRange>,
 }
 
-/// One signature parameter, with its type stripped of spans.
 fn signature_param(p: &crate::item_tree::FunctionParam) -> SignatureParam {
     let type_expr = p
         .type_expr
@@ -152,8 +94,6 @@ fn signature_param(p: &crate::item_tree::FunctionParam) -> SignatureParam {
     }
 }
 
-/// Shared implementation — reads from the `ItemTree` (full AST data),
-/// splits into the semantic signature (no spans) + source map (spans only).
 fn function_signature_with_source_map<'db>(
     db: &'db dyn crate::Db,
     function: FunctionLoc<'db>,
@@ -171,7 +111,6 @@ fn function_signature_with_source_map<'db>(
         throws: func_data.throws.clone().map(SignatureTypeExpr::new),
     });
 
-    // Build source map — spans only (separate for early-cutoff)
     let source_map = SignatureSourceMap {
         param_spans: func_data.params.iter().map(|p| p.span).collect(),
         param_name_spans: func_data.params.iter().map(|p| p.name_span).collect(),
@@ -198,23 +137,6 @@ fn fresh_effect_param_name(used_names: &mut FxHashSet<Name>) -> Name {
     }
 }
 
-/// Give one parameter's callback root the error type that `omitted_throws`
-/// makes, if it has no `throws`. In a BAML function that is a synthetic effect
-/// param.
-///
-/// The callback root is the parameter type itself, or the function type
-/// reached from it through optionality only — `((v: int) -> int)?`, and the
-/// longhand `((v: int) -> int) | null` that denotes the same type. An
-/// optional callback is still a *callback slot* the caller fills at the call
-/// site, so it participates in the same per-call-site effect inference as the
-/// immediate form (rule 4); passing `null` simply leaves the effect variable
-/// unconstrained, which defaults to `never`.
-///
-/// Every other nesting (list element, map value, class field, alias body, a
-/// returned function type, a callback's own parameter, a union with a
-/// non-null arm) is deliberately NOT opened — those are stored/structural
-/// positions with no single call site to instantiate against, and an omitted
-/// `throws` there stays an E0151.
 fn elaborate_callback_param_root(
     ty: TypeExpr,
     omitted_throws: &mut dyn FnMut() -> TypeExprKind,
@@ -237,9 +159,6 @@ fn elaborate_callback_param_root(
             }
             .at(ty.span)
         }
-        // `T | null` is the same type as `T?`, so it opens the same way. A
-        // union carrying any other arm is not an optional callback and is
-        // left alone.
         TypeExprKind::Union { variants }
             if variants
                 .iter()
@@ -260,11 +179,6 @@ fn elaborate_callback_param_root(
     }
 }
 
-/// Salsa query: semantic function signature.
-///
-/// Cached independently of the source map. Its written types keep their spans
-/// (see [`SignatureTypeExpr`]), so it does not cut off when they move;
-/// span-free consumers use [`crate::item_data::function_data`].
 #[salsa::tracked(returns(clone))]
 pub fn function_signature<'db>(
     db: &'db dyn crate::Db,
@@ -274,9 +188,6 @@ pub fn function_signature<'db>(
     signature
 }
 
-/// Salsa query: function signature source map (spans only).
-///
-/// Re-runs on any file change (including whitespace).
 #[salsa::tracked(returns(clone))]
 pub fn function_signature_source_map<'db>(
     db: &'db dyn crate::Db,
@@ -286,10 +197,6 @@ pub fn function_signature_source_map<'db>(
     source_map
 }
 
-/// Salsa query: function parameter default-expression data.
-///
-/// Kept separate from `FunctionSignature` so changing a default expression does
-/// not invalidate consumers that only need callable shape or optionality.
 #[salsa::tracked(returns(clone))]
 pub fn function_parameter_defaults<'db>(
     db: &'db dyn crate::Db,
@@ -309,7 +216,6 @@ pub fn function_parameter_defaults<'db>(
     })
 }
 
-/// Salsa query: elaborated callable signature used by TIR consumers.
 #[salsa::tracked(returns(clone))]
 pub fn elaborated_function_signature<'db>(
     db: &'db dyn crate::Db,
@@ -333,8 +239,6 @@ pub fn elaborated_function_signature<'db>(
     );
 
     let mut synthetic_effect_params = Vec::new();
-    // The compiler cannot see whether Rust code calls the callback and what it
-    // does with an error, so there it stands for `throws never`.
     let is_native = matches!(func_data.body, Some(FunctionBodyDef::Builtin(_)));
     let mut omitted_throws = || {
         if is_native {

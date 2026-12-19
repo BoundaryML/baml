@@ -1,4 +1,3 @@
-//! Executing translated SQL in a fixed read snapshot.
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -23,10 +22,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct Budgets {
     pub max_rows: Option<u64>,
-    /// Approximate serialized bytes of returned cells.
     pub max_output_bytes: Option<u64>,
-    /// Wall-clock bound for SQL execution, including value callbacks. It
-    /// also bounds how long a read transaction delays WAL checkpoints.
     pub max_duration: Option<Duration>,
 }
 impl Default for Budgets {
@@ -42,29 +38,23 @@ impl Default for Budgets {
 #[derive(Clone, Debug, Default)]
 pub struct QueryRequest {
     pub sql: String,
-    /// Positional parameters for `?`/`?N` placeholders.
     pub params: Vec<rusqlite::types::Value>,
     pub budgets: Budgets,
-    /// Return SQLite's plan for the translated statement instead of rows.
     pub explain: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ResultColumn {
     pub name: String,
-    /// `baml_value` for navigated or whole BAML values, otherwise `sql`.
     #[serde(rename = "type")]
     pub column_type: &'static str,
 }
 
-/// Indexed extent of one recording at the query's read snapshot.
 #[derive(Clone, Debug, Serialize)]
 pub struct Extent {
     pub recording_id: String,
     pub state: String,
-    /// `sealed` once an end marker is indexed, else `unsealed`.
     pub seal_state: String,
-    /// `complete_prefix`, `gap`, `invalid_file` or `files_after_end`.
     pub prefix_state: String,
     pub indexed_sequence: i64,
     pub observed_sequence: i64,
@@ -82,13 +72,8 @@ pub struct Diagnostic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
-    /// Every value the query evaluated was available and every recording's
-    /// discovered files were indexed.
     Complete,
-    /// Rows are correct for the indexed evidence, but some evidence was
-    /// unavailable: see diagnostics.
     Incomplete,
-    /// A row or output budget stopped the result early.
     Truncated,
 }
 
@@ -106,10 +91,7 @@ pub struct QueryMetrics {
 #[derive(Clone, Debug, Serialize)]
 pub struct Outcome {
     pub status: Status,
-    /// True when some recording has no end marker: its indexed prefix may
-    /// grow on the next refresh. Not evidence that anything is still running.
     pub unsealed: bool,
-    /// No recording directory exists for this project yet.
     pub source_missing: bool,
     pub recordings: Vec<Extent>,
     pub diagnostics: Vec<Diagnostic>,
@@ -123,7 +105,6 @@ pub struct QueryResult {
     pub columns: Vec<ResultColumn>,
     pub rows: Vec<Vec<Json>>,
     pub outcome: Outcome,
-    /// The SQL handed to SQLite, for debugging and `--explain`.
     #[serde(skip)]
     pub translated_sql: String,
 }
@@ -132,7 +113,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// SQLite built-ins a read-only query must not reach.
 const DENIED_FUNCTIONS: &[&str] = &[
     "load_extension",
     "readfile",
@@ -180,7 +160,6 @@ fn cell(value: ValueRef<'_>) -> Json {
     }
 }
 
-/// Restore the BAML kind of a rendered value cell for typed output.
 fn typed(rendered: Json, kind: Option<&str>) -> Json {
     match kind.and_then(Kind::from_label) {
         Some(Kind::Bool) => Json::Bool(rendered.as_i64().is_some_and(|n| n != 0)),
@@ -278,7 +257,6 @@ fn diagnostic_message(code: &str) -> &'static str {
     }
 }
 
-/// Run `request` against `conn` inside one read transaction.
 pub(crate) fn run(
     conn: &mut Connection,
     slot: &ContextSlot,
@@ -292,7 +270,6 @@ pub(crate) fn run(
 
     let context = Arc::new(context);
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-    // The first read fixes the snapshot; extents and rows share it.
     let recordings = read_extents(&tx)?;
     *slot.lock().expect("context slot") = Some(Arc::clone(&context));
     let result = (|| -> Result<Collected, Error> {
@@ -328,7 +305,6 @@ pub(crate) fn run(
         } else {
             translation.columns.clone()
         };
-        // Physical positions: a value column is followed by its kind column.
         let mut positions = Vec::new();
         let mut physical = 0;
         for column in &columns {
@@ -340,8 +316,6 @@ pub(crate) fn run(
             physical += if column.value { 2 } else { 1 };
         }
         if physical != names.len() {
-            // Output metadata and SQLite disagree (e.g. an unusual form):
-            // fall back to plain columns.
             positions = (0..names.len()).map(|i| (i, None)).collect();
         }
         let result_columns: Vec<ResultColumn> = if physical == names.len() {

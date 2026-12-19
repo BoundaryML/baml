@@ -1,15 +1,3 @@
-// Mirrors python_pydantic2/customizable/llm_functions/test_main.py.
-//
-// E2E check of the 09a-style baml_src → baml_sdk pipeline. Drives
-// codegen from real `.baml` source through the full
-// `baml_project::build_symbol_pool` path (parse → HIR → TIR →
-// SymbolPool → emitter).
-//
-// Scope (subset of 09a-codegen-example-scenario.md):
-// - user.lorem.Resume + ExtractResume (with flat Spec/Stream projections)
-// - user.lorem.StreamingDoc + StreamingExtract
-// - user.ipsum.Sentiment (enum) + ClassifySentiment
-//
 import { describe, it, expect } from "vitest";
 
 import * as bamlSdk from "./baml_sdk/index.js";
@@ -33,9 +21,6 @@ describe("llm_functions — namespace imports", () => {
 describe("llm_functions — class shapes", () => {
   it("main_lorem_resume_is_reachable", () => {
     expect(Resume).toBeDefined();
-    // Field-set assertion deferred — the python suite uses
-    // `pydantic.BaseModel.model_fields`; the TS shape will be a
-    // generated interface and is asserted via tsc instead.
   });
 
   it("main_lorem_streaming_doc_is_reachable", () => {
@@ -56,7 +41,6 @@ describe("llm_functions — factory + operation bindings", () => {
     expect(typeof lorem.ExtractResume).toBe("function");
   });
 
-  // SDK_PARITY_LINT(skip): pins TypeScript's dollar-preserving flat stream binding names
   it("main_lorem_extract_resume_exposes_flat_spec_and_stream_bindings", () => {
     expect(typeof lorem.ExtractResume_spec_sync).toBe("function");
     expect(typeof lorem.ExtractResume_spec).toBe("function");
@@ -69,7 +53,6 @@ describe("llm_functions — factory + operation bindings", () => {
     expect(typeof lorem.StreamingExtract).toBe("function");
   });
 
-  // SDK_PARITY_LINT(skip): pins TypeScript's dollar-preserving flat streaming binding names
   it("main_lorem_streaming_extract_exposes_flat_spec_and_stream_bindings", () => {
     expect(typeof lorem.StreamingExtract_spec_sync).toBe("function");
     expect(typeof lorem.StreamingExtract_spec).toBe("function");
@@ -82,7 +65,6 @@ describe("llm_functions — factory + operation bindings", () => {
     expect(typeof ipsum.ClassifySentiment).toBe("function");
   });
 
-  // SDK_PARITY_LINT(skip): validates TypeScript static and instance operation member spellings
   it("projects_static_and_instance_llm_methods_without_invoking_a_provider", () => {
     const probe = new lorem.MethodProjectionProbe({ prefix: "probe" });
 
@@ -103,7 +85,6 @@ describe("llm_functions — factory + operation bindings", () => {
 });
 
 describe("llm_functions — FunctionSpec", () => {
-  // SDK_PARITY_LINT(skip): validates TypeScript's live FunctionSpec metadata surface
   it("constructs_a_live_spec_without_a_synthetic_fqn", () => {
     const spec = lorem.ExtractResume_spec_sync("Ada Lovelace, ada@example.test");
     expect(spec.nameSync()).toContain("ExtractResume");
@@ -117,7 +98,6 @@ describe("llm_functions — FunctionSpec", () => {
     expect(parsed.email).toBeNull();
   });
 
-  // SDK_PARITY_LINT(skip): validates TypeScript's portable Prompt and Image wrappers
   it("keeps_a_portable_prompt_reusable_across_engine_reentry", () => {
     const png = "iVBORw0KGgo=";
     const spec = lorem.InspectMedia_spec_sync(Image.fromBase64(png, "image/png"));
@@ -151,8 +131,6 @@ describe("llm_functions — FunctionSpec", () => {
     expect(secondMedia.base64()).toBe(png);
     expect(secondMedia.mimeType()).toBe("image/png");
 
-    // Each helper call re-encodes the owned prompt tree. Rendering a fresh
-    // Prompt from the same live spec must not consume either value.
     const secondPrompt = spec.promptSync();
     expect(secondPrompt.textSync()).toBe(text);
     expect(secondPrompt.messagesSync()[0].parts[1]).toBeInstanceOf(Image);

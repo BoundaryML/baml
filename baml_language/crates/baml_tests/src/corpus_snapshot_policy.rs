@@ -1,11 +1,5 @@
-//! Opt-in golden coverage. Adding a corpus file never opts it into IR or
-//! formatter snapshots. Keep examples small and state the regression each
-//! phase protects; the complete corpus is still checked, emitted and formatted.
-
 pub(super) struct Example {
     pub path: &'static str,
-    /// MIR: source-level names. Bytecode: fully qualified emitted names.
-    /// HIR/formatter select the whole source file, so this is empty.
     pub functions: &'static [&'static str],
     pub reason: &'static str,
 }

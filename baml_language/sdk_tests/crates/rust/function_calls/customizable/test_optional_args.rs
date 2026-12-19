@@ -35,8 +35,6 @@ fn test_optional_args_runtime_matrix() {
 
 #[test]
 fn test_optional_args_python_unset_and_none_differ_in_one_call() {
-    // Unset means "omit this argument"; None means "pass an explicit null".
-    // The two must stay distinct within a single call.
     assert_eq!(
         optional_args_probe_sync(1, Unset, None).unwrap(),
         [Some(1), Some(5), None]
@@ -82,9 +80,4 @@ fn test_optional_args_opt_box_method_matrix() {
 
 #[test]
 fn test_optional_args_negative_runtime_cases_reject() {
-    // DIVERGENCE(rust): the python cases here — an unknown keyword argument,
-    // a call with no arguments, and a duplicated argument — are compile
-    // errors under Rust's typed signatures, not runtime failures. The
-    // compile-time coverage lives in the optional_args_static.rs
-    // compile-fail probes.
 }

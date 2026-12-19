@@ -1,5 +1,3 @@
-//! Calls from an async Rust function to a BAML function.
-
 use std::{
     ffi::c_void,
     sync::{Arc, Mutex, PoisonError},
@@ -10,32 +8,26 @@ use bex2_heap_types::StartedCall;
 
 use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, api::polling_worker, ffi};
 
-/// Root slot of what a [`CallTask`] finished with.
 pub(crate) enum CallOutcome {
     Returned(u32),
     Thrown(u32),
     Cancelled(u32),
 }
 
-/// A running BAML call. Dropping it before it finishes cancels the call.
 pub(crate) struct CallTask {
     op_ptr: usize,
     state: CallState,
     waker: Arc<CallWaker>,
 }
 
-// SAFETY: The scheduler pointer in `StartedCall` is only used to poll, on the
-// worker that polls the operation, and to cancel, which any thread may do.
 unsafe impl Send for CallTask {}
 
 enum CallState {
-    /// The call could not start. Holds the slot of the panic.
     Failed(u32),
     Running(StartedCall),
     Finished,
 }
 
-/// Wakes the Rust future that waits for a call, from any thread.
 #[derive(Default)]
 struct CallWaker(Mutex<Option<Waker>>);
 
@@ -54,7 +46,6 @@ impl CallWaker {
 }
 
 unsafe extern "C" fn wake_call(ctx: *mut c_void) {
-    // SAFETY: `ctx` is the `Arc<CallWaker>` that `CallTask::start` handed over.
     let waker = unsafe { &*ctx.cast::<CallWaker>() }.take();
     if let Some(waker) = waker {
         waker.wake();
@@ -62,17 +53,10 @@ unsafe extern "C" fn wake_call(ctx: *mut c_void) {
 }
 
 unsafe extern "C" fn drop_call_waker(ctx: *mut c_void) {
-    // SAFETY: As for `wake_call`. The runtime calls this once, last.
     drop(unsafe { Arc::from_raw(ctx.cast::<CallWaker>()) });
 }
 
 impl CallTask {
-    /// Starts the BAML function in root `func_slot` of `op_ptr`. `args` runs
-    /// where heap values may be read and created.
-    ///
-    /// # Safety
-    /// `op_ptr` must be the operation being polled, `func_slot` must hold a
-    /// function, and `args` must return values that fit its parameters.
     pub(crate) unsafe fn start(
         op_ptr: usize,
         func_slot: u32,
@@ -83,8 +67,6 @@ impl CallTask {
         let mut started = StartedCall::default();
         let _running = ExitNativeGuard::enter(ctx);
         let args = args(ctx);
-        // SAFETY: By the caller's contract. The runtime takes over one
-        // reference to `waker`.
         let ok = unsafe {
             ffi::baml_native_rt_call_start(
                 ctx,
@@ -122,12 +104,10 @@ impl CallTask {
             CallState::Running(call) => call.slot,
             CallState::Finished => panic!("a finished BAML call was polled again"),
         };
-        // Set the waker before looking, so a call that finishes in between wakes it.
         self.waker.set(cx.waker());
         let ctx = polling_worker();
         let status = {
             let _running = ExitNativeGuard::enter(ctx);
-            // SAFETY: `slot` is the root slot that `call_start` returned.
             unsafe { ffi::baml_native_rt_call_try_poll(ctx, self.op_ptr as *mut c_void, slot) }
         };
         let outcome = match status {
@@ -145,7 +125,6 @@ impl Drop for CallTask {
     fn drop(&mut self) {
         if let CallState::Running(call) = &self.state {
             drop(self.waker.take());
-            // SAFETY: `call` came from `call_start`. This never touches the heap.
             unsafe { ffi::baml_native_rt_call_cancel(self.op_ptr as *mut c_void, call) };
         }
     }

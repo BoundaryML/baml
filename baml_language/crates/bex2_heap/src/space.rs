@@ -1,7 +1,3 @@
-//! Contiguous semi-space allocation with OS physical-page release on flip
-//! (`madvise(MADV_DONTNEED)` on Unix, `VirtualAlloc(..., MEM_RESET)` on Windows)
-//! and bounded 1 MiB sizing above 32 MiB.
-
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
     sync::OnceLock,
@@ -9,14 +5,10 @@ use std::{
 
 use crate::layout::{VALUE_ALIGN, checked_align_up_16};
 
-/// Threshold (32 MiB) above which semi-space sizing switches from power-of-two
-/// geometric steps to 1 MiB linear increments.
 pub const LINEAR_GROWTH_THRESHOLD: usize = 32 * 1024 * 1024;
 
-/// 1 MiB increment used for semi-space sizing above [`LINEAR_GROWTH_THRESHOLD`].
 pub const ONE_MIB: usize = 1024 * 1024;
 
-/// Returns the host OS virtual memory page size in bytes (cached once).
 #[inline]
 pub fn os_page_size() -> usize {
     static PAGE_SIZE: OnceLock<usize> = OnceLock::new();
@@ -80,9 +72,6 @@ fn detect_os_page_size() -> usize {
     4096
 }
 
-/// Computes the next target semi-space size:
-/// - Below 32 MiB: power-of-two geometric steps (at least [`VALUE_ALIGN`]).
-/// - Above 32 MiB: rounded up to 1 MiB increments to avoid multi-hundred-MiB jumps.
 #[inline]
 pub fn next_space_size_for(target: usize) -> usize {
     let clamped = target.max(VALUE_ALIGN);
@@ -97,9 +86,6 @@ pub fn next_space_size_for(target: usize) -> usize {
     }
 }
 
-/// A contiguous semi-space backed directly by OS virtual memory (`mmap`/`munmap`
-/// on Unix for spaces >= 1 OS page) so retired spaces return physical RAM to the
-/// OS immediately instead of lingering in `malloc`'s large-block cache.
 pub struct Space {
     pub start: *mut u8,
     pub size: usize,
@@ -112,7 +98,6 @@ unsafe impl Send for Space {}
 unsafe impl Sync for Space {}
 
 impl Space {
-    /// Allocates a new semi-space of at least `size` bytes (rounded up to 16).
     pub fn new(size: usize) -> Self {
         let aligned =
             checked_align_up_16(size.max(VALUE_ALIGN)).expect("semi-space allocation overflow");
@@ -189,25 +174,17 @@ impl Space {
         }
     }
 
-    /// Exclusive end address of this space.
     #[inline]
     pub fn limit(&self) -> *mut u8 {
         unsafe { self.start.add(self.size) }
     }
 
-    /// Returns `true` if `addr` lies within `[start, start + size)`.
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
         let start = self.start as usize;
         addr >= start && addr < start + self.size
     }
 
-    /// Advises the OS that physical RAM backing this inactive (`spare`) semi-space
-    /// is no longer needed, releasing resident pages without unmapping virtual address
-    /// space (`madvise(MADV_DONTNEED)` on Unix; `VirtualAlloc(..., MEM_RESET)` on Windows).
-    ///
-    /// Only advises the page-aligned interior subrange strictly contained within
-    /// `[self.start, self.start + self.size)`.
     pub fn release_physical_pages(&self) {
         if self.start.is_null() || self.size == 0 {
             return;
@@ -233,9 +210,6 @@ impl Space {
                     advice: std::ffi::c_int,
                 ) -> std::ffi::c_int;
             }
-            // On Darwin (macOS/iOS), `MADV_DONTNEED` does NOT drop physical pages from
-            // `phys_footprint`; `MADV_FREE_REUSABLE` (7) returns pages to the OS ledger.
-            // On Linux, `MADV_DONTNEED` (4) immediately drops and zero-fills physical pages.
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             const RELEASE_ADVICE: std::ffi::c_int = 7;
             #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -268,8 +242,6 @@ impl Space {
         }
     }
 
-    /// Reclaims a previously released (`MADV_FREE_REUSABLE`) spare space before
-    /// writing into it again so Darwin's physical-footprint ledger stays accurate.
     pub fn reclaim_for_reuse(&self) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {

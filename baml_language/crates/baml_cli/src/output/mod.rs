@@ -1,8 +1,3 @@
-//! Unified CLI output policy.
-//!
-//! A preset produces a concrete output policy. Explicit CLI flags override
-//! individual fields afterward.
-
 use std::{io::IsTerminal, path::Path, sync::RwLock};
 
 use baml_db::{
@@ -90,52 +85,37 @@ pub(crate) struct OutputArgs {
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum OutputPreset {
-    /// Detect a known coding agent; otherwise use human defaults.
     #[default]
     Auto,
-    /// Human-readable output with terminal decorations when supported.
     Human,
-    /// Compact agent-readable output without terminal decorations.
     Agent,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorChoice {
-    /// Enable color independently for each interactive terminal stream.
     Auto,
-    /// Always emit ANSI color.
     Always,
-    /// Never emit ANSI color.
     Never,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HyperlinkChoice {
-    /// Enable hyperlinks independently for each interactive terminal stream.
     Auto,
-    /// Always emit terminal hyperlinks.
     Always,
-    /// Never emit terminal hyperlinks.
     Never,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiagnosticFormatChoice {
-    /// Source snippets and labels intended for terminal users.
     Human,
-    /// Compact locations and messages intended for coding agents.
     Agent,
-    /// One diagnostic per line without secondary locations.
     Concise,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentSkillCheckPolicy {
-    /// Fail immediately on command #1 when missing or mismatched (detected agents).
     Require,
-    /// Warn on commands 1..=3 within 10 minutes per directory, then error on #4+.
     WarnThenRequire,
-    /// Skip all validation and counter state (CI environments).
     Off,
 }
 
@@ -190,7 +170,6 @@ const DEFAULT_POLICY: OutputPolicy = OutputPolicy {
 
 static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
 
-/// Resolve and install the process-wide output policy before a command writes.
 pub(crate) fn init(args: OutputArgs) -> Result<(), baml_env::EnvError> {
     let policy = resolve(args, output_signals()?);
     console::set_colors_enabled(policy.stdout.color);
@@ -201,15 +180,12 @@ pub(crate) fn init(args: OutputArgs) -> Result<(), baml_env::EnvError> {
     Ok(())
 }
 
-/// Private: stdout styling reaches commands only as the [`Style`] handed to
-/// [`Report::text`], so no command can render stdout differently for agents.
 fn policy() -> OutputPolicy {
     *OUTPUT_POLICY
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The dispatcher's view of the resolved policy for one command.
 pub(crate) fn context(
     format: OutputFormat,
     project_dir: Option<std::path::PathBuf>,
@@ -220,14 +196,11 @@ pub(crate) fn context(
     }
 }
 
-/// Resolved when the result is written, so a command that re-resolves the
-/// policy (`test` profiles) styles its result with the final one.
 fn stdout_style() -> Style {
     let stdout = policy().stdout;
     Style::new(stdout.color, stdout.hyperlinks)
 }
 
-/// Styling for stderr-bound text: status, warnings, diagnostics.
 pub(crate) fn stderr_painter() -> crate::paint::Painter {
     let stderr = policy().stderr;
     crate::paint::Painter::new(stderr.color, stderr.hyperlinks)
@@ -241,8 +214,6 @@ pub(crate) fn agent_skill_check() -> AgentSkillCheckPolicy {
     policy().agent_skill_check
 }
 
-/// How to render diagnostics about `files`. In a workspace, where most packages
-/// have a `main.baml`, paths are from its top.
 pub(crate) fn diagnostic_render_config<'a>(
     files: impl IntoIterator<Item = &'a Path>,
 ) -> RenderConfig {
@@ -346,8 +317,6 @@ fn resolve_hyperlinks(choice: HyperlinkChoice, is_terminal: bool) -> bool {
     }
 }
 
-/// Capture the shared CI/agent signals and each stream's terminal capabilities
-/// before resolving output presets and the agent skill-check policy.
 fn output_signals() -> Result<OutputSignals, baml_env::EnvError> {
     Ok(OutputSignals {
         is_ci: env_is_ci(),

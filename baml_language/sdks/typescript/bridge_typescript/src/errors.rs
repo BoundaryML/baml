@@ -1,5 +1,3 @@
-//! Error converters for bridge_typescript — mirrors bridge_python/src/errors.rs.
-
 use napi::Status;
 
 pub fn bridge_error_to_napi(err: bridge_cffi::error::BridgeError) -> napi::Error {
@@ -9,11 +7,6 @@ pub fn bridge_error_to_napi(err: bridge_cffi::error::BridgeError) -> napi::Error
             Status::InvalidArg,
             format!("BamlError: BamlInvalidArgumentError: Ctypes error: {e}"),
         ),
-        // FIXME: Uses Status::InvalidArg and references "create_baml_runtime" (a C-API function
-        // not exposed by the Node bridge). Legacy engine/ had no NotInitialized error (runtime
-        // always constructed at init). bridge_python has the same message/classification.
-        // Leaving as-is: this code path is unreachable via BamlRuntime (uses self.bex directly,
-        // not global RUNTIME_INSTANCE). Fix in bridge_cffi if it ever becomes reachable.
         BridgeError::NotInitialized => napi::Error::new(
             Status::InvalidArg,
             "BamlError: BamlInvalidArgumentError: Engine not initialized. Call create_baml_runtime first.",

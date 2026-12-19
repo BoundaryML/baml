@@ -1,4 +1,3 @@
-"""Actual SDK process exits must finalize queryable profiler recordings."""
 
 import json
 import os

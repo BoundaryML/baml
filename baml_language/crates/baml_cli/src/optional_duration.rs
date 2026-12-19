@@ -1,15 +1,11 @@
 use std::time::Duration;
 
-/// A duration flag value that may also be `none` (no limit). Shared by
-/// `--shutdown-timeout` and `--test-timeout` so they parse identically.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OptionalDuration(pub(crate) Option<Duration>);
 
 impl std::str::FromStr for OptionalDuration {
     type Err = String;
 
-    /// Accepts `none`, or an integer followed by `ms`, `s` or `m`
-    /// (`500ms`, `15s`, `2m`).
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let text = raw.trim().to_ascii_lowercase();
         if text == "none" {

@@ -1,44 +1,13 @@
-# sccache strategy
-# ================
-#
-# This workflow uses sccache for Rust compilation artifacts and
-# Swatinem/rust-cache for Cargo registry/git state — i.e. everything cargo
-# downloads before it compiles: the crates.io index, the `.crate` tarballs, and
-# the git checkouts of our forks (minijinja, aws-sdk-rust, google-cloud-rust).
-# `cache-all-crates: true` keeps all of those (the git forks in particular,
-# which are large and otherwise re-cloned on every runner); `cache-targets:
-# false` leaves the compiled `target/` tree to sccache so the two caches don't
-# compete.
-#
-# Because `target/` is excluded, rust-cache's payload is small (registry + git,
-# no build output). As on canary, only canary writes the cache
-# (`save-if: ${{ github.ref == 'refs/heads/canary' }}`); PR branches read the
-# shared entry instead of each saving a fresh one, so cache usage doesn't blow
-# out. rust-cache keys are content-addressed on Cargo.lock, so jobs sharing a
-# `shared-key` reuse the same entry.
-#
-# mise installs sccache and direnv, then each cargo job loads .envrc via
-# `direnv export gha` so CI uses the exact same sccache config as local shells:
-# .envrc is the single source of truth. The R2 credentials come from repository
-# Actions secrets using the same BAML_SCCACHE_R2_* names that the RUSTC_WRAPPER
-# maps to AWS_* before exec'ing sccache — the `tools/baml-sccache` script on
-# POSIX, and the native `tools_sccache` crate's binary on Windows (built per-job;
-# see the "Build native sccache wrapper" step).
-#
-# Secretless runs (e.g. fork PRs) still install sccache, but .envrc sees no R2
-# credentials and falls back to the runner-local cache.
 name: Cargo Tests (Reusable)
 
 on:
   workflow_call:
-    # Optional so secretless fork PRs can use the local cache.
     secrets:
       BAML_SCCACHE_R2_ACCESS_KEY_ID:
         required: false
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY:
         required: false
 
-# Jobs run PR-controlled code with read-only repository access.
 permissions:
   contents: read
 
@@ -47,7 +16,6 @@ defaults:
     shell: bash
 
 env:
-  # .envrc supplies the remaining sccache configuration.
   BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
   BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
   CARGO_INCREMENTAL: 0
@@ -64,15 +32,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -101,8 +63,6 @@ jobs:
         run: rustup show
         working-directory: baml_language
 
-      # mise installs sccache/direnv AND cargo-nextest (cargo: backend ->
-      # cargo-binstall prebuilt), replacing taiki-e/install-action.
       - name: "Install tools (mise)"
         uses: ./.github/actions/setup-mise
         with:
@@ -119,15 +79,10 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
 
-      # `baml_tests` and `baml_cli` already run on linux with `--all-features`
-      # in the dedicated `snapshot-tests` job, so this job neither builds nor
-      # runs them. Also skip legacy VM runtime/bytecode emitter crates and
-      # legacy bridge/SDK crates (not used by the Cranelift/bex2 runtime).
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --all-features --timings --workspace
@@ -198,12 +153,6 @@ jobs:
           --exclude "sdk_test_*"
         working-directory: baml_language
 
-      # These five tests still run in the regular workspace suite. Keep the
-      # extra release build disabled to avoid rebuilding the engine test harness.
-      # - name: "Run structured-log value-copy tests in release mode"
-      #   run: cargo test --release -p bex_engine --lib trace_heap
-      #   working-directory: baml_language
-
       - name: "Upload test results on failure"
         if: failure()
         uses: actions/upload-artifact@v7
@@ -250,15 +199,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -290,8 +233,6 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
         working-directory: baml_language
 
-      # The Trunk runner image lists the HashiCorp apt repository, whose signing
-      # key is stale, so the musl toolchain's `apt-get update` fails without this.
       - name: "Work around the stale HashiCorp apt key"
         run: sudo rm -f /etc/apt/sources.list.d/hashicorp.list
 
@@ -320,11 +261,6 @@ jobs:
         run: cargo fetch
         working-directory: baml_language
 
-      # Enabling every feature turns on the optional native-tls backend, which
-      # needs a separate target-specific OpenSSL build. Default features match
-      # the rustls-based musl artifacts we ship. Exclude `baml_tests`, `baml_cli`
-      # (covered on Linux by `snapshot-tests`; musl previously kept `baml_cli`
-      # only for legacy VM `pack_e2e`), and legacy VM/bridge crates.
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --timings --workspace
@@ -433,114 +369,14 @@ jobs:
           path: baml_language/target/cargo-timings/cargo-timing-test-linux-musl.html
           if-no-files-found: ignore
 
-  # TODO(B-1545): Temporarily disabled due to flakiness; re-enable via https://linear.app/boundaryml2/issue/B-1545/investigate-flakiness-in-cargo-test-aarch64-apple-darwin-ci-job
-  # cargo-test-macos:
-  #   name: "cargo test (aarch64-apple-darwin)"
-  #   # Skip in the merge queue: macos already ran on the PR. The merge_group
-  #   # event is inherited from ci.yaml through the workflow_call boundary.
-  #   if: ${{ github.event_name != 'merge_group' }}
-  #   runs-on: blacksmith-6vcpu-macos-latest
-  #   timeout-minutes: 35
-  #   steps:
-  #     - uses: actions/checkout@v7
-  #       with:
-  #         persist-credentials: false
-
-  #     - name: "Install Rust toolchain"
-  #       run: rustup show
-  #       working-directory: baml_language
-
-  #     - name: "Install tools (mise)"
-  #       uses: ./.github/actions/setup-mise
-  #       with:
-  #         install_args: "sccache direnv cargo:cargo-nextest"
-
-  #     - name: "Verify sccache"
-  #       run: sccache --version
-
-  #     - uses: Swatinem/rust-cache@v2
-  #       with:
-  #         workspaces: "baml_language -> target"
-  #         cache-all-crates: true
-  #         cache-targets: false
-  #         save-if: ${{ github.ref == 'refs/heads/canary' }}
-  #         shared-key: "macos-cargo"
-
-  #     - name: "Load .envrc with direnv"
-  #       run: |
-  #         set -euo pipefail
-
-  #         direnv allow .envrc
-  #         direnv export gha >> "$GITHUB_ENV"
-
-  #     # Separate step so if fetch is slow, build is fast.
-  #     - name: "Fetch cargo dependencies"
-  #       run: cargo fetch
-  #       working-directory: baml_language
-
-  #     # Snapshot tests live in `baml_tests` and are exercised end-to-end by
-  #     # the dedicated `snapshot-tests` job. The `sdk_test_*` crates need uv
-  #     # and run in the dedicated `sdk-tests` matrix below. Skip both here —
-  #     # at the cargo level (`--exclude`), not a nextest `-E` filter, so their
-  #     # test binaries (the heaviest links in the workspace) aren't built.
-  #     - name: "Build tests with --timings"
-  #       run: cargo test --no-run --all-features --timings --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-  #       working-directory: baml_language
-
-  #     - name: "Run tests with nextest"
-  #       run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
-  #       working-directory: baml_language
-
-  #     - name: "Show sccache stats"
-  #       if: always()
-  #       run: sccache --show-stats
-
-  #     - name: "Dump sccache stats (json)"
-  #       if: always()
-  #       run: sccache --show-stats --stats-format json > sccache-stats-test-macos.json
-
-  #     - name: "Upload sccache stats"
-  #       if: always()
-  #       uses: actions/upload-artifact@v7
-  #       with:
-  #         name: sccache-stats-test-macos
-  #         path: sccache-stats-test-macos.json
-  #         if-no-files-found: ignore
-
-  #     - name: "Rename cargo timings"
-  #       if: always()
-  #       run: mv target/cargo-timings/cargo-timing.html target/cargo-timings/cargo-timing-test-macos.html
-  #       working-directory: baml_language
-  #     - name: "Upload cargo timings"
-  #       if: always()
-  #       uses: actions/upload-artifact@v7
-  #       with:
-  #         name: cargo-timings-test-macos
-  #         path: baml_language/target/cargo-timings/cargo-timing-test-macos.html
-  #         if-no-files-found: ignore
-
   cargo-test-windows:
     name: "cargo test (x86_64-pc-windows-msvc)"
-    # Skip in the merge queue: windows already ran on the PR. The merge_group
-    # event is inherited from ci.yaml through the workflow_call boundary.
     if: ${{ github.event_name != 'merge_group' }}
-    # 8-vCPU + CARGO_BUILD_JOBS=16 (2x cores) was the value sweet spot for the
-    # native Windows Rust builds (build-caching/04 Exp 7/9).
     runs-on: blacksmith-8vcpu-windows-2025
     env:
       CARGO_BUILD_JOBS: "16"
-      # Windows debug builds emit very large PDBs; full debuginfo across the
-      # whole `--all-features` test build overruns the runner's ~130 GB disk
-      # ("no space on device" during codegen, before any test runs).
-      # `line-tables-only` keeps file:line backtraces for test failures while
-      # dropping the bulk of the debug-info size (variable/type DIEs). Pinned on
-      # both `dev` (dependencies) and `test` (the `--test` binaries, which
-      # inherit `dev` but are pinned explicitly so the reduction is unambiguous).
-      # Drop to "0" if this is still too tight.
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
-    # TODO: Reduce this once our changes to aws-sdk-rust are upstreamed
-    # Right now it needs to download our repo every time which is very slow
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
@@ -574,7 +410,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -594,13 +429,6 @@ jobs:
           echo "RUSTC_WRAPPER=$(pwd -W)/target/debug/baml-sccache.exe" >> "$GITHUB_ENV"
         working-directory: baml_language
 
-      # Snapshot tests live in `baml_tests` and are covered by `snapshot-tests`.
-      # Skip legacy VM and bridge crates at the cargo level (`--exclude`) so
-      # their heavy test binaries and PDBs aren't built on Windows. Run non-VM
-      # Windows CLI smoke suites (`--lib`, `exit_code_e2e`, `pack_native_e2e`,
-      # `workspace_e2e`) in a single step below (`rust_packages_e2e` runs on
-      # Linux in `snapshot-tests` and Windows `wasm-backend-e2e` already tests
-      # `baml-cli.exe` on `rust_packages`).
       - name: "Build tests with --timings"
         run: >-
           cargo nextest run --no-run --all-features --timings --workspace
@@ -710,7 +538,6 @@ jobs:
 
   sdk-test-matrix:
     name: "sdk test matrix"
-    # Disabled: legacy VM/CFFI SDK bridges are not used by the Cranelift/bex2 runtime.
     if: false
     runs-on: ubuntu-latest
     outputs:
@@ -1066,7 +893,6 @@ jobs:
 
   sdk-test-coverage:
     name: "sdk test coverage"
-    # Disabled alongside sdk-test-matrix / sdk-tests (legacy VM/CFFI bridges).
     if: false
     runs-on: ubuntu-latest
     needs: sdk-test-matrix
@@ -1116,52 +942,25 @@ jobs:
               core.setFailed(`SDK directories without an sdk-test-matrix entry: ${missingSdkDirs.join(", ")}`);
             }
 
-  # SDK tests (codegen end-to-end). The `sdk_test_*` crates run bridge and
-  # generated-language checks under nextest. Most emit fixture projects from
-  # `.baml` sources via build.rs; the initial Ruby/Sorbet entry exercises its
-  # loader directly until its generator lands. Their setup scripts do the
-  # expensive package-manager/native-build work (`uv sync` + `maturin` for
-  # Python, Bundler + bridge_cffi for Ruby, a NAPI build for Node TypeScript,
-  # and a Web/Wasm build plus Chromium for Web TypeScript). Run the generated
-  # setup guards first so CI exposes setup cost/failures as a separate step; the
-  # full test step re-runs the setup scripts, but the warm path should be cheap.
-  # Keep each SDK as a separate matrix entry so setup/test timing
-  # and failures are attributed to the specific SDK generator.
   sdk-tests:
     name: "sdk tests (${{ matrix.sdk-label }}, ${{ matrix.os-label }})"
-    # Disabled: legacy VM/CFFI SDK bridges are not used by the Cranelift/bex2 runtime.
     if: false
     needs: sdk-test-matrix
     strategy:
       fail-fast: false
-      # In the merge queue (`merge_group`) only the linux leg runs — the
-      # macos/windows legs already ran on the PR. Keep these entries in sync
-      # with the standalone platform cargo-test jobs above.
       matrix:
         include: ${{ fromJSON(needs.sdk-test-matrix.outputs.matrix) }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
-      # MSBuild reads environment variables as global properties. The .NET
-      # SDK embeds the git commit into every build by default (SourceLink
-      # json + SourceRevisionId in InformationalVersion), which changes a
-      # CoreCompile input on every push and would defeat the C# MSBuild
-      # cache below for any new commit. Test builds need neither; only
-      # dotnet reads these, so the other SDK matrix legs are unaffected.
       EnableSourceLink: "false"
       IncludeSourceRevisionInInformationalVersion: "false"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         if: startsWith(matrix.runs-on, 'trunk=')
         run: |
@@ -1195,15 +994,12 @@ jobs:
         uses: ./.github/actions/setup-mise
         with:
           install_args: ${{ matrix.install-args }}
-          # The Trunk runner image already holds the mise tools.
           cache: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
 
       - name: "Install Ruby"
         if: matrix.sdk-label == 'ruby-sorbet'
         uses: ./.github/actions/setup-ruby
         with:
-          # The Trunk runner image has only the latest patch of each Ruby
-          # series, so ask for the series there.
           ruby-version: ${{ startsWith(matrix.runs-on, 'trunk=') && '3.2' || '3.2.2' }}
 
       - name: "Install .NET SDK"
@@ -1212,11 +1008,6 @@ jobs:
         with:
           dotnet-version: 10.0.301
 
-      # The SDK install is freshly stamped every run, and its targets files
-      # and reference packs are MSBuild inputs (e.g. Microsoft.Common.targets
-      # regenerates AssemblyAttributes.cs, a CoreCompile input), which alone
-      # invalidates every output the cache below restores. The SDK's content
-      # is pinned by dotnet-version, so backdating it is safe.
       - name: "Backdate .NET SDK install"
         if: matrix.sdk-label == 'csharp'
         shell: bash
@@ -1233,24 +1024,6 @@ jobs:
             echo "$fresh"
           fi
 
-      # The C# fixtures all build the shared bridge project and, without a
-      # cache, every CI run pays the full set of Roslyn compiles from
-      # scratch (setup.sh builds them as one solution; the tests run with
-      # --no-build). Cache the NuGet package folder and every project's
-      # bin/obj between runs so the setup build is incremental.
-      # MSBuild's up-to-date check is mtime-based and a fresh checkout (plus
-      # the build.rs client regeneration) stamps every input with the
-      # current time, so restoring bin/obj alone changes nothing; the
-      # backdate steps below reset byte-identical inputs to a fixed old
-      # timestamp so cached outputs count as current, while changed files
-      # keep fresh mtimes and rebuild as before. The key never matches
-      # exactly, so every run saves its end state and the next run restores
-      # the newest prior cache via restore-keys.
-      # Split restore/save (instead of plain actions/cache) so a FAILED run
-      # still saves its build state: iterating on a red PR is exactly when
-      # incremental rebuilds matter, and the combined action's post step only
-      # saves on success. The matching save step runs at the end of the job
-      # under `if: always()`.
       - name: "Restore C# build cache"
         if: matrix.sdk-label == 'csharp'
         uses: actions/cache/restore@v6
@@ -1262,15 +1035,9 @@ jobs:
             baml_language/sdks/csharp/**/bin
             baml_language/sdk_tests/crates/csharp/*/obj
             baml_language/sdk_tests/crates/csharp/*/bin
-          # The pinned SDK version is part of the key (no versionless
-          # fallback): the backdate step trusts the SDK's content because
-          # dotnet-version pins it, so an SDK bump must start a cold cache
-          # rather than lean on secondary invalidation signals.
           key: csharp-msbuild-v3-${{ matrix.os-label }}-sdk10.0.301-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: csharp-msbuild-v3-${{ matrix.os-label }}-sdk10.0.301-
 
-      # Generated fixture clients are still absent after checkout. Defer only
-      # those missing inputs until the strict post-codegen restore below.
       - name: "Backdate unchanged C# sources"
         if: matrix.sdk-label == 'csharp'
         shell: bash
@@ -1344,8 +1111,6 @@ jobs:
       - name: "Verify sccache"
         run: sccache --version
 
-      # A Trunk runner already holds the Cargo registry and git state in its
-      # warm template, so it skips this restore.
       - uses: Swatinem/rust-cache@v2
         if: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
         with:
@@ -1362,13 +1127,10 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
 
-      # Windows-only: swap the .cmd RUSTC_WRAPPER for the native tools_sccache
-      # .exe. See the matching step in `cargo-test-windows` for why.
       - name: "Build native sccache wrapper"
         if: matrix.os-label == 'windows'
         run: |
@@ -1379,10 +1141,6 @@ jobs:
           echo "CARGO_BUILD_JOBS=16" >> "$GITHUB_ENV"
         working-directory: baml_language
 
-      # Windows Python only: setup.ps1 builds one baml_bridge wheel and strips
-      # the editable source block from each fixture so `uv sync` installs that
-      # prebuilt wheel instead of rebuilding baml_bridge per fixture. The later
-      # test-time `uv run` processes also need this wheelhouse.
       - name: "Configure Python wheelhouse"
         if: matrix.os-label == 'windows' && matrix.sdk-label == 'python-pydantic2'
         run: echo "UV_FIND_LINKS=$(pwd -W)/target/wheels" >> "$GITHUB_ENV"
@@ -1392,20 +1150,11 @@ jobs:
         run: cargo test --no-run -p ${{ matrix.package-name }} --all-features --timings
         working-directory: baml_language
 
-      # Generating the fixture clients used to be a side effect of the build
-      # above, back when this crate had a build script. It is explicit now, and
-      # must stay ahead of the backdate below so there is something to backdate:
-      # a cold runner has no baml_sdk/ trees, so they land with fresh mtimes.
-      # nextest's setup script regenerates them, but byte-identically, so the
-      # output writer skips the install and these mtimes survive to dotnet.
       - name: "Generate C# fixture clients"
         if: matrix.sdk-label == 'csharp'
         run: cargo run --quiet -p sdk_test_codegen -- csharp
         working-directory: baml_language
 
-      # Second pass: the step above writes every fixture's client tree with
-      # fresh mtimes. Re-run the backdate so unchanged generated sources also
-      # count as older than the cached outputs.
       - name: "Backdate unchanged C# generated clients"
         if: matrix.sdk-label == 'csharp'
         shell: bash
@@ -1417,8 +1166,6 @@ jobs:
         run: sccache --show-stats
 
       - name: "Run sdk test setup"
-        # The C# crate uses nextest's setup-script hook directly and has no
-        # generated setup_guard test. Its setup still runs before the full suite.
         if: matrix.sdk-label != 'csharp'
         run: cargo nextest run -p ${{ matrix.package-name }} --all-features -E 'package(=${{ matrix.package-name }}) and test(setup_guard::ran)'
         working-directory: baml_language
@@ -1433,18 +1180,12 @@ jobs:
         run: cargo nextest run -p ${{ matrix.package-name }} --all-features --no-fail-fast -E 'package(=${{ matrix.package-name }})'
         working-directory: baml_language
 
-      # Publish hashes and outputs only after successful validation. A failed
-      # codegen run may leave new sources beside retained outputs from before
-      # codegen; recording those hashes would make stale outputs look current.
       - name: "Record C# build cache manifest"
         if: success() && matrix.sdk-label == 'csharp'
         shell: bash
         run: |
           "$(command -v python3 || command -v python)" .github/scripts/csharp-mtime-cache.py record
 
-      # Counterpart of "Restore C# build cache" above; keep path and key in
-      # sync with it. The key is unique per run+attempt, so this save never
-      # collides with an existing entry.
       - name: "Save C# build cache"
         if: success() && matrix.sdk-label == 'csharp'
         uses: actions/cache/save@v6
@@ -1458,13 +1199,6 @@ jobs:
             baml_language/sdk_tests/crates/csharp/*/bin
           key: csharp-msbuild-v3-${{ matrix.os-label }}-sdk10.0.301-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # The Rust bridge runtime crate (baml_bridge). Its tests load the engine
-      # cdylib at run time, and its lib test binary mixes pure (loader/encode)
-      # with engine-dependent (completion, live-engine) tests, so the whole
-      # package runs here — where sdk_test_rust's setup already built the engine
-      # into the main target dir — instead of in the general cargo-test lane
-      # (where the non-cacheable cdylib build ran as a silent nextest setup
-      # script and stalled the Windows job).
       - name: "Run rust bridge tests"
         if: matrix.sdk-label == 'rust'
         run: cargo nextest run -p baml_bridge --all-features
@@ -1515,15 +1249,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -1584,7 +1312,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch --target wasm32-unknown-unknown
         working-directory: baml_language
@@ -1967,9 +1694,6 @@ jobs:
           path: sccache-stats-wasm-backend-e2e-${{ matrix.target }}.json
           if-no-files-found: ignore
 
-  # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
-  # decoupled from cargo-tests so a violation never blocks the test workflow.
-
   cargo-doc:
     name: "cargo doc"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
@@ -1977,15 +1701,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
-          # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
-      # checkout rewrites both, which makes cargo rebuild every crate that
-      # depends on baml_artifact. Backdate the refs so the warm target/ tree
-      # stays fresh, and stamp the SHA that the warm tree was built from.
       - name: "Backdate the git refs baml_artifact tracks"
         run: |
           echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
@@ -2030,7 +1748,6 @@ jobs:
           direnv allow .envrc
           direnv export gha >> "$GITHUB_ENV"
 
-      # Separate step so if fetch is slow, build is fast.
       - name: "Fetch cargo dependencies"
         run: cargo fetch
         working-directory: baml_language
@@ -2083,14 +1800,12 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:
       - name: "Merge cargo timings artifacts"
-        # Diagnostic artifact failures must not fail otherwise successful tests.
         continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:
@@ -2104,7 +1819,6 @@ jobs:
       - cargo-test-linux
       - cargo-test-linux-musl
       - cargo-test-windows
-      # - sdk-tests  # Disabled: legacy VM/CFFI SDK bridges
       - cargo-test-wasm
       - wasm-backend-libs
       - wasm-backend-e2e
@@ -2112,7 +1826,6 @@ jobs:
       - snapshot-tests
     steps:
       - name: "Merge sccache stats artifacts"
-        # Diagnostic artifact failures must not fail otherwise successful tests.
         continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:

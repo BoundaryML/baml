@@ -1,23 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# BEX VM performance comparison tool.
-#
-# Usage:
-#   ./scripts/bench-compare run              # profile current branch, save results
-#   ./scripts/bench-compare compare A.json B.json  # compare two result files
-#   ./scripts/bench-compare flamegraph [workload]   # record a samply flame graph
-#
-# The 'run' command builds with the bench profile (lto=fat), runs cache_profile
-# with sudo, and saves JSON to /tmp/bex-perf-<commit>.json.
-#
-# The 'compare' command reads two JSON files and prints a side-by-side table
-# showing deltas for instructions, cycles, IPC, cache misses, and branches.
-
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BENCH_BIN_NAME="cache_profile"
 
-# Use caller's cwd if it has a Cargo.toml, otherwise fall back to script's repo
 if [[ -f "Cargo.toml" ]]; then
     REPO_ROOT="$(pwd)"
 else
@@ -42,9 +28,7 @@ cmd_stability() {
     cmd_run --stability
 }
 
-# ---- run: build & profile ----
 cmd_run() {
-    # Don't run this script itself under sudo — it handles sudo internally.
     if [[ "$EUID" -eq 0 ]]; then
         echo "ERROR: don't run the whole script under sudo."
         echo "Usage: ./scripts/bench-compare run"
@@ -55,7 +39,6 @@ cmd_run() {
     echo "==> Building cache_profile (profiling profile)..."
     cargo build --bench "$BENCH_BIN_NAME" --profile profiling -p baml_tests 2>&1 | tail -3
 
-    # Find the binary (executable Mach-O in deps/, not .o/.d/.rmeta files)
     local bin
     bin=$(find target/profiling/deps -name "${BENCH_BIN_NAME}-*" -type f \
         ! -name "*.o" ! -name "*.d" ! -name "*.rmeta" ! -name "*.rlib" \
@@ -69,7 +52,6 @@ cmd_run() {
 
     cp "$bin" "target/profiling/$BENCH_BIN_NAME"
 
-    # Capture git info now (before sudo changes context)
     local commit branch
     commit=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
     branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
@@ -78,12 +60,10 @@ cmd_run() {
     echo "==> Running with sudo (kperf requires root)..."
     echo ""
 
-    # Pass git info via env vars so the binary doesn't need to run git as root
     sudo BEX_GIT_COMMIT="$commit" BEX_GIT_BRANCH="$branch" \
         "target/profiling/$BENCH_BIN_NAME" "$@"
 }
 
-# ---- compare: diff two JSON result files ----
 cmd_compare() {
     local base="$1"
     local new="$2"
@@ -190,13 +170,11 @@ print()
 PYTHON
 }
 
-# ---- flamegraph: samply record ----
 cmd_flamegraph() {
     local workload_file="${1:-}"
     local project_dir="/tmp/bex_flamegraph_project"
 
     if [[ -z "$workload_file" ]]; then
-        # Default: use fib(35) workload
         workload_file="/tmp/bex_flamegraph_workload.baml"
         cat > "$workload_file" <<'BAML'
 function fib(n: int) -> int {
@@ -206,7 +184,6 @@ function main() -> int { fib(35) }
 BAML
     fi
 
-    # Set up a temp project with the workload file
     mkdir -p "$project_dir/baml_src"
     cp "$workload_file" "$project_dir/baml_src/workload.baml"
     echo '[project]' > "$project_dir/baml.toml"
@@ -228,28 +205,20 @@ BAML
     echo "    View with: samply load $output"
 }
 
-# ---- divan: wall-clock benchmarks ----
 cmd_divan() {
     cargo bench --bench runtime_benchmark -- vm_ "$@"
 }
 
-# ---- compiler: wall-clock compile-time benchmarks ----
 cmd_compiler() {
     cargo bench --bench compiler_benchmark -- "$@"
 }
 
-# ---- compiler flamegraph: samply record of a compile benchmark ----
-# Profiles the compiler_benchmark divan binary so the flame graph shows where
-# the compiler spends its time (parse → HIR → TIR → MIR → emit). Defaults to the
-# full-project workload, which runs long enough to gather dense samples; pass a
-# divan filter (e.g. compile_empty_project) to profile a different benchmark.
 cmd_flamegraph_compiler() {
     local filter="${1:-compile_baml_tests_project}"
 
     echo "==> Building compiler_benchmark (profiling profile)..."
     cargo build --bench compiler_benchmark --profile profiling -p baml_tests 2>&1 | tail -3
 
-    # Find the binary (executable Mach-O in deps/, not .o/.d/.rmeta files)
     local bin
     bin=$(find target/profiling/deps -name "compiler_benchmark-*" -type f \
         ! -name "*.o" ! -name "*.d" ! -name "*.rmeta" ! -name "*.rlib" \
@@ -275,7 +244,6 @@ cmd_flamegraph_compiler() {
     echo "    View with: samply load $output"
 }
 
-# ---- dispatch ----
 case "${1:-}" in
     run)        shift; cmd_run "$@" ;;
     stability)  shift; cmd_stability "$@" ;;

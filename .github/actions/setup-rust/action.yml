@@ -55,20 +55,7 @@ runs:
           fi
         fi
 
-    # - name: Check for mise Rust installation
-    #   id: check-rust
-    #   run: |
-    #     if command -v rustc &> /dev/null; then
-    #       echo "rust-installed=true" >> $GITHUB_OUTPUT
-    #       echo "Rust is already installed by mise"
-    #       rustc --version
-    #     else
-    #       echo "rust-installed=false" >> $GITHUB_OUTPUT
-    #     fi
-    #   shell: bash
-
     - name: Setup Rust toolchain
-      # if: steps.check-rust.outputs.rust-installed != 'true'
       uses: dtolnay/rust-toolchain@master
       with:
         toolchain: ${{ inputs.toolchain }}
@@ -101,8 +88,6 @@ runs:
       run: rustup target add wasm32-unknown-unknown
       shell: bash
 
-    # Prebuilt, at the version mise.toml pins. Building it with `cargo install`
-    # resolves its dependencies fresh, which breaks whenever one is yanked.
     - name: Install wasm-pack
       if: inputs.enable-wasm == 'true'
       uses: ./.github/actions/setup-mise

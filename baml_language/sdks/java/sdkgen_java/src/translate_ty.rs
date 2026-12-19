@@ -1,35 +1,3 @@
-//! `translate_ty`: BAML `Ty` → Java type expression (phase 3).
-//!
-//! Every returned expression is **fully qualified** (`java.util.List`,
-//! `baml_sdk.lorem.Resume`) — Java allows FQNs in every type position,
-//! which deletes the import-collection machinery the TS emitter needs
-//! (`TranslatedType { expr, imports }` → plain `String` here).
-//!
-//! Java-specific rules, per
-//! `sdks/agent-docs/bridge-ref/ref-java-codegen-conventions.md`:
-//!
-//! - Position-aware boxing: `int` is `long` in declaration positions
-//!   but `java.lang.Long` as a generic type argument or when nullable
-//!   (a nullable primitive must box — boxing IS the nullability story
-//!   until a `@Nullable` annotation dependency is decided).
-//! - `T?` (`Ty::Union` with a `Null` arm and one other arm) collapses
-//!   to the boxed inner type; it never mints a union type.
-//! - Anonymous multi-arm unions render inline as the runtime's generic
-//!   arity family `baml_bridge.Union{n}<...>` (declaration order, null
-//!   arm stripped; arity > 10 falls back to `java.lang.Object`). Arm
-//!   selection is type-directed at decode time (via the per-binding
-//!   descriptor), so no nominal type is minted and [`UnionSink`] stays
-//!   empty for them. **Recursive** aliases are the exception: they keep
-//!   a minted nominal sealed type named after the alias (a positional
-//!   generic cannot reference itself), rendered by the emitter's
-//!   `render_union`.
-//! - Literal unions over one base type erase to the base type
-//!   (`"draft" | "sent"` → `java.lang.String`) — Java has no literal
-//!   types.
-//! - Type aliases erase to their resolved type (Java has no alias
-//!   mechanism); **recursive** aliases mint a nominal type instead
-//!   (erasure would not terminate), named after the alias itself.
-
 use std::collections::BTreeMap;
 
 use baml_sdkgen_types::{
@@ -41,27 +9,16 @@ use crate::{
     tuples::{TupleTable, tuple_base_name},
 };
 
-/// Where a type expression appears, which decides primitive boxing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TyPosition {
-    /// Field declarations, parameters, return types: primitives stay
-    /// unboxed (`long`, `double`, `boolean`).
     TopLevel,
-    /// Generic type arguments and nullable positions: primitives box
-    /// (`java.lang.Long`, …).
     Boxed,
 }
 
-/// Alias table: resolved target + whether the alias is recursive.
-/// Built by the emitter from the pool's `Symbol::TypeAlias` entries.
 pub(crate) type AliasTable = BTreeMap<Name, (Ty, bool)>;
 
-/// How each class the pool declares crosses the boundary, which decides the
-/// Java type that spells it: the compiler's decision, read once.
 pub(crate) type CrossingTable = BTreeMap<Name, ClassCrossing>;
 
-/// Whether the class `name` is a host's own value, which crosses as the
-/// host's handle to it everywhere a type names it.
 pub(crate) fn is_host_value(name: &Name, crossings: &CrossingTable) -> bool {
     match crossings.get(name) {
         Some(ClassCrossing::HostValue) => true,
@@ -77,64 +34,35 @@ pub(crate) fn is_host_value(name: &Name, crossings: &CrossingTable) -> bool {
     }
 }
 
-/// A generated host-callable functional interface (design point E): a
-/// `@FunctionalInterface` emitted for a callable whose own type carries
-/// optional parameters or arity > 2, for which no `java.util.function.*`
-/// shape fits. `required`/`optionals` carry the SAM's leading (positional)
-/// parameters and the nested `Opts` bag fields; `ret` is the boxed return
-/// type. The emitter renders it beside its owning package's other types.
 #[derive(Debug, Clone)]
 pub(crate) struct CallbackInterface {
-    /// The interface's simple name (e.g. `IntOptCallback`).
     pub(crate) name: String,
-    /// Required (positional) params: `(java identifier, boxed java type)`.
     pub(crate) required: Vec<(String, String)>,
-    /// Optional params folded into the `Opts` bag: `(BAML wire name, boxed java type)`.
     pub(crate) optionals: Vec<(String, String)>,
-    /// What the SAM returns.
     pub(crate) ret: CallbackReturn,
 }
 
-/// The result of a minted callback interface's SAM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CallbackReturn {
-    /// The unit type: the SAM is a Java `void` method, like the
-    /// `java.util.function` shapes (`Runnable`, `Consumer`) a unit callback of
-    /// arity ≤ 2 takes.
     Unit,
-    /// A value of this boxed Java type.
     Value(String),
 }
 
-/// Collects the host-callable functional interfaces
-/// ([`CallbackInterface`]) that [`translate_callable`] mints, keyed by
-/// owning package. One entry per distinct callable signature within a
-/// package (deduped by a structural signature key), so the emitter emits
-/// each interface file exactly once. (`unions` is vestigial — anonymous
-/// unions render inline and recursive aliases mint directly — but the
-/// field is retained so nothing else in the sink plumbing changes.)
 #[derive(Debug, Default)]
 pub(crate) struct UnionSink {
     #[allow(dead_code)]
     pub(crate) unions: BTreeMap<(PackagePath, String), Vec<Ty>>,
-    /// Per-package list of `(signature key, interface)` in insertion order.
     pub(crate) callbacks: BTreeMap<PackagePath, Vec<(String, CallbackInterface)>>,
     pub(crate) reserved: BTreeMap<PackagePath, std::collections::BTreeSet<String>>,
 }
 
-/// Everything `translate_ty` needs beyond the type itself.
 pub(crate) struct TranslateCtx<'a> {
     pub(crate) aliases: &'a AliasTable,
     pub(crate) crossings: &'a CrossingTable,
     pub(crate) tuples: &'a TupleTable,
-    /// The package currently being rendered — where a minted host-callable
-    /// interface is placed (so it sits beside the function/class that uses it).
     pub(crate) pkg: PackagePath,
 }
 
-/// Translate `ty` to a Java type expression. `sink` is threaded for the
-/// vestigial [`UnionSink`] contract only — anonymous unions render
-/// inline and nothing is recorded.
 pub(crate) fn translate_ty(
     ty: &Ty,
     pos: TyPosition,
@@ -147,9 +75,7 @@ pub(crate) fn translate_ty(
         Ty::Float => primitive(pos, "double", "java.lang.Double"),
         Ty::String => "java.lang.String".to_string(),
         Ty::Bool => primitive(pos, "boolean", "java.lang.Boolean"),
-        // Only `null` inhabits the BAML `null` type.
         Ty::Null => "java.lang.Void".to_string(),
-        // Java has no literal types; a literal erases to its base.
         Ty::Literal(lit, ..) => match lit {
             baml_base::Literal::Int(_) => primitive(pos, "long", "java.lang.Long"),
             baml_base::Literal::Bigint(_) => "java.math.BigInteger".to_string(),
@@ -178,15 +104,9 @@ pub(crate) fn translate_ty(
             }
             out
         }
-        // An enum-variant type denotes a value of its enum; render it as
-        // the enum's FQN (mirrors python treating `Enum` / `EnumVariant`
-        // identically).
         Ty::Enum(name) | Ty::EnumVariant(name, _) => qualified_type(name),
         Ty::TypeAlias(name) => {
             match ctx.aliases.get(name) {
-                // Recursive aliases mint a nominal type named after the
-                // alias (erasure would recurse forever); the emitter
-                // generates its body alongside the alias's package.
                 Some((_, true)) | None => qualified_type(name),
                 Some((resolved, false)) => translate_ty(resolved, pos, ctx, sink),
             }
@@ -200,8 +120,6 @@ pub(crate) fn translate_ty(
                 ctx.aliases
             )
         ),
-        // All map keys are stringified engine-side (str/int/bool/enum
-        // keys all arrive as strings), so the Java map key is String.
         Ty::Map { value, .. } => format!(
             "java.util.Map<java.lang.String, {}>",
             annotate_element(
@@ -214,11 +132,7 @@ pub(crate) fn translate_ty(
         Ty::Tuple(items) => tuple_type(items, ctx),
         Ty::Unknown => "java.lang.Object".to_string(),
         Ty::Function { params, ret, .. } => translate_callable(params, ret, ctx, sink),
-        // A type value is the type itself.
         Ty::Type => "baml_bridge.BamlType".to_string(),
-        // Types the Java SDK does not model yet: fall back to the opaque
-        // `java.lang.Object` (mirrors python's `typing.Any` / TS's
-        // `unknown` stance for these variants).
         Ty::Interface(..) | Ty::Resource | Ty::PromptAst | Ty::Never | Ty::Future(..) => {
             "java.lang.Object".to_string()
         }
@@ -239,26 +153,8 @@ fn primitive(pos: TyPosition, unboxed: &str, boxed: &str) -> String {
     }
 }
 
-/// The `JSpecify` nullness annotation, fully qualified and written inline — the
-/// emitter carries no imports, so annotations are qualified at the use site like
-/// every other type reference. It is a `TYPE_USE` annotation (`JSpecify` targets
-/// `TYPE_USE` only), so it must sit immediately before the simple type name even
-/// on a qualified type (`java.lang.@…Nullable String`); see [`annotate_nullable`].
 pub(crate) const NULLABLE_ANNOTATION: &str = "@org.jspecify.annotations.Nullable";
 
-/// Whether a BAML type is genuinely nullable — it admits the `null` value:
-///
-/// - a `T | null` union (any non-null arm count) — the arm-stripping point in
-///   [`translate_union`] that collapses `T | null` to boxed-`T` is exactly the
-///   point that knows the position is nullable; this query recovers that bit
-///   alongside the rendered type, without stringly-flagging it;
-/// - the bare `null` type (inhabited only by `null`);
-/// - a NON-recursive alias whose resolved target is nullable (recursive aliases
-///   mint a nominal reference type, treated as non-null by default).
-///
-/// Everything else is non-null (a plain reference, a list/map/class value, an
-/// unboxed primitive). This is the emitter's single source of truth for where a
-/// `org.jspecify.annotations.Nullable` belongs.
 pub(crate) fn is_nullable(ty: &Ty, aliases: &AliasTable) -> bool {
     match ty {
         Ty::Union(items) => items.iter().any(|t| matches!(t, Ty::Null)),
@@ -271,28 +167,10 @@ pub(crate) fn is_nullable(ty: &Ty, aliases: &AliasTable) -> bool {
     }
 }
 
-/// Insert the `JSpecify` `@Nullable` type-use annotation into a rendered Java type
-/// at the syntactically-correct position:
-///
-/// - an array reference (`byte[]`) marks the array itself nullable —
-///   `byte @Nullable []` (annotating before `[]`, NOT the element);
-/// - a generic type (`java.util.List<…>`) annotates the OUTER raw type's simple
-///   name, keeping the (possibly already element-annotated) type-args intact —
-///   `java.util.@Nullable List<…>`;
-/// - a qualified name (`java.lang.Long`) annotates the trailing simple name —
-///   `java.lang.@Nullable Long`;
-/// - a bare simple name (a type variable `T`) — `@Nullable T`.
-///
-/// A `TYPE_USE` annotation on a qualified name is only legal immediately before
-/// the simple name, which is why this splits rather than prefixing the whole
-/// expression.
 pub(crate) fn annotate_nullable(rendered: &str) -> String {
-    // Array reference: the annotation on the array level marks the array itself
-    // nullable (element nullability, if any, was already baked into `base`).
     if let Some(base) = rendered.strip_suffix("[]") {
         return format!("{base} {NULLABLE_ANNOTATION} []");
     }
-    // Split off any generic arguments; the annotation binds the OUTER raw type.
     let (raw, generic) = match rendered.find('<') {
         Some(idx) => (&rendered[..idx], &rendered[idx..]),
         None => (rendered, ""),
@@ -307,11 +185,6 @@ pub(crate) fn annotate_nullable(rendered: &str) -> String {
     }
 }
 
-/// Annotate a rendered element/argument type with `@Nullable` iff the BAML type
-/// in that position is nullable — the element-nullability half of the `JSpecify`
-/// pass, applied at the `Boxed` container/generic-argument recursion sites
-/// ([`translate_ty`]'s `List` / `Map` / `Class` arms) where the boxed-inner
-/// collapse would otherwise drop the `null` arm.
 fn annotate_element(ty: &Ty, rendered: String, aliases: &AliasTable) -> String {
     if is_nullable(ty, aliases) {
         annotate_nullable(&rendered)
@@ -320,8 +193,6 @@ fn annotate_element(ty: &Ty, rendered: String, aliases: &AliasTable) -> String {
     }
 }
 
-/// The Java type of a media value: the runtime library's wrapper for its
-/// kind. Any-media has no dedicated wrapper type.
 fn media_type(kind: baml_base::MediaKind) -> &'static str {
     match kind {
         baml_base::MediaKind::Image => "baml_sdk.baml.media.Image",
@@ -332,25 +203,17 @@ fn media_type(kind: baml_base::MediaKind) -> &'static str {
     }
 }
 
-/// The Java type of an instance of the class `name`, by how it crosses: a
-/// class that crosses as its own wire value or as a live capability is the
-/// runtime library's wrapper for it (its media wrapper, `BamlPrompt`,
-/// `BamlStream`, `BamlFunctionSpec`); any other is the generated type at
-/// [`qualified_type`]. A class the pool does not declare is generated
-/// nowhere, so it can only be named where a generated type would be.
 fn class_type(name: &Name, ctx: &TranslateCtx<'_>) -> String {
     match ctx.crossings.get(name).copied() {
         Some(ClassCrossing::Media(kind)) => media_type(kind.into()).to_string(),
         Some(ClassCrossing::Prompt) => "baml_bridge.BamlPrompt".to_string(),
         Some(ClassCrossing::Stream) => "baml_bridge.BamlStream".to_string(),
         Some(ClassCrossing::FunctionSpec) => "baml_bridge.BamlFunctionSpec".to_string(),
-        // A host's own value is the host's handle to it.
         Some(ClassCrossing::HostValue) => "baml_bridge.BamlHandle".to_string(),
         Some(ClassCrossing::Fields | ClassCrossing::Opaque) | None => qualified_type(name),
     }
 }
 
-/// FQN of a generated named type: `baml_sdk.<package>.<Ident>`.
 fn qualified_type(name: &Name) -> String {
     let pkg = route(name);
     format!(
@@ -360,33 +223,16 @@ fn qualified_type(name: &Name) -> String {
     )
 }
 
-/// Union translation. `T | null` collapses to boxed-`T`; a literal
-/// union over one base erases to the base; anything else mints a
-/// nominal sealed type in the current package.
 fn translate_union(items: &[Ty], ctx: &TranslateCtx<'_>, sink: &mut UnionSink) -> String {
     let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
 
     match non_null.len() {
         0 => "java.lang.Void".to_string(),
-        // `T?` — nullability is expressed by boxing, never by a union
-        // type.
         1 => translate_ty(non_null[0], TyPosition::Boxed, ctx, sink),
         _ => {
-            // Literal unions over a single base type erase to the base
-            // (`"a" | "b"` → String). Mixed-base unions fall through to
-            // the nominal union.
             if let Some(base) = common_literal_base(&non_null) {
                 return base;
             }
-            // A union with a TypeVar arm (`T | string | null`,
-            // `T | U | int`) degenerates to `java.lang.Object`: the arm is
-            // whatever the caller's bound `T` inhabits, so no positional
-            // arity family can hold it and callers pass the raw value (the
-            // engine does the real check). This covers both the parameter
-            // position (an explicit/inferred generic call passes a bare
-            // value) and the field position (its accessor returns the bare
-            // decoded value). Decode stays type-directed via the per-binding
-            // union descriptor, unaffected by this Java-type choice.
             if non_null.iter().any(|arm| {
                 let mut tvs = Vec::new();
                 collect_type_vars(arm, &mut tvs);
@@ -394,12 +240,6 @@ fn translate_union(items: &[Ty], ctx: &TranslateCtx<'_>, sink: &mut UnionSink) -
             }) {
                 return "java.lang.Object".to_string();
             }
-            // TEAM DECISION (2026-07-16): anonymous unions render as the
-            // runtime's generic arity family in DECLARATION order; arm
-            // selection is type-directed at decode time, so no nominal
-            // type (and no wire-order trust) is involved. Arity > 10
-            // falls back to Object until the threshold/alias policy
-            // lands (decoder then uses the wire-driven path).
             let n = non_null.len();
             if n > 10 {
                 return "java.lang.Object".to_string();
@@ -413,10 +253,6 @@ fn translate_union(items: &[Ty], ctx: &TranslateCtx<'_>, sink: &mut UnionSink) -
     }
 }
 
-/// If every arm is a literal of the same base type, the union erases
-/// to that base (boxed — a multi-literal union in Java carries no
-/// compile-time constraint anyway, and these appear in nullable and
-/// generic positions).
 fn common_literal_base(arms: &[&Ty]) -> Option<String> {
     let mut base: Option<&'static str> = None;
     for arm in arms {
@@ -439,9 +275,6 @@ fn common_literal_base(arms: &[&Ty]) -> Option<String> {
     base.map(str::to_string)
 }
 
-/// Collect the type variables a type expression references, in first-
-/// appearance order (deduped). A minted union over such arms must be
-/// generic over exactly this list.
 pub(crate) fn collect_type_vars(ty: &Ty, out: &mut Vec<String>) {
     match ty {
         Ty::TypeVar(name) => {
@@ -450,7 +283,6 @@ pub(crate) fn collect_type_vars(ty: &Ty, out: &mut Vec<String>) {
                 out.push(id);
             }
         }
-        // Java callable descriptors do not represent the throws type.
         Ty::Function { params, ret, .. } => {
             for param in params {
                 collect_type_vars(&param.ty, out);
@@ -466,26 +298,8 @@ pub(crate) fn collect_type_vars(ty: &Ty, out: &mut Vec<String>) {
     }
 }
 
-/// The Java `baml_bridge.BamlType` wildcard — a decode-only "decode this value
-/// wire-driven / match any arm" hint. A wholly decode-inert descriptor renders
-/// as this; [`descriptor_expr_opt`] collapses it to a `null` argument.
 const BAMLTYPE_UNKNOWN: &str = "baml_bridge.BamlType.UNKNOWN";
 
-/// Render a BAML type as the Java `baml_bridge.BamlType` expression that spells
-/// it exactly. The bridge states this type on the wire (a class field's type is
-/// what a list in that field states; a callable's type is stated beside its
-/// handle) and decodes against it, so it is the type itself and nothing lossier:
-/// `T?` is `optional(T)`, a class carries its type arguments, a literal union
-/// stays a union of literals. A recursive alias stays nominal (`typeAlias`); a
-/// non-recursive one is expanded. A type variable renders as `typeVar` (bound
-/// by the caller's explicit type arguments, never stated as it is), and a type
-/// the Java token grammar does not spell (an interface's associated bindings
-/// aside, a future, a native handle, a resource) renders as `OPAQUE`, which
-/// the bridge decodes wire-driven and never states.
-///
-/// `ctx` and `sink` are those the position's Java type renders with: a function
-/// type names the functional interface [`translate_ty`] gives that position, so
-/// a BAML closure arriving there decodes into exactly the generated type.
 pub(crate) fn descriptor_expr(ty: &Ty, ctx: &TranslateCtx<'_>, sink: &mut UnionSink) -> String {
     match ty {
         Ty::Null => "baml_bridge.BamlType.NULL".to_string(),
@@ -582,14 +396,6 @@ pub(crate) fn descriptor_expr(ty: &Ty, ctx: &TranslateCtx<'_>, sink: &mut UnionS
     }
 }
 
-/// A callable's type as a `baml_bridge.BamlType.function(...)` expression: the
-/// functional interface its position is spelled as (`host`, the Java type
-/// [`translate_ty`] or [`translate_return_callable`] rendered for it; its type
-/// arguments are erased), one `BamlType.Param` per parameter (its wire name for
-/// an optional, by-name parameter; `null` for a positional one), the return
-/// type and the throws type. A throws clause the declaration left open is an
-/// implicit effect parameter the caller never binds; a host callable may throw
-/// anything, so it is stated as `unknown`.
 pub(crate) fn function_expr(
     host: &str,
     params: &[CallableParam],
@@ -604,8 +410,6 @@ pub(crate) fn function_expr(
         .enumerate()
         .map(|(i, p)| {
             let optional = matches!(p.mode, CodegenFunctionParamMode::Optional);
-            // The wire key mirrors `translate_callable`'s optional-bag naming
-            // (`opt{i}` fallback indexes over ALL params).
             let name = if optional {
                 format!(
                     "{:?}",
@@ -636,9 +440,6 @@ pub(crate) fn function_expr(
     )
 }
 
-/// The top-level decode descriptor: [`descriptor_expr`], or `None` for the one
-/// type that fixes nothing, `unknown` — the emitter then passes the literal
-/// `null` (the runtime's wire-driven decode mode, also used for streaming).
 pub(crate) fn descriptor_expr_opt(
     ty: &Ty,
     ctx: &TranslateCtx<'_>,
@@ -648,11 +449,6 @@ pub(crate) fn descriptor_expr_opt(
     if e == BAMLTYPE_UNKNOWN { None } else { Some(e) }
 }
 
-/// The union arm of [`descriptor_expr`]: a union with a `null` member is the
-/// optional of the rest (`T | null` is `T?`), and the rest is one member as it
-/// is or `BamlType.union(<members…>)` in declaration order. Nothing is
-/// collapsed: a union of literals stays a union of literals, since the engine
-/// holds a stated type to invariance.
 fn descriptor_union_expr(items: &[Ty], ctx: &TranslateCtx<'_>, sink: &mut UnionSink) -> String {
     let non_null: Vec<&Ty> = items.iter().filter(|t| !matches!(t, Ty::Null)).collect();
     let nullable = non_null.len() != items.len();
@@ -674,14 +470,6 @@ fn descriptor_union_expr(items: &[Ty], ctx: &TranslateCtx<'_>, sink: &mut UnionS
     }
 }
 
-/// A union-arm identity as a `baml_bridge.BamlType` (the arm token
-/// `registerUnion` / `registerUnionAlias` carry). Full fidelity, mirroring
-/// [`signature_token`]: named types render as `classByFqn` (kind-agnostic —
-/// decode matches by FQN), a generic class carries its args so two
-/// instantiations get distinct registry keys, and it never collapses (a union
-/// arm is an individual type). The runtime derives the equal `BamlType` from the
-/// wire `self_type` (`ProtoReader.wireArmType`), so a wire union's arm set equals
-/// the registered one.
 pub(crate) fn registry_arm_expr(
     ty: &Ty,
     aliases: &AliasTable,
@@ -761,15 +549,6 @@ fn literal_expr(lit: &baml_base::Literal) -> String {
     }
 }
 
-/// Per-arm record tokens for a whole union arm set, with COLLISIONS resolved:
-/// two arms whose simple [`union_arm_token`] coincides (`a.Node` and `b.Node`
-/// both → `Node`, which would mint two `NodeValue` records in one sealed
-/// interface — a javac duplicate) are disambiguated by a trailing counter
-/// (`Node`, `Node2`, …). A set with no collision is returned byte-identically,
-/// so existing single-name arms keep their record names. Both the emitter
-/// ([`crate::emit::render_union`]) and the registry
-/// ([`crate::union_registration`]) derive record names through this, so they
-/// stay in lockstep.
 pub(crate) fn union_arm_tokens(arms: &[Ty], crossings: &CrossingTable) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(arms.len());
     for arm in arms {
@@ -791,11 +570,6 @@ pub(crate) fn union_arm_tokens(arms: &[Ty], crossings: &CrossingTable) -> Vec<St
     out
 }
 
-/// Deterministic per-arm token, used to name a recursive alias's
-/// nominal union arm records (`{token}Value`) and their registry
-/// entries. Literal arms use a `K`-prefixed token (legacy Go
-/// precedent): `"draft"` → `Kdraft`, `1` → `IntK1`, `true` →
-/// `BoolKTrue`.
 pub(crate) fn union_arm_token(ty: &Ty, crossings: &CrossingTable) -> String {
     match ty {
         Ty::Int => "Int".to_string(),
@@ -838,18 +612,11 @@ pub(crate) fn union_arm_token(ty: &Ty, crossings: &CrossingTable) -> String {
         Ty::Resource => "Resource".to_string(),
         Ty::PromptAst => "PromptAst".to_string(),
         Ty::Future(..) => "Future".to_string(),
-        // validate() bans nested unions; unreachable in valid pools.
         Ty::Union(..) => "Union".to_string(),
         Ty::Tuple(items) => tuple_base_name(items, crossings),
     }
 }
 
-/// Host-callable types map onto `java.util.function` shapes by arity.
-/// A callable whose own type carries optional parameters (or arity > 2)
-/// has no `java.util.function` equivalent — Java SAMs are fixed-arity and
-/// have no structural `$opts?: { … }` — so a `@FunctionalInterface` is
-/// minted (design point E), one per distinct signature within the package,
-/// and recorded in the [`UnionSink`] for the emitter to render.
 fn translate_callable(
     params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,
@@ -878,7 +645,6 @@ fn translate_callable_profile(
         .iter()
         .any(|p| matches!(p.mode, CodegenFunctionParamMode::Optional));
     if !owning && !has_optional && params.len() <= 2 {
-        // Plain arity-≤-2 all-required callable → a java.util.function shape.
         let ret_is_unit = ret.is_unit();
         let p: Vec<String> = params
             .iter()
@@ -896,8 +662,6 @@ fn translate_callable_profile(
         };
     }
 
-    // Needs a generated functional interface. Dedup per package by a structural
-    // signature key so identical callable types share one interface.
     let sig = callback_signature_key(params, ret, ctx.aliases, ctx.crossings);
     if let Some(name) = sink.callbacks.get(&ctx.pkg).and_then(|v| {
         v.iter()
@@ -907,9 +671,6 @@ fn translate_callable_profile(
         return format!("{}.{}", ctx.pkg.java_package(), name);
     }
 
-    // Translate the SAM's required params, optional-bag fields, and return type.
-    // (Recursion may register OTHER interfaces in the sink — harmless; a callable
-    // cannot contain itself, so it never re-registers this same signature.)
     let mut required: Vec<(String, String)> = Vec::new();
     let mut optionals: Vec<(String, String)> = Vec::new();
     for (i, p) in params.iter().enumerate() {
@@ -939,7 +700,6 @@ fn translate_callable_profile(
     let base = callback_base_name(params, has_optional, ctx.crossings);
 
     let entries = sink.callbacks.entry(ctx.pkg.clone()).or_default();
-    // Defensive re-check after the recursive translate_ty calls above.
     if let Some((_, iface)) = entries.iter().find(|(k, _)| *k == sig) {
         return format!("{}.{}", ctx.pkg.java_package(), iface.name);
     }
@@ -961,10 +721,6 @@ fn translate_callable_profile(
     format!("{}.{}", ctx.pkg.java_package(), name)
 }
 
-/// A structural signature key for a callable, used to dedup the minted
-/// interface per package: identical callable types (same param names, modes,
-/// types, and return) share one interface. Uses the same token vocabulary as
-/// the union/decode signatures.
 fn callback_signature_key(
     params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,
@@ -986,10 +742,6 @@ fn callback_signature_key(
     s
 }
 
-/// The base name of a minted callback interface: the required params' arm
-/// tokens concatenated, an `Opt` marker when the callable has optionals, then
-/// `Callback` — e.g. `(x: int, y?: int, z?: int) -> int` → `IntOptCallback`.
-/// Deduped against colliding distinct signatures by [`dedup_callback_name`].
 fn callback_base_name(
     params: &[baml_sdkgen_types::CallableParam],
     has_optional: bool,
@@ -1010,9 +762,6 @@ fn callback_base_name(
     s
 }
 
-/// Disambiguate a callback interface base name against the names already
-/// assigned in the package: `IntOptCallback`, then `IntOptCallback2`, … for
-/// distinct signatures that would otherwise collide.
 fn dedup_callback_name(base: &str, entries: &[(String, CallbackInterface)]) -> String {
     if entries.iter().all(|(_, i)| i.name != base) {
         return base.to_string();
@@ -1042,8 +791,6 @@ mod tests {
         )
     }
 
-    /// The crossings of the standard library's boundary classes, as the
-    /// compiler decides them.
     fn crossings() -> &'static CrossingTable {
         static CROSSINGS: std::sync::OnceLock<CrossingTable> = std::sync::OnceLock::new();
         CROSSINGS.get_or_init(|| {
@@ -1071,7 +818,6 @@ mod tests {
         }
     }
 
-    /// The descriptor of `ty` at a position in the `callables` package.
     fn desc(ty: &Ty, aliases: &AliasTable) -> String {
         descriptor_expr(ty, &ctx_in(aliases), &mut UnionSink::default())
     }
@@ -1083,8 +829,6 @@ mod tests {
         translate_ty(ty, pos, &ctx, &mut sink)
     }
 
-    // Type constructors for fixtures (literals carry a `Freshness`, containers
-    // box their children). These keep the assertions readable.
     fn int() -> Ty {
         Ty::Int
     }
@@ -1196,7 +940,6 @@ mod tests {
 
     #[test]
     fn a_class_is_spelled_by_its_crossing_not_its_name() {
-        // A user class named like a stdlib wrapper crosses by its fields.
         let user_stream = class_ty(name("user", &["stream"], "Stream"), vec![]);
         assert_eq!(
             tr(&user_stream, TyPosition::TopLevel),
@@ -1246,9 +989,6 @@ mod tests {
 
     #[test]
     fn multi_arm_union_renders_generic_arity_family() {
-        // Anonymous unions render inline as `baml_bridge.Union{n}<...>`
-        // in declaration order (arms boxed); nothing records into the
-        // now-vestigial sink.
         let aliases = AliasTable::new();
         let ctx = ctx_in(&aliases);
         let mut sink = UnionSink::default();
@@ -1279,9 +1019,6 @@ mod tests {
 
     #[test]
     fn union_over_ten_arms_falls_back_to_object() {
-        // Arity > 10 exceeds the Union2..Union10 family; until the
-        // threshold/alias policy lands the emitter falls back to Object
-        // (the decoder then uses the wire-driven path).
         let arms: Vec<Ty> = (0..11)
             .map(|i| class_ty(name("user", &["unions"], &format!("C{i}")), vec![]))
             .collect();
@@ -1291,8 +1028,6 @@ mod tests {
 
     #[test]
     fn union_with_typevar_arm_degenerates_to_object() {
-        // A union with a TypeVar arm can't be held by a positional arity family
-        // (the arm is whatever the caller's `T` inhabits) → `java.lang.Object`.
         let u = union(vec![typevar(BaseName::new("T")), string(), null()]);
         assert_eq!(tr(&u, TyPosition::TopLevel), "java.lang.Object");
         let u2 = union(vec![
@@ -1301,12 +1036,10 @@ mod tests {
             int(),
         ]);
         assert_eq!(tr(&u2, TyPosition::TopLevel), "java.lang.Object");
-        // A concrete multi-arm union is unaffected.
         assert_eq!(
             tr(&union(vec![int(), string()]), TyPosition::TopLevel),
             "baml_bridge.Union2<java.lang.Long, java.lang.String>"
         );
-        // A nested TypeVar (e.g. `GenericBox<T> | string`) also degenerates.
         let nested = union(vec![
             class_ty(
                 name("user", &["g"], "GenericBox"),
@@ -1328,8 +1061,6 @@ mod tests {
 
     #[test]
     fn literal_union_mixed_base_renders_generic_arity_family() {
-        // Mixed-base literal unions don't erase; each literal arm boxes
-        // to its base type inside the arity family.
         let u = union(vec![
             literal(baml_base::Literal::Int(1)),
             literal(baml_base::Literal::String("draft".into())),
@@ -1380,8 +1111,6 @@ mod tests {
 
     #[test]
     fn callable_returning_unit_is_a_consumer() {
-        // A callback returning the unit type (`null`, also spelled `void`)
-        // hands nothing back, so it takes Java's value-less shapes.
         let c = callable(
             vec![CallableParam {
                 name: Some(BaseName::new("x")),
@@ -1400,9 +1129,6 @@ mod tests {
         );
     }
 
-    /// A callback with no `java.util.function` shape still returns nothing when
-    /// its result is the unit type: the minted SAM is a `void` method, matching
-    /// `Runnable`/`Consumer`, so a host lambda needs no `return null;`.
     #[test]
     fn minted_unit_callback_is_a_void_method() {
         let aliases = AliasTable::new();
@@ -1431,8 +1157,6 @@ mod tests {
 
     #[test]
     fn callable_with_optionals_mints_functional_interface() {
-        // `(x: int, y?: int, z?: int) -> int` has no java.util.function shape, so
-        // a `@FunctionalInterface` (`IntOptCallback`) is minted and recorded.
         let aliases = AliasTable::new();
         let ctx = ctx_in(&aliases);
         let mut sink = UnionSink::default();
@@ -1482,7 +1206,6 @@ mod tests {
             CallbackReturn::Value("java.lang.Long".to_string())
         );
 
-        // The same signature reuses the interface (deduped, no second entry).
         let again = translate_ty(&f, TyPosition::TopLevel, &ctx, &mut sink);
         assert_eq!(again, "baml_sdk.callables.IntOptCallback");
         assert_eq!(sink.callbacks[&pkg].len(), 1);
@@ -1518,8 +1241,6 @@ mod tests {
             registry_arm_expr(&bigint(), &aliases, crossings()),
             "baml_bridge.BamlType.BIGINT"
         );
-        // A union of literals is stated as it is: the engine holds a stated
-        // type to invariance, so `1n | 2n` is not `bigint`.
         let literals = union(vec![
             literal(baml_base::Literal::Bigint(1.into())),
             literal(baml_base::Literal::Bigint(2.into())),
@@ -1532,8 +1253,6 @@ mod tests {
 
     #[test]
     fn descriptor_nullable_is_optional() {
-        // `int | null` is `int?`: the type itself, since a list in such a slot
-        // states it and `int[]` is not an `int?[]`.
         let aliases = AliasTable::new();
         let opt_int = union(vec![int(), null()]);
         assert_eq!(
@@ -1544,8 +1263,6 @@ mod tests {
 
     #[test]
     fn descriptor_union_with_typevar_keeps_the_variable() {
-        // A type variable stays a variable in the descriptor: a generic class's
-        // bound arguments substitute it, and unbound it is never stated.
         let aliases = AliasTable::new();
         let u = union(vec![typevar(BaseName::new("T")), string(), null()]);
         assert_eq!(
@@ -1569,10 +1286,6 @@ mod tests {
 
     #[test]
     fn signature_token_carries_class_generic_args() {
-        // A generic class's registry arm token includes its concrete args, so two
-        // distinct instantiations no longer collide (silently first-winning in a
-        // union / the registry). `signature_token` (kept for the callback dedup
-        // key) and `registry_arm_expr` (the typed arm token) both carry them.
         let aliases = AliasTable::new();
         let w_int = class_ty(name("user", &["g"], "Wrapper"), vec![int()]);
         let w_str = class_ty(name("user", &["g"], "Wrapper"), vec![string()]);
@@ -1588,8 +1301,6 @@ mod tests {
             registry_arm_expr(&w_int, &aliases, crossings()),
             registry_arm_expr(&w_str, &aliases, crossings())
         );
-        // The class descriptor carries its arguments too: it is the type a
-        // value in such a slot states (decode still resolves by FQN).
         assert_eq!(
             desc(&w_int, &aliases),
             "baml_bridge.BamlType.classByFqn(\"user.g.Wrapper\", baml_bridge.BamlType.INT)"
@@ -1598,9 +1309,6 @@ mod tests {
 
     #[test]
     fn descriptor_literal_rides_raw_value_no_escaping() {
-        // With a typed descriptor there is no grammar to collide with, so a
-        // literal value carrying structural characters rides RAW (no escaping) —
-        // the value is a `literalString` argument, matched by value equality.
         let aliases = AliasTable::new();
         let u = union(vec![
             literal(baml_base::Literal::String("a;b".into())),
@@ -1611,8 +1319,6 @@ mod tests {
             "baml_bridge.BamlType.union(baml_bridge.BamlType.literalString(\"a;b\"), \
              baml_bridge.BamlType.literalInt(1L))"
         );
-        // The retained `signature_token` (callback dedup key only) also drops the
-        // old percent-escaping.
         assert_eq!(
             crate::signature_token(
                 &literal(baml_base::Literal::String("a;b".into())),
@@ -1625,9 +1331,6 @@ mod tests {
 
     #[test]
     fn union_arm_tokens_disambiguates_colliding_simple_names() {
-        // `a.Node` and `b.Node` both simple-name to `Node`; the arm set gets
-        // distinct record tokens (`Node`, `Node2`) rather than two colliding
-        // `NodeValue` records. A non-colliding set is byte-identical.
         let a_node = class_ty(name("user", &["a"], "Node"), vec![]);
         let b_node = class_ty(name("user", &["b"], "Node"), vec![]);
         assert_eq!(
@@ -1643,14 +1346,9 @@ mod tests {
     #[test]
     fn is_nullable_detects_null_admitting_types() {
         let aliases = AliasTable::new();
-        // `T | null` (single non-null arm) is nullable.
         assert!(is_nullable(&union(vec![int(), null()]), &aliases));
-        // A multi-arm union with a null arm is nullable (the null arm is
-        // stripped from the rendered arity family, but the position is nullable).
         assert!(is_nullable(&union(vec![int(), string(), null()]), &aliases));
-        // The bare `null` type is nullable.
         assert!(is_nullable(&null(), &aliases));
-        // Plain non-null types are not.
         assert!(!is_nullable(&int(), &aliases));
         assert!(!is_nullable(&string(), &aliases));
         assert!(!is_nullable(&list(int()), &aliases));
@@ -1663,7 +1361,6 @@ mod tests {
         let mut aliases = AliasTable::new();
         aliases.insert(alias_name.clone(), (union(vec![int(), null()]), false));
         assert!(is_nullable(&alias_ty(alias_name), &aliases));
-        // A recursive alias mints a nominal (non-null) reference type.
         let rec_name = name("user", &["aliases"], "RecList");
         aliases.insert(
             rec_name.clone(),
@@ -1674,27 +1371,22 @@ mod tests {
 
     #[test]
     fn annotate_nullable_places_type_use_annotation() {
-        // Qualified class name: annotation binds the trailing simple name.
         assert_eq!(
             annotate_nullable("java.lang.String"),
             "java.lang.@org.jspecify.annotations.Nullable String"
         );
-        // Generic type: annotate the OUTER raw type, keep the type-args intact.
         assert_eq!(
             annotate_nullable("java.util.List<java.lang.Long>"),
             "java.util.@org.jspecify.annotations.Nullable List<java.lang.Long>"
         );
-        // Already-element-annotated generic: outer annotation composes cleanly.
         assert_eq!(
             annotate_nullable("java.util.List<java.lang.@org.jspecify.annotations.Nullable Long>"),
             "java.util.@org.jspecify.annotations.Nullable List<java.lang.@org.jspecify.annotations.Nullable Long>"
         );
-        // Array reference: annotate the array level, not the element.
         assert_eq!(
             annotate_nullable("byte[]"),
             "byte @org.jspecify.annotations.Nullable []"
         );
-        // Bare simple name (a type variable).
         assert_eq!(
             annotate_nullable("T"),
             "@org.jspecify.annotations.Nullable T"
@@ -1703,13 +1395,10 @@ mod tests {
 
     #[test]
     fn nullable_list_element_is_annotated() {
-        // `(int | null)[]` renders the element as `@Nullable`-annotated boxed
-        // inner; the list itself is not nullable, so it is not annotated.
         assert_eq!(
             tr(&list(union(vec![int(), null()])), TyPosition::TopLevel),
             "java.util.List<java.lang.@org.jspecify.annotations.Nullable Long>"
         );
-        // A non-null element list is unchanged.
         assert_eq!(
             tr(&list(int()), TyPosition::TopLevel),
             "java.util.List<java.lang.Long>"

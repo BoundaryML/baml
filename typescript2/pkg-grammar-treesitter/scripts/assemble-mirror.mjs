@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Assemble the full contents of the BoundaryML/baml-treesitter mirror repo:
-// the tree-sitter grammar plus the generated parser (src/), which consumers
-// (nvim-treesitter, Zed, Helix) compile directly from the repo. Same contract
-// as pkg-grammar/scripts/assemble-mirror.mjs: the output directory is the
-// complete desired state of the mirror; the sync-grammar-mirror workflow
-// rsyncs it over a mirror checkout with --delete.
-//
-// Usage:
-//   node scripts/assemble-mirror.mjs --out <dir>
-//
-// Runs `tree-sitter generate` first, so the emitted src/parser.c always
-// matches grammar.js.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -33,8 +21,6 @@ if (!values.out) {
   process.exit(1);
 }
 
-// Regenerate the parser from grammar.js. The generated src/ is gitignored in
-// the monorepo but committed in the mirror (that is what consumers build).
 execFileSync(resolve(pkgRoot, 'node_modules/.bin/tree-sitter'), ['generate'], {
   cwd: pkgRoot,
   stdio: 'inherit',
@@ -46,11 +32,6 @@ if (!existsSync(resolve(pkgRoot, 'src/parser.c'))) {
 
 const out = resolve(process.cwd(), values.out);
 
-// The rmSync below is recursive: refuse any --out that overlaps the repo
-// checkout (`--out .`, a parent, or a subdirectory of the package) so a typo
-// can never delete source files. Compare canonical paths — resolve symlinks
-// via the nearest existing ancestor, so a link like /tmp/repo-link/pkg can't
-// smuggle the checkout past a lexical check.
 const canonical = (path) => {
   let existing = path;
   let remainder = '';
@@ -73,19 +54,14 @@ if (overlaps(realRepo, realOut) || overlaps(realOut, realRepo)) {
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-// Grammar sources and the generated parser.
 cpSync(resolve(pkgRoot, 'grammar.js'), resolve(out, 'grammar.js'));
 cpSync(resolve(pkgRoot, 'tree-sitter.json'), resolve(out, 'tree-sitter.json'));
 cpSync(resolve(pkgRoot, 'queries'), resolve(out, 'queries'), { recursive: true });
 cpSync(resolve(pkgRoot, 'src'), resolve(out, 'src'), { recursive: true });
 cpSync(resolve(pkgRoot, 'test'), resolve(out, 'test'), { recursive: true });
 
-// Keep the generated parser from drowning out real changes in mirror diffs
-// and language stats.
 writeFileSync(resolve(out, '.gitattributes'), 'src/** linguist-generated=true\n');
 
-// Repo scaffolding. The package.json is private: the mirror is consumed as a
-// git repo (nvim-treesitter revisions, Zed grammar pins), not from npm.
 cpSync(resolve(repoRoot, 'LICENSE'), resolve(out, 'LICENSE'));
 cpSync(resolve(pkgRoot, 'mirror/README.md'), resolve(out, 'README.md'));
 writeFileSync(

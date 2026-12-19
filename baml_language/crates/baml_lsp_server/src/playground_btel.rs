@@ -1,19 +1,3 @@
-//! Playground telemetry reads over the project's local Btel recordings.
-//!
-//! Every read goes through `baml_query_btel`, exactly as `baml query` does:
-//! an explicit refresh applies newly completed recording files, then the SQL
-//! below runs in a fresh read snapshot with a fresh value cache. The open
-//! index is reused across requests. All of it is blocking work: callers run
-//! it on a blocking thread, never on the async executor.
-//!
-//! An execution is a root call: a future span without a parent, excluding
-//! runtime GC roots. It opens with the spans below it, found through
-//! `parent_span_id`: its futures
-//! (timeline lanes) and its retained calls with their captured values, and
-//! the errors those calls ended with. Calling contexts come from the
-//! profiler, which exists only once the process that ran the call ended.
-//! What recordings do not carry arrives empty or null rather than invented.
-
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -23,8 +7,6 @@ use std::{
 use baml_query_btel::{Index, IndexOptions, QueryRequest, QueryResult, SqlParam};
 use serde_json::{Value, json};
 
-/// Rows the list shows; the newest root calls first. Runtime GC pauses are
-/// independent roots, but are not playground executions.
 const LIST_SQL: &str = "
 SELECT a.span_id, a.span_name, s.status, a.start_time, s.duration, p.status
 FROM span_announcements a
@@ -35,7 +17,6 @@ WHERE a.span_type = 'future' AND a.parent_span_id IS NULL
 ORDER BY a.start_time DESC
 LIMIT 200";
 
-/// Span ids per query: each is a parameter, and the id filter repeats it.
 const IDS_PER_QUERY: usize = 256;
 
 fn ids(count: usize) -> String {
@@ -45,9 +26,6 @@ fn ids(count: usize) -> String {
         .join(", ")
 }
 
-/// Spans started under any of `count` parents, or those spans themselves.
-/// Network spans (HTTP requests) are left out: the UI has no view for them
-/// yet, and would show them as calls.
 fn tree_sql(column: &str, count: usize) -> String {
     format!(
         "SELECT span_id, span_type, span_name, parent_span_id, future_id, profiler_node_id,
@@ -58,7 +36,6 @@ fn tree_sql(column: &str, count: usize) -> String {
     )
 }
 
-/// What completed spans ended with, captured values rendered server-side.
 fn completion_sql(count: usize) -> String {
     format!(
         "SELECT span_id, status, end_time, duration, input_args, output_value,
@@ -69,14 +46,12 @@ fn completion_sql(count: usize) -> String {
     )
 }
 
-/// Calling contexts of an ended process.
 const PROFILER_SQL: &str = "
 SELECT profiler_node_id, parent_profiler_node_id, function_name, invocation_count,
   return_count, error_count, future_cancel_count + missing_count, total_time, self_time,
   io_total_time, node_type
 FROM profiler WHERE process_id = ?1";
 
-/// Refused rather than queued: the UI's polling retries it.
 pub const BUSY: &str = "telemetryBusy";
 
 #[derive(Debug)]
@@ -104,7 +79,6 @@ fn run(index: &mut Index, sql: &str, params: Vec<SqlParam>) -> Result<QueryResul
         .map_err(|e| TelemetryError::failed(e.to_string()))
 }
 
-/// `sql(count)` over `ids` in chunks, all rows together.
 fn chunked(
     index: &mut Index,
     ids: &[String],
@@ -118,9 +92,6 @@ fn chunked(
     Ok(rows)
 }
 
-/// Only projects under a served workspace root are readable. `served` is
-/// what the playground serves when the request arrives: the projects under
-/// the command line's folders and under the folders the editor announces.
 fn served_project(project: &str, served: &[PathBuf]) -> Result<PathBuf, TelemetryError> {
     let path = std::fs::canonicalize(project)
         .map_err(|e| TelemetryError::failed(format!("{project}: {e}")))?;
@@ -145,16 +116,11 @@ impl PlaygroundTelemetry {
         if let Some(index) = self.indexes.lock().expect("index table").get(project) {
             return Ok(Some(Arc::clone(index)));
         }
-        // Opening can wait on another process's index lock, so other projects
-        // must not wait on the table meanwhile.
         let index = Index::for_project(project, IndexOptions::default())
             .map_err(|e| TelemetryError::failed(e.to_string()))?;
-        // Nothing recorded yet: do not cache an empty in-memory index, so the
-        // first recording is found by the next request.
         if index.source_missing() {
             return Ok(None);
         }
-        // A request that opened the same project meanwhile keeps its index.
         let mut indexes = self.indexes.lock().expect("index table");
         let index = indexes
             .entry(project.to_owned())
@@ -162,7 +128,6 @@ impl PlaygroundTelemetry {
         Ok(Some(Arc::clone(index)))
     }
 
-    /// Reconcile new files, then hand the project's index to `read`.
     fn with_index<T>(
         &self,
         project: &str,
@@ -189,7 +154,6 @@ impl PlaygroundTelemetry {
         read(&mut index).map(Some)
     }
 
-    /// Execution list and whether the project has no recordings yet.
     pub fn list_executions(
         &self,
         project: &str,
@@ -204,9 +168,6 @@ impl PlaygroundTelemetry {
         }
     }
 
-    /// `current_source` is the source identity of the program the playground
-    /// has built for `project` now; recorded locations are `verified` only
-    /// when it equals the recording's.
     pub fn open_execution(
         &self,
         project: &str,
@@ -215,12 +176,9 @@ impl PlaygroundTelemetry {
         current_source: Option<[u8; 32]>,
     ) -> Result<Value, TelemetryError> {
         let Some(opened) = self.with_index(project, served, |index| {
-            // The root and every span below it, one level per query.
             let mut spans = chunked(index, &[execution_id.to_owned()], |n| {
                 tree_sql("span_id", n)
             })?;
-            // The index keeps recorded parents as they are, so a corrupt
-            // recording can make a span its own ancestor: visit each once.
             let mut seen = std::collections::HashSet::from([execution_id.to_owned()]);
             let mut frontier = vec![execution_id.to_owned()];
             while !frontier.is_empty() {
@@ -315,15 +273,12 @@ impl PlaygroundTelemetry {
     }
 }
 
-/// `LIST_SQL` for one root call.
 const LIST_SQL_ONE: &str = "
 SELECT a.span_id, a.span_name, s.status, a.start_time, s.duration, p.status
 FROM span_announcements a
 LEFT JOIN spans s ON s.span_id = a.span_id
 LEFT JOIN processes p ON p.process_id = a.process_id";
 
-/// The source fingerprint of the recording that holds `span_id`, which the
-/// tables do not carry: the index's own record of it.
 fn recorded_source(index: &Index, span_id: &str) -> Option<String> {
     let (recording, _) = span_id.split_once(':')?;
     index
@@ -338,7 +293,6 @@ fn recorded_source(index: &Index, span_id: &str) -> Option<String> {
         .flatten()
 }
 
-/// Unix nanoseconds of an RFC 3339 UTC timestamp as the tables write them.
 fn unix_ns(text: &str) -> Option<i64> {
     let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
     let mut date = date.split('-').map(str::parse::<i64>);
@@ -351,7 +305,6 @@ fn unix_ns(text: &str) -> Option<i64> {
         clock.next()?.ok()?,
     );
     let nanos: i64 = format!("{fraction:0<9}").get(..9)?.parse().ok()?;
-    // Howard Hinnant's days-from-civil (proleptic Gregorian).
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -369,7 +322,6 @@ fn execution(row: &[Value]) -> Value {
         (Some("user_error"), _) => "failed",
         (Some("panic_error"), _) => "panicked",
         (Some("cancel_error"), _) => "cancelled",
-        // No completion yet: its process says whether it can still end.
         (None, Some("running")) => "running",
         _ => "incomplete",
     };
@@ -383,7 +335,6 @@ fn execution(row: &[Value]) -> Value {
         "valueState": null,
         "startedAtMs": started_ms,
         "durationNs": row[4],
-        // Every invocation is counted in the process's profiler, not per call.
         "totalCalls": null,
         "totalErrors": null,
         "callsRetained": null,
@@ -391,7 +342,6 @@ fn execution(row: &[Value]) -> Value {
     })
 }
 
-/// Whether recorded locations can be trusted against today's files.
 fn source_state(recorded: Option<&str>, current: Option<[u8; 32]>) -> &'static str {
     match (recorded, current) {
         (Some(recorded), Some(current)) if recorded == hex(&current) => "verified",
@@ -436,7 +386,6 @@ fn thread(
     })
 }
 
-/// A captured value's UI state from `baml_value_state` and its rendering.
 fn captured(state: Option<&str>, value: &Value) -> (&'static str, Value) {
     match (state, value) {
         (Some("present" | "null" | "omitted" | "redacted"), value) => {
@@ -473,7 +422,6 @@ fn call(
         Some(d) if status == "errored" || status == "cancelled" => captured(d[9].as_str(), &d[6]),
         _ => not_applicable(),
     };
-    // A function span's parent is a call, or the future it runs on.
     let parent = (span[3] != span[4]).then(|| span[3].clone());
     json!({
         "callId": span[0],
@@ -506,7 +454,6 @@ fn call(
     })
 }
 
-/// A failed call's error, with the stack its `baml.errors.Context` carries.
 fn error_capture(call: &Value, done: &[Value]) -> Option<Value> {
     if call["status"] != "errored" {
         return None;
@@ -539,7 +486,6 @@ fn error_capture(call: &Value, done: &[Value]) -> Option<Value> {
     }))
 }
 
-/// The process's profiler, in the calling-context shape the UI reads.
 fn call_paths(rows: &[Vec<Value>]) -> Vec<Value> {
     rows.iter()
         .map(|row| {

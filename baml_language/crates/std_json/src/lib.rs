@@ -1,8 +1,5 @@
-//! Native BEP-092 implementation for `baml.json`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -18,13 +15,10 @@ mod glue;
 
 pub struct Natives;
 
-/// Matches `baml_type::MAX_BIGINT_BITS`.
 const MAX_BIGINT_BITS: u64 = 1 << 28;
-/// Matches `baml_type::MAX_BIGINT_DECIMAL_DIGITS`.
 #[allow(clippy::cast_possible_truncation)]
 const MAX_BIGINT_DECIMAL_DIGITS: usize = (MAX_BIGINT_BITS / 3 + 2) as usize;
 
-/// Internal token `serde_json` uses for numbers when `arbitrary_precision` is enabled.
 const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 enum JsonNumber {
@@ -38,7 +32,6 @@ enum NumberParseError {
     AllocFailure(String),
 }
 
-/// Validates RFC 8259 JSON number grammar (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`).
 fn is_valid_rfc8259_number(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -114,14 +107,6 @@ fn classify_json_number(raw: &str) -> Result<JsonNumber, NumberParseError> {
     }
 }
 
-/// Classifies a map key from `serde_json::Deserializer` without allocating for
-/// unescaped keys.
-///
-/// Only `visit_borrowed_str` can come from `serde_json`'s internal
-/// `NumberFieldDeserializer`; escaped or owned keys are always ordinary object
-/// keys. Even when `MaybeNumberToken` is returned, the value visitor still
-/// distinguishes a genuine `NumberDeserializer` (`visit_string`) from an
-/// ordinary JSON object property (`visit_borrowed_str` / `visit_str` / etc.).
 enum KeyClass<'de> {
     MaybeNumberToken,
     Key(Cow<'de, str>),
@@ -164,7 +149,6 @@ impl<'de> Visitor<'de> for KeyClassSeed {
     }
 }
 
-/// Zero-copy string seed for JSON object keys.
 struct BorrowedStrSeed;
 
 impl<'de> DeserializeSeed<'de> for BorrowedStrSeed {
@@ -198,10 +182,6 @@ impl<'de> Visitor<'de> for BorrowedStrSeed {
     }
 }
 
-/// Distinguishes `serde_json::number::NumberDeserializer::next_value_seed`
-/// (which exclusively invokes `visit_string` via `String::into_deserializer()`)
-/// from an ordinary JSON object property value deserialized by
-/// `serde_json::Deserializer::from_str` (which never invokes `visit_string`).
 enum FirstTokenOrValue<V> {
     NumberToken(String),
     ObjectValue(V),
@@ -299,8 +279,6 @@ impl<'de, 's> Visitor<'de> for NumberTokenOrBamlSeed<'_, 's> {
     }
 }
 
-/// Streams a `serde_json::Deserializer` directly into BAML GC objects without
-/// allocating an intermediate `serde_json::Value` or `IndexMap`.
 struct BamlJsonSeed<'a, 's> {
     gc: &'a mut Gc<'s>,
     side_err: &'a mut Option<NumberParseError>,
@@ -473,9 +451,6 @@ impl<'de, 's> Visitor<'de> for BamlJsonSeed<'_, 's> {
     }
 }
 
-/// Cold fallback AST used only when streaming hits a number-conversion error,
-/// so duplicate object keys (`{"x":1e400,"x":0}`) resolve last-value-wins
-/// before reporting conversion errors on surviving values.
 enum DeferredJson {
     Null,
     Bool(bool),
@@ -792,9 +767,6 @@ impl crate::bindings::json::Rust for Natives {
             },
             Err(e) => {
                 if side_err.is_some() {
-                    // Retry once with deferred number validation so duplicate keys
-                    // (e.g. `{"x":1e400,"x":0}`) resolve last-value-wins before
-                    // reporting conversion errors on surviving values.
                     return parse_deferred_into_gc(gc, &text);
                 }
                 Err(gc

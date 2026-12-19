@@ -8,10 +8,6 @@ use crate::{
     sap_model::{ShapedTy, TyResolvedRef, TypeIdent},
 };
 
-/// A shaped type reads its shape, wrappers included: a model's answer for
-/// `string`-shaped `Instant` may be bare text, quoted, or fenced, as for a
-/// `string`. The value read is kept for the host to build from, unless the
-/// host refused it.
 impl<'s, 'v, 't, N: TypeIdent> TypeCoercer<'s, 'v, 't, N> for ShapedTy<'t, N>
 where
     't: 's,
@@ -31,10 +27,6 @@ where
         };
         match shaped(ctx, target, read) {
             Ok(read) => Ok(Some(read)),
-            // A whole answer reads as a `string` shape verbatim, fence and
-            // prose included. When the host refuses that, the other readings
-            // the text stage found (the JSON inside a fence, or after some
-            // prose) are tried in turn.
             Err(refused) => {
                 if let crate::jsonish::Value::AnyOf(candidates, _) = value {
                     for candidate in candidates {
@@ -61,7 +53,6 @@ where
     }
 }
 
-/// `read`, the shape value, as a value of `target`, or the host's refusal.
 fn shaped<'s, 'v, 't, N: TypeIdent>(
     ctx: &ParsingContext<'s, 'v, 't, N>,
     target: &'t ShapedTy<'t, N>,

@@ -1,13 +1,7 @@
-//! Legacy transition shim delegating to [`bex2_tokio_compat::TokioBridge`] so
-//! existing `std_*` crates stay green until Stage B2 migrates them to native
-//! `bex2_netpoll` + `bex2_blocking` + `bex2_async_io`.
-
 use std::future::Future;
 
 pub use bex2_tokio_compat::{TokioBridge, TokioTask, runtime_handle};
 
-/// Spawns an async future onto the shared [`TokioBridge`] runtime, returning a
-/// drop-cancellable [`TokioTask`].
 #[inline]
 pub fn spawn<F>(fut: F) -> TokioTask<F::Output>
 where
@@ -17,8 +11,6 @@ where
     TokioBridge::tokio_spawn(fut)
 }
 
-/// Spawns a blocking closure onto the shared [`TokioBridge`] blocking pool,
-/// returning a drop-cancellable [`TokioTask`].
 #[inline]
 pub fn spawn_blocking<F, T>(f: F) -> TokioTask<T>
 where

@@ -77,7 +77,6 @@ const shortDone = execution({
   startedAtMs: NOW,
 });
 
-/** Answers each list read with the next result, repeating the last. */
 function storeClient(results: TelemetryExecution[][]) {
   let reads = 0;
   const listExecutions = vi.fn(async (): Promise<ExecutionListResult> => {
@@ -104,11 +103,6 @@ async function render(props: UseTelemetryOptions) {
   });
 }
 
-/**
- * Advances the clock in small steps: React applies the updates a timer
- * schedules only when the surrounding `act` ends, so one long step would
- * fold several polls into one.
- */
 async function wait(ms: number) {
   for (let elapsed = 0; elapsed < ms; elapsed += 100) {
     await act(async () => {
@@ -135,8 +129,6 @@ describe('useTelemetry while a playground run is in flight', () => {
   const llmFunctions = new Set<string>();
 
   it('lists a run the store had not published when the tab opened', async () => {
-    // The tab opens just after the run starts: the first read predates the
-    // store publishing it, so the list holds no running row to poll on.
     const { client, listExecutions } = storeClient([
       [quick],
       [slowRunning, quick],
@@ -151,8 +143,6 @@ describe('useTelemetry while a playground run is in flight', () => {
   });
 
   it('lists a run that ended before the store published it', async () => {
-    // A short run starts and ends between two polls. The read its end
-    // triggers still comes before the store publishes it.
     const { client, listExecutions } = storeClient([
       [quick],
       [quick],
@@ -213,7 +203,6 @@ describe('useTelemetry while a playground run is in flight', () => {
     const { client, listExecutions } = storeClient([[quick]]);
     const props = { active: true, client, llmFunctions };
     await render({ ...props, project: '/a', revision: 0 });
-    // A run in /a ends, then the user switches to /b straight away.
     await render({ ...props, project: '/a', revision: 1 });
     await render({ ...props, project: '/b', revision: 0 });
     expect(listExecutions).toHaveBeenCalledTimes(3);

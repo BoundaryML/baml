@@ -195,10 +195,6 @@ func Test_canonical_json_class_union_uses_declared_field_codecs(t *testing.T) {
 }
 
 func Test_host_supplied_json_supports_typed_narrowing(t *testing.T) {
-	// Host-supplied json objects must materialize with `json` container
-	// typing: a `match (j) { let m: map<string, json> => ... }` inside BAML
-	// (and therefore `baml.json.path` / `path_or`) must treat them exactly
-	// like BAML-born `baml.json.parse` values.
 	ctx := context.Background()
 	object := map[string]any{
 		"type": "ok",
@@ -242,8 +238,6 @@ func Test_host_supplied_json_supports_typed_narrowing(t *testing.T) {
 }
 
 func Test_json_returned_from_host_callback_supports_typed_narrowing(t *testing.T) {
-	// json returned from a host callback converts on the host-return path
-	// (no argument coercion pass); it must narrow identically.
 	ctx := context.Background()
 	got, err := baml_sdk.GoJsonTestsJsonCallbackKind(ctx, func(_ context.Context, value any) any {
 		return map[string]any{"wrapped": value}
@@ -291,7 +285,6 @@ func Test_canonical_json_rejects_extensions_before_dispatch(t *testing.T) {
 	}
 }
 
-// nestedJSON wraps the integer 1 in depth single-element JSON lists.
 func nestedJSON(depth int) any {
 	var value any = int64(1)
 	for range depth {
@@ -302,9 +295,6 @@ func nestedJSON(depth int) any {
 
 func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument(t *testing.T) {
 	ctx := context.Background()
-	// Within the bound, the value crosses both ways: a typed list of n levels
-	// nests 2n+2 messages below the argument's two, so 48 levels is the
-	// deepest that crosses.
 	for _, depth := range []int{30, 48} {
 		got, err := baml_sdk.GoJsonTestsRoundTripJson(ctx, nestedJSON(depth))
 		if err != nil || !reflect.DeepEqual(got, nestedJSON(depth)) {
@@ -312,8 +302,6 @@ func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument(t *
 		}
 	}
 
-	// One level past it and far past it: refused before dispatch as the
-	// argument's own error, never a crash and never the engine's refusal.
 	for _, depth := range []int{49, 60, 1000} {
 		_, err := baml_sdk.GoJsonTestsRoundTripJson(ctx, nestedJSON(depth))
 		var failure *baml_go.BamlError
@@ -325,8 +313,6 @@ func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_an_argument(t *
 
 func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_result(t *testing.T) {
 	ctx := context.Background()
-	// A typed list of n levels nests 2n+2 messages below the completion's
-	// one, so 48 levels is the deepest result that crosses.
 	for _, depth := range []int{30, 48} {
 		got, err := baml_sdk.GoJsonTestsCallJsonCallback(ctx, func(context.Context, any) any {
 			return nestedJSON(depth)
@@ -336,9 +322,6 @@ func Test_json_nested_deeper_than_the_wire_carries_is_refused_as_a_callback_resu
 		}
 	}
 
-	// Past it, the bridge cannot carry the result: the call ends in the
-	// engine's panic for a bridge failure, never a contract violation and
-	// never a catchable error.
 	for _, depth := range []int{49, 60, 200} {
 		_, err := baml_sdk.GoJsonTestsCallJsonCallback(ctx, func(context.Context, any) any {
 			return nestedJSON(depth)

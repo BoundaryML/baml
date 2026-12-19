@@ -1,15 +1,8 @@
-//! Performance regression coverage for the native primitive-array sort path.
-
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 
 #[tokio::test]
 async fn perf_large_int_array_uses_native_fast_path() {
-    // 10k pseudo-random ints. On the native fast path this is instant; the
-    // comparator path (CPS insertion sort) would make O(n²) ≈ 10⁷–10⁸ yields
-    // into BAML and blow the coarse bound below by orders of magnitude — the
-    // bound is the assertion that primitives no longer route through
-    // `sort_by` + an `a.cmp(b)` comparator.
     let start = std::time::Instant::now();
     let output = baml_test!(
         r#"

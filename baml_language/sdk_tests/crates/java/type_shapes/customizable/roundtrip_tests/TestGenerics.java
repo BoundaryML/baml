@@ -1,25 +1,3 @@
-// Roundtrip coverage for `baml_sdk.generics` — generic classes (over
-// `<int>`).
-//
-// The generic *instance method* path (`WrapperMethods.get_value` /
-// `get_value_or_marker`) is covered separately in top-level
-// `TestGeneric.java`, mirroring `customizable/test_generic.py`; here we
-// cover the concretely-instantiated generic class round trips.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_generics.py — same test names, cases, inputs, assertions.
-//
-// java-port note: the conventions doc pins `new Wrapper<Long>(5L)` /
-// `Wrapper<Long> w = ...` as the generic-class construction shape but
-// leaves "explicit type binding" as a trailing-type-args-parameter TBD (see
-// the "Generic function/method (explicit)" row in
-// ref-java-state-of-completeness.md: "Java has no `_types=` kwarg or
-// subscript; shape TBD"). This port uses the plain generic constructor form
-// exactly as given in the task's own example, with no trailing type-args
-// parameter. How the hidden `BamlType[]` type-args side-channel mentioned
-// for "Generic explicitly/implicitly reified" values gets populated from an
-// ordinary `new Wrapper<Long>(...)` call (Java generics are erased at
-// runtime) is unresolved and needs a real codegen decision.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

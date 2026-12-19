@@ -1,4 +1,3 @@
-// types.ts
 export interface TestResult {
   result: Array<{ [key: string]: string | any }> | string | null;
   model_result_decoded: Array<{ [key: string]: string | any }> | null;

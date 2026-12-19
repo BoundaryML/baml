@@ -1,9 +1,3 @@
-// Static + instance methods — port of python_pydantic2
-// `test_methods_on_classes.py`.
-//
-// test_method_bindings_exist is Python-specific (callable()
-// introspection); in Swift the bindings existing IS a compile-time
-// fact — every call below fails to compile if one vanishes.
 import XCTest
 import Baml
 

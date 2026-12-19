@@ -1,9 +1,3 @@
-//! Pull-model bytecode emission with stackification.
-//!
-//! This module implements the code generation phase that uses the analysis
-//! results to emit optimized bytecode. Virtual locals are inlined at their
-//! use sites instead of being stored to stack slots.
-
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -36,33 +30,18 @@ use bex_vm_types::{
 
 type DeclRuntimeTy = baml_type::RuntimeTy<DeclName>;
 
-// ============================================================================
-// Switch Strategy Analysis
-// ============================================================================
-
-/// Strategy for emitting a switch statement.
 #[derive(Debug)]
 enum SwitchStrategy {
-    /// Use jump table (O(1) lookup) for dense integer ranges.
     JumpTable { min: i64, max: i64 },
-    /// Use a switch table + dense jump table for a sparse switch of 4+ arms,
-    /// and for every switch with a declaration key: a declaration's tag is
-    /// known only to whoever lays it into an image, and every other strategy
-    /// bakes key VALUES as constants nothing can relocate. The table states
-    /// the keys; the linker or grafter solves it
-    /// ([`SwitchDispatch::solved`](bex_vm_types::bytecode::SwitchDispatch::solved)).
     Table,
-    /// Use linear if-else chain (O(n) comparisons).
     IfElseChain,
 }
 
-// Tunable thresholds for switch emission strategy
-const JUMP_TABLE_MIN_ARMS: usize = 4; // Minimum arms to consider jump table
-const JUMP_TABLE_MIN_DENSITY: f64 = 0.5; // Minimum density for jump table
-const JUMP_TABLE_MAX_SIZE: usize = 256; // Maximum jump table size
-const SWITCH_TABLE_MIN_ARMS: usize = 4; // Minimum arms for a switch table
+const JUMP_TABLE_MIN_ARMS: usize = 4;
+const JUMP_TABLE_MIN_DENSITY: f64 = 0.5;
+const JUMP_TABLE_MAX_SIZE: usize = 256;
+const SWITCH_TABLE_MIN_ARMS: usize = 4;
 
-/// Unwrap a `Result` whose error type is `Infallible`.
 #[inline]
 fn unwrap_infallible<T>(result: Result<T, Infallible>) -> T {
     match result {
@@ -71,21 +50,15 @@ fn unwrap_infallible<T>(result: Result<T, Infallible>) -> T {
     }
 }
 
-/// Analyze a switch's arms to determine the best emission strategy.
-///
-/// The thresholds are tunable constants that balance code size, memory usage,
-/// and runtime performance.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
 )]
 fn analyze_switch(arms: &[(SwitchKey, BlockId)]) -> SwitchStrategy {
-    // No arms - use if-else (will just jump to otherwise)
     if arms.is_empty() {
         return SwitchStrategy::IfElseChain;
     }
-    // A declaration key has no value here.
     if arms
         .iter()
         .any(|(key, _)| matches!(key, SwitchKey::Declaration(_)))
@@ -94,56 +67,30 @@ fn analyze_switch(arms: &[(SwitchKey, BlockId)]) -> SwitchStrategy {
     }
     let values: Vec<i64> = arms.iter().map(|(key, _)| kind_value(*key)).collect();
 
-    // Find min and max values
     let min = values.iter().copied().min().unwrap();
     let max = values.iter().copied().max().unwrap();
-    // max >= min always. The span is computed wide: keys at both ends of the
-    // int range span more than an i64.
     let range = usize::try_from(i128::from(max) - i128::from(min) + 1).unwrap_or(usize::MAX);
 
-    // Calculate density (how much of the range is covered)
-    // Safety: precision loss acceptable for density calculation
     let density = arms.len() as f64 / range as f64;
 
-    // Use jump table for dense ranges
     if arms.len() >= JUMP_TABLE_MIN_ARMS
         && density >= JUMP_TABLE_MIN_DENSITY
         && range <= JUMP_TABLE_MAX_SIZE
     {
         SwitchStrategy::JumpTable { min, max }
     }
-    // Use a switch table for a sparse but large switch. Only reached when
-    // density is too low for JumpTable, so it won't interfere with dense enum
-    // discriminant switches.
     else if arms.len() >= SWITCH_TABLE_MIN_ARMS {
         SwitchStrategy::Table
     }
-    // Default to if-else chain for small switches
     else {
         SwitchStrategy::IfElseChain
     }
 }
 
-/// Number of times the emission strategy chosen by [`analyze_switch`] pulls
-/// the discriminant operand. Derived from the same `SwitchStrategy` value the
-/// emitter dispatches on, so the stack-carry simulation (`stack_carry`) and
-/// the emitters cannot disagree about pull counts:
-///
-/// - `JumpTable` / `Table` pull exactly once;
-/// - `IfElseChain` re-loads the discriminant once per emitted comparison —
-///   `arms.len()` minus the exhaustive-final elision — including ZERO pulls
-///   for its no-comparison forms (no arms; a single exhaustive arm).
-///
-/// A stack-carried discriminant is only sound at exactly one pull: the carried
-/// value is consumed by the first pull, so later pulls would pop unrelated
-/// stack slots and a zero-pull form would orphan it (see `stack_carry`'s
-/// `Terminator::Switch` arm, the sole consumer).
 pub(crate) fn switch_discriminant_pulls(
     arms: &[(MirSwitchKey, BlockId)],
     exhaustive: bool,
 ) -> usize {
-    // A class arm dispatches through the switch table in every lane (a value
-    // for it exists in no lane's analysis), which pulls exactly once.
     let mut kinds = Vec::with_capacity(arms.len());
     for (key, block) in arms {
         match key {
@@ -157,8 +104,6 @@ pub(crate) fn switch_discriminant_pulls(
     }
 }
 
-/// The value of a kind key. A declaration key never reaches a value-keyed
-/// strategy ([`analyze_switch`] routes it to the switch table).
 fn kind_value(key: SwitchKey) -> i64 {
     match key {
         SwitchKey::Kind(value) => value,
@@ -175,18 +120,12 @@ use crate::{
     refs::PackageRefs,
 };
 
-// ============================================================================
-// Salsa-Free EmitTarget Abstraction
-// ============================================================================
-
-/// Metadata describing one inlined call frame for `Bytecode::inline_frames`.
 pub(crate) struct InlineFrameInfo {
     pub function: bex_vm_types::types::FunctionIdentity,
     pub package: Option<baml_base::Name>,
     pub source_file: String,
 }
 
-/// Output buffers and lambda/capture context passed into [`compile_mir_function_with`].
 pub(crate) struct EmitBuffers<'ctx, 'obj> {
     pub objects: &'obj mut ObjectPool,
     pub objects_base: usize,
@@ -196,60 +135,33 @@ pub(crate) struct EmitBuffers<'ctx, 'obj> {
     pub type_param_names: &'ctx [String],
 }
 
-/// Salsa-free symbol/layout/span resolution surface consumed by [`StackifyCodegen`].
-///
-/// Zero `<'db>` lifetime and zero Salsa, HIR, or `baml_compiler2_mir::Db` types appear in
-/// this trait, allowing 100% of bytecode instruction selection, stackification,
-/// superinstruction fusion, switch lowering, exception/shield tables, debug
-/// metadata, and verifier checks to be shared between:
-/// - `PackageEmitTarget` (per-package `emit_package` via Salsa `BcuLookup` + `PackageRefs`)
-/// - `LinkedEmitTarget` (whole-program `emit_linked_program` over `&LinkedMirProgram`)
 pub(crate) trait EmitTarget {
-    /// Resolve a [`BcuSpan`] into a [`Span`] for line tables and debug scopes.
     fn resolve_span(&self, span: BcuSpan) -> Option<Span>;
 
-    /// Line-start byte offsets for the file identified by `span.file_id`.
     fn line_starts_of(&self, span: Span) -> &[u32];
 
-    /// Describe one [`InlineScope`] for `Bytecode::inline_frames` (and cache its
-    /// file's line starts if loaded lazily).
     fn inline_frame_info(&mut self, scope: &InlineScope) -> InlineFrameInfo;
 
-    /// Anchor a MIR [`TyTemplate`] into a runtime [`bex_vm_types::TyTemplate`].
     fn anchor_template(&mut self, template: &TyTemplate) -> bex_vm_types::TyTemplate;
 
-    /// Anchor a MIR [`RealizedTy`] into a runtime [`bex_vm_types::RealizedTy`].
     fn anchor_realized(&mut self, ty: &RealizedTy) -> bex_vm_types::RealizedTy;
 
-    /// Canonical display rendering of a [`TyTemplate`] (operand metadata only).
     fn spell_template(&self, template: &TyTemplate) -> String;
 
-    /// Canonical display rendering of a [`RealizedTy`] (operand metadata only).
     fn spell_realized(&self, ty: &RealizedTy) -> String;
 
-    /// Resolve a class [`TypeDefId`] to its `ObjectIndex` and display name
-    /// (for `AllocInstance` / `InitInstance`).
     fn class_object(&mut self, class: TypeDefId) -> (ObjectIndex, String);
 
-    /// Resolve a class [`TypeDefId`] to its `ObjectIndex` and canonical head spelling
-    /// (for `IsType`).
     fn class_type_test_object(&mut self, class: TypeDefId) -> (ObjectIndex, String);
 
-    /// Resolve an enum [`TypeDefId`] to its `ObjectIndex` and display name
-    /// (for `AllocVariant`).
     fn enum_object(&mut self, enum_id: TypeDefId) -> (ObjectIndex, String);
 
-    /// Resolve an enum [`TypeDefId`] to its `ObjectIndex` and canonical head spelling
-    /// (for `IsType`).
     fn enum_type_test_object(&mut self, enum_id: TypeDefId) -> (ObjectIndex, String);
 
-    /// Variant display name of an enum variant by discriminant index (operand metadata only).
     fn enum_variant_name(&self, enum_id: TypeDefId, index: u32) -> String;
 
-    /// Field display name of a class by field index (operand metadata only).
     fn class_field_name(&self, class: TypeDefId, field_idx: usize) -> Option<String>;
 
-    /// Field display name for a `Place::Field { base, field: field_idx }` (operand metadata only).
     fn resolve_place_field_name(
         &self,
         body: &MirFunctionBody,
@@ -257,41 +169,28 @@ pub(crate) trait EmitTarget {
         field_idx: usize,
     ) -> Option<String>;
 
-    /// Whether `place` is declared a tuple, so that a `Place::Field` on it
-    /// reads a tuple slot and not a field of an instance.
     fn place_is_tuple(&self, body: &MirFunctionBody, place: &Place) -> bool;
 
-    /// Resolve a MIR switch key into a bytecode [`SwitchKey`].
     fn resolve_switch_key(&mut self, key: MirSwitchKey) -> SwitchKey;
 
-    /// Resolve a top-level global (`let`/`const`) to its `GlobalIndex` and display name.
     fn global_slot(&mut self, global: GlobalId) -> (GlobalIndex, String);
 
-    /// Resolve a `Constant::GlobalInitializer(init_id)` callee to its `GlobalIndex` and helper name.
     fn global_initializer_call(&mut self, init_id: FuncId) -> (GlobalIndex, String);
 
-    /// Resolve a function [`FuncId`] to its `GlobalIndex` and display name, or `None` if unslotted.
     fn try_function_slot(&mut self, func: FuncId) -> Option<(GlobalIndex, String)>;
 
-    /// Resolve a function [`FuncId`] to its `GlobalIndex` and display name, panicking with `what` if missing.
     fn function_slot(&mut self, func: FuncId, what: &str) -> (GlobalIndex, String);
 
-    /// Whether a direct call to `func` (with `has_trace: false, ntypeargs: 0`) emits `Instruction::SysOp`.
     fn is_io_function(&self, func: FuncId) -> bool;
 
-    /// Whether a direct call to `func` emits `Instruction::CallHooked`.
     fn is_hooked_function(&self, func: FuncId) -> bool;
 
-    /// Whether `func` is `baml.ops.equals_equals` (`Instruction::CallEquals`).
     fn is_equals_driver(&self, func: FuncId) -> bool;
 
-    /// The `baml.deep_copy` function slot and display name (used by `alloc_uint8array`).
     fn deep_copy_function(&mut self) -> (GlobalIndex, String);
 
-    /// Package ordinal emitted into `Instruction::LoadCurrentPackage(ordinal)`.
     fn current_package_ordinal(&self) -> usize;
 
-    /// Optional escape-analysis facts for thread-local access specialization.
     fn escape_facts(
         &self,
         body: &MirFunctionBody,
@@ -300,138 +199,74 @@ pub(crate) trait EmitTarget {
     ) -> Option<baml_compiler2_mir::escape::EscapeFacts>;
 }
 
-// ============================================================================
-// Stackification Codegen
-// ============================================================================
-
-/// Pending jump table that needs offset patching after all blocks are emitted.
 struct PendingJumpTable {
-    /// Index of the jump table in `bytecode.jump_tables`.
     table_idx: usize,
-    /// Instruction index where the `JumpTable` instruction is.
     jump_table_pc: usize,
-    /// Arms with their target blocks (values will be patched to offsets).
     arms: Vec<(i64, PendingJumpTarget)>,
-    /// Default target block.
     otherwise: PendingJumpTarget,
-    /// The jump table data being built.
     table: JumpTableData,
 }
 
-/// Target kind for a pending jump patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingJumpTarget {
-    /// A normal emitted MIR block target.
     Block(BlockId),
-    /// Shared trap target for dead-unreachable MIR targets.
     Trap,
 }
 
-/// MIR to bytecode compiler with stackification (100% Salsa-free via [`EmitTarget`]).
 struct StackifyCodegen<'ctx, 'obj, T: EmitTarget> {
-    /// MIR body being compiled.
     body: &'ctx MirFunctionBody,
-    /// Flat table of inline call scopes referenced by `BasicBlock::inline`.
     inline_scopes: &'ctx [InlineScope],
-    /// Arity (parameter count) of the function being compiled.
     arity: usize,
-    /// Per MIR block, the inlined call it belongs to, as an index into
-    /// `Bytecode::inline_frames`.
     block_inline: Vec<Option<u32>>,
-    /// The inlined call the instructions being emitted belong to.
     current_inline: Option<u32>,
-    /// Target-specific resolution surface (Salsa package target or Salsa-free linked target).
     target: &'obj mut T,
-    /// Object pool this function's codegen mints into: the package's code
-    /// bucket, or a worker-local fragment of it under parallel emit.
     objects: &'obj mut ObjectPool,
-    /// Base index of `objects[0]`.
     objects_base: usize,
-    /// String objects this function has minted, by content: a string
-    /// constant is minted once per function however many sites load it
-    /// (`string_object`). Strings compare by value, so sharing is unobservable.
     string_objects: HashMap<String, usize>,
 
-    /// Analysis results (classifications, def-use, etc.).
     analysis: AnalysisResult,
 
-    /// Maps MIR Local -> stack slot index (only for Real locals).
     local_slots: HashMap<Local, usize>,
 
-    /// Number of extra local slots required for this function frame.
     real_local_count: usize,
 
-    /// Maps `BlockId` -> bytecode instruction index (for jump patching).
     block_addresses: HashMap<BlockId, usize>,
 
-    /// Maps `BlockId` -> instruction index just past the block's last
-    /// instruction (its exclusive end). Used to compute catch handler-body PC
-    /// extents for the BEP-042 cause chain.
     block_end_addresses: HashMap<BlockId, usize>,
 
-    /// Pending jumps that need patching: (`instruction_index`, `target_block`).
     pending_jumps: Vec<(usize, PendingJumpTarget)>,
 
-    /// Pending jump tables that need patching after all blocks are emitted.
     pending_jump_tables: Vec<PendingJumpTable>,
 
-    /// Dead-unreachable MIR blocks for this function.
     dead_unreachable_blocks: HashSet<BlockId>,
 
-    /// Shared trap PC used when pending jumps target dead-unreachable MIR blocks.
     trap_pc: Option<usize>,
 
-    /// Bytecode being generated.
     bytecode: Bytecode,
 
-    /// Current source span for emitted instructions.
     current_debug_span: Option<Span>,
-    /// Whether the next emitted instruction should create a sequence point
-    /// line-table entry.
     pending_sequence_point: bool,
-    /// Per-line discriminator counters for sequence points.
     next_line_discriminator: HashMap<usize, u32>,
 
-    /// The next block in RPO order (for fall-through optimization).
     next_block: Option<BlockId>,
 
-    /// Instruction index where the currently emitted basic block starts.
     current_block_start: usize,
 
-    /// The instruction performing the terminator being emitted (a call, a
-    /// suspension, a raise, a return), for `Bytecode::block_pcs`.
     terminator_pc: Option<usize>,
-    /// The `block_pcs` statement slots set in the current block since its
-    /// start or the last superinstruction fusion, as `(block, statement)`:
-    /// the only ones a later fusion can still replace (see `fuse_tail`).
     current_block_statement_pcs: Vec<(usize, usize)>,
 
-    /// Slot index → variable name mapping for debug metadata.
     slot_names: Vec<String>,
 
-    /// Maps MIR lambda index (index into parent `MirFunction.lambdas`) to the
-    /// `ObjectIndex` of the compiled lambda `Function` object in `program.objects`.
     lambda_object_indices: Vec<usize>,
 
-    /// Names for each lambda (parallel to `lambda_object_indices`).
-    /// Used for debug metadata in `MakeClosure` instructions.
     lambda_names: Vec<String>,
 
-    /// Set of locals that are captured by child lambdas and need cell wrapping.
-    /// Derived from `LocalDecl.is_captured` during `compile()`.
-    /// Reads/writes of these locals use `LoadDeref`/`StoreDeref` instead of
-    /// `LoadVar`/`StoreVar`.
     captured_locals: HashSet<Local>,
 
-    /// Locals whose cell may be read or written by a spawned thread.
     spawn_captured_locals: HashSet<Local>,
 
-    /// Capture slots whose cell may be read or written by a spawned thread.
     spawn_captured_captures: HashSet<usize>,
-    /// Type parameter names in declaration order for the current function.
     type_param_names: &'ctx [String],
-    /// Which objects only this thread can reach, whose container accesses
-    /// skip the lock. `None` at O0 or when escape analysis is disabled.
     escape: Option<baml_compiler2_mir::escape::EscapeFacts>,
 }
 
@@ -444,8 +279,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         format!("{value:?}")
     }
 
-    /// Create a new stackification codegen instance.
-    #[allow(clippy::needless_pass_by_value)] // buffers is destructured into self fields
+    #[allow(clippy::needless_pass_by_value)]
     fn new(
         body: &'ctx MirFunctionBody,
         inline_scopes: &'ctx [InlineScope],
@@ -458,7 +292,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let stmt_count: usize = body
             .blocks
             .iter()
-            .map(|b| b.statements.len() + 1) // +1 for the terminator
+            .map(|b| b.statements.len() + 1)
             .sum();
         let est_instructions = stmt_count * 3;
         let mut bytecode = Bytecode::new();
@@ -503,25 +337,18 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Whether the object `place` evaluates to is provably thread-local.
     fn thread_local(&self, place: &Place) -> bool {
         self.escape
             .as_ref()
             .is_some_and(|facts| facts.object_is_thread_local(place))
     }
 
-    /// Append an object to the pool, returning its program-absolute index
-    /// (`objects_base` + local position). The ONLY way codegen adds pool
-    /// objects: parallel emit relies on every minted index being expressed
-    /// relative to the shared watermark.
     fn mint_object(&mut self, object: Object) -> usize {
         let idx = self.objects_base + self.objects.len();
         self.objects.push(object);
         idx
     }
 
-    /// The program-absolute index of the string object holding `value`,
-    /// minted on first use in this function and shared by every later load.
     fn string_object(&mut self, value: &str) -> usize {
         if let Some(&idx) = self.string_objects.get(value) {
             return idx;
@@ -557,7 +384,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     fn place_reads_spawn_captured_local(&self, place: &Place, seen: &mut HashSet<Local>) -> bool {
         match place {
             Place::Local(local) => self.local_reads_spawn_captured_local(*local, seen),
-            // A bare capture is a pointer, never an arithmetic operand.
             Place::Capture(_) => false,
             Place::Deref(CellId::Local(local)) => self.spawn_captured_locals.contains(local),
             Place::Deref(CellId::Capture(idx)) => self.spawn_captured_captures.contains(idx),
@@ -653,13 +479,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             && !self.operand_reads_spawn_captured_local(right, &mut seen)
     }
 
-    /// The instruction for the typed operator `op` on operands of `kind`:
-    /// the specialized one the kind names, or the generic one where the
-    /// interpreter has no specialized form (`int` bitwise, `float %`,
-    /// `string`, `bool`). An operand read from a cell a spawned closure can
-    /// write takes the generic instruction too: another task may store into
-    /// the cell between the operator's reads, and only the generic
-    /// instructions check what they read.
     fn binary_instruction(
         &self,
         op: BinOp,
@@ -725,9 +544,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .and_then(|def| self.span_for_statement_ref(def.block, def.statement_ref))
     }
 
-    /// Give the statement defining the virtual `local`, which emitted
-    /// nothing, the PC of its value inlined here from `start` on: the last
-    /// instruction, as for any statement (`emit_block`), at its first use.
     fn note_inlined_definition(&mut self, local: Local, start: usize) {
         let end = self.current_pc();
         let def = self
@@ -744,14 +560,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Compile a MIR function to bytecode.
     fn compile(mut self, identity: bex_vm_types::types::FunctionIdentity) -> Function {
         let mir = self.body;
         self.collect_inline_frames(mir);
-        // 1. Allocate stack slots only for real locals
         self.allocate_real_locals(mir);
 
-        // Collect captured locals for LoadDeref/StoreDeref emission.
         self.captured_locals = mir
             .locals
             .iter()
@@ -773,14 +586,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
         }
 
-        // Build slot name mapping for debug metadata.
         self.slot_names = Self::build_local_names(mir, &self.local_slots);
 
-        // Wrap each captured parameter's value in a cell at entry. A parameter
-        // is the one binding created without a `FreshCell` — the caller wrote
-        // its value into the slot — so the frame preamble is where it gets its
-        // cell. Every other captured local's cell comes from its `FreshCell`.
-        // Emitted after the slot names exist so the instructions carry them.
         for local in (1..=self.arity).map(Local) {
             if !mir.local(local).is_captured {
                 continue;
@@ -795,15 +602,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             self.set_var_operand(inst, slot);
         }
 
-        // 2. Emit blocks in RPO order.
-        //
-        // We skip:
-        // - dead unreachable blocks, and
-        // - non-entry redirect-source blocks (threaded through by analysis).
-        //
-        // Redirect-source blocks are effectively empty at bytecode level and keeping
-        // them would emit dead jumps. We intentionally do not assign those blocks
-        // bytecode addresses so unresolved references fail loudly during patching.
         let rpo = self.analysis.rpo.clone();
         let is_dead_unreachable: Vec<bool> = rpo
             .iter()
@@ -842,7 +640,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             })
             .collect();
         for (i, &block_id) in rpo.iter().enumerate() {
-            // Track the next *emitted* block for fall-through optimization.
             self.next_block = next_emitted_after[i];
 
             if is_dead_unreachable[i] {
@@ -866,25 +663,19 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
         }
 
-        // If any pending edges target dead-unreachable MIR blocks, patch them
-        // through a shared trap target instead of assigning fake block addresses.
         self.ensure_trap_pc_if_needed();
 
-        // 3. Patch all jump targets and jump tables
         self.patch_jumps();
         self.patch_jump_tables();
 
-        // 4. Build exception table from the blocks' handler edges
         self.build_exception_table(mir);
         self.build_shield_table(mir);
 
         let debug_locals = self.build_debug_locals(mir, &self.local_slots);
 
-        // 5. Build the Function
-        // `span` is set by `compile_mir_function` from the MIR function span.
         Function {
             identity,
-            source_file: String::new(), // caller sets this after compile_mir_function returns
+            source_file: String::new(),
             docstring: None,
             arity: self.arity,
             real_local_count: self.real_local_count,
@@ -915,16 +706,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Allocate stack slots only for Real locals.
-    ///
-    /// Virtual locals don't get slots - they're inlined at use sites.
     fn allocate_real_locals(&mut self, mir: &MirFunctionBody) {
         self.local_slots.clear();
         self.real_local_count = 0;
         let arity = self.arity;
 
-        // Count how many real locals we need to pre-allocate
-        let mut next_slot = arity + 1; // Start after params (slot 0 is fn ref, 1..=arity are params)
+        let mut next_slot = arity + 1;
         let mut slots_to_allocate = 0;
 
         for (idx, _) in mir.locals.iter().enumerate() {
@@ -933,11 +720,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
 
             match classification {
                 LocalClassification::Parameter => {
-                    // Parameters map to slots 1..=arity
                     self.local_slots.insert(local, idx);
                 }
                 LocalClassification::Real => {
-                    // Real locals (including non-virtual _0) get slots
                     self.local_slots.insert(local, next_slot);
                     next_slot += 1;
                     slots_to_allocate += 1;
@@ -949,27 +734,21 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 | LocalClassification::AggregateOperand
                 | LocalClassification::CopyOf
                 | LocalClassification::Dead => {
-                    // Virtual, stack-carried, copy-of, and dead locals don't get slots.
                 }
             }
         }
 
-        // VM pre-allocates these slots when entering the frame.
         self.real_local_count = slots_to_allocate;
     }
 
-    /// Get current program counter (next instruction index).
     fn current_pc(&self) -> usize {
         self.bytecode.instructions.len()
     }
 
-    /// The line index of the file `span` is in: this function's own, or that
-    /// of a file code was inlined from.
     fn line_starts_of(&self, span: Span) -> &[u32] {
         self.target.line_starts_of(span)
     }
 
-    /// Convert a byte offset to a 1-indexed line number.
     fn offset_to_line(line_starts: &[u32], offset: u32) -> usize {
         match line_starts.binary_search(&offset) {
             Ok(idx) => idx + 1,
@@ -977,10 +756,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Normalize a span start offset to avoid leading-newline attribution.
-    ///
-    /// Some statement spans start at the newline byte preceding the real token.
-    /// If `start + 1` is a known line start, prefer that offset.
     fn normalize_span_start_offset(line_starts: &[u32], start: u32) -> u32 {
         if line_starts.binary_search(&(start + 1)).is_ok() {
             start + 1
@@ -989,8 +764,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Number the inlined calls `mir`'s blocks belong to and describe each as
-    /// the frame a stack trace shows for it (`Bytecode::inline_frames`).
     fn collect_inline_frames(&mut self, mir: &MirFunctionBody) {
         let mut indices: Vec<Option<u32>> = vec![None; self.inline_scopes.len()];
         self.block_inline = mir
@@ -1004,14 +777,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .collect();
     }
 
-    /// The index of `scope_id`'s frame, describing it and its ancestors first
-    /// when they are new.
     fn inline_frame(&mut self, scope_id: InlineScopeId, indices: &mut [Option<u32>]) -> u32 {
         if let Some(index) = indices[scope_id.as_usize()] {
             return index;
         }
         let scope = &self.inline_scopes[scope_id.as_usize()];
-        // The parent first: the call's line is read in the parent's file.
         let parent = scope
             .parent
             .map(|parent_id| self.inline_frame(parent_id, indices));
@@ -1034,12 +804,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         index
     }
 
-    /// Convert a source span to a display line number.
-    ///
-    /// Sequence points (statement/terminator boundaries) use normalized start
-    /// lines. Non-sequence expression entries fall back to end-line attribution
-    /// when a span crosses lines, which avoids collapsing multiline operand
-    /// spans to the previous line.
     fn span_to_line(&self, span: Span, sequence_point: bool) -> usize {
         let line_starts = self.line_starts_of(span);
         let start: u32 = span.range.start().into();
@@ -1063,19 +827,15 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         start_line
     }
 
-    /// Set the current debug span used for subsequent emitted instructions.
     fn set_debug_span(&mut self, span: Option<Span>, sequence_point: bool) {
         self.current_debug_span = span;
         self.pending_sequence_point = sequence_point;
     }
 
-    /// Put back a span saved before pulling operands. A pull that emitted no
-    /// instruction has not used the pending sequence point, so it stays.
     fn restore_debug_span(&mut self, span: Option<Span>) {
         self.current_debug_span = span;
     }
 
-    /// Emit a line-table entry for an instruction if needed.
     fn emit_line_table_entry(&mut self, pc: usize) {
         let Some(span) = self.current_debug_span else {
             self.pending_sequence_point = false;
@@ -1109,14 +869,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.pending_sequence_point = false;
     }
 
-    /// Emit an instruction and return its index.
     fn emit(&mut self, instruction: Instruction) -> usize {
         let index = self.bytecode.instructions.len();
         self.bytecode.instructions.push(instruction);
         self.bytecode.meta.push(InstructionMeta { operand: None });
         self.emit_line_table_entry(index);
-        // Run-length, like the line table: an entry where the inlined call
-        // changes, and none at all in a function nothing was inlined into.
         let recorded = self
             .bytecode
             .inline_table
@@ -1134,16 +891,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     }
 
     fn emit_load_var(&mut self, slot: usize) {
-        // Superinstruction peepholes (CPython-style, operand-movement only),
-        // confined to the current basic block so jump targets / block addresses
-        // are never affected:
-        //  - StoreVar(slot); LoadVar(slot)  -> StoreVarLoadVar(slot)   (store-keep)
-        //  - LoadVar(a);     LoadVar(slot)  -> LoadVar2(a, slot)       (load pair)
-        //
-        // Skip fusion when a sequence point is pending: the rewrite happens in
-        // place on the previous instruction, so it would swallow the new op's
-        // sequence point / line entry (the standalone `emit` path below records
-        // it). Cheap correctness guard for debugger stepping & line attribution.
         let n = self.bytecode.instructions.len();
         if n > self.current_block_start && !self.pending_sequence_point {
             match self.bytecode.instructions[n - 1] {
@@ -1164,17 +911,10 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.set_var_operand(inst, slot);
     }
 
-    /// Emit a store to a (non-captured) local slot, folding `StoreVar(a);
-    /// StoreVar(slot)` into `StoreVar2(a, slot)` (`STORE_FAST_STORE_FAST`).
-    /// In-place rewrite confined to the current basic block, like
-    /// [`Self::emit_load_var`]. `LoadVar(src); LoadConst(k); AddInt;
-    /// StoreVar(slot)` with a small int `k` becomes
-    /// `AddLocalSmall(slot, src, k)` instead.
     fn emit_store_var(&mut self, slot: usize) {
         if self.try_fuse_add_local_small(slot) {
             return;
         }
-        // See `emit_load_var`: don't fuse across a pending sequence point.
         let n = self.bytecode.instructions.len();
         if n > self.current_block_start && !self.pending_sequence_point {
             if let Instruction::StoreVar(a) = self.bytecode.instructions[n - 1] {
@@ -1187,9 +927,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.set_var_operand(inst, slot);
     }
 
-    /// Fuse the `LoadVar(src); LoadConst(k); AddInt` just emitted, `k` an
-    /// int that fits `i8`, with the `StoreVar(dst)` being emitted into
-    /// `AddLocalSmall(dst, src, k)`: the shape of `i += 1`.
     fn try_fuse_add_local_small(&mut self, dst: usize) -> bool {
         let n = self.bytecode.instructions.len();
         if self.pending_sequence_point || n < self.current_block_start + 3 {
@@ -1210,7 +947,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let Ok(addend) = i8::try_from(addend) else {
             return false;
         };
-        // `AddInt` is the step that can raise.
         let span = self.span_at(n - 1);
         let inline = self.inline_at(n - 1);
         self.fuse_tail(
@@ -1221,9 +957,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         )
     }
 
-    /// The span a fused instruction that cannot raise a user-visible error
-    /// takes when it starts at `first`: the span of a sequence point there,
-    /// which it must keep, else `span`.
     fn span_keeping_sequence_point(&self, first: usize, span: Option<Span>) -> Option<Span> {
         self.bytecode
             .line_table
@@ -1234,7 +967,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .map_or(span, |entry| Some(entry.span))
     }
 
-    /// The source span in effect for the instruction at `index`.
     fn span_at(&self, index: usize) -> Option<Span> {
         self.bytecode
             .line_table
@@ -1244,18 +976,10 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .map(|entry| entry.span)
     }
 
-    /// The inlined call the instruction at `index` belongs to.
     fn inline_at(&self, index: usize) -> Option<u32> {
         self.bytecode.inline_frame_for_pc(index)
     }
 
-    /// Replace the instructions from `first` on, all in the current basic
-    /// block, with the superinstruction `fused`, which takes `span`: the
-    /// span of the one replaced step that can raise, so errors keep their
-    /// source location. `inline` is the inlined call that step belongs to;
-    /// a superinstruction that keeps a sequence point at `first` keeps that
-    /// instruction's inlined call with its span. Declines, changing nothing,
-    /// when that would drop a sequence point or move one to another span.
     fn fuse_tail(
         &mut self,
         first: usize,
@@ -1279,15 +1003,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .first()
             .filter(|entry| entry.sequence_point)
             .cloned();
-        // The span and the inlined call come from the same replaced step: a
-        // stack trace reads the line from one and the file from the other.
         let inline = if sequence_point.is_some() {
             self.inline_at(first)
         } else {
             inline
         };
-        // A statement whose final instruction was replaced now ends in the
-        // superinstruction, which runs that instruction's operation.
         let end = self.bytecode.instructions.len();
         let replaced_pcs = first + 1..end;
         if !replaced_pcs.is_empty() {
@@ -1299,9 +1019,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 }
             }
         }
-        // No later fusion reaches back past the superinstruction at `first`:
-        // every fused shape is made of plain instructions only. The slots
-        // seen so far are settled, so each is visited at most once.
         self.current_block_statement_pcs.clear();
         if let Some(pc) = &mut self.terminator_pc
             && replaced_pcs.contains(pc)
@@ -1313,9 +1030,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.bytecode.meta.truncate(first);
         self.bytecode.instructions.push(fused);
         self.bytecode.meta.push(InstructionMeta { operand: None });
-        // The replaced instructions' entries go with them, and the
-        // superinstruction gets one where its inlined call differs from the
-        // code before it, as `emit` would have recorded.
         let kept = self
             .bytecode
             .inline_table
@@ -1356,27 +1070,21 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         true
     }
 
-    /// Set the resolved operand metadata for an already-emitted instruction.
     fn set_operand(&mut self, index: usize, operand: OperandMeta) {
         self.bytecode.meta[index].operand = Some(operand);
     }
 
-    /// Record the slots an already-emitted call through a value or an
-    /// interface pushed, which the run time reconciles with its callee's.
     fn record_call_layout(&mut self, index: usize, layout: &baml_type::CallLayout) {
         self.bytecode.call_layouts.insert(index, layout.clone());
     }
 
-    /// Set `OperandMeta::Var` for an instruction if the slot has a name.
     fn set_var_operand(&mut self, inst_idx: usize, slot: usize) {
         if let Some(name) = self.slot_names.get(slot).filter(|n| !n.is_empty()) {
             self.set_operand(inst_idx, OperandMeta::Var(name.clone()));
         }
     }
 
-    /// Add a constant to the pool and return its index.
     fn add_constant(&mut self, value: ConstValue) -> usize {
-        // Try to find existing constant
         for (i, existing) in self.bytecode.constants.iter().enumerate() {
             if *existing == value {
                 return i;
@@ -1386,15 +1094,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.bytecode.constants.len() - 1
     }
 
-    /// Emit a jump to target, unless it's a fall-through to the next block.
-    ///
-    /// Applies jump threading: if the target is an empty goto-only block,
-    /// jump directly to its final destination instead.
-    ///
-    /// Returns true if a jump was emitted, false if it was elided.
     fn emit_jump_unless_fallthrough(&mut self, target: BlockId) -> bool {
         let target = self.resolve_pending_target(target);
-        // Check if we can fall through to the next emitted block directly.
         let can_fall_through = match target {
             PendingJumpTarget::Block(block_id) => {
                 self.next_block.is_some_and(|next| block_id == next)
@@ -1403,7 +1104,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         };
 
         if can_fall_through {
-            // No jump needed - fall through will get us there
             false
         } else {
             let jump_idx = self.emit(Instruction::Jump(0));
@@ -1412,7 +1112,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Select polarity from the actual layout, after redirect resolution.
     fn emit_branch(&mut self, then_block: BlockId, else_block: BlockId) {
         let resolved_else = self.resolve_pending_target(else_block);
         if matches!(resolved_else, PendingJumpTarget::Block(block) if Some(block) == self.next_block)
@@ -1427,11 +1126,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Emit `PopJumpIfTrue` (`jump_if`) or `PopJumpIfFalse`, to be patched,
-    /// and return its index. An int comparison just emitted on two locals
-    /// (`LoadVar2(a, b); CmpIntOp`) or on a local and a constant
-    /// (`LoadVar(a); LoadConst(c); CmpIntOp`) fuses with it into one
-    /// compare-and-branch; `PopJumpIfFalse` becomes the negated comparison.
     fn emit_conditional_jump(&mut self, jump_if: bool) -> usize {
         let n = self.bytecode.instructions.len();
         if !self.pending_sequence_point {
@@ -1470,8 +1164,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 _ => None,
             };
             if let Some((first, branch)) = fused {
-                // Nothing in it can raise; it takes the comparison's span,
-                // or that of a sequence point it starts with.
                 let span = self.span_keeping_sequence_point(first, self.span_at(n - 1));
                 let inline = self.inline_at(n - 1);
                 if self.fuse_tail(first, branch, span, inline) {
@@ -1486,21 +1178,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         })
     }
 
-    /// Emit an unconditional jump to a target, even when the target is the
-    /// next emitted MIR block.
-    ///
-    /// Switch sub-emitters generate multiple bytecode branches inside a single
-    /// MIR terminator before the next MIR block is emitted. In that context,
-    /// `next_block` fall-through is not valid for an arm body because later
-    /// in-terminator comparison/default code sits between the current PC and
-    /// the next MIR block.
     fn emit_jump_always(&mut self, target: BlockId) {
         let target = self.resolve_pending_target(target);
         let jump_idx = self.emit(Instruction::Jump(0));
         self.pending_jumps.push((jump_idx, target));
     }
 
-    /// Resolve a MIR block target into an emitted patch target.
     fn resolve_pending_target(&self, target: BlockId) -> PendingJumpTarget {
         let resolved = self.analysis.resolve_jump_target(target);
         if self.dead_unreachable_blocks.contains(&resolved) {
@@ -1510,7 +1193,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Ensure a shared trap PC exists if any pending targets require it.
     fn ensure_trap_pc_if_needed(&mut self) {
         if self.trap_pc.is_some() {
             return;
@@ -1532,18 +1214,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    // ========================================================================
-    // Block Emission
-    // ========================================================================
-
-    /// Emit a basic block, recording where its statements and terminator
-    /// landed (`Bytecode::block_pcs`).
     fn emit_block(&mut self, block: &BasicBlock) {
         self.current_inline = self.block_inline[block.id.0];
-        // Emit all statements. A statement's PC is its last instruction,
-        // where its final operation runs: the line bytecode reports for an
-        // error it raises. One that emits nothing (a definition inlined at its
-        // use) gets its PC where it is inlined (`pull_local`).
         for (index, stmt) in block.statements.iter().enumerate() {
             self.set_debug_span(self.resolve_span(stmt.span), true);
             let start = self.current_pc();
@@ -1555,7 +1227,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
         }
 
-        // Emit terminator
         if let Some(term) = &block.terminator {
             self.set_debug_span(self.resolve_span(block.terminator_span), true);
             self.terminator_pc = None;
@@ -1564,20 +1235,16 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Emit a statement (with virtual assignment skipping).
     fn emit_statement(&mut self, kind: &StatementKind) {
         match kind {
             StatementKind::Assign { destination, value } => {
-                // Check if this is an assignment to a Virtual, PhiLike, or Dead local
                 if let Place::Local(local) = destination {
                     let class = self.analysis.classifications[local];
                     match pull_semantics::local_assign_behavior(class) {
                         LocalAssignBehavior::Skip => {
-                            // Skip! Value will be inlined (Virtual/CopyOf) or discarded (Dead).
                             return;
                         }
                         LocalAssignBehavior::EvalNoStore => {
-                            // PhiLike/ReturnPhi: evaluate value and keep it on stack.
                             let dest_ty = self.body.locals.get(local.0).map(|decl| decl.ty.clone());
                             self.emit_rvalue_pull(value, dest_ty.as_ref());
                             return;
@@ -1586,8 +1253,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     }
                 }
 
-                // For field/index stores, push the base object first, then emit the value
-                // This sets up the stack correctly for StoreField/StoreArrayElement
                 if unwrap_infallible(pull_semantics::walk_projection_store(
                     self,
                     destination,
@@ -1602,7 +1267,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
 
                 match destination {
                     Place::Local(local) => {
-                        // Evaluate the rvalue, then store to the slot or through the cell.
                         let dest_ty = self.body.locals.get(local.0).map(|decl| decl.ty.clone());
                         self.emit_rvalue_pull(value, dest_ty.as_ref());
                         self.emit_store_place(destination);
@@ -1624,8 +1288,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 field,
                 value,
             } => {
-                // Stack: receiver, value, then the interface type — the opcode pops
-                // the interface, the value, and the receiver in that order.
                 self.emit_operand_pull(receiver);
                 self.emit_operand_pull(value);
                 let raw_template = iface.to_template();
@@ -1692,14 +1354,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit(Instruction::BindType(*slot as usize));
                     }
                     IntrinsicOp::Log(level) => {
-                        // Emit the reserved "$baml_log" event with payload
-                        // { level: "<level>", data: <user_arg>, event_name }, where
-                        // <user_arg> may be any BAML value.
 
-                        // Save call-site span — walking args may overwrite current_debug_span
                         let call_site_span = self.current_debug_span;
 
-                        // 1. Push event name "$baml_log"
                         let log_str_idx = self.string_object(bex_vm_types::bytecode::LOG_EVENT);
                         let log_const_idx = self
                             .add_constant(ConstValue::Object(ObjectIndex::from_raw(log_str_idx)));
@@ -1711,7 +1368,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             )),
                         );
 
-                        // 2. Push level value string
                         let level_str = match level {
                             LogLevel::Info => "info",
                             LogLevel::Debug => "debug",
@@ -1727,10 +1383,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             OperandMeta::Const(Self::display_string_operand(level_str)),
                         );
 
-                        // 3. Push user data argument
                         unwrap_infallible(pull_semantics::walk_call_direct_args(self, args));
 
-                        // 4. Push key "level"
                         let level_key_idx = self.string_object("level");
                         let level_key_const_idx = self
                             .add_constant(ConstValue::Object(ObjectIndex::from_raw(level_key_idx)));
@@ -1740,7 +1394,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             OperandMeta::Const(Self::display_string_operand("level")),
                         );
 
-                        // 5. Push key "data"
                         let data_key_idx = self.string_object("data");
                         let data_key_const_idx = self
                             .add_constant(ConstValue::Object(ObjectIndex::from_raw(data_key_idx)));
@@ -1759,23 +1412,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             OperandMeta::Const(Self::display_string_operand("event_name")),
                         );
 
-                        // 6. Push the payload map's key/value type tags, then
-                        //    allocate the three-entry event envelope.
-                        //    The event is a `map<string, unknown>` (string keys;
-                        //    heterogeneous values). The VM's `AllocMap` pops the
-                        //    value type (top of stack) then the key type (below it)
-                        //    before draining the entries, so push key first, value
-                        //    second — mirroring the `alloc_map` helper. Omitting
-                        //    these tags makes the VM read the entry keys as types.
                         unwrap_infallible(self.load_type(&TyTemplate::from(RealizedTy::string())));
                         unwrap_infallible(self.load_type(&TyTemplate::from(RealizedTy::unknown())));
                         self.emit(Instruction::AllocMap(3));
 
-                        // 7. Restore call-site span and emit SendEvent
                         self.set_debug_span(call_site_span, true);
                         self.emit(Instruction::SendEvent);
-                        // The engine pushes `null` after resuming from SendEvent.
-                        // Since this is a statement (not an rvalue), discard it.
                         self.emit(Instruction::Pop(1));
                     }
                 }
@@ -1784,14 +1426,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    // ========================================================================
-    // Pull-Model Emission
-    // ========================================================================
-
-    /// Emit an operand using the pull model.
-    ///
-    /// For Virtual locals, this recursively emits the definition's rvalue inline.
-    /// For Real locals, this emits a `LoadVar` instruction.
     fn emit_operand_pull(&mut self, operand: &Operand) {
         unwrap_infallible(pull_semantics::walk_operand_pull(self, operand));
     }
@@ -1929,8 +1563,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 continue;
             };
 
-            // A tuple is not an instance to spread from: its slots are loaded
-            // one by one.
             if self.place_mentions_stack_carried_local(base)
                 || self.target.place_is_tuple(self.body, base)
             {
@@ -1972,27 +1604,20 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         true
     }
 
-    /// Emit an rvalue using the pull model.
     fn emit_rvalue_pull(
         &mut self,
         rvalue: &Rvalue,
         dest_ty: Option<&baml_compiler2_mir::RuntimeTy>,
     ) {
-        // MakeClosure is handled specially: capture operands must load the cell
-        // pointer itself (LoadVar), not dereference through the cell (LoadDeref).
-        // Set the flag so pull_local emits LoadVar for captured locals.
         if let Rvalue::MakeClosure {
             lambda_idx,
             captures,
             type_arg_templates,
         } = rvalue
         {
-            // Emit LoadType for each type-arg template first (not in closure-capture mode).
             for template in type_arg_templates {
                 unwrap_infallible(self.load_type(template));
             }
-            // Each capture operand is a bare cell pointer: a captured local's
-            // slot (`LoadVar`) or one of this closure's captures (`CaptureRef`).
             for capture in captures {
                 self.emit_operand_pull(capture);
             }
@@ -2035,9 +1660,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     self.emit(Instruction::MakeBoundMethod(function))
                 }
                 baml_compiler2_mir::BoundFrame::Explicit(type_arg_templates) => {
-                    // The frame (each slot resolved against the enclosing
-                    // frame by `LoadType`), then the receiver on top - the
-                    // opcode pops in reverse.
                     for template in type_arg_templates {
                         let anchored = self.target.anchor_template(template);
                         let const_idx = self.add_constant(ConstValue::Type(anchored));
@@ -2065,9 +1687,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             type_args,
         } = rvalue
         {
-            // Stack layout mirrors `VirtualCall`: receiver, then the method-level
-            // type args, then the interface type (each resolved against the frame
-            // by `LoadType`), then the method name — the opcode pops in reverse.
             self.emit_operand_pull(receiver);
             for template in type_args {
                 let anchored = self.target.anchor_template(template);
@@ -2100,12 +1719,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             type_args,
         } = rvalue
         {
-            // Stack layout mirrors `MakeVirtualBoundMethod` with the `Self`
-            // TYPE in the receiver's slot: `Self`, then the method-level type
-            // args (already `Object::Type` OPERANDS — every one of them a
-            // `LoadType` temp, a scoped `let type T = …` slot included),
-            // then the interface type, then the method name — the opcode pops
-            // in reverse.
             let self_template = self.target.anchor_template(self_ty);
             let self_const = self.add_constant(ConstValue::Type(self_template));
             let inst = self.emit(Instruction::LoadType(self_const));
@@ -2138,8 +1751,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             field,
         } = rvalue
         {
-            // Stack: receiver, then the interface type (resolved against the frame
-            // by `LoadType`) — the opcode pops the interface, then the receiver.
             self.emit_operand_pull(receiver);
             let raw_iface = iface.to_template();
             let iface_template = self.target.anchor_template(&raw_iface);
@@ -2180,9 +1791,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             );
             return;
         }
-        // `MakeGenericFunction` needs no special handling here (it has no value
-        // captures) — `walk_rvalue_pull` emits it uniformly for both the direct
-        // and inlined paths.
         unwrap_infallible(pull_semantics::walk_rvalue_pull(self, rvalue));
     }
 
@@ -2280,9 +1888,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Synthesize legacy VM type arguments for generic container heap ops
-    /// whose codegen wrappers tag newly-allocated arrays/maps from
-    /// `vm.current_call_type_args()`.
     fn inferred_heap_op_type_args(
         &self,
         op_name: &str,
@@ -2333,14 +1938,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Emit a legacy VM call (`CallIndirect`) for an [`baml_bcu::mir::InlineHeapOp`]
-    /// or [`baml_bcu::mir::CallHeapOp`].
-    ///
-    /// Bridges `Rvalue::Heap` and `Terminator::HeapCall` to the untouched
-    /// `bex_vm` by minting (and deduplicating) the corresponding builtin
-    /// `Object::Function` in the object pool, optionally specializing it with
-    /// `type_args` via `MakeGenericFunctionFromValue`, and invoking it via
-    /// `CallIndirect`.
     #[allow(clippy::too_many_arguments)]
     fn emit_heap_op_call(
         &mut self,
@@ -2360,13 +1957,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             "heap op `{op_name}` expects {arity} value args, got {}",
             args.len(),
         );
-        // Push value args first (bottom of the `CallIndirect` frame).
         for arg in args {
             self.emit_operand_pull(arg);
         }
-        // If generic type args are present, push them beneath the callable so
-        // `MakeGenericFunctionFromValue` pops callable then type args and leaves
-        // the specialized closure on top of the value args.
         let type_arg_count = if !type_args.is_empty() {
             for ty_arg in type_args {
                 self.emit_operand_pull(ty_arg);
@@ -2453,20 +2046,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         inst
     }
 
-    /// Push a function reference as a value: a pooled, interned
-    /// `Object::GenericFunction` wrapper over the function's global slot
-    /// (empty `type_args` for a plain reference). Interning by
-    /// (function, `type_args`) over the shared object pool makes identical
-    /// references share ONE pooled object → pointer-stable identity
-    /// (`greet === greet`, `foo<int> === foo<int>`).
     fn emit_pooled_function_value(
         &mut self,
         func: FuncId,
         type_args: &[baml_compiler2_mir::RealizedTy],
     ) {
         let (gidx, name_str) = self.target.function_slot(func, "undefined function");
-        // The pooled object carries runtime heads; anchor once and compare in
-        // that space so an existing instantiation is actually recognized.
         let anchored_args: Box<[bex_vm_types::RealizedTy]> = type_args
             .iter()
             .map(|ty| self.target.anchor_realized(ty))
@@ -2505,10 +2090,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.set_operand(inst, OperandMeta::Const(v.to_string()));
             }
             Constant::Bigint(v) => {
-                // Bigints are heap-allocated objects like strings.
-                // Push an Object::Bigint into the compile-time objects pool and
-                // reference it via ConstValue::Object so that `to_value()` can
-                // resolve it to a HeapPtr at load time.
                 let operand_str = format!("{v}n");
                 let obj_idx = self.mint_object(Object::Bigint(std::sync::Arc::new(v.clone())));
                 let const_idx =
@@ -2544,13 +2125,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.set_operand(inst, OperandMeta::Const("<omitted>".to_string()));
             }
             Constant::Function(func) => {
-                // A plain function reference as a VALUE. Pooled exactly like
-                // `Constant::GenericFunction`, with EMPTY type args.
                 self.emit_pooled_function_value(*func, &[]);
             }
             Constant::GlobalItem(binding) => {
-                // A global variable: read
-                // the value `$init` stored in its slot, unwrapped.
                 let (slot, name_str) = self.target.global_slot(*binding);
                 let inst = self.emit(Instruction::LoadGlobal(slot));
                 self.set_operand(inst, OperandMeta::Global(name_str));
@@ -2559,8 +2136,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 unreachable!("an initializer is only ever a callee, never a value")
             }
             Constant::GenericFunction { func, type_args } => {
-                // `foo<int>` as a value: the same pooled wrapper, carrying its
-                // concrete type arguments so calling it seeds `frame.type_args`.
                 self.emit_pooled_function_value(*func, type_args);
             }
             Constant::EnumVariant { enum_ref, index } => {
@@ -2580,15 +2155,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    // ========================================================================
-    // Store Emission
-    // ========================================================================
-
-    /// Emit code to store the top-of-stack value to a place.
-    ///
-    /// Note: Field and Index stores from statements are handled directly in
-    /// `emit_statement` to emit base/index before the value. This function
-    /// is primarily used for Call/Await destinations which are always locals.
     fn emit_store_place(&mut self, place: &Place) {
         match place {
             Place::Local(local) => {
@@ -2599,15 +2165,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             !self.captured_locals.contains(local),
                             "bare store to captured {local}"
                         );
-                        // Direct slot store (folds a preceding StoreVar into StoreVar2).
                         self.emit_store_var(self.local_slots[local]);
                     }
                     LocalStoreBehavior::KeepOnStack => {
-                        // PhiLike/ReturnPhi: keep value on stack (no-op) - value goes to join/return.
-                        // CallResultImmediate: keep value on stack (no-op) - value used immediately.
                     }
                     LocalStoreBehavior::PopValue => {
-                        // Virtual, CopyOf, or Dead local - just pop the value
                         self.emit(Instruction::Pop(1));
                     }
                 }
@@ -2631,8 +2193,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// A type test of a template that names no class and no enum: a tag
-    /// where one exactly represents the test, else the value matcher.
     fn is_type_template(&mut self, ty_template: &TyTemplate) {
         let emit_true = |this: &mut Self| {
             this.emit(Instruction::Pop(1));
@@ -2640,12 +2200,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             let inst = this.emit(Instruction::LoadConst(idx));
             this.set_operand(inst, OperandMeta::Const("true".to_string()));
         };
-        // Hand the whole template to the VM's value matcher
-        // (`type_match::value_matches_template`) via a raw `ConstValue::Type`:
-        // it resolves the template's frame refs against `frame.type_args` and
-        // relates *invariantly* at generic-argument positions — the element- and
-        // arg-discriminating check a coarse type tag cannot express (`int[]` ≠
-        // `string[]`, `map<string,int>` ≠ `map<string,string>`, a realized `T[]`).
         let emit_structural = |this: &mut Self, template: &TyTemplate| {
             let anchored = this.target.anchor_template(template);
             let c = this.add_constant(ConstValue::Type(anchored));
@@ -2656,33 +2210,10 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             );
         };
         match ty_template {
-            // Lowering states a class test by declaration
-            // (`TypeTest::Class`).
             TyTemplate::Class(..) => {
                 unreachable!("a class test reaches the emitter as `TypeTest::Class`")
             }
 
-            // ── Structural (value matcher) ───────────────────────────────────
-            // A container (element/key/value may discriminate — a coarse tag
-            // would conflate `int[]` with `string[]`; the proven-sufficient
-            // coarse test is its own `is_type_tag` sink), a bare frame
-            // reference (`T`), an interface existential (membership resolved at
-            // runtime against the impl registry — never a compile-time
-            // implementor enumeration), an associated projection over a frame
-            // base (`(#0 as Holder).Item` — `substitute` reduces it through
-            // the registry at test time, which is total: every baked rule
-            // carries a binding for every declared member, pinned or
-            // defaulted), or a union that may carry any of these: the VM
-            // value matcher.
-            //
-            // Media (`image` / `audio` / `video` / `pdf`) belongs here rather
-            // than with the tagless leaves below: there is no type tag for
-            // media, but `value_concrete_ty` reports the *primitive*
-            // `ConcreteRealizedTy::Media(kind)`, so the value matcher
-            // discriminates `image` from `audio` exactly. Routing it to the
-            // tagless-leaf fallback instead compiles to constant-FALSE — `v is
-            // image` false for every value, and a `match`'s media arm never
-            // firing (the last arm swallows the value).
             TyTemplate::List(..)
             | TyTemplate::Map { .. }
             | TyTemplate::Future(..)
@@ -2692,43 +2223,16 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             | TyTemplate::Union(..)
             | TyTemplate::Tuple(..) => emit_structural(self, ty_template),
 
-            // ── Function signatures ──────────────────────────────────────────
-            // Signature-precise, via the same value matcher every other
-            // structural template uses: it applies the canonical function
-            // relation (contravariant parameters, covariant return and
-            // throws), and every callable value now reconstructs a faithful
-            // function type to compare against — a closure, generic function,
-            // or bound method materializes its stored signature templates
-            // against the frame it carries. A coarse "is it callable" tag test
-            // would answer `true` for a callable of the wrong signature.
             TyTemplate::Function { .. } => emit_structural(self, ty_template),
 
-            // `unknown` is the top type: every value inhabits it, so the test is
-            // constant-true. It is a realized *leaf* with no type tag, so without
-            // this arm it falls into the tagless-leaf fallback below and compiles
-            // to constant-FALSE — silently misrouting every value, not just the
-            // valueless ones. (Only refutable positions reach here at all: an
-            // exhaustive final `let v: unknown` arm has its test elided.)
             TyTemplate::Unknown => emit_true(self),
 
-            // ── Singleton (literal) ──────────────────────────────────────────
-            // A literal type is a set of one, so membership is decided against
-            // the value itself, not against a type tag: every tag a literal
-            // could name is its *base* type's, which answers `true` for every
-            // other inhabitant of that base (`x is One` matching every int when
-            // `type One = 1`). `ConstValue::Literal` is the exact test — the
-            // specialization of the `ConstValue::Type(Literal)` structural form
-            // the algebra would otherwise decide, minus the reconstruction.
             TyTemplate::Literal(literal, _) => {
                 let c = self.add_constant(ConstValue::Literal(literal.clone()));
                 let inst = self.emit(Instruction::IsType(c));
                 self.set_operand(inst, OperandMeta::Const(literal.to_string()));
             }
 
-            // Fully realized leaves keep their exact identity/tag fast path,
-            // then use structural matching when no exact fast path exists.
-            // This list is exhaustive on purpose: a new template variant must
-            // choose its type-test strategy here.
             other @ (TyTemplate::Int
             | TyTemplate::Bigint
             | TyTemplate::Float
@@ -2743,26 +2247,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             | TyTemplate::PromptAst
             | TyTemplate::TypeAlias(..)
             | TyTemplate::Never) => {
-                // A fully-realized leaf (primitive, enum, alias, literal, ...):
-                // enum-pointer identity for an `Enum`, otherwise its type tag
-                // when one exactly represents the test. Tagless leaves use
-                // the canonical structural matcher instead of silently
-                // compiling to false.
                 let realized = <&RealizedTy>::try_from(other)
                     .expect("exhaustive realized-leaf template classification");
                 if let RealizedTy::TypeAlias(_) = realized {
-                    // Only a RECURSIVE alias survives lowering as a head (a
-                    // non-recursive one was expanded); membership in it is
-                    // the equirecursive set its definition unfolds to, which
-                    // the VM's matcher decides by unfolding the pooled
-                    // `Object::TypeAlias` the head binds to at load. An alias
-                    // is not a class: the class-object identity test this
-                    // arm used to attempt could never find one, so `v is
-                    // Tree` compiled to constant false.
                     emit_structural(self, other);
                 } else if let RealizedTy::Enum(_) = realized {
-                    // Lowering states an enum test by declaration
-                    // (`TypeTest::Enum`).
                     unreachable!("an enum test reaches the emitter as `TypeTest::Enum`")
                 } else if let Some(tag) = realized_type_tag(realized) {
                     let c = self.add_constant(ConstValue::Int(tag));
@@ -2778,15 +2267,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    // ========================================================================
-    // Terminator Emission
-    // ========================================================================
-
-    /// `in_place`: the value tested is `destination`'s own, so there is
-    /// nothing to write.
     fn emit_narrow_bind(&mut self, test: &TypeTest, destination: Local, in_place: bool) {
         if matches!(test, TypeTest::Template(TyTemplate::Unknown)) {
-            // Every value is an `unknown`: bind it, and the test is `true`.
             self.emit(Instruction::StoreVar(self.local_slots[&destination]));
             let always = self.add_constant(ConstValue::Bool(true));
             let inst = self.emit(Instruction::LoadConst(always));
@@ -2813,11 +2295,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Emit a terminator.
     fn emit_terminator(&mut self, block: baml_compiler2_mir::BlockId, term: &Terminator) {
         match term {
             Terminator::Goto { target } => {
-                // Skip jump if target is the next block (fall-through)
                 self.emit_jump_unless_fallthrough(*target);
             }
 
@@ -2854,8 +2334,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 exhaustive,
                 arm_names,
             } => {
-                // Each arm's key: a kind's fixed tag, or a class declaration
-                // by operand.
                 let resolved: Vec<(SwitchKey, BlockId)> = arms
                     .iter()
                     .map(|(key, block)| (self.target.resolve_switch_key(*key), *block))
@@ -2870,7 +2348,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit_switch_table(discriminant, &resolved, *otherwise, &name_map);
                     }
                     strategy @ (SwitchStrategy::JumpTable { .. } | SwitchStrategy::IfElseChain) => {
-                        // Value-keyed strategies: every key is a kind.
                         let int_arms: Vec<(i64, BlockId)> = resolved
                             .iter()
                             .map(|(key, block)| (kind_value(*key), *block))
@@ -2902,7 +2379,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
 
             Terminator::Return => {
-                // Use pull model for return value - if _0 is Virtual, inline it
                 unwrap_infallible(pull_semantics::walk_return_value(self));
                 self.terminator_pc = Some(self.emit(Instruction::Return));
             }
@@ -2921,8 +2397,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     .unwrap_or_else(|_| unreachable!("a call's type-argument count fits in u16"));
                 let call_span = self.current_debug_span;
                 if let Operand::Constant(Constant::GlobalInitializer(init_id)) = callee {
-                    // `$init` calling a global's initializer: a direct call
-                    // of the slot the tail placed it at.
                     let (slot, helper_name) = self.target.global_initializer_call(*init_id);
                     let inst = self.emit(Instruction::Call {
                         callee: slot,
@@ -2976,11 +2450,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         && args.len() == 2
                         && callee_func_id.is_some_and(|func| self.target.is_equals_driver(func))
                     {
-                        // `==`: the VM decides the common pairs in place and
-                        // calls the driver for the rest.
                         Instruction::CallEquals(global_callee)
                     } else if thread_local {
-                        // A builtin on a thread-local receiver: its lock-free twin.
                         Instruction::CallLocal {
                             callee: global_callee,
                             ntypeargs,
@@ -2991,10 +2462,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                             ntypeargs,
                         }
                     };
-                    // Pulling nested argument producers may install their own
-                    // debug spans. Restore the terminator's enclosing call span
-                    // on the actual call opcode so native diagnostics identify
-                    // the offending call rather than its final nested operand.
                     self.set_debug_span(call_span, false);
                     let inst = self.emit(instruction);
                     self.terminator_pc = Some(inst);
@@ -3002,8 +2469,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     self.emit_store_place(destination);
                     self.emit_jump_unless_fallthrough(*target);
                 } else {
-                    // A function constant with no global slot here is called
-                    // as a value, its arguments already in its own slots.
                     unwrap_infallible(pull_semantics::walk_call_indirect_operands(
                         self, callee, args, *has_trace,
                     ));
@@ -3037,7 +2502,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.set_debug_span(call_span, false);
                 let inst = self.emit(Instruction::CallIndirect);
                 self.terminator_pc = Some(inst);
-                // The run time reconciles these slots with the callee's.
                 self.record_call_layout(inst, layout);
                 self.emit_store_place(destination);
                 self.emit_jump_unless_fallthrough(*target);
@@ -3055,20 +2519,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 target,
                 unwind: _,
             } => {
-                // Push the method type args then the value args (declared
-                // order), then the interface type, then the method name — the
-                // layout `OpCode::VirtualCall` expects: it pops the method name,
-                // then the interface, then the `ntypeargs` method type args, then
-                // reads value arg `self_arg` to resolve the impl at runtime.
                 let value_args = &args[..args.len() - usize::from(*has_trace)];
                 unwrap_infallible(pull_semantics::walk_call_direct_args(self, value_args));
-                // The VM picks the impl from the interface and its input
-                // arguments; associated-type bindings are outputs and select
-                // nothing, so the operand leaves them out. Without them it is
-                // a constant type wherever the input arguments are: an
-                // iterator adapter's `self.source.next()` names
-                // `Iterator<Item = T>`, which otherwise rebuilds from the
-                // frame's type arguments on every call.
                 let dispatch_iface =
                     TyTemplate::interface(iface.name, iface.generics.clone(), Box::default());
                 let iface_template = self.target.anchor_template(&dispatch_iface);
@@ -3106,10 +2558,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             }
 
             Terminator::Unreachable => {
-                // Emit an instruction that will panic at runtime if reached.
-                // This should never happen - if it does, there's a bug in the
-                // compiler or type system (e.g., non-exhaustive match incorrectly
-                // marked as exhaustive).
                 self.terminator_pc = Some(self.emit(Instruction::Unreachable));
             }
 
@@ -3118,9 +2566,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 future,
                 resume,
             } => {
-                // `Spawn` pops the plan and pushes the task's future. As for
-                // calls: the operand may install nested spans; the spawn
-                // opcode belongs to the whole spawn expression.
                 let spawn_span = self.current_debug_span;
                 self.emit_operand_pull(plan);
                 self.restore_debug_span(spawn_span);
@@ -3144,8 +2589,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.emit_jump_unless_fallthrough(*target);
             }
 
-            // The raising opcode belongs to the throw itself, not to the last
-            // nested span its operand installed.
             Terminator::Throw { value } => {
                 let throw_span = self.current_debug_span;
                 self.emit_operand_pull(value);
@@ -3208,11 +2651,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    // ========================================================================
-    // Jump Patching
-    // ========================================================================
-
-    /// Patch all pending jumps with actual addresses.
     fn patch_jumps(&mut self) {
         for (instruction_idx, target) in self.pending_jumps.clone() {
             let target_pc = self.resolve_pending_target_pc(target);
@@ -3220,7 +2658,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Resolve a pending jump target to a concrete bytecode PC.
     fn resolve_pending_target_pc(&self, target: PendingJumpTarget) -> usize {
         match target {
             PendingJumpTarget::Block(target_block) => {
@@ -3236,7 +2673,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Patch a specific jump to a specific destination.
     #[allow(clippy::cast_possible_wrap)]
     fn patch_jump_to(&mut self, instruction_idx: usize, destination: usize) {
         let offset = destination as isize - instruction_idx as isize;
@@ -3271,53 +2707,32 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Patch all pending jump tables with actual offsets.
     #[allow(clippy::cast_possible_wrap)]
     fn patch_jump_tables(&mut self) {
         for pending in std::mem::take(&mut self.pending_jump_tables) {
             let jump_table_pc = pending.jump_table_pc;
             let mut table = pending.table;
 
-            // Patch each arm's offset
             for (value, target) in &pending.arms {
                 let target_pc = self.resolve_pending_target_pc(*target);
                 let offset = target_pc as isize - jump_table_pc as isize;
                 table.set(*value, offset);
             }
 
-            // Patch default offset
             let otherwise_pc = self.resolve_pending_target_pc(pending.otherwise);
             let default_offset = otherwise_pc as isize - jump_table_pc as isize;
 
-            // Store default in the table metadata, not in the instruction
             table.default = default_offset;
 
-            // Update the instruction to reference the final table index
             self.bytecode.instructions[jump_table_pc] = Instruction::JumpTable(pending.table_idx);
 
-            // Store the completed table
             self.bytecode.jump_tables.push(table);
         }
     }
 
-    /// Build the bytecode exception table from the blocks' handler edges.
-    ///
-    /// Every block names the handler a throw or panic inside it unwinds to
-    /// (`BasicBlock::unwind`), so each block contributes one entry over its
-    /// exact PC range (adjacent ranges to the same handler are coalesced).
-    /// Coverage therefore does not depend on layout: a direct-throw block
-    /// that sinks past its handler, or a call-free panic-capable block with
-    /// no unwind edge to anchor it, is covered by its own range. Entries
-    /// never overlap — a block has one handler — so the VM's innermost-entry
-    /// selection has exactly one candidate at any PC.
-    ///
-    /// `BasicBlock::handling` gives one `HandlerContextEntry` per block the
-    /// same way, for the BEP-042 cause chain: a throw there is "during
-    /// handling of" the error whose context lives in that handler's landing.
     fn build_exception_table(&mut self, mir: &MirFunctionBody) {
         use bex_vm_types::bytecode::{ExceptionTableEntry, HandlerContextEntry};
 
-        // (start, end, handler) per emitted, non-empty block.
         let mut protected: Vec<(usize, usize, BlockId)> = Vec::new();
         let mut handling: Vec<(usize, usize, BlockId)> = Vec::new();
         for block in &mir.blocks {
@@ -3325,10 +2740,10 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 self.block_addresses.get(&block.id),
                 self.block_end_addresses.get(&block.id),
             ) else {
-                continue; // block dropped by layout / DCE
+                continue;
             };
             if start >= end {
-                continue; // empty block — nothing to cover
+                continue;
             }
             if let Some(handler) = block.unwind {
                 protected.push((start, end, handler));
@@ -3347,8 +2762,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
         for (start_pc, end_pc, handler) in coalesced {
             let (handler_pc, error_slot, context_slot) = self.landing_slots(mir, handler);
-            // A landing can be an empty redirect block. Native catches need
-            // the same resolved handler address as the exception table.
             self.bytecode.block_pcs[handler.0].start = Some(handler_pc);
             self.bytecode.exception_table.push(ExceptionTableEntry {
                 start_pc,
@@ -3372,9 +2785,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.bytecode.exception_table.sort_by_key(|e| e.start_pc);
     }
 
-    /// Build the bytecode's shield table from the blocks stamped `shielded`
-    /// (the bodies of `defer`s): one exact PC range per emitted block,
-    /// coalesced where the layout put them back-to-back, sorted by start.
     fn build_shield_table(&mut self, mir: &MirFunctionBody) {
         use bex_vm_types::bytecode::ShieldRange;
 
@@ -3400,8 +2810,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Where the VM lands for `handler`: its PC and the slots of its error
-    /// and context locals (landing locals are always `Real`).
     fn landing_slots(&self, mir: &MirFunctionBody, handler: BlockId) -> (usize, usize, usize) {
         let landing = mir
             .block(handler)
@@ -3426,16 +2834,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         )
     }
 
-    // ========================================================================
-    // Switch Emission Strategies
-    // ========================================================================
-
-    /// Emit switch using if-else chain (O(n) comparisons).
-    ///
-    /// This is the original linear emission strategy.
-    ///
-    /// If `exhaustive` is true, the last arm's comparison is skipped since
-    /// if all previous comparisons failed, the discriminant must match.
     fn emit_switch_if_else(
         &mut self,
         discriminant: &Operand,
@@ -3444,20 +2842,15 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         exhaustive: bool,
         name_map: &std::collections::HashMap<i64, &str>,
     ) {
-        // Single exhaustive arm: no comparison needed, skip the discriminant entirely.
         if exhaustive && arms.len() == 1 {
             self.emit_jump_unless_fallthrough(arms[0].1);
             return;
         }
 
-        // Each arm re-loads the discriminant from the operand instead of
-        // keeping it on the stack with copy/pop. This makes each arm
-        // self-contained and avoids stack cleanup instructions.
         let num_arms = arms.len();
         for (i, (value, target)) in arms.iter().enumerate() {
             let is_last = i == num_arms - 1;
 
-            // For exhaustive switches, skip the last arm's comparison.
             if exhaustive && is_last {
                 self.emit_jump_unless_fallthrough(*target);
                 return;
@@ -3478,9 +2871,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.emit_jump_unless_fallthrough(otherwise);
     }
 
-    /// Emit switch using jump table (O(1) lookup).
-    ///
-    /// Creates a jump table for dense integer ranges.
     fn emit_switch_jump_table(
         &mut self,
         discriminant: &Operand,
@@ -3490,30 +2880,23 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         max: i64,
         name_map: &std::collections::HashMap<i64, &str>,
     ) {
-        // 1. Push discriminant onto stack
         self.emit_operand_pull(discriminant);
 
-        // 2. Create jump table data structure with placeholder offsets
         let table_idx = self.pending_jump_tables.len();
         let mut table = JumpTableData::new(min, max);
 
-        // Populate symbolic names from arm_names
         for (&value, &name) in name_map {
             table.set_name(value, name.to_string());
         }
 
-        // Resolve all jump targets through redirect threading so we don't retain
-        // references to skipped redirect-source blocks.
         let resolved_arms: Vec<(i64, PendingJumpTarget)> = arms
             .iter()
             .map(|(value, target)| (*value, self.resolve_pending_target(*target)))
             .collect();
         let resolved_otherwise = self.resolve_pending_target(otherwise);
 
-        // 3. Emit JumpTable instruction (default is stored in JumpTableData, patched later)
         let jump_table_pc = self.emit(Instruction::JumpTable(table_idx));
 
-        // 4. Record pending jump table for patching
         self.pending_jump_tables.push(PendingJumpTable {
             table_idx,
             jump_table_pc,
@@ -3523,18 +2906,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         });
     }
 
-    /// Emit switch through a switch table + dense jump table.
-    ///
-    /// `DenseTag` remaps the sparse value to the dense `[0, K-1]` index of
-    /// its arm through the table; a subsequent `JumpTable` dispatches on the
-    /// dense index. `DenseTag` pushes `-1` for a value no key matches, which
-    /// falls to the jump table's default arm.
-    ///
-    /// The table states the keys in arm order and nothing else: whoever lays
-    /// the unit into an image solves it
-    /// ([`SwitchDispatch::solved`](bex_vm_types::bytecode::SwitchDispatch::solved))
-    /// after relocating the keys, so a kind key and a declaration key take
-    /// one road.
     #[allow(clippy::cast_possible_wrap)]
     fn emit_switch_table(
         &mut self,
@@ -3543,10 +2914,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         otherwise: BlockId,
         name_map: &std::collections::HashMap<SwitchKey, &str>,
     ) {
-        // 1. Push discriminant (type tag) onto stack — consumed by DenseTag.
         self.emit_operand_pull(discriminant);
 
-        // 2. Store the table in bytecode and emit the DenseTag instruction.
         let label = |key: &SwitchKey| -> String {
             name_map
                 .get(key)
@@ -3564,12 +2933,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         self.bytecode.switch_tables.push(table);
         self.emit(Instruction::DenseTag(switch_table_idx));
 
-        // 3. Emit a dense JumpTable over [0, K-1].
-        //    The DenseTag output is dense by construction, so this is always
-        //    a compact table with no holes. We emit the JumpTable directly
-        //    (not via emit_switch_jump_table) because the dense index is
-        //    already on the stack from DenseTag — we must not re-push the
-        //    original discriminant.
         let k = arms.len();
         let dense_min = 0i64;
         let dense_max = (k - 1) as i64;
@@ -3577,14 +2940,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let jt_table_idx = self.pending_jump_tables.len();
         let mut jt = JumpTableData::new(dense_min, dense_max);
 
-        // Set symbolic names from the original arm names.
         for (dense_idx, (key, _)) in arms.iter().enumerate() {
             if let Some(&name) = name_map.get(key) {
                 jt.set_name(dense_idx as i64, name.to_string());
             }
         }
 
-        // Build dense arm mapping: dense_index → original BlockId.
         let resolved_arms: Vec<(i64, PendingJumpTarget)> = arms
             .iter()
             .enumerate()
@@ -3605,12 +2966,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         });
     }
 
-    // ========================================================================
-    // Switch helpers
-    // ========================================================================
-
-    /// Resolve a label for a switch arm value from the name map,
-    /// falling back to the integer's string representation.
     fn switch_label(value: i64, name_map: &std::collections::HashMap<i64, &str>) -> String {
         name_map
             .get(&value)
@@ -3618,11 +2973,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             .unwrap_or_else(|| value.to_string())
     }
 
-    // ========================================================================
-    // Helpers
-    // ========================================================================
-
-    /// Convert MIR `BinOp` to VM instruction.
     fn binop_instruction(op: BinOp) -> Instruction {
         match op {
             BinOp::Add => Instruction::BinOp(VmBinOp::Add),
@@ -3644,7 +2994,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Convert MIR `UnaryOp` to VM instruction.
     fn unaryop_instruction(op: UnaryOp) -> Instruction {
         match op {
             UnaryOp::Not => Instruction::UnaryOp(VmUnaryOp::Not),
@@ -3662,9 +3011,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
     }
 
-    /// Build local variable name mapping from MIR and slot assignments.
-    ///
-    /// Returns a flat `Vec<String>` mapping slot indices to variable names.
     fn build_local_names(
         mir: &MirFunctionBody,
         local_slots: &HashMap<Local, usize>,
@@ -3685,7 +3031,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         names
     }
 
-    /// Build lexical-scope metadata for user-visible locals.
     fn build_debug_locals(
         &self,
         mir: &MirFunctionBody,
@@ -3727,10 +3072,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         locals
     }
 
-    /// Emit a `MakeClosure` bytecode instruction with the given counts.
-    ///
-    /// This is the underlying implementation called by both the `PullSink`
-    /// trait methods (`make_closure` and `make_closure_with_type_args`).
     fn emit_make_closure_bytecode(
         &mut self,
         lambda_idx: usize,
@@ -3768,30 +3109,18 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
 
         let action = match classification {
             LocalClassification::Virtual => {
-                // Attribute inlined virtual loads to their defining statement,
-                // then give the consumer back its own span: the instruction that
-                // uses this operand (a division, a call) belongs to the consuming
-                // expression, not to its last inlined operand.
                 let consumer_span = self.current_debug_span;
                 self.set_debug_span(self.def_span_for_local(local), false);
-                // Likewise the inlined call: an error the definition raises
-                // is raised by the code it was written in.
                 let consumer_inline = self.current_inline;
                 if let Some(def) = self.analysis.def_use[&local].def.as_ref() {
                     self.current_inline = self.block_inline[def.block.0];
                 }
                 let start = self.current_pc();
-                // Inline the definition rvalue at use site.
                 let rvalue = self.analysis.def_use[&local]
                     .def
                     .as_ref()
                     .map(|def| def.rvalue.clone())
                     .unwrap_or_else(|| panic!("virtual local {local} without definition"));
-                // MakeClosure, MakeBoundMethod, MakeVirtualBoundMethod, and
-                // VirtualFieldAccess are materialized only by `emit_rvalue_pull`
-                // (`walk_rvalue_pull` panics on them), so route through it.
-                // Class aggregates may use emitter-only spread helpers, so they
-                // also need to flow through `emit_rvalue_pull` when inlined.
                 if matches!(
                     rvalue,
                     Rvalue::MakeClosure { .. }
@@ -3820,7 +3149,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
             | LocalClassification::CallResultImmediate
             | LocalClassification::AggregateOperand => LocalPullAction::Done,
             LocalClassification::CopyOf => {
-                // Copy propagation: load from source slot directly.
                 let source = self.analysis.resolve_copy_source(local);
                 debug_assert!(
                     !self.captured_locals.contains(&source),
@@ -3832,8 +3160,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
             LocalClassification::Parameter
             | LocalClassification::Real
             | LocalClassification::Dead => {
-                // The slot's value; for a captured local that is its cell
-                // pointer, which only a closure capture operand reads bare.
                 self.emit_load_var(self.local_slots[&local]);
                 LocalPullAction::Done
             }
@@ -3848,10 +3174,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
             return Ok(());
         }
         let thread_local = self.thread_local(base);
-        // `LoadVar(slot); LoadField(field)` becomes `LoadVarField(slot,
-        // field)`, which takes the field load's span. A field load raises
-        // only internal errors (a well-typed program cannot reach them), so
-        // a statement-start sequence point on the `LoadVar` keeps its span.
         let n = self.bytecode.instructions.len();
         if !self.pending_sequence_point
             && n > self.current_block_start
@@ -3909,8 +3231,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
         Ok(())
     }
 
-    /// `int_to_bigint` is a move: the bigint instructions accept an `int`
-    /// operand.
     fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error> {
         match (from, to) {
             (OperandKind::Int, OperandKind::Float) => {
@@ -3938,9 +3258,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn alloc_array(&mut self, element_ty: &TyTemplate, len: usize) -> Result<(), Self::Error> {
-        // Push the (frame-resolved) element type on top of the `len` elements;
-        // the VM's `AllocArray` pops it before draining the values, mirroring how
-        // `AllocInstance` consumes its leading type args.
         self.load_type(element_ty)?;
         self.emit(Instruction::AllocArray(len));
         Ok(())
@@ -3954,8 +3271,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
 
     fn alloc_uint8array(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         use std::fmt::Write;
-        // Store the byte data as a compile-time constant template, then deep-copy
-        // it to produce a mutable TLAB allocation (matching array literal semantics).
         let mut display = String::from("b\"");
         for b in bytes {
             write!(display, "\\x{b:02x}").unwrap();
@@ -3980,8 +3295,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
         value_ty: &TyTemplate,
         len: usize,
     ) -> Result<(), Self::Error> {
-        // Push key then value type on top of the entries; the VM's `AllocMap`
-        // pops value then key before processing the pairs.
         self.load_type(key_ty)?;
         self.load_type(value_ty)?;
         self.emit(Instruction::AllocMap(len));
@@ -4024,7 +3337,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn len_of_place(&mut self, place: &Place) -> Result<(), Self::Error> {
-        // MIR `Rvalue::Len` → dedicated ContainerLen opcode (no function call overhead).
         pull_semantics::walk_place_pull(self, place)?;
         self.emit(if self.thread_local(place) {
             Instruction::ContainerLenLocal
@@ -4036,11 +3348,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
 
     fn is_type(&mut self, test: &TypeTest) -> Result<(), Self::Error> {
         match test {
-            // ── Class check ──────────────────────────────────────────────────
-            // Every class (monomorphic `Foo`, concrete `Foo<int>`, or generic
-            // `Foo<T>`) is tested against the declaration lowering resolved.
-            // Non-empty args → `ClassWithTypeArgs` so the VM compares each arg
-            // invariantly; empty args → class-pointer identity.
             TypeTest::Class { class, args } => {
                 let (class_obj, class_name) = self.target.class_type_test_object(*class);
                 if args.is_empty() {
@@ -4060,9 +3367,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
                     self.set_operand(inst, OperandMeta::Const(format!("{class_name}<...>")));
                 }
             }
-            // Enum-pointer identity: `is Color` tests the value's enum object,
-            // so it discriminates `Color` from `Status` — the shared `ENUM`
-            // type tag cannot.
             TypeTest::Enum(enum_ref) => {
                 let (enum_obj, enum_name) = self.target.enum_type_test_object(*enum_ref);
                 let c = self.add_constant(ConstValue::Object(enum_obj));
@@ -4075,11 +3379,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn is_type_tag(&mut self, tag: i64) -> Result<(), Self::Error> {
-        // The proven coarse-tag test: identical `IsType`-against-`Int` bytecode
-        // to the tag checks `is_type` emits for realized leaves. The operand
-        // meta reproduces the strings the wildcarded container templates used
-        // to render (`_[]` / `map<_, _>`) so bytecode display stays stable
-        // across the `IsTypeTag` re-home; `PANIC` is a catch's panic test.
         let c = self.add_constant(ConstValue::Int(tag));
         let inst = self.emit(Instruction::IsType(c));
         let meta = match tag {
@@ -4115,8 +3414,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn load_current_package(&mut self) -> Result<(), Self::Error> {
-        // For per-package emit this is `0` (rewritten by the linker); for
-        // linked-program emit it is the final package ordinal.
         let ordinal = self.target.current_package_ordinal();
         let inst = self.emit(Instruction::LoadCurrentPackage(ordinal));
         self.set_operand(
@@ -4155,8 +3452,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn make_generic_function_from_value(&mut self, ntypeargs: usize) -> Result<(), Self::Error> {
-        // The callable value and `ntypeargs` `Object::Type` values are already
-        // on the stack (pushed by `walk_rvalue_pull`); just emit the opcode.
         let ntypeargs = u16::try_from(ntypeargs).expect("ntypeargs fits u16");
         self.emit(Instruction::MakeGenericFunctionFromValue { ntypeargs });
         Ok(())
@@ -4195,8 +3490,6 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
 }
 
 impl<T: EmitTarget> StackifyCodegen<'_, '_, T> {
-    /// `AllocInstance` for `class`: the `PullSink::alloc_class_instance`
-    /// implementation above and the field-copy-set route share it.
     fn alloc_instance_of(&mut self, class: TypeDefId, ntypeargs: u16) {
         let (class_obj_idx, class_name) = self.target.class_object(class);
         let inst = self.emit(Instruction::AllocInstance {
@@ -4240,8 +3533,6 @@ impl<T: EmitTarget> StackEffectSink for StackifyCodegen<'_, '_, T> {
     }
 }
 
-/// The coarse `IsType` type tag for a realized leaf type, or `None` for a type
-/// with no representable tag (classes take the pointer-identity path instead).
 fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
     match ty {
         RealizedTy::Int => Some(baml_type::typetag::INT),
@@ -4256,12 +3547,6 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
         RealizedTy::Function { .. } => Some(baml_type::typetag::FUNCTION),
         RealizedTy::Type => Some(baml_type::typetag::TYPE),
         RealizedTy::Uint8Array => Some(baml_type::typetag::UINT8ARRAY),
-        // A literal type has no type tag. Tags name base types, and a literal
-        // is a strict subset of its base, so its base's tag over-accepts every
-        // other inhabitant — `1` would admit any int. Literal membership is
-        // decided by `ConstValue::Literal` in `is_type` above, which never
-        // reaches here; returning `None` keeps that the only answer rather than
-        // leaving a wrong one for the next caller to find.
         RealizedTy::Literal(..) => None,
         RealizedTy::Tuple(..) => None,
         RealizedTy::Class(..)
@@ -4277,14 +3562,6 @@ fn realized_type_tag(ty: &RealizedTy) -> Option<i64> {
     }
 }
 
-// ============================================================================
-// Public Entry Points & Salsa PackageEmitTarget
-// ============================================================================
-
-/// Whether `term` is a call the emitter runs with `SysOp`: its callee is a
-/// function declared IO `rust function`, and its operands are that
-/// function's own layout (no checked layout, no trace, no leading type
-/// arguments).
 fn is_io_call<T: EmitTarget>(target: &T, term: &Terminator) -> bool {
     matches!(
         term,
@@ -4297,8 +3574,6 @@ fn is_io_call<T: EmitTarget>(target: &T, term: &Terminator) -> bool {
     )
 }
 
-/// Compile a MIR function body to bytecode using stackification over any
-/// Salsa-free [`EmitTarget`].
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn compile_mir_function_with<T: EmitTarget>(
     body: &MirFunctionBody,
@@ -4332,7 +3607,6 @@ pub(crate) fn compile_mir_function_with<T: EmitTarget>(
     f
 }
 
-/// Salsa-backed [`EmitTarget`] used by per-package [`crate::emit_package`].
 struct PackageEmitTarget<'db: 'ctx, 'ctx, 'obj, 'w> {
     lookup: &'ctx dyn BcuLookup<'db>,
     refs: &'obj mut PackageRefs<'w, 'db>,
@@ -4697,10 +3971,6 @@ impl EmitTarget for PackageEmitTarget<'_, '_, '_, '_> {
     }
 }
 
-/// Compile a MIR function body to bytecode using stackification (per-package Salsa lane).
-///
-/// This is the entry point for `emit_package`; delegates 100% of instruction
-/// selection to [`compile_mir_function_with`] via [`PackageEmitTarget`].
 #[expect(clippy::too_many_arguments)]
 #[allow(clippy::needless_pass_by_value)]
 pub(crate) fn compile_mir_function<'db: 'mir, 'mir>(
@@ -4850,11 +4120,6 @@ mod tests {
         );
     }
 
-    /// Pin `switch_discriminant_pulls` to each strategy's emitted pull count —
-    /// the contract the stack-carry simulation rejects candidates against. A
-    /// drift here (a strategy pulling more or less than reported) recreates
-    /// the stray-pop miscompile: pulls 2..N of an if-else chain popping
-    /// unrelated stack slots under a stack-carried discriminant.
     #[test]
     fn switch_discriminant_pull_counts_per_strategy() {
         use super::{MirSwitchKey, switch_discriminant_pulls};
@@ -4865,9 +4130,6 @@ mod tests {
                 .collect()
         };
 
-        // If-else chain (< 4 arms): one pull per emitted comparison; the
-        // exhaustive final arm is elided, and its no-comparison forms (no
-        // arms; a single exhaustive arm) pull zero times.
         assert_eq!(switch_discriminant_pulls(&arms(&[0, 1, 2]), false), 3);
         assert_eq!(switch_discriminant_pulls(&arms(&[0, 1, 2]), true), 2);
         assert_eq!(switch_discriminant_pulls(&arms(&[0, 1]), true), 1);
@@ -4875,9 +4137,7 @@ mod tests {
         assert_eq!(switch_discriminant_pulls(&arms(&[]), false), 0);
         assert_eq!(switch_discriminant_pulls(&arms(&[]), true), 0);
 
-        // Dense 4+ arms: jump table, single pull.
         assert_eq!(switch_discriminant_pulls(&arms(&[0, 1, 2, 3]), false), 1);
-        // Sparse 4+ arms: switch table, single pull.
         assert_eq!(
             switch_discriminant_pulls(&arms(&[10, 2000, 300_000, 40_000_000]), false),
             1

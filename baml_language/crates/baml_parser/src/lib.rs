@@ -1,22 +1,3 @@
-//! The BAML parser: a file's text to its typed [`baml_syntax`] tree.
-//!
-//! [`parse`] lexes, parses and returns the tree with every syntax error found.
-//! The tree is complete for any input — a required position the text does not
-//! fill is a `Missing`, tokens that fit no node are a `Bogus` — and both only
-//! ever appear alongside an error in [`Parse::errors`].
-//!
-//! A compile reads a file through the Salsa queries in [`queries`]:
-//! [`typed_tree`] and [`typed_parse_errors`] are cut off separately, so a
-//! change that leaves the errors alone re-runs nothing that read only them;
-//! [`tree_index`] adds the parent and owner links the IDE navigates with.
-//!
-//! Organization: `cursor` is the read head over the tokens, `sink` the arenas
-//! and diagnostics being produced, `parser` the combinators that need both.
-//! The grammar itself is free functions and `Parse` impls over `p` in
-//! `items`, `types`, `expr`, `stmts`, `patterns` and `templates`, with the
-//! pure lookaheads in `lookahead`; it cannot reach the cursor's position or
-//! the sink's output except through their APIs.
-
 use baml_syntax::{
     complete::CompleteTree,
     nodes::{Arenas, FileTree},
@@ -43,7 +24,6 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-/// A parsed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Parse {
@@ -51,7 +31,6 @@ pub struct Parse {
     pub errors: Vec<ParseError>,
 }
 
-/// Parse `text` completely.
 pub fn parse(text: &str) -> Parse {
     let input = cursor::Input::new(text);
     let mut arenas = Arenas::default();

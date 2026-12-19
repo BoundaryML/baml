@@ -22,14 +22,12 @@ const PromptPreview = () => {
   const handleResize = () => {
     if (ref.current) {
       if (areTestsRunning) {
-        // expand the test panel to 70% of the height
         console.log('ref.current.getSize()', ref.current.getSize());
         if (ref.current.getSize() < 30) {
           console.log('resizing to 70');
           ref.current.resize(70);
         }
       } else {
-        // ref.current.resize(20);
       }
     }
   };

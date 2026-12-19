@@ -1,7 +1,3 @@
-// Cyclic churn (from the native-bench cyclic_churn case): 64 requests, each
-// building a graph of 256 nodes with a ring edge, a chord and a parent
-// pointer, so every node is on a cycle; walked once and dropped. Under
-// reference counting this garbage is reclaimed only by cycle collection.
 class Node {
   id: int
   value: int

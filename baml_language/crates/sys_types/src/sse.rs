@@ -1,33 +1,18 @@
-//! Incremental SSE (Server-Sent Events) parser.
-//!
-//! Parses raw bytes into SSE events per the W3C spec:
-//! - Fields: `event`, `data`, `id`, `retry`
-//! - Events are delimited by blank lines (double newline)
-//! - Lines starting with `:` are comments (ignored)
-
-/// A single Server-Sent Event.
 #[derive(Debug, Clone)]
 pub struct SseEvent {
-    /// Event type (e.g., "message", "error").
     pub event: String,
-    /// Event data payload.
     pub data: String,
-    /// Optional event ID.
     pub id: Option<String>,
 }
 
 impl SseEvent {
-    /// Bytes the event holds beyond its own size.
     pub fn retained_bytes(&self) -> usize {
         self.event.capacity() + self.data.capacity() + self.id.as_ref().map_or(0, String::capacity)
     }
 }
 
-/// Incremental SSE parser that buffers incomplete lines.
 pub struct SseParser {
-    /// Buffered bytes from incomplete lines.
     buffer: Vec<u8>,
-    /// Current event being assembled.
     event_type: String,
     data_lines: Vec<String>,
     id: Option<String>,
@@ -43,13 +28,11 @@ impl SseParser {
         }
     }
 
-    /// Feed raw bytes into the parser and return any complete events.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         self.buffer.extend_from_slice(chunk);
 
         let mut events = Vec::new();
 
-        // Process complete lines (terminated by \n or \r\n or \r)
         loop {
             let line_end = self.find_line_end();
             let Some((end_pos, skip)) = line_end else {
@@ -60,7 +43,6 @@ impl SseParser {
             self.buffer.drain(..end_pos + skip);
 
             if line.is_empty() {
-                // Blank line = dispatch event if we have data
                 if !self.data_lines.is_empty() {
                     let data = self.data_lines.join("\n");
                     events.push(SseEvent {
@@ -76,10 +58,8 @@ impl SseParser {
                 }
                 self.event_type.clear();
             } else if line.starts_with(':') {
-                // Comment, ignore
             } else if let Some(colon_pos) = line.find(':') {
                 let field = &line[..colon_pos];
-                // Skip optional space after colon
                 let value_start = if line.as_bytes().get(colon_pos + 1) == Some(&b' ') {
                     colon_pos + 2
                 } else {
@@ -93,12 +73,11 @@ impl SseParser {
                     "id" if !value.contains('\0') => {
                         self.id = Some(value.to_string());
                     }
-                    "id" => {}    // NUL-containing IDs ignored per WHATWG spec
-                    "retry" => {} // Ignored for now
-                    _ => {}       // Unknown fields ignored per spec
+                    "id" => {}
+                    "retry" => {}
+                    _ => {}
                 }
             } else {
-                // Field with no value (e.g., "data" alone = "data:")
                 match line.as_str() {
                     "data" => self.data_lines.push(String::new()),
                     "event" => self.event_type.clear(),
@@ -111,22 +90,12 @@ impl SseParser {
         events
     }
 
-    /// Flush any pending event at end-of-stream.
-    ///
-    /// Per the WHATWG SSE spec, when the stream closes the parser should
-    /// behave as if a final newline was received: a partial trailing line is
-    /// processed, then any buffered event is dispatched even without the
-    /// usual trailing blank line.
     pub fn finish(&mut self) -> Vec<SseEvent> {
-        // Treat any remaining bytes as a complete line by appending a newline,
-        // then run the standard parser to consume it.
         if !self.buffer.is_empty() {
             self.buffer.push(b'\n');
         }
         let mut events = self.feed(&[]);
 
-        // After processing the last line, an event may still be buffered in
-        // `data_lines` if no terminating blank line was seen.
         if !self.data_lines.is_empty() {
             let data = self.data_lines.join("\n");
             events.push(SseEvent {
@@ -144,8 +113,6 @@ impl SseParser {
         events
     }
 
-    /// Find the end of the next line in the buffer.
-    /// Returns `(end_position, bytes_to_skip_for_delimiter)`.
     fn find_line_end(&self) -> Option<(usize, usize)> {
         let bytes = self.buffer.as_slice();
         for (i, &b) in bytes.iter().enumerate() {
@@ -153,12 +120,10 @@ impl SseParser {
                 return Some((i, 1));
             }
             if b == b'\r' {
-                // Hold a trailing '\r' so a split CRLF can be recognized correctly.
                 if i + 1 == bytes.len() {
                     return None;
                 }
 
-                // \r\n or bare \r
                 let skip = if bytes.get(i + 1) == Some(&b'\n') {
                     2
                 } else {
@@ -177,11 +142,8 @@ impl Default for SseParser {
     }
 }
 
-/// The content type of a binary AWS event stream (Bedrock `ConverseStream`).
 pub const AWS_EVENTSTREAM_CONTENT_TYPE: &str = "application/vnd.amazon.eventstream";
 
-/// A streaming body that could not be decoded. Only an AWS event stream can
-/// be malformed: text SSE has no invalid input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamDecodeError(pub String);
 
@@ -193,20 +155,6 @@ impl std::fmt::Display for StreamDecodeError {
 
 impl std::error::Error for StreamDecodeError {}
 
-/// Decodes a streaming response body into events, chosen by the response's
-/// `content-type`: an AWS event stream is decoded frame by frame (the
-/// `aws-smithy-eventstream` fork), anything else as text SSE.
-///
-/// An event-stream message becomes one [`SseEvent`], so it flows through the
-/// same buffer, handle and `SseStream.next()` batches as text SSE:
-///
-/// * `:message-type` `event` → `event` is the `:event-type` header
-///   (`contentBlockDelta`, `messageStop`, …), `data` the payload.
-/// * `:message-type` `exception` → `event` is `exception:` plus the
-///   `:exception-type` header (`exception:throttlingException`), `data` the
-///   payload (a JSON `{"message": …}` object).
-/// * `:message-type` `error` → `event` is `error:` plus the `:error-code`
-///   header, `data` the `:error-message` header.
 pub enum StreamDecoder {
     Sse(SseParser),
     AwsEventStream(aws_smithy_eventstream::frame::MessageFrameDecoder),
@@ -227,7 +175,6 @@ impl StreamDecoder {
         }
     }
 
-    /// Feed raw bytes and return any complete events.
     pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, StreamDecodeError> {
         match self {
             Self::Sse(parser) => Ok(parser.feed(chunk)),
@@ -240,7 +187,6 @@ impl StreamDecoder {
         }
     }
 
-    /// Flush at end of stream.
     pub fn finish(&mut self) -> Result<Vec<SseEvent>, StreamDecodeError> {
         match self {
             Self::Sse(parser) => Ok(parser.finish()),
@@ -314,7 +260,7 @@ mod tests {
     fn test_incremental_parsing() {
         let mut parser = SseParser::new();
         let events1 = parser.feed(b"data: hel");
-        assert_eq!(events1.len(), 0); // Incomplete line
+        assert_eq!(events1.len(), 0);
 
         let events2 = parser.feed(b"lo\n\n");
         assert_eq!(events2.len(), 1);
@@ -528,7 +474,6 @@ mod tests {
         let events = parser.feed(b"id: 1\ndata: a\n\ndata: b\n\n");
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].id, Some("1".to_string()));
-        // Per WHATWG spec, id persists until next id: field.
         assert_eq!(events[1].id, Some("1".to_string()));
     }
 
@@ -544,7 +489,6 @@ mod tests {
     #[test]
     fn test_id_with_null_byte_ignored() {
         let mut parser = SseParser::new();
-        // NUL-containing id: field is ignored per WHATWG spec.
         let events = parser.feed(b"id: abc\x00def\ndata: hello\n\n");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].id, None);

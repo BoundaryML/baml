@@ -1,9 +1,3 @@
-//! The common commit point for named functions, methods and callable entries.
-//!
-//! Target resolution, argument conversion and generic narrowing finish before
-//! constructing prepared state. Admission consumes that state exactly once.
-//! Defaults, hooks, finalizers and target code run only in active execution.
-
 use std::sync::Arc;
 
 use bex_vm_types::{HeapPtr, RealizedTy, Value};
@@ -18,14 +12,11 @@ use crate::{
     LogCaptureContext, RootCallWork, ThreadOutcome, logger::TraceLogger, thread::BexThread,
 };
 
-/// Absolute runtime-monotonic time. Never reconstructed from a relative
-/// timeout when an invocation crosses a callback or execution boundary.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InvocationDeadline {
     at: Instant,
 }
 
-/// One clock domain per runtime, shared by all host entries and callbacks.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InvocationClock {
     epoch: Instant,
@@ -83,9 +74,6 @@ impl InvocationDeadline {
         tokio::time::sleep_until(self.at).await;
         #[cfg(target_arch = "wasm32")]
         {
-            // Keep JS timers on the local executor. The outer future holds
-            // only Send channel state (VmSpawner requires Send). Dropping
-            // this waiter stops and releases the local timer.
             let (finished, wait) = tokio::sync::oneshot::channel();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             wasm_bindgen_futures::spawn_local(async move {
@@ -93,8 +81,6 @@ impl InvocationDeadline {
                     while !self.is_expired() {
                         let remaining = self.at.saturating_duration_since(Instant::now());
                         let millis = remaining.as_nanos().div_ceil(1_000_000);
-                        // Round up and recheck the absolute clock. JS timers
-                        // use signed milliseconds, so long waits need chunks.
                         let millis = u32::try_from(millis.min(i32::MAX as u128))
                             .expect("bounded timer delay");
                         gloo_timers::future::TimeoutFuture::new(millis).await;
@@ -112,20 +98,12 @@ impl InvocationDeadline {
     }
 }
 
-/// Fully resolved VM inputs, still without an active call or VM entry frame.
-///
-/// The private preparation path holds the heap permit until admission and
-/// entry setup, without yielding between them. This pins every raw VM value;
-/// no unrooted inputs cross a GC safepoint.
 pub(super) struct PreparedInvocation {
     pub runtime: Arc<BexEngine>,
     pub thread: ActiveHeapPermit<BexThread>,
     pub entry_ptr: HeapPtr,
     pub vm_args: Vec<Value>,
     pub type_args: IndexMap<String, RealizedTy>,
-    /// The call's declared return and throws types, held across the run: a
-    /// runtime declaration either names is rooted, since a collection may
-    /// move it while the permit is released.
     pub return_type: crate::hydrate::HeldTy,
     pub throws_type: Option<crate::hydrate::HeldTy>,
     pub host_call_id: CallId,
@@ -150,10 +128,7 @@ impl PreparedInvocation {
     }
 }
 
-/// Committed execution. Its registration lives through the actual VM result,
-/// including cleanup, and is released on normal return or panic unwind.
 pub(super) struct ActiveInvocation {
-    // Drop VM inputs/permit before releasing execution ownership.
     prepared: PreparedInvocation,
     registration: RootCallWork,
 }
@@ -189,10 +164,7 @@ impl ActiveInvocation {
                 .vm
                 .set_entry_point_with_type_args(entry_ptr, &vm_args, type_args);
             runtime.record_invocation_frame(host_call_id, &thread);
-            // Entry setup roots the target, arguments and type values before
-            // parking. GC may execute finalizers, so it belongs after admission.
             drop(vm_args);
-            // Converting the arguments allocated on this thread's account.
             thread.vm.tlab.flush_alloc_debt();
             let finalizer_id = thread.finalizer_id;
             let inactive = thread.release();
@@ -221,7 +193,6 @@ impl ActiveInvocation {
         #[cfg(target_arch = "wasm32")]
         let result = execution.await;
 
-        // No heap permit remains; host release callbacks may safely run.
         bex_external_types::host_value::host_release_dispatch::drain();
         drop(registration);
 
@@ -405,8 +376,6 @@ mod tests {
         assert!(matches!(result, Err(EngineError::TypeMismatch { message })
             if message.contains("cannot start an independent invocation")));
         assert_eq!(engine.active_call_count(), 0);
-        // Rejection neither refunds the original attachment nor consumes the
-        // authorized continuation's opportunity to create the operation span.
         assert!(reserved.attach(engine.trace_scope).is_err());
         assert_eq!(forwarded.materialize(engine.trace_scope), Ok(id));
     }
@@ -429,7 +398,6 @@ mod tests {
             reserved.validate(engine.trace_scope),
             Err(bex_vm_types::trace::ReservationError::AlreadyAttached)
         );
-        // Defaults have not run. Their later failure cannot refund admission.
         assert!(active.execute().await.unwrap().value.is_err());
         assert_eq!(engine.active_call_count(), 0);
         assert!(reserved.validate(engine.trace_scope).is_err());
@@ -497,7 +465,6 @@ mod tests {
         input.cancel();
         assert!(state.is_cancelled());
         state.cancelled().await;
-        // Retention does not hold a VM heap permit or a running-work guard.
         let parked = engine.heap_permit_manager.request_park().await;
         drop(parked);
         tokio::time::timeout(std::time::Duration::from_secs(5), engine.shutdown())
@@ -608,7 +575,6 @@ mod tests {
         assert!(active.prepared.thread.vm_thread_cancel().is_cancelled());
         assert!(!input.is_cancelled());
         assert!(!sibling.thread.vm_thread_cancel().is_cancelled());
-        // Release the first preparation permit before the sibling's GC point.
         drop(active);
         let result = sibling.admit().unwrap().execute().await.unwrap().value;
         assert_eq!(result.unwrap(), crate::BexExternalValue::Int(42));
@@ -656,9 +622,6 @@ mod tests {
             .cancel_function_call(active.prepared.host_call_id)
             .unwrap();
         assert!(active.prepared.thread.vm_thread_cancel().is_cancelled());
-        // Cancellation is a request until a runtime checkpoint delivers it.
-        // A body that completes without another checkpoint owns its result;
-        // adapters must not reinterpret it by checking a token afterward.
         assert_eq!(
             active.execute().await.unwrap().value.unwrap(),
             crate::BexExternalValue::Int(42)
@@ -750,8 +713,6 @@ mod tests {
             engine.invocation_state(active.prepared.host_call_id),
             Err(EngineError::FunctionCallNotFound { .. })
         ));
-        // This fixture captures without driving execute(), so publish the
-        // frame that execution installs before any callback can capture it.
         engine.record_invocation_frame(active.prepared.host_call_id, &active.prepared.thread);
         let spawner = Arc::new(crate::InvocationSpawner {
             capture: crate::InvocationCapture {

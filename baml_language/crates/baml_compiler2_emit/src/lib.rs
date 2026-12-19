@@ -1,7 +1,3 @@
-//! Code generation for BAML (compiler2 pipeline).
-//!
-//! Compiles MIR2 to bytecode for the BAML VM using stackification.
-
 mod analysis;
 mod emit;
 mod items;
@@ -33,81 +29,34 @@ pub use refs::{
     extern_function_coords, function_identity, function_path, impl_body_path, item_path,
 };
 
-/// Read-only snapshot of class field metadata: a class's fields (name +
-/// type, in field order) by the class's identity.
-///
-/// Built once from the declarations (`layout::class_fields`) before function
-/// bodies are compiled, so codegen resolves field names and types without
-/// reading the object pool (a hard requirement for parallel emit, whose
-/// workers compile against fragment pools that don't contain the
-/// pre-existing objects).
 pub(crate) type ClassFieldSnapshot<'db> = HashMap<
     baml_compiler2_hir_ty::extern_loc::ClassRef<'db>,
     Vec<(String, baml_type::RuntimeTy<baml_type::DeclName>)>,
 >;
 
-/// Context for MIR codegen.
 pub(crate) struct MirCodegenContext<'db, 'ctx, 'obj, 'w> {
-    /// The BCU lookup resolver through which all module-local ids and spans
-    /// resolve to compiler declarations and source locations.
     pub lookup: &'ctx dyn BcuLookup<'db>,
-    /// The resolution surface every declaration reference goes through
-    /// ([`refs::PackageRefs`]); built once per pass, it outlives the body.
     pub refs: &'obj mut refs::PackageRefs<'w, 'db>,
     pub class_fields: &'ctx ClassFieldSnapshot<'db>,
     pub objects: &'obj mut ObjectPool,
-    /// Program-absolute index of `objects[0]`: 0 when `objects` is the whole
-    /// program pool (serial emit), or the unit's code-bucket base when it is a
-    /// worker-local fragment pool (parallel body emit).
     pub objects_base: usize,
-    /// Maps MIR lambda index → `ObjectPool` index of the compiled lambda `Function`.
-    /// Parallel to `lambda_names`. Empty for non-lambda functions.
     pub lambda_object_indices: &'ctx [usize],
-    /// Lambda debug names, parallel to `lambda_object_indices`.
     pub lambda_names: &'ctx [String],
-    /// Capture slots whose cells may be touched by spawned code.
     pub spawn_capture_indices: &'ctx HashSet<usize>,
-    /// Type parameter names in declaration order for the current function.
     pub type_param_names: &'ctx [String],
 }
 
-/// Database trait for compiler2 emit queries.
 #[salsa::db]
 pub trait Db: baml_compiler2_mir::Db {
-    /// Mint an owned database handle that shares this database's storage, for
-    /// MOVING into a worker thread.
-    ///
-    /// Parallel body emission (`emit_bodies_parallel`, after `lower_package`
-    /// builds the package's `BcuModule`) clones one handle per worker thread on
-    /// the calling thread — the database type is expected to be `Send` but not
-    /// `Sync`, so workers can never share `&db`. All clones share one salsa
-    /// memo table (the rust-analyzer concurrency model), so a query computed by
-    /// one worker is a cache hit for the rest.
-    ///
-    /// The default returns `None`, which keeps body emission serial on the
-    /// calling thread. `ProjectDatabase` overrides this with `Clone` (an `Arc`
-    /// bump).
     fn parallel_db_handle(&self) -> Option<Box<dyn Db + Send>> {
         None
     }
 }
 
-/// Errors that can occur during bytecode generation.
 #[derive(Debug)]
 pub enum LoweringError {
-    /// An internal invariant was violated during lowering/decomposition/linking
-    /// (a compiler bug), carrying a diagnostic message.
     Internal(String),
-    /// The incremental (dirty-only) reuse path cannot reuse the cached image for
-    /// this project. Raised in two cases: a caller-clean file is missing from
-    /// `prev_units` (a corrupt / stale cached image); or a dirty top-level `let`
-    /// initializer interns a generic-function value already owned by a clean file
-    /// (the design §9 R1 tail edge). Not a compiler fault: callers silently fall
-    /// back to a full compile, which is byte-identical.
     ReuseUnsupported(String),
-    /// A package that is not part of baml has Rust functions, which bytecode
-    /// cannot call. Holds the package's name, if it has one: only the project
-    /// being compiled can be without.
     RustNeedsNative(Option<String>),
 }
 
@@ -137,13 +86,7 @@ impl std::error::Error for LoweringError {}
 
 pub use bex_vm_types::Program as ProgramAlias;
 
-/// The conservative source-content identity of `root`'s program file set
-/// (profiling streams spec §2.3): any byte change in any project file, or a
-/// compiler version change, yields a new hash. Stdlib stubs are excluded —
-/// they are a compiler-build constant already covered by the version input.
 pub fn project_source_content_hash(db: &dyn crate::Db, root: baml_base::SourceRoot) -> [u8; 32] {
-    // Each file is named by how the root reaches its package and where it is
-    // in that package, so the hash is the same wherever the project is.
     let files = world_files(db, root)
         .iter()
         .map(|&file| (file, file.source_root(db)))
@@ -158,10 +101,6 @@ pub fn project_source_content_hash(db: &dyn crate::Db, root: baml_base::SourceRo
     bex_vm_types::identity::program_content_hash(files)
 }
 
-/// What tells a file from every other of its program: the number of edges
-/// that lead to its package, each edge's length and name, then its path. An
-/// edge and a file can hold any separator, so joining them with one would let
-/// two files share a name.
 fn content_hash_path(package: &baml_type::wire::EdgePath, path: &baml_base::SourcePath) -> Vec<u8> {
     let length = |of: usize| u64::try_from(of).unwrap_or(u64::MAX).to_be_bytes();
     let mut out = length(package.0.len()).to_vec();
@@ -192,9 +131,6 @@ mod content_hash_tests {
     }
 }
 
-/// Stamp signature metadata onto a compiled `Function` — the single writer
-/// for both top-level declarations and lambdas (metadata recorded on
-/// `MirFunction::signature`).
 fn apply_signature_metadata<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     f: &mut Function,
@@ -239,9 +175,6 @@ fn apply_signature_metadata<'db>(
     f.display_return_type.clone_from(&sig.display_return_type);
 }
 
-/// Build a table of byte offsets where each line starts in the source text.
-///
-/// Returns `[0, offset_of_line_2, offset_of_line_3, ...]`.
 #[allow(clippy::cast_possible_truncation)]
 fn build_line_starts(text: &str) -> Vec<u32> {
     let mut starts = vec![0u32];
@@ -283,9 +216,6 @@ fn collect_lambda_capture_infos(
                 continue;
             };
 
-            // A capture is shared with a task when this body spawns something
-            // reaching its cell, or when it forwards one of this body's own
-            // captures that an enclosing body already shares.
             for (capture_idx, capture) in captures.iter().enumerate() {
                 let (Operand::Copy(place) | Operand::Move(place)) = capture else {
                     continue;
@@ -304,8 +234,6 @@ fn collect_lambda_capture_infos(
     infos
 }
 
-/// Convert a package-lowering [`MirInternalError`](baml_compiler2_mir::MirInternalError)
-/// into a [`LoweringError`], located by file and line when a span is present.
 pub fn package_lowering_error(
     db: &dyn baml_compiler2_mir::Db,
     root: baml_base::SourceRoot,
@@ -328,18 +256,12 @@ pub fn package_lowering_error(
     LoweringError::Internal(format!("lowering package ({at}): {error}"))
 }
 
-/// Interning table for pooled `Object::GenericFunction`s, keyed by
-/// `(function_slot, type_args)` with $O(1)$ lookup/insert. Mirrors the serial
-/// `emit_constant` scan's equality exactly: same `function` slot and `==` on
-/// the `type_args` slice, first pooled match wins.
 #[derive(Default)]
 struct GenericFunctionInterner {
     entries: HashMap<(usize, Box<[bex_vm_types::RealizedTy]>), usize>,
 }
 
 impl GenericFunctionInterner {
-    /// Return `Some(existing)` if `gf` is already interned; otherwise record
-    /// `idx` in a single probe and return `None`.
     fn get_or_insert(&mut self, gf: &bex_vm_types::GenericFunction, idx: usize) -> Option<usize> {
         match self
             .entries
@@ -354,10 +276,6 @@ impl GenericFunctionInterner {
     }
 }
 
-/// Build the callable `Function` object for a builtin, or `None` for the
-/// kinds that never become callable objects: intrinsics (call sites lower to
-/// `StatementKind::Intrinsic`) and BEP-034 `__await_any` (call sites lower to
-/// a `Terminator::AwaitAny` suspend point).
 pub(crate) fn builtin_emit_function(
     kind: BuiltinKind,
     identity: bex_vm_types::types::FunctionIdentity,
@@ -373,13 +291,10 @@ pub(crate) fn builtin_emit_function(
         }
         BuiltinKind::Vm => FunctionKind::NativeUnresolved,
     };
-    // `rust function` bodies dispatch through the codegen-produced native
-    // tables, KEYED on `native_path` (`native_key_for`'s codegen-lockstep
-    // spelling); `fq_name` is the display name and need not coincide.
     let native_key = matches!(kind, FunctionKind::NativeUnresolved).then(|| native_path.into());
     Some(Function {
         identity,
-        source_file: String::new(), // builtins have no source file
+        source_file: String::new(),
         docstring: None,
         arity,
         real_local_count: 0,
@@ -410,17 +325,6 @@ pub(crate) fn builtin_emit_function(
     })
 }
 
-/// Returns `true` when `mir` is a stdlib inline-MIR (`//baml:trust_me_bro`)
-/// wrapper around an inline heap op (`Rvalue::Heap`) that makes no
-/// `HeapCall`/BAML/virtual/indirect calls of its own.
-///
-/// Such wrappers replaced synchronous `rust function` builtins (which never
-/// produced telemetry frames because `FunctionKind != Bytecode`). Setting
-/// `Function::trace_passthrough` at emit time preserves that observability
-/// contract at O0/O1 without setting `mir.trace_passthrough` (which would
-/// prevent O2 inlining). Suspending/fallible `Terminator::HeapCall` wrappers
-/// (such as `baml.sys._sleep`) must NOT be marked passthrough so their
-/// frames remain visible to telemetry wait attribution.
 pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool {
     let baml_compiler2_mir::MirFunctionKind::Bytecode(body) = &mir.kind else {
         return false;
@@ -453,9 +357,6 @@ pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool 
     has_heap_op
 }
 
-/// Fill a compiled function's signature, throws, origin, and LLM metadata
-/// from its lowered [`MirFunction`](baml_compiler2_mir::MirFunction) — the
-/// Pass-4 tail shared by the serial and parallel passes.
 fn attach_function_metadata<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     mir: &baml_compiler2_mir::MirFunction,
@@ -480,10 +381,6 @@ fn attach_function_metadata<'db>(
     });
 }
 
-/// Compile a flat list of lambda `MirFunction`s into bytecode `Function` objects
-/// and register them in `objects`.  Returns a parallel `Vec<(obj_idx, name)>`
-/// that can be used to build `lambda_object_indices` and `lambda_names` for the
-/// parent function's `MirCodegenContext`.
 #[allow(clippy::too_many_arguments)]
 fn compile_lambdas<'db>(
     lookup: &dyn BcuLookup<'db>,
@@ -511,12 +408,9 @@ fn compile_lambdas<'db>(
             .expect("lambda MirFunction carries synthetic identity metadata");
         let lambda_callee = InlineCallee::synthetic(parent_callee.clone(), kind, ordinal);
         let identity = refs::function_identity(lookup, &lambda_callee);
-        // The operand metadata spells the closure as its identity renders with
-        // no package segment — the historical `.<lambda(parent, i)>`.
         let lambda_name = identity.render(None);
         let obj_idx = match &lambda.kind {
             MirFunctionKind::Bytecode(body) => {
-                // Recursively compile any nested lambdas within this lambda.
                 let nested_info = compile_lambdas(
                     lookup,
                     &lambda_callee,
@@ -561,11 +455,6 @@ fn compile_lambdas<'db>(
                     opt,
                 );
                 f.source_file = source_file.to_string();
-                // Stamp the runtime signature `lower_lambda` recorded — the
-                // same struct and writer as a top-level declaration (lambdas
-                // have no TIR `func_data` to read from). Closure values
-                // otherwise carry no signature, which BEP-062's
-                // `reflect.signature` / `reflect.call_any` consume.
                 if let Some(sig) = &lambda.signature {
                     apply_signature_metadata(lookup, &mut f, sig, &mut *refs);
                 }
@@ -574,7 +463,6 @@ fn compile_lambdas<'db>(
                 idx
             }
             MirFunctionKind::Builtin { .. } => {
-                // Builtins can't be lambdas — skip.
                 continue;
             }
         };
@@ -602,7 +490,6 @@ mod tests {
     pub(crate) struct TestDb {
         storage: salsa::Storage<TestDb>,
         next_file_id: AtomicU32,
-        /// Present from construction (`Default` fills them in immediately).
         roots: Option<SourceRootTable>,
         workspace: Option<SourceRoot>,
     }
@@ -641,13 +528,11 @@ mod tests {
     }
 
     impl TestDb {
-        /// The workspace root every test file lands on.
         pub(crate) fn workspace(&self) -> SourceRoot {
             self.workspace
                 .expect("workspace root present from construction")
         }
 
-        /// Add a workspace file (registered on the workspace root).
         pub(crate) fn add_file(&mut self, path: &str, content: &str) -> SourceFile {
             let path = SourcePath::new(path).expect("a path within the package");
             let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
@@ -677,8 +562,6 @@ mod tests {
 
     #[salsa::db]
     impl Db for TestDb {}
-
-    // ── parse_string_attr_value ─────────────────────────────────────────
 
     #[test]
     fn parse_regular_string() {
@@ -737,16 +620,11 @@ mod tests {
 
     #[test]
     fn parse_malformed_returns_none() {
-        // Unclosed quote: just a bare "
         assert_eq!(parse_string_attr_value("\"unclosed"), None);
     }
 
     #[test]
     fn function_metadata_reports_defaulted_params() {
-        // A real parsed function, not a fabricated item tree: the firewall
-        // queries this flows through (`function_in_scope_generic_param_bounds`
-        // → `function_data`) are total over Locs minted from a real tree, and
-        // panic on ids that were never allocated.
         let mut db = TestDb::default();
         let file = db.add_file(
             "test.baml",
@@ -781,9 +659,6 @@ mod tests {
         assert_eq!(metadata.param_has_default, vec![false, true, false]);
     }
 
-    // ── build_interface_def ─────────────────────────────────────────────
-
-    /// Build the runtime signature for the single interface declared in `source`.
     fn interface_def_for(source: &str, name: &str) -> bex_vm_types::types::InterfaceDef {
         let mut db = TestDb::default();
         let file = db.add_file("test.baml", source);
@@ -819,8 +694,6 @@ mod tests {
         )
     }
 
-    /// A declaration is described symbolically — `Self.Item` stays an associated
-    /// projection rather than being dropped for want of a receiver to substitute.
     #[test]
     fn interface_def_keeps_self_projections() {
         let def = interface_def_for(
@@ -847,8 +720,6 @@ mod tests {
         );
     }
 
-    /// Every declared parameter occupies its position: a signature's positional
-    /// layout is only meaningful if no parameter can silently vanish from it.
     #[test]
     fn interface_def_keeps_every_parameter_position() {
         let def = interface_def_for(
@@ -874,7 +745,6 @@ mod tests {
         assert!(matches!(put.args[2], bex_vm_types::RuntimeTy::Int));
     }
 
-    /// A `requires` clause is recorded even when it projects through `Self`.
     #[test]
     fn interface_def_keeps_self_projecting_requires() {
         let def = interface_def_for(

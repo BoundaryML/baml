@@ -9,10 +9,6 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// Image, Audio, Video, and Pdf are owned BAML media values. Copies of one Go
-// value share the same underlying handle safely. The handle remains live until
-// the last copy becomes unreachable; values may be passed back into BAML any
-// number of times because each call serializes the canonical media payload.
 type Image struct{ media mediaValue }
 type Audio struct{ media mediaValue }
 type Video struct{ media mediaValue }
@@ -56,8 +52,6 @@ func ownOutboundHandles(value *cffi.BamlOutboundValue) *resultOwner {
 	return ownOutboundHandleKeys(appendOutboundHandles(nil, value))
 }
 
-// ownOutboundHandleKeys owns one engine reference per entry of keys: a key
-// that occurs twice was transferred twice.
 func ownOutboundHandleKeys(keys []uint64) *resultOwner {
 	if len(keys) == 0 {
 		return nil
@@ -92,11 +86,6 @@ func finalizeResultOwner(owner *resultOwner) {
 	owner.keys = nil
 }
 
-// appendOutboundHandles appends the engine references value transfers to
-// Go, once per occurrence: every engine handle, every live head of a returned
-// `type` value, and the pin of every host-value handle. A host key is Go's
-// own registration; its pin is the engine's hold on it, which keeps the key
-// registered until the owner releases the pin.
 func appendOutboundHandles(keys []uint64, value *cffi.BamlOutboundValue) []uint64 {
 	stack := []*cffi.BamlOutboundValue{value}
 	for len(stack) > 0 {
@@ -230,8 +219,6 @@ func validateNativeMediaBuffer(hasPointer bool, length uint64) error {
 }
 
 func mediaConstructorKind(kind mediaKind) cffi.MediaTypeEnum {
-	// The constructor ABI shares MediaTypeEnum's historical order, in which
-	// PDF precedes Video. BamlTyMediaKind uses the semantic order below.
 	switch kind {
 	case mediaKindImage:
 		return cffi.MediaTypeEnum_IMAGE
@@ -305,9 +292,6 @@ func constructMedia(operation mediaConstructor, kind mediaKind, value string, mi
 	return adoptMedia(operation, kind, key, handleType, err)
 }
 
-// constructFileContentMedia builds media from base64 content that was read
-// from file: named by its base name, with the MIME type it implies unless
-// one is given. Reads nothing.
 func constructFileContentMedia(kind mediaKind, file string, base64 string, mimeType *string) (mediaValue, error) {
 	operation := mediaFromFileContent
 	for _, input := range []string{file, base64} {
@@ -325,7 +309,6 @@ func constructFileContentMedia(kind mediaKind, file string, base64 string, mimeT
 	return adoptMedia(operation, kind, key, handleType, err)
 }
 
-// adoptMedia takes ownership of a handle a native constructor returned.
 func adoptMedia(operation mediaConstructor, kind mediaKind, key uint64, handleType cffi.BamlHandleType, err error) (mediaValue, error) {
 	if err != nil {
 		return mediaValue{}, err
@@ -384,7 +367,7 @@ func (media mediaValue) input(kind mediaKind) Input {
 	}
 	handle := media.handle
 	return Input{deferred: &inputEncoder{encode: func(transaction *inputTransaction) (*cffi.InboundValue, error) {
-		_ = transaction // media is serialized data; no handle lifetime transfers.
+		_ = transaction
 		payload := &cffi.BamlValueMedia{Media: mediaConstructorKind(kind)}
 		mimeType, err := accessInboundMedia(mediaMIMEType, handle.key, handle.handleType)
 		if err != nil {
@@ -406,7 +389,6 @@ func (media mediaValue) input(kind mediaKind) Input {
 			if base64 == nil {
 				return nil, fmt.Errorf("BAML media value has no portable payload")
 			}
-			// Content read from a file keeps the file's name.
 			name, err := accessInboundMedia(mediaName, handle.key, handle.handleType)
 			if err != nil {
 				return nil, err
@@ -433,9 +415,6 @@ func (media mediaValue) access(kind mediaKind, operation mediaAccessor) (*string
 	return value, err
 }
 
-// mediaFromFile calls from_file of the BAML media class for kind. Reading a
-// file is the engine's work: nothing in this package or the native library
-// reads one.
 func mediaFromFile(kind mediaKind, file string, mimeType *string) (Value, error) {
 	return Call(context.Background(), mediaClassName(kind)+".from_file", map[string]Input{
 		"file":      String(file),
@@ -464,10 +443,6 @@ func NewImageFromUrl(value string, mimeType *string) (Image, error) {
 	return newImage(mediaFromURL, value, mimeType)
 }
 
-// NewImageFromFile reads the file now, through the BAML function
-// baml.media.Image.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
 func NewImageFromFile(value string, mimeType *string) (Image, error) {
 	result, err := mediaFromFile(mediaKindImage, value, mimeType)
 	if err != nil {
@@ -476,9 +451,6 @@ func NewImageFromFile(value string, mimeType *string) (Image, error) {
 	return result.Image()
 }
 
-// NewImageFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
 func NewImageFromFileContent(file string, base64 string, mimeType *string) (Image, error) {
 	media, err := constructFileContentMedia(mediaKindImage, file, base64, mimeType)
 	return Image{media: media}, err
@@ -490,10 +462,6 @@ func NewAudioFromUrl(value string, mimeType *string) (Audio, error) {
 	return newAudio(mediaFromURL, value, mimeType)
 }
 
-// NewAudioFromFile reads the file now, through the BAML function
-// baml.media.Audio.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
 func NewAudioFromFile(value string, mimeType *string) (Audio, error) {
 	result, err := mediaFromFile(mediaKindAudio, value, mimeType)
 	if err != nil {
@@ -502,9 +470,6 @@ func NewAudioFromFile(value string, mimeType *string) (Audio, error) {
 	return result.Audio()
 }
 
-// NewAudioFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
 func NewAudioFromFileContent(file string, base64 string, mimeType *string) (Audio, error) {
 	media, err := constructFileContentMedia(mediaKindAudio, file, base64, mimeType)
 	return Audio{media: media}, err
@@ -516,10 +481,6 @@ func NewVideoFromUrl(value string, mimeType *string) (Video, error) {
 	return newVideo(mediaFromURL, value, mimeType)
 }
 
-// NewVideoFromFile reads the file now, through the BAML function
-// baml.media.Video.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
 func NewVideoFromFile(value string, mimeType *string) (Video, error) {
 	result, err := mediaFromFile(mediaKindVideo, value, mimeType)
 	if err != nil {
@@ -528,9 +489,6 @@ func NewVideoFromFile(value string, mimeType *string) (Video, error) {
 	return result.Video()
 }
 
-// NewVideoFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
 func NewVideoFromFileContent(file string, base64 string, mimeType *string) (Video, error) {
 	media, err := constructFileContentMedia(mediaKindVideo, file, base64, mimeType)
 	return Video{media: media}, err
@@ -542,10 +500,6 @@ func NewPdfFromUrl(value string, mimeType *string) (Pdf, error) {
 	return newPdf(mediaFromURL, value, mimeType)
 }
 
-// NewPdfFromFile reads the file now, through the BAML function
-// baml.media.Pdf.from_file: the value holds its content and its base name,
-// never its path. A file that cannot be read is the BAML error
-// baml.errors.Io.
 func NewPdfFromFile(value string, mimeType *string) (Pdf, error) {
 	result, err := mediaFromFile(mediaKindPDF, value, mimeType)
 	if err != nil {
@@ -554,9 +508,6 @@ func NewPdfFromFile(value string, mimeType *string) (Pdf, error) {
 	return result.Pdf()
 }
 
-// NewPdfFromFileContent builds a value from base64 content that was read from
-// file: named by its base name, with the MIME type it implies unless one is
-// given. Reads nothing.
 func NewPdfFromFileContent(file string, base64 string, mimeType *string) (Pdf, error) {
 	media, err := constructFileContentMedia(mediaKindPDF, file, base64, mimeType)
 	return Pdf{media: media}, err
@@ -589,28 +540,24 @@ func (Pdf) BAMLType() BAMLType   { return PdfBAMLType() }
 
 func (value Image) Url() (*string, error) { return value.media.access(mediaKindImage, mediaURL) }
 
-// Name is the base name of the file the content was read from, if any.
 func (value Image) Name() (*string, error) { return value.media.access(mediaKindImage, mediaName) }
 func (value Image) MimeType() (*string, error) {
 	return value.media.access(mediaKindImage, mediaMIMEType)
 }
 func (value Audio) Url() (*string, error) { return value.media.access(mediaKindAudio, mediaURL) }
 
-// Name is the base name of the file the content was read from, if any.
 func (value Audio) Name() (*string, error) { return value.media.access(mediaKindAudio, mediaName) }
 func (value Audio) MimeType() (*string, error) {
 	return value.media.access(mediaKindAudio, mediaMIMEType)
 }
 func (value Video) Url() (*string, error) { return value.media.access(mediaKindVideo, mediaURL) }
 
-// Name is the base name of the file the content was read from, if any.
 func (value Video) Name() (*string, error) { return value.media.access(mediaKindVideo, mediaName) }
 func (value Video) MimeType() (*string, error) {
 	return value.media.access(mediaKindVideo, mediaMIMEType)
 }
 func (value Pdf) Url() (*string, error) { return value.media.access(mediaKindPDF, mediaURL) }
 
-// Name is the base name of the file the content was read from, if any.
 func (value Pdf) Name() (*string, error)     { return value.media.access(mediaKindPDF, mediaName) }
 func (value Pdf) MimeType() (*string, error) { return value.media.access(mediaKindPDF, mediaMIMEType) }
 
@@ -645,7 +592,6 @@ func decodeMedia(value Value, kind mediaKind) (mediaValue, error) {
 		case *cffi.BamlValueMedia_Base64:
 			return constructPortableMedia(mediaFromBase64, kind, encoded.Base64, mimeType)
 		case *cffi.BamlValueMedia_FileContent:
-			// Content read from a file keeps the file's name.
 			return constructPortableNamedMedia(kind, encoded.FileContent.GetName(), encoded.FileContent.GetBase64(), mimeType)
 		default:
 			return mediaValue{}, fmt.Errorf("BAML media value has no content")

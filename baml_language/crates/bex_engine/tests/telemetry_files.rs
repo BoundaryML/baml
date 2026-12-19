@@ -1,4 +1,3 @@
-//! Real VM → chunks → aggregation/encoding → bounded disk delivery → directory reader.
 #![cfg(not(target_arch = "wasm32"))]
 use std::{sync::Arc, time::Duration};
 
@@ -190,7 +189,6 @@ async fn shutdown_reports_disk_errors_even_without_another_invocation() {
     assert_eq!(engine.telemetry_result(), Some(Err(error)));
 }
 
-/// Every reading is reported, and a file of rows is one JSON object per line.
 #[cfg(feature = "telemetry_diagnostics")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnostics_report_every_pool_and_append_one_line_per_engine() {
@@ -222,8 +220,6 @@ async fn diagnostics_report_every_pool_and_append_one_line_per_engine() {
         .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0], diagnostics);
-    // After shutdown nothing is held, and the counts only grew: shutdown
-    // seals the records that end the recording.
     assert_eq!(rows[1]["chunks"]["active_producers"], 0);
     assert_eq!(rows[1]["captures"]["in_use"], 0);
     assert!(
@@ -374,8 +370,6 @@ async fn telemetry_disabled_inside_an_owned_span_does_not_stop_execution() {
             },
         ),
     );
-    // Once the body is awaiting inside the owned span, the recording's
-    // directory becomes a file: the next write fails and disables it.
     let recordings = root.path().join(".baml/btel/recordings");
     let breaker = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -385,10 +379,6 @@ async fn telemetry_disabled_inside_an_owned_span_does_not_stop_execution() {
             .unwrap()
             .unwrap()
             .path();
-        // The writer is still adding files: a removal can find the directory
-        // refilled (DirectoryNotEmpty), and a replacement can find it
-        // recreated. Keep at it until the replacement is in place. A rename
-        // can't stand in, since Windows refuses one while files are open.
         let mut attempts = 0;
         loop {
             let broken = std::fs::remove_dir_all(&dir)

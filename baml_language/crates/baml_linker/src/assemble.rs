@@ -1,6 +1,3 @@
-//! Assembly: every object placed in layout order with its tag assigned, the
-//! slots filled, the package tables and the init order written.
-
 use std::collections::HashMap;
 
 use baml_type::typetag::TypeTag;
@@ -17,13 +14,11 @@ use super::{
     space::{Imports, OperandSpace, TailSpace, UnitSpace, relocate, relocate_template_heads},
 };
 
-/// Everything resolved; builds the image.
 pub(super) struct Assembler<'l, 'a> {
     pub(super) set: &'l LinkSet<'a>,
     pub(super) order: &'l LayoutOrder,
     pub(super) slots: &'l Slots,
     pub(super) objects: &'l Objects,
-    /// Every package's object exports by path, to image index.
     pub(super) exports: HashMap<PathKey, usize>,
     pub(super) units: PerPackage<Imports>,
     pub(super) tails: PerPackage<Imports>,
@@ -35,7 +30,6 @@ impl Assembler<'_, '_> {
         program.globals = vec![ConstValue::Null; self.slots.total];
         let placed = self.place(&mut program)?;
 
-        // A package's executable identity is its position: set order.
         let mut packages: Vec<ProgramPackage> = self
             .set
             .packages
@@ -94,10 +88,6 @@ impl Assembler<'_, '_> {
         }
     }
 
-    /// Push every object in layout order, relocating its operands and heads
-    /// and assigning each declaration the tag its image index is. Returns
-    /// each package's range of the pool, by package id: its unit's objects
-    /// then its tails', contiguous (`ProgramPackage::objects`).
     fn place(&self, program: &mut Program) -> Result<Vec<std::ops::Range<u32>>, LinkError> {
         let mut ranges = vec![0..0; self.set.packages.len()];
         for &id in self.order.members() {
@@ -134,8 +124,6 @@ impl Assembler<'_, '_> {
         Ok(ranges)
     }
 
-    /// Fill a unit's global slots and its package's slot map: each cell as an
-    /// ordinal from the package's base in the program pool.
     fn fill_slots(
         &self,
         id: LinkPackageId,
@@ -157,7 +145,6 @@ impl Assembler<'_, '_> {
                     };
                     program.globals[slot] = ConstValue::Object(ObjectIndex::from_raw(abs));
                 }
-                // A `let`'s slot is filled by its package's `$init`.
                 DeclPath::Let(_) => {}
                 _ => unreachable!("the partition was validated"),
             }
@@ -171,7 +158,6 @@ impl Assembler<'_, '_> {
         Ok(())
     }
 
-    /// Fill a package's declaration tables from its unit's object exports.
     fn fill_tables(&self, id: LinkPackageId, package: &mut ProgramPackage) {
         for (path, _) in &self.set.package(id).unit.exports.objects {
             let abs = ObjectIndex::from_raw(self.exports[&(id, path.clone())]);
@@ -186,16 +172,12 @@ impl Assembler<'_, '_> {
         }
     }
 
-    /// Copy the package record in.
     fn fill_record(&self, id: LinkPackageId, package: &mut ProgramPackage) {
         let record = self.set.package(id).record;
         package.interface_blob.clone_from(&record.interface_blob);
         package.metadata.clone_from(&record.metadata);
     }
 
-    /// Resolve a unit's impl rules: the interface head through its operand
-    /// space, each provided body through its code placement, and every head
-    /// in the rule's templates into its assigned tag.
     fn fill_impl_rules(
         &self,
         id: LinkPackageId,
@@ -228,9 +210,6 @@ impl Assembler<'_, '_> {
                             body.code_offset
                         ))
                     })?;
-                // A provided body is never a named function; a corrupt or
-                // stale unit fails the link instead of confusing the VM at
-                // dispatch.
                 if !matches!(
                     program.objects.get(abs),
                     Some(Object::Function(function)) if function.is_interface_body()
@@ -289,9 +268,6 @@ impl Assembler<'_, '_> {
         Ok(())
     }
 
-    /// Fill every tail's slots and the package's structural init references.
-    /// The init order lists the packages in initialization order, whatever
-    /// their placement.
     fn fill_tails(
         &self,
         program: &mut Program,
@@ -331,8 +307,6 @@ impl Assembler<'_, '_> {
     }
 }
 
-/// A declaration's tag is its image index — the identity the linker owns.
-/// Anything else is placed as it came.
 fn assign_tag(object: &mut Object, abs: usize) {
     object.assign_declaration_tag(TypeTag::of_static_index(abs));
 }

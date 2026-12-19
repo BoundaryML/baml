@@ -2,11 +2,8 @@ import http from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApiKeyInjectionAllowed, buildApp, PROXY_TOKEN_HEADER } from './server.js';
 
-// Keep http-proxy-middleware quiet during tests.
 const quietLogger = { log() {}, error() {}, warn() {}, info() {}, debug() {} };
 
-// A full set of provider keys — buildApiKeyInjectionAllowed() now requires every
-// key to be present, so tests that build the real allowlist pass all of them.
 const ALL_KEYS = {
   OPENAI_API_KEY: 'sk-openai',
   ANTHROPIC_API_KEY: 'sk-anthropic',
@@ -16,7 +13,6 @@ const ALL_KEYS = {
   LLAMA_API_KEY: 'sk-llama',
 };
 
-// Listen on an ephemeral port and resolve with the base URL.
 function listen(server) {
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -30,7 +26,6 @@ function close(server) {
   return new Promise((resolve) => server.close(resolve));
 }
 
-// A fake upstream "model provider" that records every request it receives.
 function createUpstream() {
   const received = [];
   const server = http.createServer((req, res) => {
@@ -41,8 +36,6 @@ function createUpstream() {
   return { server, received };
 }
 
-// Snapshot/restore the env vars these tests mutate so we don't clobber a real
-// .env that dotenv may have loaded when server.js was imported.
 const ENV_KEYS = ['PROXY_PROMPTFIDDLE_COM_TOKEN', 'OPENAI_API_KEY'];
 let savedEnv;
 beforeEach(() => {
@@ -68,8 +61,6 @@ describe('PROXY_PROMPTFIDDLE_COM_TOKEN', () => {
     upstream = createUpstream();
     upstreamUrl = await listen(upstream.server);
 
-    // These tests only exercise the token gate; an empty allowlist avoids needing
-    // provider keys in the environment.
     appServer = http.createServer(buildApp({ logger: quietLogger, apiKeyInjectionAllowed: {} }));
     appUrl = await listen(appServer);
   });
@@ -86,7 +77,7 @@ describe('PROXY_PROMPTFIDDLE_COM_TOKEN', () => {
     });
 
     expect(res.status).toBe(403);
-    expect(upstream.received).toHaveLength(0); // upstream never hit
+    expect(upstream.received).toHaveLength(0);
   });
 
   it('rejects requests whose token does not match', async () => {
@@ -119,7 +110,6 @@ describe('PROXY_PROMPTFIDDLE_COM_TOKEN', () => {
 
     expect(res.status).toBe(200);
     expect(upstream.received).toHaveLength(1);
-    // The token must never reach the upstream provider.
     expect(upstream.received[0].headers[PROXY_TOKEN_HEADER]).toBeUndefined();
   });
 });
@@ -132,7 +122,6 @@ describe('API key injection', () => {
   });
 
   it('throws when a required provider key is missing', () => {
-    // Fail fast at startup rather than crashing setHeader per request.
     expect(() => buildApiKeyInjectionAllowed({})).toThrow();
     expect(() => buildApiKeyInjectionAllowed({ ...ALL_KEYS, ANTHROPIC_API_KEY: undefined })).toThrow(
       /ANTHROPIC_API_KEY/,
@@ -140,15 +129,12 @@ describe('API key injection', () => {
   });
 
   it('attaches the API key header to the upstream request', async () => {
-    // The token gate is always on; pass the matching token through.
     process.env.PROXY_PROMPTFIDDLE_COM_TOKEN = 'shh-secret';
 
     const upstream = createUpstream();
     const upstreamUrl = await listen(upstream.server);
     const upstreamOrigin = new URL(upstreamUrl).origin;
 
-    // Point the allowlist at our fake upstream, using the exact headers the real
-    // openai config produces.
     const openaiHeaders = buildApiKeyInjectionAllowed(ALL_KEYS)['https://api.openai.com'];
     const app = buildApp({
       logger: quietLogger,
@@ -173,14 +159,11 @@ describe('API key injection', () => {
   });
 
   it('does NOT attach API keys for an origin that is not on the allowlist', async () => {
-    // The token gate is always on; pass the matching token through.
     process.env.PROXY_PROMPTFIDDLE_COM_TOKEN = 'shh-secret';
 
     const upstream = createUpstream();
     const upstreamUrl = await listen(upstream.server);
 
-    // The real allowlist only knows real provider origins, so our localhost
-    // upstream gets no injected key.
     const app = buildApp({
       logger: quietLogger,
       apiKeyInjectionAllowed: buildApiKeyInjectionAllowed(ALL_KEYS),

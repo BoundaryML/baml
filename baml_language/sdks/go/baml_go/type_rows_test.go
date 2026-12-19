@@ -18,8 +18,6 @@ func labelledClassTy(label string) *cffi.BamlTy {
 	return &cffi.BamlTy{Ty: &cffi.BamlTy_ClassTy{ClassTy: &cffi.BamlTyClass{Head: &cffi.BamlTyClass_AnonymousLabel{AnonymousLabel: label}}}}
 }
 
-// installTypeRowLifecycle records row clones (each returning a fresh key from
-// 500) and releases.
 func installTypeRowLifecycle(t *testing.T) (released *[]uint64) {
 	t.Helper()
 	previousClone, previousRelease := cloneOutboundTypeRow, releaseTypeRow
@@ -48,8 +46,6 @@ func returnedType(t *testing.T, ty *cffi.BamlTy) BAMLType {
 
 func TestReturnedTypeOwnsOneReferencePerLiveHead(t *testing.T) {
 	released := installTypeRowLifecycle(t)
-	// One runtime declaration occurring twice arrives as one key carrying two
-	// references.
 	wire := UnionBAMLType(BAMLType{value: liveClassTy(7)}, ListBAMLType(BAMLType{value: liveClassTy(7)})).value
 	adopted := returnedType(t, wire)
 	if adopted.rows == nil || len(adopted.rows.keys) != 2 {

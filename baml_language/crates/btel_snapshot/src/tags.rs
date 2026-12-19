@@ -1,7 +1,3 @@
-//! The tag of every kind of thing a blob holds is `btel-core`'s (`btel_core::cas::tags`), the
-//! one assignment writers and readers share; changing one is a format version change there.
-//! What is here maps the writer's own enums onto those tags.
-
 use baml_type::ConcreteMediaKind;
 pub(super) use btel_core::cas::tags::{
     BigintSignTag, DescriptionTag, HashDomain, LimitTag, MediaSourceTag, ObjectTag, RedactionTag,
@@ -36,8 +32,6 @@ pub(super) fn description(value: Description) -> u8 {
     }) as u8
 }
 
-/// A media value's kind. A value always has a concrete one; the type `media` (any of them) is
-/// written only in a type's description.
 pub(super) fn media_kind(value: ConcreteMediaKind) -> u8 {
     match value {
         ConcreteMediaKind::Image => btel_core::cas::MediaKind::Image,

@@ -1,9 +1,3 @@
-//! WASM io implementation via JS callback.
-//!
-//! `WasmIo` holds the JS `input` function and implements the io `sys_ops`.
-//! The JS callback receives an optional prompt string and returns a string
-//! (or `Promise<string>`).
-
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -20,9 +14,6 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::send_wrapper::{SendFuture, SendWrapper};
 
-/// WASM io implementation that holds the JS `input` callback.
-///
-/// Signature of the JS function: `(requestId: number, prompt: string | undefined) => Promise<string> | string`
 pub(crate) struct WasmIo {
     input_fn: SendWrapper<Function>,
     run_store: Arc<InMemoryRunStore>,
@@ -30,11 +21,6 @@ pub(crate) struct WasmIo {
     next_request_id: AtomicU64,
 }
 
-/// The host's `input` callback resolved to something other than a string.
-///
-/// `baml.io.input` declares `throws never`, and a host callable returning the
-/// wrong type is exactly what `HostContractViolation` names, so this is a
-/// panic rather than an error value.
 fn input_callback_contract_violation() -> VmPanic {
     VmPanic::HostContractViolation {
         message: "the host `input` callback did not return a string".to_string(),
@@ -61,11 +47,6 @@ impl WasmIo {
         self.input_fn.inner()
     }
 
-    /// Record a `baml.io` stream write and notify the webview.
-    ///
-    /// A write that cannot be attributed to a live run is dropped rather than
-    /// failed. Panicking a program over an unroutable debug print costs more
-    /// than the lost line.
     fn write_output(&self, call_id: CallId, stream: OutputStream, text: String) {
         if text.is_empty() {
             return;
@@ -90,7 +71,7 @@ impl IoNamespaceIo for WasmIo {
         let input_fn = self.input_fn().clone();
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let host_call_id = crate::runs::wasm_host_call_id(call_id);
-        #[allow(clippy::cast_precision_loss)] // request IDs are small sequential integers
+        #[allow(clippy::cast_precision_loss)]
         let js_request_id = wasm_bindgen::JsValue::from_f64(request_id as f64);
         let js_prompt = match &prompt {
             Some(p) => wasm_bindgen::JsValue::from_str(p),

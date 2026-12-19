@@ -1,9 +1,3 @@
-// What these tests pin down is this library's own contract. Agreement
-// with clap itself is checked by the conformance test in
-// `crates/baml_cli/tests/clap_conformance_e2e.rs`, which runs the same
-// command lines through both.
-
-// A tool with nested subcommands, global args and every kind of arg.
 function _demo() -> Command {
     Command.new("tool")
         .about("Demo tool")
@@ -28,7 +22,6 @@ function _demo() -> Command {
         )
 }
 
-// What a command line that is rejected, or asks for help, raises.
 function _error(cmd: Command, args: string[]) -> Error {
     let parsed = cmd.try_get_matches_from(args) catch (error) {
         Error => error,
@@ -279,7 +272,6 @@ testset "external subcommands" {
         assert.equal(m.subcommand_name(), "build");
         assert.is_true(_sub(m).is_external());
         assert.equal(_sub(m).external_args(), ["--release", "-j4", "--dir", "x", "--", "y"]);
-        // Plain clap: the arguments are not read, so no global is found in them.
         assert.equal(m.get_one("dir"), null);
         assert.equal(_sub(_host().try_get_matches_from(["own"])).is_external(), false)
     }
@@ -296,7 +288,6 @@ testset "external subcommands" {
     }
 }
 
-// The one setting that goes beyond clap.
 testset "external subcommand passthrough" {
     let _launcher = () -> Command {
         Command.new("run")
@@ -315,7 +306,6 @@ testset "external subcommand passthrough" {
         assert.equal(m.get_one("format"), "json");
         let attached = _launcher().try_get_matches_from(["build", "-F=json"]);
         assert.equal(attached.get_one("format"), "json");
-        // Only globals: `--local` is the launcher's own, so here it is the external program's.
         assert.equal(m.get_one("local"), null);
         assert.equal(_sub(m).external_args(), ["--release", "--dir", "x", "-Fjson", "--local", "y"])
     }

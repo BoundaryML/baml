@@ -1,13 +1,3 @@
-//! What follows a dot, per [`DotTarget`] arm.
-//!
-//! A VALUE offers its INSTANCE members — the ones with a `self` receiver,
-//! since that receiver is the value already written. A TYPE offers
-//! everything it declares: statics, and instance methods in their UFCS form
-//! (`int.min(a, b)` is the call `a.min(b)`). A NAMESPACE offers its items
-//! and child namespaces. All three are compiler enumerations the context
-//! already resolved; what remains here is each arm's own filter — which
-//! names a reader can actually write at this position.
-
 use baml_compiler2_hir::{contributions::Definition, resolve::NamespaceMemberKind};
 use baml_compiler2_hir_ty::method_resolution::MemberDecl;
 
@@ -26,8 +16,6 @@ pub(crate) fn complete(
 ) {
     match target {
         DotTarget::Value { owner, receiver } => {
-            // A value's members are not types; a value receiver cannot even
-            // occur syntactically to the left of a type-position dot.
             if kind == PathKind::Type {
                 return;
             }
@@ -38,8 +26,6 @@ pub(crate) fn complete(
             }
             for candidate in baml_compiler2_hir_ty::ide::members_for_receiver(db, *owner, receiver)
             {
-                // A static is reached through the TYPE. Offering it here
-                // would suggest a call the checker rejects.
                 if candidate.is_static {
                     continue;
                 }
@@ -48,9 +34,6 @@ pub(crate) fn complete(
         }
         DotTarget::Type(definition) => {
             for candidate in baml_compiler2_hir_ty::ide::members_for_type(db, *definition) {
-                // In type position only a member that IS a type resolves:
-                // an enum's variants (`Status.Active` as a type pattern).
-                // Methods are call syntax, not types.
                 if kind == PathKind::Type
                     && !matches!(candidate.decl, MemberDecl::EnumVariant { .. })
                 {
@@ -65,8 +48,6 @@ pub(crate) fn complete(
                     if !symbols::offered_in_completion(db, &member.name, *def) {
                         continue;
                     }
-                    // A type position reaches the namespace's TYPES; its
-                    // values (functions, lets, clients) do not resolve there.
                     if kind == PathKind::Type && !is_type_definition(*def) {
                         continue;
                     }
@@ -77,7 +58,6 @@ pub(crate) fn complete(
     }
 }
 
-/// Whether a definition can be written where a type is expected.
 fn is_type_definition(def: Definition<'_>) -> bool {
     use baml_compiler2_hir::contributions::DefinitionKind;
     matches!(

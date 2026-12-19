@@ -1,38 +1,4 @@
 #!/usr/bin/env tsx
-// Convert the canonical TextMate grammar (baml.tmLanguage.json) into a
-// Sublime Text .sublime-syntax file (baml.sublime-syntax). That artifact is
-// what syntect-based tools (bat, delta, Zola, ...) and Sublime Text itself
-// consume, and it ships through the read-only mirror repo alongside the
-// tmLanguage JSON. Run via `npx tsx scripts/emit-sublime.ts`; the drift test
-// in tests/sublime-syntax.test.ts regenerates it in-memory and fails if the
-// committed file is stale.
-//
-// The converter is deliberately narrow: it handles exactly the constructs
-// tmlanguage-generator emits for src/baml.ts (match/name/captures,
-// begin/end with begin-/endCaptures and child patterns, #repo includes,
-// patterns-only containers) and throws on anything else (`while`,
-// `applyEndPatternLast`, `contentName`, $self/$base includes, backreferences
-// in end patterns, multi-line regexes). Regexes are Oniguruma on both sides
-// and pass through unchanged.
-//
-// Mapping notes:
-// - Each repository entry becomes a context with the same name. A begin/end
-//   rule becomes a match that pushes `<key>--body`, whose first entry is the
-//   end regex with `pop: true` (TextMate tries the end pattern before child
-//   patterns, so the pop match must come first). Rule `name` -> `meta_scope`.
-// - TextMate capture 0 has no numbered equivalent in sublime-syntax; it maps
-//   to the match's whole-match `scope:` field instead.
-// - TextMate allows `captures` entries that re-tokenize the captured text
-//   with nested patterns; sublime-syntax has no equivalent. Those captures
-//   (identifier paths like `a.b.c`, quoted strings, type expressions) are
-//   approximated with a single representative scope: the `name` of the last
-//   included rule that is not punctuation/meta (the most general sub-matcher,
-//   e.g. `storage.type.annotation.baml` for attribute paths). Only the
-//   coloring of interior separators/special roots is lost.
-// - `\G` in begin patterns (TextMate: anchor to the end of the parent begin
-//   match) passes through: Oniguruma's \G matches at the search start, which
-//   coincides with that position on the first attempt inside the pushed
-//   context. This is the standard tmLanguage->sublime-syntax approximation.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -64,7 +30,6 @@ interface TmGrammar {
   repository: Record<string, TmRule>;
 }
 
-// One `- match: ...` entry in a sublime-syntax context.
 interface MatchEntry {
   kind: "match";
   regex: string;
@@ -125,15 +90,11 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
   }
   const repository = grammar.repository;
   for (const key of Object.keys(repository)) {
-    // `--` is reserved for the generated `<key>--body` contexts of begin/end
-    // rules; `main` and `prototype` are special context names in Sublime.
     if (key.includes("--") || key === "main" || key === "prototype") {
       fail(`repository.${key}`, "repository key collides with generated/reserved context names");
     }
   }
 
-  // Contexts are emitted in insertion order: main, then each repository entry
-  // (in JSON order) followed immediately by any --body contexts it spawns.
   const contexts = new Map<string, ContextEntry[]>();
 
   const resolveInclude = (include: string, where: string): string => {
@@ -150,9 +111,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     return key;
   };
 
-  // TextMate captures may carry nested `patterns` that re-tokenize the
-  // captured text; sublime-syntax cannot do that. Approximate with the scope
-  // of the most general (last non-punctuation, non-meta) included sub-rule.
   const resolveCapturePatterns = (patterns: TmRule[], where: string): string | undefined => {
     const candidates: string[] = [];
     for (const [i, sub] of patterns.entries()) {
@@ -186,9 +144,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     return capture.name;
   };
 
-  // Splits a TextMate captures object into the whole-match scope (capture 0,
-  // which sublime-syntax expresses via the match's `scope:` field) and the
-  // numbered group captures.
   const convertCaptures = (
     captures: Record<string, TmCapture> | undefined,
     where: string,
@@ -209,7 +164,7 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     for (const num of numbers) {
       const scope = resolveCapture(captures[String(num)], `${where}[${num}]`);
       if (scope === undefined) {
-        continue; // capture-patterns with no representative scope: leave unscoped
+        continue;
       }
       if (num === 0) {
         wholeMatch = scope;
@@ -220,8 +175,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     return { wholeMatch, groups: groups.size > 0 ? groups : undefined };
   };
 
-  // Body contexts are named `<repoKey>--body` (with a numeric suffix if one
-  // repository entry ever spawns several) so push targets stay greppable.
   const bodyCounters = new Map<string, number>();
   const nextBodyName = (ownerKey: string): string => {
     const count = (bodyCounters.get(ownerKey) ?? 0) + 1;
@@ -242,8 +195,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
       }
       checkRegex(rule.match, where);
       const { wholeMatch, groups } = convertCaptures(rule.captures, `${where}.captures`);
-      // Rule `name` and capture 0 both scope the whole match (name is the
-      // outer scope); sublime-syntax stacks space-separated scopes the same way.
       const scope = [rule.name, wholeMatch].filter((s) => s !== undefined).join(" ");
       return [
         {
@@ -273,9 +224,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
       if (rule.name !== undefined) {
         body.push({ kind: "meta_scope", scope: rule.name });
       }
-      // The pop match comes first: TextMate tries the end pattern before the
-      // child patterns at every position (this grammar never sets
-      // applyEndPatternLast, which would reverse that).
       body.push({
         kind: "match",
         regex: rule.end,
@@ -300,7 +248,6 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
     }
 
     if (rule.patterns !== undefined) {
-      // Patterns-only grouping is transparent in TextMate; flatten in place.
       if (rule.name !== undefined || rule.captures !== undefined) {
         fail(where, "patterns-only rule with extra keys is unhandled");
       }
@@ -323,17 +270,10 @@ export function emitSublimeSyntax(grammar: TmGrammar): string {
   return renderYaml(grammar, contexts);
 }
 
-// -- YAML rendering -----------------------------------------------------------
-// Hand-rolled on purpose: the shape is fixed and small, and Sublime's YAML
-// loader is strict about regex escaping, so everything that could contain a
-// backslash is emitted as a single-quoted scalar (only ' needs doubling there).
-
 function singleQuote(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// Scope names are plain dotted-lowercase words (possibly space-separated
-// stacks); emit them unquoted when safe so the file stays readable.
 function scopeScalar(scope: string, where: string): string {
   if (!/^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*$/.test(scope)) {
     fail(where, `scope \`${scope}\` needs quoting rules the emitter does not implement`);
@@ -394,8 +334,6 @@ function renderYaml(grammar: TmGrammar, contexts: Map<string, ContextEntry[]>): 
   lines.push("");
   return lines.join("\n");
 }
-
-// -- CLI ----------------------------------------------------------------------
 
 const isMain =
   process.argv[1] !== undefined &&

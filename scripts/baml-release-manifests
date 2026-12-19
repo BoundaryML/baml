@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Generate BAML toolchain and wrapper JSON manifests from release artifacts."""
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ from baml_release_platforms import load_wrapper_targets, verify_wrapper_artifact
 
 
 def _toolchain_required_targets() -> list[str]:
-    """Required toolchain target triples from the platform contract."""
     contract = json.loads(
         (Path(__file__).resolve().parent.parent / "release" / "platforms.json").read_text()
     )
@@ -79,13 +77,6 @@ def collect_artifacts(
 
 
 def collect_cffi_artifacts(root: Path, version: str) -> dict[str, dict[str, str]]:
-    """The engine cdylibs (`libbaml_cffi-<triple>.{so,dylib}` /
-    `baml_cffi-<triple>.dll`). The public Go module resolves these exact URLs
-    and checksums from the immutable version manifest; other loaders may
-    construct the same URLs directly. Only the targets actually built are
-    recorded (experimental targets may be absent), so no required/extra check
-    applies.
-    """
     tag = f"baml-language-{version}"
     artifacts: dict[str, dict[str, str]] = {}
     for path in sorted(root.iterdir()):
@@ -121,9 +112,6 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--released-at", required=True)
     parser.add_argument("--pypi-version", required=True)
-    # Registry coordinates are optional to keep this utility useful for partial
-    # fixture generation; the release workflow supplies every enabled SDK only
-    # after its publisher succeeds.
     parser.add_argument("--crates-io-version", default=None)
     parser.add_argument("--nuget-version", default=None)
     parser.add_argument("--nuget-package-sha256", default=None)
@@ -200,9 +188,6 @@ def main() -> None:
         },
         "cffi": collect_cffi_artifacts(args.cffi_dir, args.version),
     }
-    # Generated-SDK registry coordinates are supplied only after the matching
-    # publisher succeeds. Native packages also bind the manifest to the digest
-    # of the exact pre-publication package exercised by their consumer gates.
     sdks = {}
     if args.crates_io_version:
         sdks["rust"] = {

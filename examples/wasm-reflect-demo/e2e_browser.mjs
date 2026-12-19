@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Headless Chromium E2E test for `reflect.Package.compile` in WebAssembly.
-//
-// Exercises the unmodified `baml build --wasm` bundle (`dist/playground.{mjs,wasm,compiler.wasm}`)
-// on a real browser main thread (where V8 enforces the 8 MiB synchronous
-// `WebAssembly.Instance` cap that Node.js does not).
-//
-// Usage:
-//   NODE_PATH=/path/to/node_modules node examples/wasm-reflect-demo/e2e_browser.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -99,7 +91,6 @@ try {
 
   await page.goto(url, { waitUntil: "domcontentloaded" });
 
-  // Preset 1 runs automatically after `instantiate()` completes.
   await page.waitForFunction(
     () => {
       const status = document.getElementById("status-text")?.textContent ?? "";
@@ -116,20 +107,16 @@ try {
   assert.match(p1Out, /"sum":\s*55/);
   assert.match(p1Out, /Hello from dynamically compiled BAML inside WebAssembly!/);
 
-  // Preset 2: mount host package via `reflect.Package.current()`.
   const p2Out = await runPreset(page, "host-mount", '"doubled": 42');
   assert.match(p2Out, /Called host\.double\(21\) => 42/);
   assert.match(p2Out, /baml_wasm_compiler\.wasm \(sidecar\)/);
 
-  // Preset 3: `baml.json.decode` & pattern matching.
   const p3Out = await runPreset(page, "json-decode", '"Grace": "S+"');
   assert.match(p3Out, /"Ada":\s*"A"/);
 
-  // Preset 4: async timer yielding cleanly on browser event loop.
   const p4Out = await runPreset(page, "async-sleep", "async sleep completed in browser wasm");
   assert.match(p4Out, /Step 2: resumed cleanly!/);
 
-  // Preset 5: structured `reflect.errors.CompilationError` diagnostics.
   const p5Out = await runPreset(page, "compile-error", "[E0001]");
   assert.match(p5Out, /mismatched types/);
   assert.match(p5Out, /phase=type/);

@@ -1,8 +1,3 @@
-# Tests the public GitHub Actions in packaging/github-actions. Also called by
-# sync-github-actions-mirror.yml, so a mirror only moves after these pass.
-# baml-action is tested with the setup-baml next to it, which is the setup-baml
-# its published copy pins, so its jobs are also setup-baml integration tests.
-
 name: GitHub Actions CI
 
 on:
@@ -36,7 +31,6 @@ jobs:
         working-directory: packaging/github-actions/setup-baml
         run: npm test
 
-      # The sync publishes setup-baml before baml-action and pins it there.
       - name: Test mirror sync
         run: bash packaging/github-actions/mirror/test.sh
 
@@ -162,11 +156,8 @@ jobs:
         with:
           toolchain: nightly
 
-      # Unset BAML_TOOLCHAIN so the renderer's own baml.toml picks its toolchain,
-      # as it does when the action runs it.
       - name: Test comment rendering
         working-directory: packaging/github-actions/baml-action/codequality
-        # Toolchains with `--all` otherwise run only what changed since HEAD.
         run: |
           all=()
           if env -u BAML_TOOLCHAIN baml test --help | grep -q -- --all; then all=(--all); fi
@@ -207,7 +198,6 @@ jobs:
         with:
           toolchain: nightly
           project: packaging/github-actions/baml-action/test/fixtures/passing
-          # Only one matrix leg posts, so the comment isn't rewritten three times.
           comment: ${{ matrix.os == 'ubuntu-latest' }}
 
       - name: Verify version output

@@ -152,7 +152,6 @@ test('merge-group change detection checks the diff and fails if it cannot read i
     writeFileSync(join(root, 'mise.toml'), '# changed runtime input');
     git('add', 'mise.toml');
     git('commit', '-qm', 'runtime input');
-    // Compiler inputs belong to main BAML CI, not the website checks.
     assert.deepEqual(run(base, git('rev-parse', 'HEAD')), {
       output: 'can-use-secrets=true\nshould-run=false\n',
       status: 0,

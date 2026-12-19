@@ -1,16 +1,3 @@
-//! Cross-package and host-boundary validation for `baml.panics.Panic` and
-//! `//baml:in_class_only`.
-//!
-//! Covers:
-//! - Layer 2: Cross-package `.bmeta` / `.bcu` enforcement & runtime behavior across
-//!   a mounted dependency boundary.
-//! - Layer 3: `EngineError::UnhandledThrow { is_panic }` at the host boundary.
-//!
-//! Single-package declaration checks live in `projects/diagnostic_errors/panic_interface_*`,
-//! `projects/broken_syntax/panic_interface_*` and
-//! `baml_src/panic_channel/panic_declarations.baml`. Runtime catch semantics and
-//! reflection for user panic classes live in `baml_src/panic_channel/`.
-
 use std::{path::Path, sync::Arc};
 
 use baml_compiler_diagnostics::DiagnosticId;
@@ -24,10 +11,6 @@ use baml_tests::engine::{TestDbExt, compile_source_with_opt, run_compiled};
 use bex_engine::{BexEngine, BexExternalValue, EngineError, FunctionCallContextBuilder};
 use indexmap::IndexMap;
 use sys_native::SysOpsExt;
-
-// ============================================================================
-// Layer 2: Cross-Package `.bmeta` / `.bcu` Enforcement & Runtime
-// ============================================================================
 
 struct ServedLib {
     root: baml_db::SourceRoot,
@@ -74,7 +57,6 @@ function trigger_lib_panic(code: int) -> int throws never {
 }
 "#;
 
-    // 1. Compile `lib` independently and serialize `.bmeta` + `EmittedPackage`.
     let (meta_blob, emitted_lib) = {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-lib"));
@@ -94,9 +76,6 @@ function trigger_lib_panic(code: int) -> int throws never {
         (blob, emitted)
     };
 
-    // 2. Downstream `app` mounts `lib` strictly via `.bmeta`:
-    //    rejects out-of-body `implement baml.panics.Panic for lib.LibError`
-    //    and out-of-body `implement lib.LibMarker for AppClass`.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-app-bad"));
@@ -120,10 +99,6 @@ implement lib.LibMarker for AppClass {}
         );
     }
 
-    // 3. Downstream `app` mounts `lib` strictly via `.bmeta` + served package:
-    //    - throwing `lib.LibPanic` in `throws never` compiles;
-    //    - `catch (e) { _ => ... }` does NOT catch `lib.LibPanic`;
-    //    - `catch (e) { baml.panics.Panic => ... }` DOES catch `lib.LibPanic`.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-app-ok"));
@@ -170,10 +145,6 @@ function main() -> string throws never {
         assert_eq!(out.result, Ok(BexExternalValue::String("77:99".into())));
     }
 }
-
-// ============================================================================
-// Layer 3: Engine `UnhandledThrow.is_panic`
-// ============================================================================
 
 #[tokio::test]
 async fn engine_unhandled_throw_sets_is_panic_flag() {

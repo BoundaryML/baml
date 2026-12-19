@@ -22,9 +22,6 @@ impl Wake {
 
     #[inline(always)]
     pub(crate) fn notify(&self) {
-        // Always an RMW: even an already-notified producer must release its
-        // publication to the consumer's next arm/recheck. A relaxed fast-path
-        // load followed by skipping this RMW can lose a wake on weak hardware.
         if self.state.0.fetch_or(NOTIFIED, Ordering::Release) == ARMED {
             self.unpark();
         }
@@ -39,8 +36,6 @@ impl Wake {
     }
 
     pub(crate) fn arm(&self) {
-        // Acquires all preceding notifications before the caller rechecks ALL
-        // its rings. A later notifier observes ARMED and deposits a park token.
         self.state.0.swap(ARMED, Ordering::AcqRel);
     }
 

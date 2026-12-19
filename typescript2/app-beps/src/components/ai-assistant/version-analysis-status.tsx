@@ -54,7 +54,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
     );
   }
 
-  // Status display
   if (job.status === "pending") {
     return (
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -97,7 +96,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
     );
   }
 
-  // Completed - show results
   const result = job.result;
   if (!result) {
     return (
@@ -121,7 +119,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
 
   return (
     <div className="space-y-4">
-      {/* Verdict Header */}
       <div className="flex items-start gap-3 p-3 rounded-lg bg-muted/50">
         {verdictIcon}
         <div className="flex-1 min-w-0">
@@ -134,7 +131,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
         </div>
       </div>
 
-      {/* Stats Row */}
       <div className="grid grid-cols-3 gap-2 text-center">
         <div className="p-2 rounded bg-green-50 dark:bg-green-950/30">
           <div className="text-lg font-semibold text-green-600">
@@ -156,9 +152,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
         </div>
       </div>
 
-      {/* Collapsible Sections */}
-
-      {/* Recommendations */}
       {result.recommendations.length > 0 && (
         <CollapsibleSection
           title={`Recommendations (${result.recommendations.length})`}
@@ -184,7 +177,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
         </CollapsibleSection>
       )}
 
-      {/* Addressed Feedback */}
       {result.addressedFeedback.length > 0 && (
         <CollapsibleSection
           title={`Addressed Feedback (${result.addressedFeedback.length})`}
@@ -199,7 +191,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
         </CollapsibleSection>
       )}
 
-      {/* Partially Addressed */}
       {result.partiallyAddressedFeedback.length > 0 && (
         <CollapsibleSection
           title={`Partially Addressed (${result.partiallyAddressedFeedback.length})`}
@@ -214,7 +205,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
         </CollapsibleSection>
       )}
 
-      {/* Unaddressed Feedback */}
       {result.unaddressedFeedback.length > 0 && (
         <CollapsibleSection
           title={`Unaddressed Feedback (${result.unaddressedFeedback.length})`}
@@ -231,8 +221,6 @@ export function VersionAnalysisStatus({ versionId }: VersionAnalysisStatusProps)
     </div>
   );
 }
-
-// Helper Components
 
 function CollapsibleSection({
   title,

@@ -90,8 +90,6 @@ def setup():
 
 
 def omit_nulls(value):
-    # `omit_nulls` leaves out an object field that holds null. The request's
-    # `json` values hold no nulls, so dropping every null key matches it.
     if isinstance(value, dict):
         return {k: omit_nulls(v) for k, v in value.items() if v is not None}
     if isinstance(value, list):

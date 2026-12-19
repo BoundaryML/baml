@@ -136,9 +136,6 @@ func Test_go_codegen_context_deadline(t *testing.T) {
 	}
 }
 
-// Go-specific bridge boundary: a value that cannot be serialized never
-// reaches BAML's semantic argument relation and remains distinguishable from
-// a BAML InvalidArgument failure.
 func Test_go_codegen_default_argument_serialization_error_names_argument(t *testing.T) {
 	_, err := baml_sdk.DefaultArgsMatrix(
 		context.Background(),

@@ -40,7 +40,6 @@ export function TimingChart({ series }: Props) {
   const visibleSeries = allSeries.filter((_, i) => !hidden.has(i));
   if (allSeries.length === 0) return null;
 
-  // Scale from visible series only (so toggling zooms in)
   const allTimes = visibleSeries.flatMap((s) => s.data!.times);
   if (allTimes.length === 0) return null;
   const minT = Math.min(...allTimes);
@@ -61,7 +60,6 @@ export function TimingChart({ series }: Props) {
 
   return (
     <div className="my-2">
-      {/* Clickable legend at top */}
       <div className="flex gap-3 text-[10px] mb-2 flex-wrap">
         {allSeries.map((s, i) => {
           const d = s.data!;
@@ -85,7 +83,6 @@ export function TimingChart({ series }: Props) {
       </div>
 
       <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`}>
-        {/* Y axis */}
         {yTicks.map((t, i) => (
           <g key={i}>
             <line x1={PAD.left} x2={PAD.left + plotW} y1={yScale(t)} y2={yScale(t)} stroke="#ffffff" strokeWidth={0.5} opacity={0.05} />
@@ -93,7 +90,6 @@ export function TimingChart({ series }: Props) {
           </g>
         ))}
 
-        {/* Each visible series */}
         {allSeries.map((s, si) => {
           if (hidden.has(si)) return null;
           const d = s.data!;

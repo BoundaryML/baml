@@ -1,6 +1,3 @@
-//! CLI rendering coverage; diagnostic behavior is tested in native BAML under
-//! `root.compiler.conditions.uncalled_functions`.
-
 use std::{collections::HashMap, path::Path};
 
 use baml_compiler_diagnostics::{RenderConfig, render_diagnostic};

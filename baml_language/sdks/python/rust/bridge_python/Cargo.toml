@@ -8,9 +8,6 @@ license.workspace = true
 [lib]
 name = "baml_py"
 crate-type = [ "cdylib", "rlib" ]
-# Rust unit/doc tests cannot run — the test binary references Python C API
-# symbols at startup (via #[pyclass]) and there's no libpython to load.
-# All testing is done via `uv run pytest tests/`.
 doc = false
 test = false
 doctest = false
@@ -21,9 +18,6 @@ bundle-http = [ "bridge_cffi/bundle-http" ]
 aws-crypto = [ "bundle-http", "bex_project/aws-crypto", "bridge_cffi/aws-crypto" ]
 ring-crypto = [ "bundle-http", "bex_project/ring-crypto", "bridge_cffi/ring-crypto" ]
 telemetry_diagnostics = [ "bex_project/telemetry_diagnostics" ]
-# Do not add a Cargo `extension-module` feature here. PyO3 0.28 expects
-# maturin to set PYO3_BUILD_EXTENSION_MODULE only while packaging; making it a
-# normal feature lets `cargo test --all-features` disable libpython linking.
 
 [dependencies]
 baml_sdkgen_types = { workspace = true }

@@ -1,13 +1,3 @@
-//! Macros for building SAP model types in tests.
-//!
-//! Entry points:
-//! - [`baml_ty!`] for creating [`crate::sap_model::Ty`].
-//! - [`baml_tyresolved!`] for creating [`crate::sap_model::TyResolved`].
-//! - [`baml_db!`] for creating [`crate::sap_model::TypeRefDb`].
-//!
-//! Streaming attributes go where BAML puts them: `@@stream.done` first inside a class body,
-//! `@stream.done` / `@stream.must_exist` / `@alias("..")` after a field's type. Unions must
-
 #[macro_export]
 macro_rules! baml_ty {
     (int) => {
@@ -40,7 +30,6 @@ macro_rules! baml_ty {
     (-$lit:literal) => {
         $crate::sap_model::Ty::Resolved($crate::sap_model::TyResolved::from($crate::sap_model::LiteralTy::from(-$lit)))
     };
-    // `Enum.Variant`
     ($enum_name:ident.$variant_name:ident) => {
         $crate::sap_model::Ty::Resolved($crate::sap_model::TyResolved::EnumVariant($crate::sap_model::EnumVariantTy {
             name: stringify!($enum_name),
@@ -82,8 +71,6 @@ macro_rules! baml_tyresolved {
     (($($ty:tt)+)) => {
         $crate::baml_tyresolved!($($ty)+)
     };
-    // TODO: media
-    // Using rust-like syntax for array types
     ([$($inner:tt)+]) => {
         $crate::sap_model::TyResolved::Array($crate::sap_model::ArrayTy {
             ty: Box::new($crate::baml_ty!($($inner)+)),
@@ -115,38 +102,29 @@ macro_rules! baml_tyresolved {
     };
 }
 
-/// Accumulates union members into a `vec![..]` of [`crate::sap_model::Ty`].
 #[macro_export]
 macro_rules! __baml_union_muncher {
-    // last as StreamState
     ([$($acc:expr),*] <= (StreamState<$inner:tt>)) => {
         vec![$($acc,)* $crate::baml_ty!(StreamState<$inner>)]
     };
-    // last as map
     ([$($acc:expr),*] <= (map<$key_ty:tt, $value_ty:tt>)) => {
         vec![$($acc,)* $crate::baml_ty!(map<$key_ty, $value_ty>)]
     };
-    // last as enum variant
     ([$($acc:expr),*] <= ($enum_name:ident.$variant_name:ident)) => {
         vec![$($acc,)* $crate::baml_ty!($enum_name.$variant_name)]
     };
-    // last as tt
     ([$($acc:expr),*] <= ($last:tt)) => {
         vec![$($acc,)* $crate::baml_ty!($last)]
     };
-    // item as StreamState
     ([$($acc:expr),*] <= (StreamState<$inner:tt> | $($rest:tt)+)) => {
         $crate::__baml_union_muncher!([$($acc,)* $crate::baml_ty!(StreamState<$inner>)] <= ($($rest)+))
     };
-    // item as map
     ([$($acc:expr),*] <= (map<$key_ty:tt, $value_ty:tt> | $($rest:tt)+)) => {
         $crate::__baml_union_muncher!([$($acc,)* $crate::baml_ty!(map<$key_ty, $value_ty>)] <= ($($rest)+))
     };
-    // item as enum variant
     ([$($acc:expr),*] <= ($enum_name:ident.$variant_name:ident | $($rest:tt)+)) => {
         $crate::__baml_union_muncher!([$($acc,)* $crate::baml_ty!($enum_name.$variant_name)] <= ($($rest)+))
     };
-    // item as tt
     ([$($acc:expr),*] <= ($first:tt | $($rest:tt)+)) => {
         $crate::__baml_union_muncher!([$($acc,)* $crate::baml_ty!($first)] <= ($($rest)+))
     };
@@ -227,8 +205,6 @@ macro_rules! __baml_db_item {
     {$types:ident => } => {}
 }
 
-/// Builds one [`crate::sap_model::AnnotatedField`] from its name, type expression, and
-/// declaration attributes.
 #[macro_export]
 macro_rules! __baml_field {
     ($name:ident, $ty:expr, $($attrs:tt)*) => {{
@@ -249,7 +225,6 @@ macro_rules! __baml_field {
     }};
 }
 
-/// We require that unions be wrapped in `()`
 #[macro_export]
 macro_rules! __class_fields {
     {} => {
@@ -313,7 +288,6 @@ macro_rules! __class_fields {
     };
 }
 
-/// Parses a field's declaration attributes into `(aliases, stream_done, default)`.
 #[macro_export]
 macro_rules! __class_field_args {
     (<><><> __INTERNAL__
@@ -363,7 +337,6 @@ macro_rules! __class_field_args {
     ) => {
         compile_error!("unknown field attribute (expected @alias(..), @stream.done, or @stream.must_exist)");
     };
-    // Terminal rule: return accumulated values as a tuple
     (<><><> __INTERNAL__
         [$($aliases:expr),*]
         [$stream_done:expr]
@@ -372,7 +345,6 @@ macro_rules! __class_field_args {
     ) => {
         (vec![$($aliases),*], $stream_done, $default)
     };
-    // Entry point: initialize accumulators and dispatch to __INTERNAL__
     ($($attrs:tt)*) => {
         $crate::__class_field_args!(<><><> __INTERNAL__
             []

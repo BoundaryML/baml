@@ -1,8 +1,3 @@
-//! How compiled BAML calls a `rust function`.
-//!
-//! The compiler that makes the call and the generator that writes the Rust side
-//! must agree, so both ask [`RustCallAbi::of`].
-
 use baml_base::RustDirective;
 
 use crate::{
@@ -10,7 +5,6 @@ use crate::{
     mir::{RuntimeSignature, TyTemplate},
 };
 
-/// An unboxed scalar at a call boundary: `i64`, `f64` or an `i8` bool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarAbi {
     Int,
@@ -29,27 +23,17 @@ impl ScalarAbi {
     }
 }
 
-/// The `extern "C"` shape of a `rust function`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RustCallAbi {
-    /// `fn(i64 | f64 | bool, ...) -> i64 | f64 | bool | ()`, for a function that
-    /// only handles scalars and throws nothing. A `null` return is `ret: None`.
-    ///
-    /// With `catch_unwind`, the worker comes first, so that a Rust panic can
-    /// become a `UserPanic`, and the caller checks for one.
     BareScalar {
         params: Vec<ScalarAbi>,
         ret: Option<ScalarAbi>,
         catch_unwind: bool,
     },
-    /// `fn(worker, argv: *const Value, out: *mut Value)`. `argv` has the
-    /// arguments, the type arguments and the return type if there is one here.
     MarshaledSync {
         type_arity: usize,
         return_type: Option<TyTemplate>,
     },
-    /// `fn(worker, argv: *const Value) -> *mut c_void`, with `argv` as above.
-    /// Returns the operation that the caller waits for.
     Async {
         type_arity: usize,
         return_type: Option<TyTemplate>,
@@ -57,10 +41,6 @@ pub enum RustCallAbi {
 }
 
 impl RustCallAbi {
-    /// The shape of the function with `rust` and `signature`.
-    ///
-    /// `is_stdlib` functions are trusted: their panics abort, and they get no
-    /// return type to check their result against.
     pub fn of(
         rust: &RustFnMeta,
         signature: Option<&RuntimeSignature>,

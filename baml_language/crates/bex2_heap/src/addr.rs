@@ -1,14 +1,7 @@
-//! Zero-cost `#[repr(transparent)]` heap address and range newtypes.
-
 use std::fmt;
 
 use bex2_heap_types::CARD_SHIFT;
 
-/// A byte address inside managed heap memory (native virtual address space or
-/// wasm32 linear memory).
-///
-/// `#[repr(transparent)]` over `usize` — zero runtime cost while preventing
-/// accidental mixing of addresses, byte lengths, card indices, and block indices.
 #[repr(transparent)]
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HeapAddr(usize);
@@ -82,7 +75,6 @@ impl HeapAddr {
         }
     }
 
-    /// 512-byte card index for this address (`addr >> CARD_SHIFT`).
     #[inline]
     pub const fn card_index(self) -> usize {
         self.0 >> CARD_SHIFT
@@ -109,7 +101,6 @@ impl From<HeapAddr> for usize {
     }
 }
 
-/// Half-open managed address range `[base, end)`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct AddrRange {
     pub base: HeapAddr,
@@ -161,7 +152,6 @@ impl AddrRange {
     }
 }
 
-/// Which generational space owns a managed [`HeapAddr`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HeapRegion {
     Nursery,

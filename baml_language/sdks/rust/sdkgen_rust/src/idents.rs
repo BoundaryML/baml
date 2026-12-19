@@ -1,24 +1,6 @@
-//! Identifier hygiene: BAML names → Rust identifiers.
-//!
-//! BAML identifiers can collide with Rust keywords. Most keywords are
-//! representable as raw identifiers (`r#type`); the handful that are not
-//! (`crate`, `self`, `Self`, `super`, plus the non-identifier `_`) get a
-//! trailing underscore. The *on-disk* module path segment never carries
-//! the `r#` prefix — `mod r#type;` resolves to the directory `type/`.
-
 use proc_macro2::{Ident, Span};
 
-/// The BAML name rendered as a Rust identifier.
-///
-/// Panics on names that are not lexically identifiers (e.g. `$`-suffixed
-/// companions): those must be filtered or mangled upstream, so reaching
-/// here with one is a generator bug, never an input-dependent condition.
 pub(crate) fn ident(name: &str) -> Ident {
-    // A Rust identifier starts with a letter or `_` and continues with
-    // letters, digits, or `_`. The leading-character check also rejects the
-    // empty string (`next()` is `None`) and digit-leading names like
-    // `3d_shape`, which would otherwise fall through to a cryptic
-    // proc_macro2/syn panic instead of this generator-bug message.
     assert!(
         name.chars()
             .next()
@@ -32,14 +14,10 @@ pub(crate) fn ident(name: &str) -> Ident {
     } else if syn::parse_str::<Ident>(name).is_ok() {
         Ident::new(name, Span::call_site())
     } else {
-        // A keyword: lexically a valid identifier, but syn rejects it in
-        // identifier position — exactly the raw-identifier cases.
         Ident::new_raw(name, Span::call_site())
     }
 }
 
-/// The BAML name as an on-disk module path segment (no `r#` prefix; the
-/// underscore renames do appear, since they change the module name).
 pub(crate) fn dir_segment(name: &str) -> String {
     match non_raw_able(name) {
         Some(renamed) => renamed.to_string(),
@@ -47,8 +25,6 @@ pub(crate) fn dir_segment(name: &str) -> String {
     }
 }
 
-/// `snake_case` (or a bare ident) to `PascalCase`: `cb` → `Cb`,
-/// `my_callback` → `MyCallback`.
 pub(crate) fn pascal_case(s: &str) -> String {
     s.split('_')
         .filter(|seg| !seg.is_empty())
@@ -62,8 +38,6 @@ pub(crate) fn pascal_case(s: &str) -> String {
         .collect()
 }
 
-/// Keywords that cannot be raw identifiers, mapped to their trailing
-/// underscore rename.
 fn non_raw_able(name: &str) -> Option<&'static str> {
     match name {
         "crate" => Some("crate_"),
@@ -104,8 +78,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "not representable as a Rust identifier")]
     fn digit_leading_name_is_a_generator_bug() {
-        // Not a valid Rust identifier — must fail with the generator-bug
-        // message rather than fall through to a proc_macro2/syn panic.
         let _ = ident("3d_shape");
     }
 }

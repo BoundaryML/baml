@@ -67,8 +67,6 @@ describe("bridge handles and media — key ownership", () => {
     for (const handleType of [15, 16]) {
       const owner = new BamlHandle({ low: 1, high: 0 }, handleType);
       expect(owner.clone().key).toEqual(owner.key);
-      // A host value's key is the host's own: a wire occurrence takes one of
-      // its references, so a key the host has not registered is refused.
       expect(() => owner._cloneKeyForWire()).toThrow(/no longer registered/);
       expect(releaseForWeb(owner)).toBe(false);
       expect(owner.clone()).toBeInstanceOf(BamlHandle);
@@ -113,7 +111,6 @@ describe.each(mediaKinds)(
     Media: MediaConstructor,
     handleType: number,
   ) => {
-  // SDK_PARITY_LINT(skip): exercises TypeScript bridge media descriptor APIs
   it("bridge_handles_media_constructs_url_file_and_base64_descriptors", () => {
     const url = Media.fromUrl("https://example.com/asset", "application/test");
     expect(url.url()).toBe("https://example.com/asset");
@@ -121,7 +118,6 @@ describe.each(mediaKinds)(
     expect(url.base64()).toBe("");
     expect(url.mimeType()).toBe("application/test");
 
-    // Content read from a file keeps the file's base name, never its path.
     const file = Media.fromFileContent("/tmp/asset.bin", "aGVsbG8=", "application/test");
     expect(file.url()).toBeNull();
     expect(file.name()).toBe("asset.bin");
@@ -140,7 +136,6 @@ describe.each(mediaKinds)(
     }
   });
 
-  // SDK_PARITY_LINT(skip): exercises TypeScript bridge media handle ownership APIs
   it("bridge_handles_media_clones_ownership_through_to_handle_and_from_handle", () => {
     const original = Media.fromUrl("https://example.com/asset", "application/test");
     const handle = original._toHandle();

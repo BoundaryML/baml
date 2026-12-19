@@ -1,6 +1,3 @@
-//! A future's span carries the error the future ended with: the recording's
-//! `ThreadCompletion.error_cas_id`, served as `spans.error_value`. A future
-//! that returned or was cancelled carries none.
 mod support;
 
 use std::path::Path;
@@ -86,8 +83,6 @@ async fn record(project: &Path) {
     assert_eq!(results[4], Ok(BexExternalValue::Int(1)));
 }
 
-/// Every thread completion of the project's recordings, with the format
-/// minor of the file that carries it.
 fn completions(project: &Path) -> Vec<(u32, proto::ThreadCompletion)> {
     let mut found = Vec::new();
     for recording in std::fs::read_dir(project.join(".baml/btel/recordings")).unwrap() {
@@ -123,7 +118,6 @@ async fn a_failed_future_carries_its_error_in_the_recording() {
         .iter()
         .filter(|(_, done)| done.outcome == errored)
         .collect();
-    // `crash`, `panics` and the future `caught_child` spawned.
     assert_eq!(failed.len(), 3, "{completions:?}");
     for (minor, done) in &failed {
         assert!(done.error_cas_id.is_some(), "{done:?}");
@@ -133,7 +127,6 @@ async fn a_failed_future_carries_its_error_in_the_recording() {
         );
     }
     assert_eq!(failed.iter().filter(|(_, done)| done.panicked).count(), 1);
-    // The futures that returned and the cancelled one name no error.
     let others: Vec<_> = completions
         .iter()
         .filter(|(_, done)| done.outcome != errored)
@@ -182,8 +175,6 @@ async fn a_failed_future_span_serves_the_error_it_ended_with() {
         row
     };
 
-    // A root future that threw: the thrown value, and the stack it crossed,
-    // outermost frame first.
     let crash = by_name("user.crash");
     assert_eq!(
         crash[1..4],
@@ -195,7 +186,6 @@ async fn a_failed_future_span_serves_the_error_it_ended_with() {
     assert_eq!(crash[4]["reason"], json!("refused"));
     assert_eq!(crash[5], json!("user.crash"));
 
-    // A root future that panicked.
     let panics = by_name("user.panics");
     assert_eq!(
         panics[1..4],
@@ -205,7 +195,6 @@ async fn a_failed_future_span_serves_the_error_it_ended_with() {
     assert_eq!(panics[4]["$class"], json!("baml.panics.UserPanic"));
     assert_eq!(panics[4]["message"], json!("out of options"));
 
-    // A spawned future that threw, under a root future that returned.
     let child = by_name("lambda(caught_child");
     assert_eq!(
         child[1..4],
@@ -215,7 +204,6 @@ async fn a_failed_future_span_serves_the_error_it_ended_with() {
     assert_eq!(child[4]["code"], json!(9));
     assert_eq!(child[5], child[0]);
 
-    // Futures that returned or were cancelled have no error.
     for (name, status) in [
         ("user.fine", "return"),
         ("user.caught_child", "return"),
@@ -226,14 +214,12 @@ async fn a_failed_future_span_serves_the_error_it_ended_with() {
         assert_eq!(row[2..5], [json!(status), json!(1), Value::Null], "{row:?}");
     }
 
-    // The value is addressable in a predicate, like a function span's.
     let found = sql(
         &mut index,
         "SELECT span_name FROM spans
          WHERE span_type = 'future' AND error_value['error']['code'] = 7",
     );
     assert_eq!(found.rows, vec![vec![json!("user.crash")]]);
-    // The whole value is a `baml.errors.Context`.
     let context = sql(
         &mut index,
         "SELECT error_value FROM spans WHERE span_type = 'future' AND span_name = 'user.crash'",

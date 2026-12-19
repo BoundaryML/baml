@@ -4,9 +4,6 @@ import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { LAMB_PATHS } from '@/components/home/lamb';
 import { ScenePlayer } from '@/components/home/scene-player';
 
-// The Cloud usage ledger counts each capture. Storage can reuse objects with the same fingerprint.
-// The sizes and fingerprints shown here are illustrative.
-
 const size = (bytes: number) =>
   bytes >= 1_000_000
     ? `${(bytes / 1_000_000).toFixed(2)} MB`
@@ -78,11 +75,8 @@ function Pane({ children, title }: { children: ReactNode; title: string }) {
   );
 }
 
-// ---------- repeated values ----------
-
 const PROMPT = '"You are a support agent…"';
 
-/** One value sent per step: its hash, whether it was new, and what it adds. */
 const SENT = [
   { bytes: 1200, call: 1, hash: 'a41f', label: 'prompt', value: PROMPT },
   {
@@ -116,7 +110,6 @@ const isNew = (i: number) =>
 function Repeated({ step }: { step: number }) {
   const seen = SENT.slice(0, step);
   const stored = seen.filter((_, i) => isNew(i));
-  // The row that just matched an existing hash, to flash it.
   const hit = step > 0 && !isNew(step - 1) ? SENT[step - 1].hash : null;
   const sent = seen.reduce((sum, s) => sum + s.bytes, 0);
   const storedBytes = stored.reduce((sum, s) => sum + s.bytes, 0);
@@ -177,10 +170,6 @@ function Repeated({ step }: { step: number }) {
   );
 }
 
-// ---------- repeated images ----------
-
-/** The images, drawn rather than loaded, each unlike the others so a repeat is easy to spot: our
- *  lamb, a photo of a damaged box, a sales chart and an error screenshot. */
 const PICS = {
   chart: { bytes: 160_000, hash: '0dc1', label: 'q3-sales.png' },
   error: { bytes: 240_000, hash: 'f48e', label: 'error.png' },
@@ -189,8 +178,6 @@ const PICS = {
 } as const;
 type Pic = keyof typeof PICS;
 
-// Each call sends an array of images; every image is a step. The logo rides along on every call,
-// and the photo is sent again in the third.
 const CALLS: Pic[][] = [
   ['logo', 'photo'],
   ['logo', 'chart'],
@@ -257,8 +244,6 @@ function Picture({ pic }: { pic: Pic }) {
   }
 }
 
-/** One image as a thumbnail. A repeat gets the same picture, dimmed, with a ring in the stored
- *  copy's color so the match is visible. */
 function Tile({ pic, ring, dim }: { dim?: boolean; pic: Pic; ring?: boolean }) {
   return (
     <span
@@ -278,7 +263,6 @@ function Images({ step }: { step: number }) {
   const hit = step > 0 && !first(step - 1) ? SHOTS[step - 1].pic : null;
   const sent = seen.reduce((sum, s) => sum + PICS[s.pic].bytes, 0);
   const storedBytes = stored.reduce((sum, p) => sum + PICS[p].bytes, 0);
-  // When an image matches one already stored, an arrow runs from it to the stored copy.
   const box = useRef<HTMLDivElement>(null);
   const [arrow, setArrow] = useState<{
     hash: string;
@@ -315,7 +299,6 @@ function Images({ step }: { step: number }) {
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-10 size-full overflow-visible"
         >
-          {/* The dashes run toward the stored copy, so the arrow reads as a push into the store. */}
           <style>
             {
               '.match-path{animation:match-dash .7s linear infinite}@keyframes match-dash{to{stroke-dashoffset:-8}}@media (prefers-reduced-motion:reduce){.match-path{animation:none}}'
@@ -440,8 +423,6 @@ function Images({ step }: { step: number }) {
   );
 }
 
-// ---------- what counts toward usage ----------
-
 type Rec =
   | { key: string; kind: 'call' }
   | {
@@ -470,7 +451,6 @@ const RECORD: Rec[] = [
     value: '"My refund came twice."',
   },
 ];
-// One step per record.
 const COUNT_STEPS = RECORD.length;
 
 function Counts({ step }: { step: number }) {
@@ -565,8 +545,6 @@ function Counts({ step }: { step: number }) {
   );
 }
 
-// ---------- the frame ----------
-
 function Scene({
   primary,
   secondary,
@@ -602,7 +580,6 @@ function Scene({
             {secondary.value}
           </p>
         </div>
-        {/* Fixed widths and height, so nothing shifts as the numbers count up or the line changes. */}
         <p className="col-span-2 flex min-h-[3.2em] items-center text-[14px] text-head sm:col-span-1">
           {say}
         </p>
@@ -617,7 +594,6 @@ const SCENES = [
   { steps: SENT.length, title: 'Repeated values', View: Repeated },
 ];
 
-/** Captured-data examples in the shared player. */
 export function Meter() {
   return <ScenePlayer scenes={SCENES} />;
 }

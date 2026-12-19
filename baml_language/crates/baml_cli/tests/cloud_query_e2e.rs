@@ -1,4 +1,3 @@
-//! Cloud queries follow the CLI's exit-code and output contract.
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -14,7 +13,6 @@ async fn cancelled_cloud_query_fails() {
                 "queryId": body["queryId"], "status": "cancelled"
             }});
             ResponseTemplate::new(200).set_body_raw(
-                // Frames that arrive before the cancellation are not a result.
                 format!(
                     "{}\n{}\n{outcome}\n",
                     json!({"columns": [{"name": "value", "type": "int64"}]}),

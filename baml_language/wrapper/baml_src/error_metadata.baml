@@ -1,5 +1,3 @@
-// These labels are the entire wrapper error schema. Never derive a label from
-// an error message, serialized exception, command argument, path, or class name.
 type WrapperErrorStage = "dispatch"
     | "parse"
     | "management_command"
@@ -25,8 +23,6 @@ type WrapperErrorCategory = "usage"
 
 type WrapperErrorDisposition = "propagated" | "recovered" | "terminal";
 
-// Call hidden: classification inspects only built-in/known wrapper types and
-// does not put the exception into a trace, even when automatic spans are on.
 function wrapper_error_category(error: unknown) -> WrapperErrorCategory throws never {
     match (error) {
         root.clap.Error => "usage",
@@ -64,8 +60,6 @@ function record_wrapper_error(
     )
 }
 
-// A parameterless diagnostic marker, with no input/output/error value capture.
-// It inherits existing command/version/caller context, adding only the labels.
 function wrapper_error() -> null throws never {
     null
 }

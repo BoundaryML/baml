@@ -1,7 +1,3 @@
-//! Types that can now be used in multiple languages
-//! Attributes "don't exist"
-//! Union / Optional / Null invariance guaranteed
-
 mod descriptor;
 pub use baml_type::json_tags;
 mod embedded_bytecode;
@@ -30,23 +26,8 @@ pub use symbols::*;
 pub use ty::*;
 pub use type_queries::{is_nullable, public_interface_tokens};
 
-/// Macro to define an askama template function with less boilerplate.
-///
-/// Supports arbitrary parameters. Reference parameters (`&Type`) automatically
-/// get a lifetime in the template struct, while copy/owned types are passed as-is.
-///
-/// Usage:
-/// ```ignore
-/// render_fn! {
-///     /// ```askama
-///     /// Hello, {{name}} from {{namespace}}!
-///     /// ```
-///     pub fn greet(name: &String, namespace: &Namespace) -> String;
-/// }
-/// ```
 #[macro_export]
 macro_rules! render_fn {
-    // Entry point
     (
         $(#[$doc:meta])*
         $vis:vis fn $fn_name:ident($($params:tt)*) -> String;
@@ -62,7 +43,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -83,7 +63,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Non-reference parameter (handles optional trailing comma/more params)
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],
@@ -104,7 +83,6 @@ macro_rules! render_fn {
         );
     };
 
-    // Done: generate the function
     (@parse
         doc_attrs = [$(#[$doc:meta])*],
         vis = [$vis:vis],

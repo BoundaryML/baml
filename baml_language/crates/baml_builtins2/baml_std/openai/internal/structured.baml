@@ -1,37 +1,12 @@
-// OpenAI Structured Outputs, shared by the Chat Completions and Responses
-// clients: the strict JSON Schema a request carries (`response_format` on chat,
-// `text.format` on responses) and the strict reading of the answer it holds
-// the model to.
-//
-// The schema is `baml.json.schema` under aliased names, rewritten to the
-// subset strict mode accepts. The answer must be JSON. It is then aligned
-// leniently, as tool arguments are, with `baml.sap.coerce`, under the same
-// names. Both treat a type that implements `baml.FromLlmOutput` as its
-// `Shape`, so the schema asks for what the reader reads. A type strict mode
-// cannot hold is rejected before anything is sent.
-
-/// (internal) Structured output for one output type: the schema a request
-/// carries, and how the answer is read back.
 class StructuredOutput {
     output_type: reflect.Type,
-    /// The strict JSON Schema.
     schema: baml.json.json,
-    /// Strict mode wants an object at the root. Any other output type is sent
-    /// as the one property `value` of an object, and read back out of it.
     wrapped: bool,
 
-    /// The `name` the schema goes by on the wire.
     function name(self) -> string {
         "output"
     }
 
-    /// The answer `text` as a value of the output type.
-    ///
-    /// The answer must be JSON: a fence or prose around it is
-    /// `ai.errors.ParseFailed`. The JSON is then aligned leniently, as tool
-    /// arguments are (`baml.sap.coerce`), under the names the schema uses. A
-    /// value that does not fit is `ai.errors.ParseFailed` too, and its
-    /// message says where the value is: `... at .meeting.at`.
     function decode(self, provider: string, text: string) -> ai.ParsedOutput {
         let failed = (message: string) -> ai.errors.ParseFailed {
             ai.errors.ParseFailed {
@@ -66,10 +41,6 @@ class StructuredOutput {
     }
 }
 
-/// (internal) The structured output for `output_type`. A type strict mode cannot hold
-/// is rejected here, before a request is sent, as `ai.errors.InvalidRequest`:
-/// one with no JSON form (`baml.json.schema` says why), one that can hold
-/// media, and one with a map in it.
 function structured_output(output_type: reflect.Type, provider: string) -> StructuredOutput {
     let type_name = output_type.to_string();
     let reaches_media = ai.internal.reaches_media(output_type) catch (e) {
@@ -129,8 +100,6 @@ function structured_output(output_type: reflect.Type, provider: string) -> Struc
     }
 }
 
-/// (internal) Whether `schema` is a plain object schema, which strict mode takes at
-/// the root as it is: not a union (`anyOf`), a reference, or a nullable object.
 function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
     if (schema.has("anyOf") || schema.has("$ref")) {
         return false;
@@ -141,20 +110,6 @@ function _is_object_schema(schema: map<string, baml.json.json>) -> bool {
     }
 }
 
-/// (internal) `schema`, from `baml.json.schema`, rewritten to the subset OpenAI's strict
-/// mode accepts:
-///
-///   * every object lists all its properties in `required` and sets
-///     `additionalProperties: false`. A property that may be absent is one
-///     whose schema already admits `null`, and strict mode spells "optional"
-///     exactly that way;
-///   * a `$ref` with a `description` beside it becomes a one-member `anyOf`,
-///     because strict mode rejects keywords beside `$ref`;
-///   * a map (an object with schema-valued `additionalProperties`, or
-///     `propertyNames`) is rejected: strict mode has no form for one.
-///
-/// Only the keywords that hold schemas are walked. `enum` and `const` hold
-/// values, and are copied as they are.
 function _strict(schema: baml.json.json, type_name: string, provider: string) -> baml.json.json {
     let object: map<string, baml.json.json> = schema else {
         return schema;
@@ -237,7 +192,6 @@ function _strict(schema: baml.json.json, type_name: string, provider: string) ->
     out
 }
 
-/// (internal) Whether a schema's `type` is, or includes, `object`.
 function _is_object_type(kind: baml.json.json) -> bool {
     match (kind) {
         let one: string => one == "object",
@@ -246,10 +200,6 @@ function _is_object_type(kind: baml.json.json) -> bool {
     }
 }
 
-/// (internal) `turn` with its answer read through `structured`. A turn that calls
-/// tools, was cut short, or refused holds no answer to read, and goes to the
-/// runner as it is; any other turn's last text must decode, or this throws.
-/// So `parsed_output` is never left for the runner to fill with SAP.
 function with_structured_output(
     turn: ai.ModelTurn,
     structured: StructuredOutput,

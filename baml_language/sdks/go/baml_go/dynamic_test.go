@@ -164,8 +164,6 @@ func TestAnyStatesNestedInterfaceContainersAtEveryDepth(t *testing.T) {
 	}
 }
 
-// assertContainersStated fails when any list or map node beneath value
-// leaves its type unstated; the engine refuses such a node.
 func assertContainersStated(t *testing.T, path string, value *cffi.InboundValue) {
 	t.Helper()
 	switch payload := value.GetValue().(type) {

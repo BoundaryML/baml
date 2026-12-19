@@ -12,9 +12,7 @@ import {
 
 interface CopyButtonProps {
   text?: string;
-  /** Lazily compute copy text when the button is clicked. */
   getText?: () => string;
-  /** Copy innerText from this element instead of `text`. Takes precedence over `text`. */
   textRef?: RefObject<HTMLElement | null>;
   className?: string;
   iconSize?: number;

@@ -1,17 +1,7 @@
-//! The environment variables a built program reads, which a publisher may
-//! rename in `[build.env_var_names]` and `[telemetry.build.env_var_names]`.
-
 use btel_settings::artifact::PACK_ENVVAR_FIELDS;
 
-/// Read by the built host under these names, which a publisher cannot
-/// rename, so no binding may take them.
 const FIXED: &[&str] = &["BOUNDARY_API_URL", crate::CONTEXT_ENV, "BAML_HOME"];
 
-/// The names a binding in `own` may not take: every other binding's standard
-/// name and the name the manifest renames it to (across `[build.env_var_names]`
-/// and `[telemetry.build.env_var_names]`), and the fixed variables.
-/// Compared ignoring case: a program built on a case-sensitive host may run
-/// on Windows, where differently cased names alias.
 pub(crate) fn taken_names<'a>(manifest: &'a toml::Value, own: &[&str]) -> Vec<&'a str> {
     let build_names = manifest
         .get("build")

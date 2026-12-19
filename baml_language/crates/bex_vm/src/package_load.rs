@@ -1,20 +1,3 @@
-//! Loading the per-package program structure onto the heap.
-//!
-//! The compiled `Program` carries packages as a global-index-keyed
-//! [`ProgramPackage`] map (it must be `HeapPtr`-free — there is no heap at emit
-//! time, and a `HeapPtr` can't serialize). At load we allocate the heap
-//! `Object::Package` / `Object::ImplRule` objects from it and build the
-//! [`PackageIndex`] (each package's `Object::Package` pointer by ordinal and
-//! each language package's by identity, plus the program-wide interface →
-//! impl-rules index).
-//!
-//! These are *cross-referencing compile-time objects* — their `HeapPtr` fields
-//! point at interfaces / functions / classes / other packages — and a
-//! compile-time `HeapPtr` only exists once the compile-time `Vec` is laid out.
-//! So we use the two-phase heap construction ([`BexHeap::build_unsealed`]):
-//! reserve a placeholder slot per impl rule and per package, build the heap
-//! unsealed, fill each slot with its resolved pointers, then seal.
-
 use std::sync::{
     Arc, RwLock,
     atomic::{AtomicU64, Ordering},
@@ -32,34 +15,8 @@ use bex_vm_types::{
 };
 use indexmap::IndexMap;
 
-/// The anonymous-class witnesses of one interface: each runtime class's
-/// rules, under the class.
-///
-/// Every pointer is **weak**: the table never keeps a minted definition or its
-/// rule alive. The class decides liveness (its witnesses die with it); a rule
-/// is the heap `Object::ImplRule` the resolver borrows — the one
-/// authoritative copy, so the collector's fixup of that object is what keeps
-/// the rule's own `interface_head`/`methods[].fqn` pointers current. The
-/// class keeps its rules alive itself, as the witnesses of its
-/// [`Owner::Anonymous`](bex_vm_types::types::Owner::Anonymous).
-///
-/// Keyed by class because a witness's `for` pattern is exactly its class: a
-/// lookup for a receiver of class `C` needs `C`'s rules only, not every
-/// minted class's.
 type DynClassRules = IndexMap<Weak, Vec<Weak>>;
 
-/// Engine-local side tables for runtime-created nominal definitions.
-///
-/// Anonymous typebuilder classes belong to no package whose `impl_rules` the
-/// resolver could walk, so this is where their witnesses are FOUND — keyed by
-/// the interface's `Object::Interface` pointer, the same key every package's
-/// `impl_rules` map uses. It is a *findability* index only: the class holds
-/// its rules, nothing here is a GC root, and every entry is dropped the moment
-/// its class is collected.
-///
-/// The tables also own the engine's resolution generation. Every VM of the
-/// engine keeps its own cache of impl-resolver answers and drops it when this
-/// number moves, so a change to the rules any resolver can see must bump it.
 #[derive(Default, Debug)]
 pub struct DynDispatchTables {
     impl_rules: RwLock<IndexMap<Weak, DynClassRules>>,
@@ -67,9 +24,6 @@ pub struct DynDispatchTables {
 }
 
 impl DynDispatchTables {
-    /// Index `rule`, a witness that `class` implements `interface`. Every
-    /// pointer is held weakly: the class owns its rules, and the entry goes
-    /// when the class does.
     pub fn register_rule(&self, interface: HeapPtr, class: HeapPtr, rule: HeapPtr) {
         self.impl_rules
             .write()
@@ -79,27 +33,17 @@ impl DynDispatchTables {
             .entry(Weak::new(class))
             .or_default()
             .push(Weak::new(rule));
-        // After the push: a VM that reads the new generation also sees the rule.
         self.bump_generation();
     }
 
-    /// The current resolution generation. A cached resolver answer is valid
-    /// only while this number has not moved since the answer was computed.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Record a change to the impl rules a resolver can see: a registered
-    /// witness, or a package whose rule tables were rewritten. Call it after
-    /// the change is visible, so a VM that reads the new generation also
-    /// reads the new rules.
     pub fn bump_generation(&self) {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// The witness rules registered for `interface`, as pointers to their heap
-    /// `Object::ImplRule`s. Callers borrow the rule through the VM exactly as
-    /// they borrow a package-owned one.
     pub fn rules_of(&self, interface: HeapPtr) -> Vec<HeapPtr> {
         self.impl_rules
             .read()
@@ -112,8 +56,6 @@ impl DynDispatchTables {
             .collect()
     }
 
-    /// The witness rules `class` registered for `interface`: the only dynamic
-    /// rules that can apply to a receiver of that class.
     pub fn rules_of_class(&self, interface: HeapPtr, class: HeapPtr) -> Vec<HeapPtr> {
         self.impl_rules
             .read()
@@ -126,14 +68,6 @@ impl DynDispatchTables {
             .collect()
     }
 
-    /// The witness rules registered *for* `class`, as pointers to their heap
-    /// `Object::ImplRule`s.
-    ///
-    /// The forward direction (interface → rules) is what dispatch needs; this
-    /// is the reverse, and only reflection asks it — to render a runtime class
-    /// back as source. Reading the rules themselves is what keeps the rendered
-    /// `implements` blocks and the dispatched ones the same thing: a separate
-    /// description of the witness could drift from the witness.
     pub fn rules_for_class(&self, class: HeapPtr) -> Vec<HeapPtr> {
         self.impl_rules
             .read()
@@ -145,20 +79,11 @@ impl DynDispatchTables {
             .collect()
     }
 
-    /// Walk every weak pointer in the table for a collection: forward what
-    /// moved, and sweep the entries whose owning runtime class died.
-    ///
-    /// Death is the visitor's verdict, never mere absence from the forwarding
-    /// map: the compile-time region is never collected, so a pointer into it
-    /// is live however many collections leave it in place.
     pub fn visit_weak_entries(&self, visitor: &mut dyn RootVisitor) {
         let mut table = self
             .impl_rules
             .write()
             .expect("dynamic-impl table lock poisoned");
-        // The keys are interface and class pointers, which move too (an
-        // interface when it was declared at runtime) — rebuild both levels
-        // through the visitor.
         let entries = std::mem::take(&mut *table);
         for (mut interface, classes) in entries {
             if !interface.visit(visitor) {
@@ -169,9 +94,6 @@ impl DynDispatchTables {
                     continue;
                 }
                 rules.retain_mut(|rule| {
-                    // The rule is reachable iff its class is: a class that
-                    // survived keeps its rule alive through the same tracing
-                    // that found the class.
                     let rule_live = rule.visit(visitor);
                     debug_assert!(rule_live, "a witness rule outlived by its class");
                     rule_live
@@ -200,8 +122,6 @@ impl DynDispatchTables {
     }
 }
 
-/// Permit-holder view. Dynamic entries are weak (no roots), but this holder
-/// observes every collection to sweep dead rules and move live pointers.
 #[derive(Clone, Debug)]
 pub struct DynDispatchRoot {
     pub tables: Arc<DynDispatchTables>,
@@ -220,17 +140,11 @@ impl bex_vm_types::RootHaver for DynDispatchRoot {
     }
 }
 
-/// The compile-time object slots a package and its impl rules were reserved at,
-/// so the fill pass can resolve them to `HeapPtr`s.
 struct PackageSlots {
     package_slot: usize,
-    /// Parallel to [`ProgramPackage::impl_rules`]: per implemented-interface
-    /// index, the slot of each of its rules (same order as the rule vec).
     impl_rule_slots: IndexMap<ObjectIndex, Vec<usize>>,
 }
 
-/// A throwaway placeholder for a reserved slot; overwritten before the heap is
-/// sealed, so its contents are never observed.
 fn placeholder() -> Object {
     Object::ImplRule(Box::new(RuntimeImplRule {
         interface_head: HeapPtr::null(),
@@ -243,10 +157,6 @@ fn placeholder() -> Object {
     }))
 }
 
-/// Reserve one placeholder slot per impl rule and one per package, appended to
-/// `compile_time_objects`. Returns where each was placed. Appending never shifts
-/// the existing emit object indices, so the `ObjectIndex`es baked into
-/// `ProgramPackage` stay valid.
 fn reserve_package_slots(
     compile_time_objects: &mut Vec<Object>,
     packages: &[ProgramPackage],
@@ -275,121 +185,50 @@ fn reserve_package_slots(
     layout
 }
 
-/// The loaded program's package tables: every package by ordinal, the root
-/// among them, plus the program-wide impl-rule index derived from them.
-///
-/// The two are built together and kept together because the second is a *view*
-/// over the first — pairing an index with any other package set would answer
-/// membership for the wrong program. Both fields are private and only the load
-/// pass ([`build_heap_with_packages`]) constructs a populated value, so they
-/// cannot diverge.
-///
-/// # Why the impl-rule index is program-wide
-///
-/// An `implement I for T` is baked into the package whose *source* declares it,
-/// which by the orphan rule (RFC-2451 covered; `orphan_check` in the compiler's
-/// `interfaces::impl_rules`) need be neither `T`'s package nor `I`'s: a package
-/// may anchor the impl on any local type among `[T, I's args…]`, so
-/// `implement baml.ops.Add<Meters> for int` legally lives in `Meters`' package.
-/// Deriving a narrower search set at query time means re-deriving the orphan
-/// rule at runtime and drifting from it — the compiler proves membership the
-/// checker accepts, and the VM then fails to find the rule. Indexing every
-/// package's rules once, at load, makes that whole failure class
-/// unrepresentable: resolution asks one question of one complete table.
-///
-/// # Compile-time pointers only, immutable after load
-///
-/// Every pointer here is into the static image: the load pass writes package
-/// and impl-rule slots it reserved in the compile-time pool, and nothing
-/// writes afterwards — the engine shares the index as a plain `Arc`, with no
-/// interior mutability. The static region is never moved and never
-/// collected, so the index is neither a root nor traced and cannot dangle.
-/// That is also why a runtime package NEVER enters it: a moving pointer here
-/// would need rooting (pinning the package forever) or tracing (a fourth
-/// forwarding site). Runtime packages are reached through the edges that
-/// own them — an artifact's pins, a package's edges, a value's
-/// owner — and their impl rules through their own `Package::impl_rules` and
-/// the swept dynamic dispatch table, which the resolver chains with this
-/// index. A runtime loader binds the prelude through the root's edges.
-///
-/// # Names resolve from the root
-///
-/// No spelling identifies a package program-wide: a name reaches a package
-/// only through some package's edge table, and a host's names — the run
-/// entry point, a fixed stdlib class, a wire type name — resolve from the
-/// root's viewpoint ([`Self::accessible`]), exactly as the compiler resolves
-/// the root's own source.
 #[derive(Default)]
 pub struct PackageIndex {
-    /// Every package's `Object::Package` pointer, by executable ordinal.
     packages: Vec<HeapPtr>,
-    /// The root package's pointer — null only for the empty index of a VM
-    /// with no executable, where nothing resolves.
     root: HeapPtr,
-    /// Each language package's `Object::Package` pointer, indexed by its
-    /// position in [`LangPackage::ALL`]; null where the executable does not
-    /// load that package. How the language's own implementation reaches the
-    /// standard library: by what a package is, never by a name the program
-    /// gives it ([`Self::lang_declaration`]).
     lang: [HeapPtr; LangPackage::ALL.len()],
-    /// Canonical `Object::Interface` pointer → every `Object::ImplRule` of that
-    /// interface in the program, in package-load order.
     impl_rules: IndexMap<HeapPtr, Vec<HeapPtr>>,
 }
 
 impl PackageIndex {
-    /// The `Object::Package` pointer of the package at `ordinal` in the
-    /// executable — the position `LoadCurrentPackage` carries.
     pub fn package_at(&self, ordinal: usize) -> Option<HeapPtr> {
         self.packages.get(ordinal).copied()
     }
 
-    /// The root package — the one the executable was compiled for.
     pub fn root(&self) -> HeapPtr {
         self.root
     }
 
-    /// The package the root spells as `name`: itself by its own name, else
-    /// the package the root's edge `name` reaches. The one way a
-    /// host-supplied name becomes a package.
     pub fn accessible(&self, name: &Name) -> Option<HeapPtr> {
         if self.root.is_null() {
             return None;
         }
-        // SAFETY: the index holds compile-time package objects.
         #[expect(unsafe_code, reason = "deref a compile-time package pointer")]
         let root = (unsafe { self.root.get() }).as_package()?;
         root.accessible(self.root, name)
     }
 
-    /// Every loaded package's `Object::Package` pointer, by ordinal.
     pub fn package_ptrs(&self) -> impl Iterator<Item = HeapPtr> + '_ {
         self.packages.iter().copied()
     }
 
-    /// The language package `package`, if the executable loads it.
     pub fn lang_package(&self, package: LangPackage) -> Option<HeapPtr> {
         let ptr = self.lang[package as usize];
         (!ptr.is_null()).then_some(ptr)
     }
 
-    /// The class, enum, interface, or recursive type alias `item` names, if
-    /// the executable loads its package. By identity: the package by what it
-    /// is, the item by its path there — no name the program gives a package
-    /// is consulted, so a root that calls itself `baml` captures nothing.
     pub fn lang_declaration(&self, item: LangItem) -> Option<HeapPtr> {
         let package_ptr = self.lang_package(item.package())?;
-        // SAFETY: the index holds compile-time package objects.
         #[expect(unsafe_code, reason = "deref a compile-time package pointer")]
         let package = (unsafe { package_ptr.get() }).as_package()?;
         package.declaration(item.namespace(), item.name())
     }
 
-    /// The head of the declaration `item` names — its pointer and the tag it
-    /// carries — if the executable loads its package.
     pub fn lang_head(&self, item: LangItem) -> Option<TypeHead> {
         let ptr = self.lang_declaration(item)?;
-        // SAFETY: a package's declaration pointers are compile-time objects.
         #[expect(unsafe_code, reason = "deref a compile-time declaration pointer")]
         let tag = match unsafe { ptr.get() } {
             Object::Class(class) => class.type_tag,
@@ -401,8 +240,6 @@ impl PackageIndex {
         Some(TypeHead::new(ptr, tag))
     }
 
-    /// Every impl rule of the interface at `iface_ptr`, across all packages.
-    /// Empty for an interface nothing implements.
     pub fn impl_rules_of(&self, iface_ptr: HeapPtr) -> &[HeapPtr] {
         self.impl_rules
             .get(&iface_ptr)
@@ -410,7 +247,6 @@ impl PackageIndex {
     }
 }
 
-/// Resolve a `LocalName → ObjectIndex` member map to `LocalName → HeapPtr`.
 fn resolve_members(
     heap: &BexHeap,
     members: &IndexMap<LocalName, ObjectIndex>,
@@ -421,9 +257,6 @@ fn resolve_members(
         .collect()
 }
 
-/// Build the resolved [`RuntimeImplRule`] for a single [`ProgramImplRule`],
-/// turning its `interface_head` / method `fqn` indices into compile-time
-/// pointers.
 fn resolve_impl_rule(heap: &BexHeap, rule: &ProgramImplRule) -> RuntimeImplRule {
     RuntimeImplRule {
         interface_head: heap.compile_time_ptr(rule.interface_head.into_raw()),
@@ -448,16 +281,12 @@ fn resolve_impl_rule(heap: &BexHeap, rule: &ProgramImplRule) -> RuntimeImplRule 
     }
 }
 
-/// Fill every reserved slot with its resolved object, returning the
-/// [`PackageIndex`] rooted at the package at `root`.
 fn fill_package_slots(
     heap: &mut BexHeap,
     packages: &[ProgramPackage],
     root: u32,
     layout: &[PackageSlots],
 ) -> PackageIndex {
-    // Every package's pointer is known before any is filled: the slots were
-    // reserved up front, so an edge can point at a package not yet written.
     let package_ptrs: Vec<HeapPtr> = layout
         .iter()
         .map(|slots| heap.compile_time_ptr(slots.package_slot))
@@ -470,20 +299,15 @@ fn fill_package_slots(
     };
     for (pkg, &ptr) in packages.iter().zip(&package_ptrs) {
         if let PackageKind::Language(language) = pkg.kind {
-            // `Program::validate` admits one package per language package.
             debug_assert!(index.lang[language as usize].is_null());
             index.lang[language as usize] = ptr;
         }
     }
     for (pkg, slots) in packages.iter().zip(layout) {
-        // Impl rules first: a package's `impl_rules` map points at their slots.
         let mut impl_rules: IndexMap<HeapPtr, Vec<HeapPtr>> = IndexMap::new();
         for (iface_idx, rules) in &pkg.impl_rules {
             let iface_ptr = heap.compile_time_ptr(iface_idx.into_raw());
             let rule_slots = &slots.impl_rule_slots[iface_idx];
-            // The reserve pass allocated one slot per rule from this same map, so
-            // the counts must match; a mismatch would leave a reserved slot as a
-            // never-overwritten `HeapPtr::null()` placeholder (UB on first deref).
             debug_assert_eq!(
                 rules.len(),
                 rule_slots.len(),
@@ -495,11 +319,6 @@ fn fill_package_slots(
                 heap.set_compile_time_object(slot, Object::ImplRule(Box::new(resolved)));
                 rule_ptrs.push(heap.compile_time_ptr(slot));
             }
-            // Mirror the package's rules into the program-wide index as they are
-            // resolved. Interfaces are keyed by their canonical pointer, so rules
-            // for one interface written across several packages accumulate under
-            // the same entry (see [`PackageIndex`] for why the runtime needs the
-            // union rather than a per-package view).
             index
                 .impl_rules
                 .entry(iface_ptr)
@@ -542,9 +361,6 @@ fn fill_package_slots(
             diagnostics: Vec::new(),
         };
         heap.set_compile_time_object(slots.package_slot, Object::Package(Box::new(package)));
-        // Every declaration knows its package: the edge a runtime declaration
-        // carries to the package that declared it, and what the compile seam
-        // reads to say where a re-exported declaration is defined.
         let owner = heap.compile_time_ptr(slots.package_slot);
         for index in pkg
             .classes
@@ -564,11 +380,6 @@ fn fill_package_slots(
                 ),
             }
         }
-        // So does every function the package placed in the pool
-        // (`ProgramPackage::objects`): named functions and bodies, its
-        // initializers and their helpers, its closure bodies — which is what
-        // renders a static function's name, and its telemetry's parent and
-        // package, under its package.
         for index in pkg.objects.clone() {
             if let Object::Function(function) = heap.compile_time_object_mut(index as usize) {
                 function.owner = owner;
@@ -579,10 +390,6 @@ fn fill_package_slots(
 }
 
 impl crate::BexVm {
-    /// Whether the object at `ptr` is a language package — one of the
-    /// standard library's, the prelude ([`PackageKind::Language`]). `false`
-    /// for an ordinary package and for anything that is not a package (an
-    /// anonymous declaration an edge reaches).
     pub fn is_language_package(&self, ptr: HeapPtr) -> bool {
         matches!(
             self.get_object(ptr),
@@ -590,9 +397,6 @@ impl crate::BexVm {
         )
     }
 
-    /// The prelude under the fixed names the root reaches it by: the root's
-    /// edges whose target is a language package, in edge order. Empty for a
-    /// VM with no executable.
     pub fn prelude(&self) -> impl Iterator<Item = (Name, HeapPtr)> + '_ {
         let root = self.packages.root();
         let root = (!root.is_null())
@@ -606,12 +410,6 @@ impl crate::BexVm {
         })
     }
 
-    /// Add the prelude to a runtime package's edge table, under the fixed
-    /// names the root reaches it by: a runtime package (a `Package.compile`
-    /// result, a `with_types` view) reaches the same language packages as the
-    /// host image. Its own edges are `$`-named, which no identifier spells,
-    /// or aliases already refused when they take a reserved name, so a
-    /// prelude name is always free.
     pub fn add_prelude(&self, edges: &mut IndexMap<Name, bex_vm_types::types::Edge>) {
         for (name, target) in self.prelude() {
             let previous = edges.insert(
@@ -630,7 +428,6 @@ impl crate::BexVm {
     }
 }
 
-/// One of the stdlib time classes a CSV cell decodes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeClass {
     Instant,
@@ -638,14 +435,6 @@ pub enum TimeClass {
     PlainDateTime,
 }
 
-/// The stdlib declarations the runtime recognizes structurally — the CSV
-/// cell classes, the JSON media wrappers, the `json` alias and the classes
-/// whose instances it reads by shape —
-/// resolved to heads once from the loaded packages and shared by every VM
-/// the engine spawns, like the error and panic class tables.
-///
-/// A program that does not load one of them (no stdlib) has no value of that
-/// type, so the entry is absent and nothing matches it.
 #[derive(Debug, Default)]
 pub struct StdlibHeads {
     time: Vec<(TimeClass, TypeHead)>,
@@ -654,25 +443,14 @@ pub struct StdlibHeads {
     classes: Vec<(StdlibClass, TypeHead)>,
 }
 
-/// A stdlib class the runtime reads by shape: native code knows an
-/// instance's fields, so it must know the instance is the stdlib's own class
-/// and not one that merely renders under the same name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StdlibClass {
-    /// `ai.Role`.
     PromptRole,
-    /// `ai.Prompt`.
     Prompt,
-    /// `reflect.interface.Implementation`.
     InterfaceImplementation,
-    /// `reflect.WithMeta`.
     WithMeta,
-    /// `reflect.enum.Value`.
     EnumValue,
-    /// `reflect.Meta`.
     Meta,
-    /// `ai.CacheDelimiter`, the value `${cache(args)}` interpolates into a
-    /// prompt.
     CacheDelimiter,
 }
 
@@ -687,8 +465,6 @@ impl StdlibClass {
         Self::CacheDelimiter,
     ];
 
-    /// The class by identity: its language package and its path there. Read
-    /// once, at load.
     const fn item(self) -> LangItem {
         match self {
             Self::PromptRole => crate::lang_items::AI_ROLE,
@@ -703,9 +479,6 @@ impl StdlibClass {
 }
 
 impl StdlibHeads {
-    /// Every head by identity, once, at load: the language package by what it
-    /// is and the item by its path there; nothing here is ever derived from a
-    /// name the program gives a package or from a declaration's rendering.
     pub fn resolve(packages: &PackageIndex) -> Self {
         let head = |item: LangItem| packages.lang_head(item);
         let time = [
@@ -722,7 +495,6 @@ impl StdlibHeads {
         .into_iter()
         .filter_map(|(class, item)| Some((class, head(item)?)))
         .collect();
-        // A runtime media value is an instance of one of these classes.
         let media = ConcreteMediaKind::ALL
             .into_iter()
             .filter_map(|kind| Some((kind, head(kind.wrapper_class())?)))
@@ -739,7 +511,6 @@ impl StdlibHeads {
         }
     }
 
-    /// Which stdlib time class `head` is, if any.
     pub fn time_class(&self, head: TypeHead) -> Option<TimeClass> {
         self.time
             .iter()
@@ -747,7 +518,6 @@ impl StdlibHeads {
             .map(|(class, _)| *class)
     }
 
-    /// The wrapper class of media of `kind`, if the program loads it.
     pub fn media_wrapper(&self, kind: ConcreteMediaKind) -> Option<TypeHead> {
         self.media
             .iter()
@@ -755,18 +525,14 @@ impl StdlibHeads {
             .map(|(_, head)| *head)
     }
 
-    /// The recursive `baml.json.json` alias, if the program loads it.
     pub fn json_alias(&self) -> Option<TypeHead> {
         self.json
     }
 
-    /// Whether `head` is the recursive `baml.json.json` alias.
     pub fn is_json_alias(&self, head: TypeHead) -> bool {
         self.json == Some(head)
     }
 
-    /// Whether the declaration tagged `tag` is the stdlib's own `class` — by
-    /// identity, never a class that merely renders the same.
     pub fn is_class(&self, class: StdlibClass, tag: baml_type::typetag::TypeTag) -> bool {
         self.classes
             .iter()
@@ -774,16 +540,11 @@ impl StdlibHeads {
     }
 }
 
-/// Flatten every package's recursive type aliases into one `TypeName → RuntimeTy`
-/// map (the shape `SysOpContext::type_alias_definitions` wants for output-format
-/// rendering), reconstructing each qualified name from its package + `LocalName`.
 pub fn all_recursive_type_aliases(
     packages: &PackageIndex,
 ) -> IndexMap<baml_type::TaggedTypeName, bex_vm_types::RealizedTy> {
     let mut out = IndexMap::new();
     for pkg_ptr in packages.package_ptrs() {
-        // SAFETY: `packages` only ever holds compile-time `Object::Package`
-        // pointers (built by `fill_package_slots`), valid for the heap's lifetime.
         #[expect(unsafe_code, reason = "deref a compile-time package pointer")]
         let object = unsafe { pkg_ptr.get() };
         let Some(package) = object.as_package() else {
@@ -791,15 +552,11 @@ pub fn all_recursive_type_aliases(
         };
         let pkg_name = &package.name;
         for (local, alias_ptr) in &package.type_aliases {
-            // SAFETY: as above — a package's alias map only holds compile-time
-            // `Object::TypeAlias` pointers, allocated alongside the package.
             #[expect(unsafe_code, reason = "deref a compile-time alias pointer")]
             let alias_object = unsafe { alias_ptr.get() };
             let Object::TypeAlias(alias) = alias_object else {
                 continue;
             };
-            // Keyed by declaration identity: the alias object's own tag, with
-            // its declared name carried alongside for rendering.
             let qtn = baml_type::TypeName::new(
                 pkg_name.clone(),
                 local.namespace.clone(),
@@ -817,16 +574,6 @@ pub fn all_recursive_type_aliases(
     out
 }
 
-/// Build the unified heap from `compile_time_objects`, additionally allocating
-/// the per-package `Object::Package` / `Object::ImplRule` objects and returning
-/// the [`PackageIndex`] rooted at the package at `root`. The heap is sealed
-/// on return.
-///
-/// The input is a converted program (`convert_program`), which checked the
-/// executable against the format's laws (`Program::validate`) before handing
-/// it on: every index here is within its pool and names the kind its table
-/// says, every head binds, every switch is solved. The assertions below hold
-/// the loader to that, not to a decoded artifact.
 pub fn build_heap_with_packages(
     mut compile_time_objects: Vec<Object>,
     packages: &[ProgramPackage],
@@ -836,9 +583,6 @@ pub fn build_heap_with_packages(
     let layout = reserve_package_slots(&mut compile_time_objects, packages);
     let mut heap = BexHeap::build_unsealed_default_with_gc(compile_time_objects, gc);
     let index = fill_package_slots(&mut heap, packages, root, &layout);
-    // Every slot is now real (impl rules carry heads in their patterns), so
-    // this is the one point where the whole image can bind — and prove it
-    // bound — before anything can dereference a head.
     heap.bind_type_heads();
     heap.assert_switch_tables_dispatch();
     (heap.seal(), index)
@@ -863,8 +607,6 @@ mod tests {
         }
     }
 
-    /// Allocate `n` (class, rule) pairs, register them under `interface`, and
-    /// return the class pointers.
     fn register_witnesses(
         heap: &Arc<BexHeap>,
         tables: &DynDispatchTables,
@@ -874,9 +616,6 @@ mod tests {
         let mut tlab = Tlab::new(Arc::clone(heap));
         let mut owners = Vec::new();
         for index in 0..n {
-            // The side table is pointer-kind agnostic; these moving heap
-            // allocations stand in for runtime Object::Class owners and let
-            // the test isolate the weak-lifetime/forwarding contract.
             let owner = tlab.alloc_string(format!("runtime class {index}"));
             let head =
                 bex_vm_types::TypeHead::new(owner, baml_type::typetag::TypeTag::fresh_dynamic());
@@ -887,8 +626,6 @@ mod tests {
         (tlab, owners)
     }
 
-    /// A class's lookup sees its own witnesses only, however many other
-    /// classes witnessed the same interface (B-2000).
     #[test]
     fn a_class_finds_only_its_own_witnesses() {
         let heap = BexHeap::new(vec![Object::String(bex_str::BexStr::from(
@@ -904,7 +641,6 @@ mod tests {
             assert_eq!(rules.len(), 1);
             assert_eq!(rules, tables.rules_for_class(owner));
         }
-        // Any pointer that registered nothing, here the interface itself.
         assert!(tables.rules_of_class(interface, interface).is_empty());
     }
 
@@ -918,9 +654,6 @@ mod tests {
         let mut hook = DynDispatchRoot::new(Arc::clone(&tables));
         let (mut tlab, owners) = register_witnesses(&heap, &tables, interface, 128);
 
-        // Root every other owner AND its rule, as a live class's own reachability
-        // would (an instance reaches the class; the class's provenance/type value
-        // reaches its witnesses).
         let mut live: Vec<_> = owners.iter().step_by(2).copied().collect();
         live.extend(tables.rules_of(interface).into_iter().step_by(2));
         #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]

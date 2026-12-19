@@ -1,7 +1,3 @@
-// Roundtrip coverage for the symbol-collision suite -- three distinct Bar
-// classes at different namespace depths plus the consumers (Ipsum, Deep)
-// that compose all three.
-// Port of type_shapes/customizable/roundtrip_tests/test_symbol_collisions.py.
 #include <baml_sdk.h>
 #include <baml_test.h>
 

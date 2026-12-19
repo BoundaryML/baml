@@ -1,26 +1,3 @@
-//! Which names a namespace, a package and a dependency may have.
-//!
-//! A namespace is written after a dot (`root.oauth.Provider`), where most words
-//! of the language are free. A dependency comes first (`auth.User`), where its
-//! name competes with everything else a path can start with. A package's own
-//! name has to work as that first word, as a folder and as a Rust crate.
-//!
-//! | Position | Refused | Where that comes from |
-//! |---|---|---|
-//! | any namespace | `root` | [`ROOT_SEGMENT`] |
-//! | | keywords, names that are no identifier | what the parser takes after a dot: `lookahead::PATH_SEGMENT` |
-//! | namespace directly in a package, also | root modules of generated clients | [`dependency_root_segments`] |
-//! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], `ENV` |
-//! | any other dependency, also | stdlib packages | [`LangPackage`] |
-//! | | `user` | `USER` |
-//! | a package's own name, also | keywords | what the parser takes as a name: `Ident` |
-//! | | words that mean something else at the start of a path | literals, catch keywords, `NEVER_FIRST` |
-//! | | anything but `a-z`, `0-9` and `_`, or a digit first | `is_package_spelling` |
-//! | | names with a meaning in generated Rust | `RUST_NAMES` |
-//!
-//! A new keyword or stdlib package needs no change here: both are read from
-//! the sets the compiler itself uses.
-
 use baml_base::{LangPackage, dependency_root_segments};
 use baml_syntax::{
     lexer::lex,
@@ -32,42 +9,25 @@ use baml_syntax::{
 
 use crate::lookahead::PATH_SEGMENT;
 
-/// By hand: `root` is how a package spells itself, Rust's `crate`.
 pub const ROOT_SEGMENT: &str = "root";
 
-/// By hand: `env.NAME` reads an environment variable, so no package can be `env`.
 const ENV: &str = "env";
 
-/// By hand: the wire codec reads the package name `user` as the artifact's own package.
 const USER: &str = "user";
 
-/// By hand: `std`, `core` and `alloc` are Rust's own crates, `impls` is a module
-/// of every generated crate, and `baml_native_rt` is the runtime crate that a
-/// package called `native_rt` would collide with.
 const RUST_NAMES: [&str; 5] = ["std", "core", "alloc", "impls", "native_rt"];
 
-/// By hand: `_` is the wildcard pattern, and inside a method `self` is the value.
 const NEVER_FIRST: [&str; 2] = ["_", "self"];
 
-/// Where a name is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
-    /// A namespace directly in its package: `root.name`.
     TopLevelNamespace,
-    /// A namespace inside another one: `root.outer.name`.
     NestedNamespace,
-    /// What a package calls one of its dependencies: `name.Item`.
     Dependency,
-    /// The same in a stdlib package, which names its siblings itself. Other
-    /// packages have an edge to each of them already.
     StdlibDependency,
-    /// `[package].name`: what `-p` takes, and what other packages call it
-    /// unless their dependency key says otherwise.
     Package,
 }
 
-/// Why `name` can't be used at `position`, as a clause to put in an error;
-/// `None` when it can.
 pub fn why_refused(name: &str, position: Position) -> Option<String> {
     match position {
         Position::TopLevelNamespace if dependency_root_segments().any(|root| root == name) => Some(
@@ -119,8 +79,6 @@ pub fn why_refused(name: &str, position: Position) -> Option<String> {
     }
 }
 
-/// A package name as close to `name` as the rules allow: `my-app` becomes
-/// `my_app`.
 pub fn package_name_like(name: &str) -> String {
     let spelled = with_underscores(name).to_ascii_lowercase();
     let spelled = spelled.trim_matches('_').to_string();
@@ -133,26 +91,22 @@ pub fn package_name_like(name: &str) -> String {
     }
 }
 
-/// `name` with a `_` for every character no BAML name can have.
 pub fn with_underscores(name: &str) -> String {
     name.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
 }
 
-/// Whether the parser takes `name` after a `.` in a path.
 fn is_path_segment(name: &str) -> bool {
     is_one_of(name, PATH_SEGMENT)
 }
 
-/// Whether `name.Item` reads as a path wherever a path can be written.
 fn starts_a_path(name: &str) -> bool {
     is_one_of(name, Ident::KINDS)
         && !is_one_of(name, LiteralExprToken::KINDS.union(CatchKw::KINDS))
         && !NEVER_FIRST.contains(&name)
 }
 
-/// Whether `name` is a single token of one of `kinds`.
 fn is_one_of(name: &str, kinds: KindSet) -> bool {
     let tokens = lex(name);
     tokens.len() == 1 && kinds.contains(tokens.kind(TokenIdx(0)))
@@ -176,8 +130,6 @@ mod tests {
 
     use super::*;
 
-    /// Every word the lexer knows, from its own token table, every stdlib
-    /// package, and names that are neither.
     fn names() -> impl Iterator<Item = &'static str> {
         TokenKind::ALL
             .iter()
@@ -237,8 +189,6 @@ mod tests {
         }
     }
 
-    /// Any valid TOML key is a dependency name, keywords included, unless it
-    /// is one of these.
     #[test]
     fn refused_dependency_names() {
         assert_eq!(

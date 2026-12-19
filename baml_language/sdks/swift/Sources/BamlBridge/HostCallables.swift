@@ -1,58 +1,14 @@
 import CBamlBridge
 import Foundation
 
-/// Host-callable support: BAML calling back into Swift.
-///
-/// Wire contract (ABI.md, "A callback has one completion channel"):
-/// - Encoding a Swift closure registers it in [`HostCallableRegistry`]
-///   and sends `InboundValue.handle{key, HOST_VALUE_CALLABLE}` stating
-///   the closure's function type.
-/// - The engine invokes it through the process-global `HostDispatchFn`
-///   with a protobuf `BamlToHostCall` args payload. Dispatch is
-///   fire-and-return on an engine thread: we copy the bytes, hop to a
-///   Task, and later resolve with `complete_host_call(call_id, payload)` —
-///   exactly once per call_id, on every exit path.
-/// - The payload is a `HostCallCompletion` with one outcome, decided by
-///   where the call ended:
-///   - `returned`: the result, encoded against the declared return type.
-///   - `thrown`: a BAML value. A [`BamlThrownValue`] is encoded against
-///     the declared throws type; a `BamlError` or `BamlPanic` forwarded
-///     from a nested BAML call goes back as the value it carried (a
-///     `baml.panics.*` value is a panic whatever the callable declares);
-///     a `CancellationError`, Swift's spelling of a cancelled BAML call,
-///     goes back as `baml.panics.Cancelled`.
-///   - `raised`: any other Swift error, the user's own: registered so the
-///     engine builds `baml.errors.HostCallable` around its `_handle` and
-///     this process can rehydrate it.
-///   - `bridge_failure`: the bridge's own fault, never the callable's:
-///     arguments it could not decode or that do not match the declared
-///     parameters, a result or thrown value it could not encode (too deep
-///     for the wire, a handle it could not clone), a call cancelled before
-///     it ran.
-///   A value the engine finds not to inhabit its declared type is the
-///   callable's breach of contract, which the engine reports itself.
-/// - Every send of a key takes one reference to it in the registry; the
-///   engine gives them back through `HostReleaseFn`, and the last one evicts
-///   the entry (closure or stored error).
-
-/// The bridge's own failure while it serves a callback: a fault in the
-/// arguments it was handed or in the value it was to send back. Only the
-/// bridge throws it, outside the callable's body, so a callable can never
-/// raise one as its own.
 struct BamlHostFault: Error {
     let message: String
 }
 
-/// Decoded arguments of one engine → host invocation. The engine sends
-/// only *supplied* args, in declared order: required ones positionally,
-/// optional ones tagged with their name.
 public struct BamlHostArgs: Sendable {
     let positional: [BamlOutboundValue]
     let named: [String: BamlOutboundValue]
 
-    /// The arguments of `call`, which must be those `signature` declares:
-    /// one positional argument per required parameter, and only optional
-    /// parameters, each at most once, by name.
     init(_ call: BamlBridge_Cffi_V1_BamlToHostCall, signature: BamlTypeDescriptor) throws(BamlHostFault) {
         guard case .function(let function)? = signature.raw.ty else {
             throw BamlHostFault(message: "the host callable is not stated as a function type")
@@ -82,8 +38,6 @@ public struct BamlHostArgs: Sendable {
         self.named = named
     }
 
-    /// Decode required positional arg `index` as a node of its declared
-    /// type `slot`.
     public func required<T>(_ index: Int, as slot: BamlSlot<T>) throws -> T {
         guard positional.indices.contains(index) else {
             throw BamlHostFault(message: "the callback has no positional argument \(index)")
@@ -95,8 +49,6 @@ public struct BamlHostArgs: Sendable {
         }
     }
 
-    /// Decode optional named arg `name` as a node of `slot`, its declared
-    /// type without the null: omitted → `.unset`, explicit null → `.null`.
     public func optional<T: Sendable>(_ name: String, as slot: BamlSlot<T>) throws -> BamlOptional<T> {
         guard let value = named[name] else { return .unset }
         switch value.normalized.value {
@@ -110,9 +62,6 @@ public struct BamlHostArgs: Sendable {
         }
     }
 
-    /// The callable's result, encoded against its declared return type
-    /// `slot`. A result that cannot be encoded is the bridge's failure, not
-    /// the callable's.
     public func result<Value>(_ value: Value, as slot: BamlSlot<Value>) throws -> BamlInboundValue {
         do {
             return try slot._bamlEncode(value)
@@ -122,10 +71,6 @@ public struct BamlHostArgs: Sendable {
     }
 }
 
-/// Throw this from a host callable to deliver a typed BAML error value
-/// back into the engine (matched against the callable's declared
-/// `throws` contract) — the Swift analog of Python raising
-/// `BamlError(SomeGeneratedModel(...))` inside a callback.
 public struct BamlThrownValue: Error {
     public let value: any Sendable
 
@@ -134,10 +79,6 @@ public struct BamlThrownValue: Error {
     }
 }
 
-/// One type a callable's thrown value is encoded under: the declared throws
-/// type, or one member of a declared union. Generated code lists them, the
-/// whole declared type first; a [`BamlThrownValue`] is encoded under the
-/// first whose Swift type its value has.
 public struct BamlThrownSlot: Sendable {
     private let slot: any ThrownSlot
 
@@ -145,8 +86,6 @@ public struct BamlThrownSlot: Sendable {
         self.slot = TypedThrownSlot(slot: slot)
     }
 
-    /// `value` encoded under this slot, or `nil` when it is not of the
-    /// slot's Swift type.
     func encode(_ value: any Sendable) throws -> BamlInboundValue? {
         try slot.encode(value)
     }
@@ -165,23 +104,11 @@ private struct TypedThrownSlot<Value>: ThrownSlot {
     }
 }
 
-/// Type-erased host callable, built by generated code (which knows the
-/// declared function type). Encoding it registers the body and ships a
-/// HOST_VALUE_CALLABLE handle with that type stated beside it: a host
-/// callable has no type of its own, so the one its slot declares is what the
-/// engine binds it to. It crosses only as a call argument (`BamlArgument`).
-///
-/// `body` decodes its arguments through [`BamlHostArgs`] and encodes its
-/// result with [`BamlHostArgs.result(_:as:)`], so every failure of the
-/// bridge's own surfaces as one, apart from what the callable throws.
 public struct BamlHostCallable: Sendable {
     let functionType: BamlTypeDescriptor
     let thrown: [BamlThrownSlot]
     let body: @Sendable (BamlHostArgs) async throws -> BamlInboundValue
 
-    /// `thrown` holds the declared throws type's slots, empty when the
-    /// throws type is open (`unknown`, a value states its own type) or
-    /// `never`.
     public init(
         functionType: BamlTypeDescriptor,
         thrown: [BamlThrownSlot],
@@ -203,10 +130,6 @@ public struct BamlHostCallable: Sendable {
         return BamlInboundValue(v)
     }
 
-    /// Run one invocation and decide its outcome (see the wire contract
-    /// above). A value the wire cannot carry (deeper than the engine
-    /// decodes) never leaves: its handle clones are released and the call
-    /// ends as the bridge's failure instead.
     func invoke(_ argsData: Data) async -> BamlBridge_Cffi_V1_HostCallCompletion.OneOf_Outcome {
         let outcome = await run(argsData)
         switch outcome {
@@ -228,11 +151,7 @@ public struct BamlHostCallable: Sendable {
         } catch {
             return .bridgeFailure("the callback's arguments could not be read: \(error)")
         }
-        // The rows Swift keeps no owner for go back at once, whatever happens
-        // to the call.
         for arg in call.args { releaseUnownedRows(arg.value) }
-        // The engine drops a call it cancelled; one that never ran has no
-        // outcome of the callable's.
         guard !Task.isCancelled else {
             return .bridgeFailure("the callback was cancelled before it ran")
         }
@@ -259,10 +178,6 @@ public struct BamlHostCallable: Sendable {
         }
     }
 
-    /// A [`BamlThrownValue`] encoded under the first declared throws slot
-    /// its value fills. Under an open throws type, or when no declared slot
-    /// takes it (a panic, or a value outside the declaration, which the
-    /// engine refuses), it states its own type.
     private func thrownOutcome(
         _ value: any Sendable
     ) -> BamlBridge_Cffi_V1_HostCallCompletion.OneOf_Outcome {
@@ -284,9 +199,6 @@ public struct BamlHostCallable: Sendable {
         }
     }
 
-    /// A `BamlError` or `BamlPanic` from a nested BAML call, thrown back as
-    /// the value it carried. One built host-side with no value is the
-    /// callable's own exception.
     private func forwardedOutcome(
         _ payload: BamlOutboundValue?,
         _ error: any Error
@@ -302,9 +214,6 @@ public struct BamlHostCallable: Sendable {
     }
 }
 
-/// The `baml.panics.Cancelled` a `CancellationError` stands for: the runtime
-/// surfaces a cancelled BAML call as Swift's `CancellationError`, and a
-/// callable that lets one escape is cancelled in turn.
 private func cancelledPanic() -> BamlBridge_Cffi_V1_InboundValue {
     var message = BamlBridge_Cffi_V1_InboundMapEntry()
     message.stringKey = "message"
@@ -317,15 +226,6 @@ private func cancelledPanic() -> BamlBridge_Cffi_V1_InboundValue {
     return value
 }
 
-/// One per-process table for everything the engine holds host-side
-/// references to: registered callables and opaque thrown errors —
-/// the same single-registry design as bridge_python. Keys are
-/// process-unique and never 0.
-///
-/// Each key counts the references to it this host handed out: a
-/// registration holds the one its first send takes, each further send takes
-/// one more, and the engine's release, or the rollback of a send that never
-/// reached it, gives them back. The last one removes the entry.
 final class HostCallableRegistry: @unchecked Sendable {
     static let shared = HostCallableRegistry()
 
@@ -334,8 +234,6 @@ final class HostCallableRegistry: @unchecked Sendable {
         case opaqueError(any Error)
     }
 
-    /// A registered key: its entry, and how many references to the key are
-    /// out.
     private struct Registration {
         let entry: Entry
         var count: UInt64
@@ -345,8 +243,6 @@ final class HostCallableRegistry: @unchecked Sendable {
     private var registrations: [UInt64: Registration] = [:]
     private var nextKey: UInt64 = 1
 
-    /// Register `entry` under a fresh key, holding the one reference the send
-    /// it is registered for takes.
     func register(_ entry: Entry) -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
@@ -356,9 +252,6 @@ final class HostCallableRegistry: @unchecked Sendable {
         return key
     }
 
-    /// Take one more reference to `key`, for sending it again. The check and
-    /// the count are one step under the lock, so a release racing the send
-    /// either comes after the count or refuses the send.
     func sendAgain(_ key: UInt64) throws(BamlHostKeyGone) {
         lock.lock()
         defer { lock.unlock() }
@@ -366,9 +259,6 @@ final class HostCallableRegistry: @unchecked Sendable {
         registrations[key]!.count += 1
     }
 
-    /// Give back `count` references to `key`; the last one removes it. A key
-    /// that is not registered is ignored: a reference given back twice is
-    /// the giver's bug, never applied to another key.
     func release(_ key: UInt64, count: UInt64) {
         lock.lock()
         defer { lock.unlock() }
@@ -387,25 +277,20 @@ final class HostCallableRegistry: @unchecked Sendable {
         return registrations[key]?.entry
     }
 
-    /// How many references to `key` are out; 0 when it is not registered.
     func references(to key: UInt64) -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         return registrations[key]?.count ?? 0
     }
 
-    /// Every key registered now.
     var registeredKeys: Set<UInt64> {
         lock.lock()
         defer { lock.unlock() }
         return Set(registrations.keys)
     }
 
-    /// Engine → host invocation, already off the engine thread.
-    /// Resolves the call_id exactly once on every path.
     func dispatch(key: UInt64, callId: UInt32, argsData: Data) async {
         guard case .callable(let callable) = lookup(key) else {
-            // Missing callable = bridge fault, surfaced engine-side as SdkPanic.
             completeHostCall(
                 callId: callId,
                 outcome: .bridgeFailure("no Swift host callable is registered for the dispatched key")
@@ -415,8 +300,6 @@ final class HostCallableRegistry: @unchecked Sendable {
         completeHostCall(callId: callId, outcome: await callable.invoke(argsData))
     }
 
-    /// `error`, the callable's own, registered so that this process can
-    /// rehydrate it when it comes back.
     func hostException(_ error: any Error) -> BamlBridge_Cffi_V1_HostException {
         var exception = BamlBridge_Cffi_V1_HostException()
         exception.message = String(describing: error)
@@ -427,15 +310,12 @@ final class HostCallableRegistry: @unchecked Sendable {
     }
 }
 
-/// A send of a host key whose references were all given back: sent, it would
-/// hand the engine a key this host no longer resolves.
 struct BamlHostKeyGone: Error, CustomStringConvertible {
     let key: UInt64
 
     var description: String { "host value \(key) is no longer registered" }
 }
 
-/// Send `outcome` for `callId`.
 private func completeHostCall(
     callId: UInt32,
     outcome: BamlBridge_Cffi_V1_HostCallCompletion.OneOf_Outcome
@@ -453,12 +333,8 @@ private func completeHostCall(
         }
         var failure = BamlBridge_Cffi_V1_HostCallCompletion()
         failure.outcome = .bridgeFailure("the callback's completion could not be serialized: \(error)")
-        // A completion holding one short string always serializes; were it
-        // ever to fail, the empty payload is itself a bridge failure.
         payload = (try? failure.serializedData()) ?? Data()
     }
-    // The engine decodes the completion on the calling thread: see
-    // `BamlNativeThread`.
     BamlNativeThread.shared.run {
         payload.withUnsafeBytes { buf in
             BamlApi.completeHostCall(
@@ -470,16 +346,10 @@ private func completeHostCall(
     }
 }
 
-/// Process-global dispatch entry: copy the Rust-owned bytes, then
-/// fire-and-return (the engine thread must not be blocked; the
-/// no-synchronous-re-entrancy rule is honored because the body runs
-/// on a detached Task).
 enum HostInvocationScope {
     @TaskLocal static var current: BamlInvocationCapture?
 }
 
-/// Release every engine row `value`, a control value this process kept,
-/// holds.
 func releaseControlValue(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) {
     for row in engineRows(value) {
         switch row {
@@ -540,10 +410,6 @@ let bamlHostRelease: BamlHostReleaseCallback = { key, count in
     HostCallableRegistry.shared.release(key, count: count)
 }
 
-/// Same-process rehydration: if a thrown `baml.errors.HostCallable`
-/// envelope's `_handle` still resolves to the original Swift error in
-/// the registry, surface THAT object (identity preserved), not a
-/// wrapper. Called from the envelope decode path.
 func rehydrateHostError(_ payload: BamlBridge_Cffi_V1_BamlOutboundValue) -> (any Error)? {
     var current = payload
     while case .unionVariantValue(let variant) = current.value {
@@ -563,14 +429,6 @@ func rehydrateHostError(_ payload: BamlBridge_Cffi_V1_BamlOutboundValue) -> (any
     return nil
 }
 
-/// `value`, received from the engine, restated as the host sends a value:
-/// each list, map and class states the exact type the engine gave it, a
-/// union selection is its selected value, and each engine handle is a fresh
-/// clone (the received key stays with the error that carried it, which may
-/// be forwarded again), and each host value takes one more reference to its
-/// key. A value that cannot be restated (a runtime declaration, whose rows
-/// went back on arrival, a host value no longer registered, or a map keyed
-/// by other than strings) is refused, its clones and references released.
 func restate(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) throws(BamlHostFault) -> BamlBridge_Cffi_V1_InboundValue {
     var restated = BamlBridge_Cffi_V1_InboundValue()
     guard let arm = value.value else { return restated }
@@ -610,8 +468,6 @@ func restate(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) throws(BamlHostFault
         var inbound = BamlBridge_Cffi_V1_BamlHandle()
         inbound.handleType = handle.handleType
         inbound.key = handle.key
-        // A host value is this host's own registration and goes under its
-        // own key; its pin stays with the value that carried it.
         switch BamlHandle.keySpace(of: handle.handleType) {
         case .engine:
             let status = BamlApi.handleClone(handle.key, &inbound.key)
@@ -706,9 +562,6 @@ func restate(_ value: BamlBridge_Cffi_V1_BamlOutboundValue) throws(BamlHostFault
     return restated
 }
 
-/// Refuse a type that names a declaration other than by its name: a `live`
-/// row went back when the value arrived, and an anonymous label is display
-/// text the engine refuses in a statement.
 private func requireNamedHeads(_ ty: BamlBridge_Cffi_V1_BamlTy) throws(BamlHostFault) {
     var unnamed = false
     forEachHead(ty) { head in

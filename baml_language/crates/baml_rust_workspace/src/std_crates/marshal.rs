@@ -1,8 +1,3 @@
-//! Expressions that turn BAML values into owned Rust values and back.
-//!
-//! `baml_native_rt` converts most types by itself, with `__FromRawVal` and
-//! `__ToRawVal`. The rest is written out here.
-
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -12,7 +7,6 @@ use super::{
 };
 use crate::ident::rust_ident;
 
-/// Whether `baml_native_rt` cannot convert the type by itself.
 pub(super) fn is_written_out(ty: &StdTy) -> bool {
     match ty {
         StdTy::Map(..) | StdTy::Class { is_rust: true, .. } => true,
@@ -22,7 +16,6 @@ pub(super) fn is_written_out(ty: &StdTy) -> bool {
     }
 }
 
-/// The Rust value of `raw`.
 pub(super) fn from_raw(ty: &StdTy, ctx: &TokenStream, raw: &TokenStream) -> TokenStream {
     if !is_written_out(ty) {
         return quote! { unsafe { ::baml_native_rt::__glue::__FromRawVal::from_raw(#ctx, #raw) } };
@@ -63,7 +56,6 @@ pub(super) fn from_raw(ty: &StdTy, ctx: &TokenStream, raw: &TokenStream) -> Toke
     }
 }
 
-/// The BAML value of `value`.
 pub(super) fn to_raw(ty: &StdTy, ctx: &TokenStream, value: &TokenStream) -> TokenStream {
     if !is_written_out(ty) {
         return quote! { unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(#value, #ctx) } };
@@ -150,7 +142,6 @@ pub(super) fn to_raw(ty: &StdTy, ctx: &TokenStream, value: &TokenStream) -> Toke
     }
 }
 
-/// The BAML type of an element of a map or tuple.
 fn baml_type(ty: &StdTy) -> TokenStream {
     let primitive = match ty {
         StdTy::Int => "PRIM_INT",

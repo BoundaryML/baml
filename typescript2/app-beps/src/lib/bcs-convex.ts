@@ -1,5 +1,3 @@
-// The server's calls to the BCS Convex functions, with the secret they require. Server only:
-// the secret never reaches the browser.
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import type { BcsFailure } from "../../convex/bcs";
@@ -8,16 +6,10 @@ export type { BcsFailure };
 
 export type BcsResult<T> = { ok: true; value: T } | { ok: false; failure: BcsFailure };
 
-/**
- * Runs `call` against Convex with the server secret. A refusal the BCS functions explain (not set
- * up, stale save, no such proposal, bad input) comes back as a failure to show; anything else is
- * thrown, as a bug.
- */
 export async function bcsCall<T>(
   call: (convex: ConvexHttpClient, secret: string) => Promise<T>
 ): Promise<BcsResult<T>> {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
-  // Trimmed, as Convex trims its copy: a pasted secret often gains a trailing newline.
   const secret = process.env.BCS_CONVEX_SECRET?.trim();
   if (!url || !secret) {
     const missing = !url ? "NEXT_PUBLIC_CONVEX_URL" : "BCS_CONVEX_SECRET";
@@ -54,10 +46,6 @@ export const BCS_STATUSES = [
 ] as const;
 export type BcsStatus = (typeof BCS_STATUSES)[number];
 
-/**
- * A proposal page's address on the site: the main page, or a sub-page by slug, at a version, and
- * optionally with a comment thread open.
- */
 export function bcsPagePath(number: number, slug: string, version?: number, comment?: string): string {
   const query = new URLSearchParams();
   if (slug) query.set("page", slug);

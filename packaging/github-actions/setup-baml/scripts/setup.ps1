@@ -2,8 +2,6 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 $InstallerUrl = "https://pkg.boundaryml.com/install.ps1"
-# Later steps get the official manifest source explicitly: wrapper 0.3 rejects an
-# empty BAML_MANIFEST_BASE_URL instead of treating it as unset.
 $ManifestBaseUrl = "https://pkg.boundaryml.com/manifest/v1"
 $Helper = Join-Path $env:GITHUB_ACTION_PATH "lib/wrapper-output.mjs"
 $BinDir = Join-Path $env:BAML_HOME "bin"

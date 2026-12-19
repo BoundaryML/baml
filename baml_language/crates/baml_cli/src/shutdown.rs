@@ -4,17 +4,10 @@ use bex_engine::{BexEngine, ProcessStatus};
 
 use crate::{optional_duration::OptionalDuration, reporter::Reporter};
 
-/// Default grace for the end-of-run wait on in-flight calls and orphaned
-/// background futures before they are cancelled and abandoned.
 const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 
-/// The `--shutdown-timeout` flag shared by `baml run` and `baml test`.
 #[derive(clap::Args, Clone, Copy, Debug)]
 pub(crate) struct ShutdownArgs {
-    /// Wait at most this long at exit for in-flight calls and background futures.
-    ///
-    /// Accepts durations such as `500ms`, `15s` or `2m`; `none` waits
-    /// forever. Ctrl+C still cancels immediately.
     #[arg(
         long = "shutdown-timeout",
         value_name = "DURATION",
@@ -42,7 +35,6 @@ pub(crate) fn shutdown_engine(
     rt.block_on(shutdown_engine_future(engine, reporter, status, timeout));
 }
 
-/// The CLI exits after this: the recording ends with the process's status.
 pub(crate) async fn shutdown_engine_future(
     engine: &Arc<BexEngine>,
     reporter: &Reporter,
@@ -76,9 +68,6 @@ fn wait_message(count: usize) -> String {
     format!("for {count} remaining BAML {futures} to finish (press Ctrl+C to cancel now)")
 }
 
-/// One warning line summarizing abandoned background futures, grouped by
-/// spawn provenance: `abandoned 15 leaked background future(s):
-/// user.llm_mock.mock_json_serve x12, user.http_server.serve x3 (...)`.
 fn leak_message(leaks: &[bex_engine::LeakedFuture]) -> String {
     let mut by_origin: BTreeMap<&str, usize> = BTreeMap::new();
     for leak in leaks {
@@ -111,7 +100,6 @@ fn leak_message(leaks: &[bex_engine::LeakedFuture]) -> String {
          adjusts the wait; `none` waits forever)",
         leaks.len()
     );
-    // Where each one was stuck when the deadline passed.
     for task in leaks.iter().filter_map(|leak| leak.task.as_ref()) {
         for line in task.to_string().lines() {
             message.push_str("\n  ");

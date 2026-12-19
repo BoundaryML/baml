@@ -1,23 +1,3 @@
-//! Host services for native functions: clocks, randomness, console output,
-//! environment lookup, thin host-delegated filesystem (`fs_op` / `fs_cancel` /
-//! `fs_close_handle`), and asynchronous host operations (pull-based HTTP,
-//! timers, WebSocket connections).
-//!
-//! On `wasm32`:
-//! - Every function wraps a thin import from the `baml_host` wasm module.
-//! - Asynchronous operations complete through the exported `baml_wasm_complete`.
-//! - Process-wide `OpTable` / foreign handler state is coordinated through
-//!   `bex2_runtime`'s `baml_rt_host_ops_get_or_init` C-ABI slot so multiple
-//!   staticlibs (`libbex2_wasm_runtime.a`, `libstd_*.a`, `libbaml_native_umbrella.a`)
-//!   linked via `wasm-ld` share **one** op table.
-//! - There is NO in-wasm VFS: `std_fs` / `std_glob` / `std_archive` call
-//!   `fs_op` which delegates to `node:fs` in Node or an optional JS provider
-//!   in browsers (returning `None` -> `HostUnavailable("filesystem")` when
-//!   unavailable).
-//!
-//! On non-wasm targets the same API delegates to an in-process [`Host`]
-//! (used for unit tests exercising the exact wasm host protocol).
-
 use std::{
     collections::{BTreeMap, VecDeque},
     future::Future,
@@ -27,35 +7,23 @@ use std::{
     time::Duration,
 };
 
-/// Identifier of an asynchronous host operation.
 pub type OpId = u32;
 
-/// Operation ids at or above this value belong to the runtime, not to this
-/// module; their completions go to the handler installed with
-/// [`set_foreign_completion_handler`].
 pub const FOREIGN_OP_BASE: OpId = 0x8000_0000;
 
-/// Standard output, for [`write()`].
 pub const FD_STDOUT: u32 = 1;
-/// Standard error, for [`write()`].
 pub const FD_STDERR: u32 = 2;
 
-/// Kind of a completion message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Status {
-    /// A non-final data message (e.g. HTTP response head or body chunk).
     Data = 0,
-    /// The operation finished successfully. The payload, if any, is final data.
     End = 1,
-    /// The operation failed. The payload is a UTF-8 error message (or structured error bytes for FS).
     Error = 2,
-    /// The operation hit a time limit. The payload names the limit.
     Timeout = 3,
 }
 
 impl Status {
-    /// Decodes a raw status code; `None` for an unknown code.
     pub const fn from_raw(raw: u32) -> Option<Self> {
         match raw {
             0 => Some(Self::Data),
@@ -66,13 +34,11 @@ impl Status {
         }
     }
 
-    /// Whether no message follows this one.
     pub const fn is_final(self) -> bool {
         !matches!(self, Self::Data)
     }
 }
 
-/// One completion message delivered by the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub status: Status,
@@ -80,7 +46,6 @@ pub struct Message {
 }
 
 impl Message {
-    /// The payload as text, replacing invalid UTF-8.
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.data).into_owned()
     }
@@ -88,9 +53,7 @@ impl Message {
 
 struct OpSlot {
     queue: VecDeque<Message>,
-    /// The final message has been delivered (it may still be queued).
     finished: bool,
-    /// Every waiter since the last message.
     wakers: Vec<Waker>,
 }
 
@@ -122,7 +85,6 @@ fn host_state() -> &'static HostState {
     imp::host_state()
 }
 
-/// Installs the handler for completions whose id is at or above [`FOREIGN_OP_BASE`].
 pub fn set_foreign_completion_handler(handler: ForeignHandler) {
     *host_state()
         .foreign_handler
@@ -137,8 +99,6 @@ fn ops() -> std::sync::MutexGuard<'static, OpTable> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Delivers a completion message for `op`. Returns `false` if the message was
-/// discarded (unknown or already finished op).
 pub fn complete(op: OpId, status: u32, data: Vec<u8>) -> bool {
     if op >= FOREIGN_OP_BASE {
         let handler = *host_state()
@@ -178,19 +138,14 @@ pub fn complete(op: OpId, status: u32, data: Vec<u8>) -> bool {
     true
 }
 
-/// Number of live operations. Exposed for tests and diagnostics.
 pub fn live_op_count() -> usize {
     ops().ops.len()
 }
 
-/// Handle to a started host operation. Yields the operation's messages in
-/// order; dropping it before the final message aborts the operation and wakes
-/// any waiting tasks.
 #[derive(Debug)]
 pub struct HostOp {
     id: OpId,
     abort: fn(OpId),
-    /// The final message has been returned to the caller.
     drained: bool,
 }
 
@@ -223,20 +178,16 @@ impl HostOp {
         }
     }
 
-    /// The operation id passed to the host.
     pub const fn id(&self) -> OpId {
         self.id
     }
 
-    /// Forgets an operation the host never started, without calling its abort function.
     fn discard(self) {
         if let Some(slot) = ops().ops.get_mut(&self.id) {
             slot.finished = true;
         }
     }
 
-    /// Polls for the next message. Returns `Ready(None)` once the final message
-    /// has been returned or the operation was dropped/aborted.
     pub fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<Message>> {
         if self.drained {
             return Poll::Ready(None);
@@ -258,7 +209,6 @@ impl HostOp {
         Poll::Pending
     }
 
-    /// Waits for the next message; `None` after the final one.
     pub fn next_message(&mut self) -> NextMessage<'_> {
         NextMessage { op: self }
     }
@@ -274,8 +224,6 @@ impl Drop for HostOp {
             if should_abort {
                 (self.abort)(self.id);
             }
-            // Wake any shared readers (e.g. concurrent `SseStream` waiters) so
-            // they observe closure instead of hanging forever.
             for waker in wakers {
                 waker.wake();
             }
@@ -283,7 +231,6 @@ impl Drop for HostOp {
     }
 }
 
-/// Future returned by [`HostOp::next_message`].
 #[derive(Debug)]
 pub struct NextMessage<'a> {
     op: &'a mut HostOp,
@@ -297,7 +244,6 @@ impl Future for NextMessage<'_> {
     }
 }
 
-/// Future that completes after a host timer fires. See [`sleep`].
 #[derive(Debug)]
 pub struct Sleep {
     op: HostOp,
@@ -314,63 +260,48 @@ impl Future for Sleep {
     }
 }
 
-// ── Public host functions ────────────────────────────────────────────────────
-
-/// Monotonic clock in nanoseconds. Only differences are meaningful.
 pub fn now_ns() -> i64 {
     imp::now_ns()
 }
 
-/// Wall-clock time in nanoseconds since the Unix epoch.
 pub fn wall_time_ns() -> i64 {
     imp::wall_time_ns()
 }
 
-/// Fills `buf` with cryptographically secure random bytes.
 pub fn random_fill(buf: &mut [u8]) {
     if !buf.is_empty() {
         imp::random_fill(buf);
     }
 }
 
-/// Writes `bytes` to standard output ([`FD_STDOUT`]) or standard error ([`FD_STDERR`]).
 pub fn write(fd: u32, bytes: &[u8]) {
     imp::write(fd, bytes);
 }
 
-/// Largest environment variable value, in bytes, that [`env_get`] accepts.
 pub const MAX_ENV_VALUE_LEN: usize = 1 << 20;
 
-/// Looks up an environment variable in the host configuration.
 pub fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
     imp::env_get(key)
 }
 
-/// Starts an HTTP request. First [`Status::Data`] message is the response head;
-/// subsequent body chunks are delivered on demand via [`http_pull`].
 pub fn http_start(request: &[u8]) -> HostOp {
     let op = HostOp::register(imp::http_abort);
     imp::http_start(op.id(), request);
     op
 }
 
-/// Grants `credits` chunk-delivery credits to an active pull-based HTTP response
-/// stream (pass `1` for SSE / streaming reads, or `u32::MAX` to stream to completion).
 pub fn http_pull(op: OpId, credits: u32) {
     imp::http_pull(op, credits);
 }
 
-/// Completes after `delay` using a host timer (`setTimeout` on wasm).
 pub fn sleep(delay: Duration) -> Sleep {
     let op = HostOp::register(imp::timer_cancel);
     imp::timer_start(op.id(), delay);
     Sleep { op }
 }
 
-/// Handle of a WebSocket the host opened (see [`ws_open`]). Never 0.
 pub type WsSocket = u32;
 
-/// Starts opening a WebSocket. Returns `None` if the host has no WebSocket client.
 pub fn ws_open(request: &[u8]) -> Option<HostOp> {
     let op = HostOp::register(imp::ws_cancel);
     if imp::ws_open(op.id(), request) {
@@ -381,31 +312,24 @@ pub fn ws_open(request: &[u8]) -> Option<HostOp> {
     }
 }
 
-/// Asks for the next event of `socket`.
 pub fn ws_recv(socket: WsSocket) -> HostOp {
     let op = HostOp::register(imp::ws_cancel);
     imp::ws_recv(op.id(), socket);
     op
 }
 
-/// Queues a text (`binary == false`) or binary message on `socket`.
 pub fn ws_send(socket: WsSocket, binary: bool, data: &[u8]) -> bool {
     imp::ws_send(socket, binary, data)
 }
 
-/// Starts the closing handshake of `socket` with `code` and `reason`.
 pub fn ws_close(socket: WsSocket, code: u16, reason: &str) {
     imp::ws_close(socket, code, reason);
 }
 
-/// Releases `socket` when the program drops it.
 pub fn ws_release(socket: WsSocket) {
     imp::ws_release(socket);
 }
 
-// ── Thin Host-Delegated Filesystem Protocol (No In-Wasm VFS) ────────────────
-
-/// Filesystem operation codes for [`fs_op`].
 pub mod fs_proto {
     pub const READ_FILE: u32 = 1;
     pub const WRITE_FILE: u32 = 2;
@@ -430,27 +354,21 @@ pub mod fs_proto {
     pub const LOCK: u32 = 21;
     pub const FILE_CLOSE: u32 = 22;
 
-    /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;
     pub const REMOVE_DIR: u8 = 1;
     pub const REMOVE_DIR_ALL: u8 = 2;
 
-    /// Open flags bitmask for [`OPEN`].
     pub const OPEN_READ: u32 = 1 << 0;
     pub const OPEN_WRITE: u32 = 1 << 1;
     pub const OPEN_CREATE: u32 = 1 << 2;
     pub const OPEN_TRUNCATE: u32 = 1 << 3;
     pub const OPEN_APPEND: u32 = 1 << 4;
-    /// Exclusive creation (`O_CREAT | O_EXCL`, plus `O_NOFOLLOW` where supported):
-    /// fails with `ERR_ALREADY_EXISTS` if the target path already exists or is a symlink.
     pub const OPEN_CREATE_NEW: u32 = 1 << 5;
 
-    /// Seek origin for [`FILE_SEEK`].
     pub const SEEK_START: u8 = 0;
     pub const SEEK_CURRENT: u8 = 1;
     pub const SEEK_END: u8 = 2;
 
-    /// Structured error codes prefixed as byte 0 of `Status::Error` payload.
     pub const ERR_OTHER: u8 = 0;
     pub const ERR_NOT_FOUND: u8 = 1;
     pub const ERR_PERMISSION_DENIED: u8 = 2;
@@ -460,34 +378,29 @@ pub mod fs_proto {
     pub const ERR_INVALID_PATH: u8 = 6;
     pub const ERR_UNSUPPORTED: u8 = 7;
 
-    /// Entry kinds returned by [`STAT`] and [`READ_DIR`].
     pub const KIND_FILE: u8 = 0;
     pub const KIND_DIR: u8 = 1;
     pub const KIND_SYMLINK: u8 = 2;
     pub const KIND_OTHER: u8 = 3;
 
-    /// Appends a length-prefixed UTF-8 string to `buf`.
     pub fn push_str(buf: &mut Vec<u8>, s: &str) {
         let len = u32::try_from(s.len()).unwrap_or(u32::MAX);
         buf.extend_from_slice(&len.to_le_bytes());
         buf.extend_from_slice(&s.as_bytes()[..len as usize]);
     }
 
-    /// Appends a length-prefixed byte slice to `buf`.
     pub fn push_bytes(buf: &mut Vec<u8>, b: &[u8]) {
         let len = u32::try_from(b.len()).unwrap_or(u32::MAX);
         buf.extend_from_slice(&len.to_le_bytes());
         buf.extend_from_slice(&b[..len as usize]);
     }
 
-    /// Reads a little-endian `u32` from `cur`, advancing it.
     pub fn read_u32(cur: &mut &[u8]) -> Option<u32> {
         let (head, rest) = cur.split_at_checked(4)?;
         *cur = rest;
         Some(u32::from_le_bytes([head[0], head[1], head[2], head[3]]))
     }
 
-    /// Reads a little-endian `u64` from `cur`, advancing it.
     pub fn read_u64(cur: &mut &[u8]) -> Option<u64> {
         let (head, rest) = cur.split_at_checked(8)?;
         *cur = rest;
@@ -496,19 +409,16 @@ pub mod fs_proto {
         ]))
     }
 
-    /// Reads a little-endian `i64` from `cur`, advancing it.
     pub fn read_i64(cur: &mut &[u8]) -> Option<i64> {
         read_u64(cur).map(u64::cast_signed)
     }
 
-    /// Reads a single `u8` from `cur`, advancing it.
     pub fn read_u8(cur: &mut &[u8]) -> Option<u8> {
         let (&b, rest) = cur.split_first()?;
         *cur = rest;
         Some(b)
     }
 
-    /// Reads a length-prefixed UTF-8 string from `cur`, advancing it.
     pub fn read_str(cur: &mut &[u8]) -> Option<String> {
         let len = read_u32(cur)? as usize;
         let (bytes, rest) = cur.split_at_checked(len)?;
@@ -516,7 +426,6 @@ pub mod fs_proto {
         Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
-    /// Decodes a `(code, message)` pair from an FS `Status::Error` payload.
     pub fn decode_error(data: &[u8]) -> (u8, String) {
         if let Some((&code, rest)) = data.split_first() {
             (code, String::from_utf8_lossy(rest).into_owned())
@@ -526,13 +435,8 @@ pub mod fs_proto {
     }
 }
 
-/// Handle of an open file managed by the host filesystem provider. Never 0.
 pub type FsHandle = u32;
 
-/// Starts a host-delegated filesystem operation `kind` with binary payload `request`.
-///
-/// Returns `None` if the host has no filesystem provider (e.g. default browser
-/// sandbox without a JS `fs` provider), so callers raise `HostUnavailable("filesystem")`.
 pub fn fs_op(kind: u32, request: &[u8]) -> Option<HostOp> {
     let op = HostOp::register(imp::fs_cancel);
     if imp::fs_op(op.id(), kind, request) {
@@ -543,12 +447,9 @@ pub fn fs_op(kind: u32, request: &[u8]) -> Option<HostOp> {
     }
 }
 
-/// Releases an open host file handle on `Drop`.
 pub fn fs_close_handle(handle: FsHandle) {
     imp::fs_close_handle(handle);
 }
-
-// ── wasm32: imports from the `baml_host` module ─────────────────────────────
 
 #[cfg(target_family = "wasm")]
 mod imp {
@@ -571,9 +472,7 @@ mod imp {
             Box::into_raw(Box::new(HostState::new())).cast::<c_void>()
         }
 
-        // SAFETY: `init_global` leaks a `'static` `HostState` shared across all archives.
         let raw = unsafe { baml_rt_host_ops_get_or_init(init_global) };
-        // SAFETY: Always initialized before returning.
         unsafe { &*raw.cast::<HostState>() }
     }
 
@@ -729,8 +628,6 @@ mod imp {
     }
 }
 
-// ── Other targets: an in-process host for tests ──────────────────────────────
-
 #[cfg(not(target_family = "wasm"))]
 pub use imp::{Host, OsHost, set_host};
 
@@ -753,7 +650,6 @@ mod imp {
         STATE.get_or_init(HostState::new)
     }
 
-    /// In-process host used on non-wasm targets (mainly unit tests of wasm host protocols).
     pub trait Host: Send + Sync + 'static {
         fn now_ns(&self) -> i64 {
             os_now_ns()
@@ -845,10 +741,6 @@ mod imp {
         }
     }
 
-    /// Installs the in-process host used by this module on non-wasm targets.
-    ///
-    /// # Panics
-    /// Panics if host operations are still live on the previous host.
     pub fn set_host(host: Arc<dyn Host>) {
         let active = super::ops().ops.len();
         assert!(
@@ -858,7 +750,6 @@ mod imp {
         *HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
     }
 
-    /// The host that uses the operating system for everything.
     #[derive(Debug, Default)]
     pub struct OsHost;
 
@@ -923,8 +814,6 @@ mod imp {
                 complete(op, Status::End as u32, Vec::new());
             });
         if spawned.is_err() {
-            // Do not report immediate completion on thread-spawn failure: still
-            // wait out the requested delay before delivering timer completion.
             std::thread::sleep(delay);
             complete(op, Status::End as u32, Vec::new());
         }

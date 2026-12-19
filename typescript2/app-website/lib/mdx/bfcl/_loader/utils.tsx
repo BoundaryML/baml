@@ -1,4 +1,3 @@
-// utils.ts
 import { type TestResult } from './types';
 
 export function parseJSONL<T>(jsonl: string): T[] {

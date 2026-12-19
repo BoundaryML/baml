@@ -1,6 +1,3 @@
-// Roundtrip coverage for the cross-namespace routing suite — ported from
-// test_routing.py. The baml.http.Response arms need an engine-minted handle;
-// the handle round trip is covered by roundtrip_handles.test.ts.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import { Foo, make_foo_sync, round_trip_foo_sync } from "./baml_sdk/index.js";

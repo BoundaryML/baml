@@ -1,19 +1,3 @@
-//! Snapshots the values of a BCS benchmark corpus with this checkout's writer, since BCS builds
-//! no BAML crate:
-//!
-//! ```sh
-//! (cd <baml>/baml_language && cargo run --release -p btel_bcs --example bcs_bench_snapshots) \
-//!   < captures.jsonl > snapshots.bin
-//! ```
-//!
-//! It reads a corpus: a line of JSON that names it, then one value on each line,
-//! `{"arguments": [text, ...]}`, `{"text": text}` or `{"map": [[key, text], ...]}`. It writes a
-//! line of JSON with the blob version this checkout's writer writes, its workspace version and
-//! channel, the sealing limits of its default recorder and cloud publisher, and the corpus's
-//! first line; then for each value, in order, the count of its blobs as a little-endian `u32`
-//! and each blob as its length, a little-endian `u32`, and its bytes, children first and the
-//! root last.
-
 use std::io::{self, BufRead as _, Write as _};
 
 use btel_bcs::CloudPublisherConfig;
@@ -21,7 +5,6 @@ use btel_recorder::RecordingConfig;
 use btel_snapshot::{BexStr, BlobScratch, Limits, Shaper, Snapshot, SnapshotPool};
 use serde_json::{Value as Json, json};
 
-/// One value of the corpus, captured as the runtime captures it: shaped by its default policy.
 fn capture(pool: &SnapshotPool, value: &Json) -> io::Result<Snapshot> {
     let invalid = || {
         io::Error::new(

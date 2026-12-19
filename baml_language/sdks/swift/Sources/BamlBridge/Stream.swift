@@ -1,8 +1,5 @@
 import Foundation
 
-/// One `next()` poll result: a partial value, or the engine's
-/// end-of-stream sentinel (`ai.stream.Done`). Distinct from
-/// `Value?` because a legitimate partial can itself be null.
 public enum BamlStreamNext<Value> {
     case value(Value)
     case finished
@@ -11,22 +8,10 @@ public enum BamlStreamNext<Value> {
 extension BamlStreamNext: Sendable where Value: Sendable {}
 extension BamlStreamNext: Equatable where Value: Equatable {}
 
-/// A live BAML stream (`ai.stream.Stream<Value>`), handle-backed. A partial
-/// and the settled value share the one type: a partial is `Value` parsed
-/// from the text received so far.
-///
-/// The engine holds the stream state; the wire carries an
-/// `ADT_TAGGED_HEAP_HANDLE` whose table row remembers the receiver's
-/// type. `next`/`final` reuse the ordinary call path with the handle as
-/// the `self` receiver — the exact mechanism of Python's `_stream.py`
-/// (no dedicated native stream API). A reference type on purpose:
-/// consuming `next()` advances shared engine-side state, like `File`'s
-/// cursor.
 public final class BamlStream<Value>: @unchecked Sendable {
     private static var doneFQN: String { "ai.stream.Done" }
 
     public let handle: BamlHandle
-    /// Exact root class identity carried by the outbound tagged handle.
     public let bamlClassFQN: String
     private let decodeValue: (BamlOutboundValue) throws -> Value
 
@@ -75,16 +60,12 @@ public final class BamlStream<Value>: @unchecked Sendable {
 }
 
 extension BamlStream: Equatable {
-    /// Streams are live capabilities; equality is engine-resource identity.
     public static func == (lhs: BamlStream, rhs: BamlStream) -> Bool {
         lhs.handle == rhs.handle
     }
 }
 
 extension BamlStream: BamlLeafEncodable {
-    /// A stream argument rides as its bare tagged handle (Python lifts
-    /// `BamlStream` to the inner `BamlPyHandle` the same way) — never a
-    /// class-value wrapper.
     public func _bamlEncode(as _: BamlSlot<BamlStream<Value>>) throws -> BamlInboundValue {
         try handle._bamlEncode(as: ._leaf(.unknown))
     }

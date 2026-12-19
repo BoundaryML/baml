@@ -1,10 +1,3 @@
-//! Scalar replacement of class instances that never leave their function,
-//! plus Salsa-free type-change classification (`Use` / `Widen` / `Narrow`)
-//! over [`LinkedMirProgram`](crate::LinkedMirProgram).
-//!
-//! Pure, Salsa-free port of `baml_compiler2_mir::optimize::scalar_replace` and
-//! `baml_compiler2_mir::optimize::contract::type_change`.
-
 use std::collections::VecDeque;
 
 use baml_base::{LangPackage, Name};
@@ -25,8 +18,6 @@ use rustc_hash::FxHashSet;
 use super::{call_destination, canonicalize_runtime_ty, devirtualize::ImplIndex};
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
-/// Cached [`TypeDefId`]s for well-known `reflect` interfaces extracted once
-/// before parallel O2 optimization.
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct WellKnownTypes {
     any_class: Option<TypeDefId>,
@@ -58,8 +49,6 @@ impl WellKnownTypes {
     }
 }
 
-/// Read-only program-level type environment shared across parallel per-function
-/// workers during O2 optimization.
 pub(crate) struct LinkedTypeEnv<'a> {
     pub(crate) type_defs: &'a [(PackageIdx, LocalTypeDef)],
     pub(crate) globals: &'a [(PackageIdx, LocalGlobal)],
@@ -114,10 +103,6 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
         {
             return true;
         }
-        // Unconditional structural language interfaces (`ToString`, `ToJson`,
-        // `FromJson`, `Equals`) are implemented by every concrete type even
-        // without an explicit `impl` rule. Conditional ones (`Compare`)
-        // stay conservatively false here unless backed by an explicit impl rule.
         if req_args.is_empty()
             && req_assoc.is_empty()
             && let Some((_, td)) = self.type_defs.get(interface.name.as_usize())
@@ -135,8 +120,6 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
     }
 
     fn interface_requires(&self, sub: &Interface<TypeDefId>, sup: &Interface<TypeDefId>) -> bool {
-        // Walk transitive `requires` on `LocalInterfaceDecl`. For non-generic
-        // interfaces (or matching concrete args), check reachability of `sup`.
         let mut visited: FxHashSet<TypeDefId> = FxHashSet::default();
         let mut queue: VecDeque<TypeDefId> = VecDeque::new();
         if sub.generics.is_empty() && sup.generics.is_empty() && sup.associated_types.is_empty() {
@@ -219,8 +202,6 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
     }
 }
 
-/// Replace every non-escaping instance in `body` with one local per field.
-/// Returns `true` if at least one instance was replaced.
 pub(super) fn run(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody, arity: usize) -> bool {
     let mut changed = false;
     while replace_once(env, body, arity) {
@@ -229,10 +210,6 @@ pub(super) fn run(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody, arity: us
     changed
 }
 
-/// Make each `narrow` or `widen` that no longer changes a type a plain `use`,
-/// and each `narrow` of a constant a `widen` (matching
-/// `baml_compiler2_mir::optimize::settle_type_changes`). Returns `true` if any
-/// statement was rewritten.
 pub(super) fn settle_type_changes(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody) -> bool {
     let mut changed = false;
     for block in 0..body.blocks.len() {
@@ -306,40 +283,28 @@ fn replace_once(env: &LinkedTypeEnv<'_>, body: &mut MirFunctionBody, arity: usiz
     groups.rewrite(env, body)
 }
 
-/// An instance the body builds into a root local.
 struct Object {
     class: TypeDefId,
-    /// Slot count of `class`.
     fields: usize,
-    /// Common concrete type-arg templates across all `AggregateKind::Class`
-    /// constructions of this root, if all constructions agree and are concrete.
     concrete_args: Option<Vec<RuntimeTy>>,
-    /// The locals that alias the root.
     aliases: Vec<Local>,
-    /// Per slot: whether the body stores to it after construction.
     written: Vec<bool>,
-    /// Whether some mention of a member is not a field access.
     escaped: bool,
 }
 
 struct Groups {
-    /// Per local: the instance it is a root of.
     objects: Vec<Option<Object>>,
-    /// Per local: the root of the group it belongs to. A root is its own.
     root: Vec<Option<Local>>,
-    /// Per alias: the local its defining copy reads.
     source: Vec<Option<Local>>,
 }
 
 impl Groups {
     fn find(env: &LinkedTypeEnv<'_>, body: &MirFunctionBody, arity: usize) -> Option<Self> {
         let n = body.locals.len();
-        // Whole-local definitions; a store to a projection is not one.
         let mut defs = vec![0usize; n];
         let mut built = vec![0usize; n];
         let mut class: Vec<Option<TypeDefId>> = vec![None; n];
         let mut one_class = vec![true; n];
-        // Track concrete `AggregateKind::Class::type_arg_templates` across constructions.
         let mut agg_args: Vec<Option<Option<Vec<RuntimeTy>>>> = vec![None; n];
         let mut copied: Vec<Option<Local>> = vec![None; n];
 
@@ -424,8 +389,6 @@ impl Groups {
             let LocalTypeDecl::Class(class_decl) = &td.decl else {
                 continue;
             };
-            // Finalizers (BEP-042 `cleanup`) and host media classes are observable
-            // heap objects and must not be scalar-replaced.
             if class_decl.cleanup.is_some() || class_decl.media.is_some() {
                 continue;
             }
@@ -676,9 +639,6 @@ impl Groups {
             let LocalTypeDecl::Class(class_decl) = &td.decl else {
                 continue;
             };
-            // Obtain class generic arguments from `root`'s declared type first
-            // (which handles both concrete `Box<int>` and symbolic `Box<T>`),
-            // falling back to concrete `AggregateKind::Class::type_arg_templates`.
             let expected_generics = class_decl.generic_param_count as usize;
             let stripped_root = body.locals[root].ty.strip_null();
             let class_args: Option<&[RuntimeTy]> = match &stripped_root {
@@ -698,14 +658,12 @@ impl Groups {
                 .map(|(field_idx, init)| {
                     let declared_field = class_decl.fields.get(field_idx);
                     match (init, declared_field) {
-                        // Only the constructions store here, so the slot holds what they hold.
                         (Initial::Known(ty), _) if !object.written[field_idx] => Some((
                             ty.clone(),
                             matches!(ty, RuntimeTy::Unknown)
                                 && declared_field
                                     .is_some_and(|f| matches!(f.ty, RuntimeTy::Unknown)),
                         )),
-                        // A later store is checked against the declared primitive type.
                         (Initial::Known(ty), Some(declared_field))
                             if matches!(
                                 (&declared_field.ty, ty),
@@ -853,10 +811,6 @@ impl Groups {
     }
 }
 
-/// Instantiate a class field's type at `args` (parallel to the class's generic
-/// parameters). Returns `None` if `field.template` contains an unresolved
-/// `TypeArgRef` out of bounds of `args` or a ground associated-type projection
-/// that cannot be reduced.
 fn instantiate_field_ty(
     env: &LinkedTypeEnv<'_>,
     class_decl: &LocalClassDecl,
@@ -1008,10 +962,6 @@ fn substitute_template_to_runtime(
     }
 }
 
-// ============================================================================
-// Salsa-free type-change & place/operand type queries
-// ============================================================================
-
 fn operand_kind(ty: &RuntimeTy) -> Option<OperandKind> {
     match ty {
         RuntimeTy::Int => Some(OperandKind::Int),
@@ -1142,8 +1092,6 @@ fn constant_fits(env: &LinkedTypeEnv<'_>, constant: &Constant, ty: &RuntimeTy) -
     Some(operand_kind(ty) == Some(kind))
 }
 
-/// Exact value type of a constant: literal type for int/string/bool, variant
-/// type for enum variants, else the constant's declared type.
 fn constant_ty(env: &LinkedTypeEnv<'_>, constant: &Constant) -> Option<RuntimeTy> {
     let literal = match constant {
         Constant::Int(value) => Literal::Int(*value),
@@ -1244,10 +1192,6 @@ fn type_change(
     }
 }
 
-// ============================================================================
-// Place rewriting & visitors
-// ============================================================================
-
 fn replace_field(place: &mut Place, replaced: &[Option<Local>], slots: &[Vec<Local>]) {
     match place {
         Place::Field { base, field } => {
@@ -1308,9 +1252,6 @@ enum Access {
     Write,
 }
 
-/// Reports every whole place an operand, statement or terminator mentions,
-/// and whether it is written. The local a `FreshCell` or `NarrowBind` defines
-/// is reported as a written bare local, whose rewrite is dropped.
 struct Places<F>(F);
 
 impl<F: FnMut(&mut Place, Access)> MirVisitorMut for Places<F> {

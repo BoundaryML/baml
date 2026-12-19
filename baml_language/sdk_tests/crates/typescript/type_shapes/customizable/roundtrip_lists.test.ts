@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/lists — ported from test_lists.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {

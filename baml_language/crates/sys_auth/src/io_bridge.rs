@@ -1,72 +1,14 @@
-//! Bridges the forks' IO traits to BAML's [`RuntimeIo`].
-//!
-//! One adapter implements both `google_cloud_auth::TokenIo` and
-//! `aws_config::CredentialIo`: they need the same three capabilities (env,
-//! file read, HTTP), differing only in whether the request carries a body.
-//! Routing them through `RuntimeIo` keeps credential resolution inside BAML's
-//! sandbox — the host decides what env vars and paths are visible.
-//!
-//! # Trust boundary: `credential_process`
-//!
-//! One AWS capability has no `RuntimeIo` analogue. `credential_process` in an
-//! AWS config profile names a command whose stdout is the credential document,
-//! and AWS defines it as an *arbitrary* command — quoting or allow-listing the
-//! string does not make it safe, because running the named program is the
-//! entire feature. Executing it therefore steps outside the sandbox: a config
-//! file that `fs_open` is allowed to read would otherwise become host code
-//! execution that no embedder can deny.
-//!
-//! Rather than half-plumb a process capability through `RuntimeIo`, the
-//! execution is **off by default and gated on an explicit opt-in**,
-//! `BAML_AWS_CREDENTIAL_PROCESS=1`, read through `RuntimeIo::env_get` so the
-//! host's own env policy is what grants it. When the variable is unset,
-//! [`BamlAuthIo::run_command`] refuses with a `ConfigError::Io` naming the
-//! variable and credential resolution moves on to the next provider in the
-//! chain. The command is also run WITHOUT a shell (see [`split_command`]),
-//! matching what the AWS SDKs do and keeping the argument vector out of a
-//! second round of shell parsing.
-//!
-//! Known limitation: when the opt-in IS set, the subprocess runs with the host
-//! process's full privileges and its own unrestricted IO. `RuntimeIo` cannot
-//! observe or constrain it.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use sys_types::runtime_io::RuntimeIo;
 
-/// Total deadline for one credential HTTP round trip, in nanoseconds (the unit
-/// `RuntimeIo::http__send` takes).
-///
-/// It must be bounded. The comment this replaced argued that credential
-/// endpoints fast-fail, which is true of the token and container endpoints but
-/// NOT of EC2 IMDS: on a host that is not an EC2 instance, connecting to
-/// `169.254.169.254` typically hangs until the OS-level TCP timeout, and every
-/// signing call runs through credential resolution, so one stalled probe blocks
-/// the caller. The AWS SDKs bound IMDS at about a second for this reason; five
-/// seconds is the same guarantee with headroom for a real token exchange over a
-/// slow link.
 const CREDENTIAL_REQUEST_TIMEOUT_NANOS: i64 = 5_000_000_000;
 
-/// The env var that opts a host in to running `credential_process` commands.
-///
-/// Native-only: `run_command` cannot spawn a subprocess on wasm, so there is
-/// nothing there to opt in to.
 #[cfg(not(target_arch = "wasm32"))]
 const CREDENTIAL_PROCESS_OPT_IN: &str = "BAML_AWS_CREDENTIAL_PROCESS";
 
-/// Split a `credential_process` command line into program + arguments, honoring
-/// single and double quotes and backslash escapes, without invoking a shell.
-///
-/// This is what lets the command run through `Command::new(program).args(..)`
-/// instead of `sh -c <string>`: the OS never re-parses the string, so nothing in
-/// a config file can smuggle in a second command through `;` or `$(…)`. It is
-/// the same treatment botocore gives the option (`shlex.split`, then spawn
-/// without a shell). Returns `None` when the command is blank or a quote is
-/// left open.
-///
-/// Native-only, like the spawn it feeds.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn split_command(command: &str) -> Option<Vec<String>> {
     let mut parts: Vec<String> = Vec::new();
@@ -87,7 +29,6 @@ pub(crate) fn split_command(command: &str) -> Option<Vec<String>> {
             Some(_) => match c {
                 '"' => quote = None,
                 '\\' => match chars.next() {
-                    // Inside double quotes a backslash only escapes these.
                     Some(next @ ('"' | '\\' | '$' | '`')) => current.push(next),
                     Some(next) => {
                         current.push('\\');
@@ -142,7 +83,6 @@ impl BamlAuthIo {
         self.io.fs_read(path.to_string()).await.ok()
     }
 
-    /// One HTTP round trip through the runtime, returning `(status, body)`.
     async fn request(
         &self,
         method: &str,
@@ -167,7 +107,6 @@ impl BamlAuthIo {
             .http__send(
                 request,
                 Arc::new(num_bigint::BigInt::from(CREDENTIAL_REQUEST_TIMEOUT_NANOS)),
-                // No separate connect limit: the total above bounds it.
                 Arc::new(num_bigint::BigInt::from(0)),
             )
             .await
@@ -228,19 +167,12 @@ impl aws_config::CredentialIo for BamlAuthIo {
         Ok(aws_config::HttpResponse { status, body })
     }
 
-    /// Run a profile's `credential_process`. Off unless the host opts in — see
-    /// the trust-boundary note in the module docs.
     async fn run_command(
         &self,
         command: &str,
     ) -> Result<aws_config::CommandOutput, aws_config::ConfigError> {
-        // `credential_process` has no analogue in `RuntimeIo`; it runs as a
-        // native subprocess, and is simply unavailable on wasm.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // The opt-in is read through `RuntimeIo`, so the host's env policy
-            // is what decides — the same gate that governs everything else
-            // credential resolution can see.
             let opted_in = match self.env_var(CREDENTIAL_PROCESS_OPT_IN).await {
                 Some(v) if !v.trim().is_empty() => baml_env::parse_bool(&v).ok_or_else(|| {
                     aws_config::ConfigError::Io(format!(
@@ -263,7 +195,6 @@ impl aws_config::CredentialIo for BamlAuthIo {
                         .to_string(),
                 )
             })?;
-            // No shell: the argument vector goes to the OS as-is.
             let output = std::process::Command::new(&argv[0])
                 .args(&argv[1..])
                 .output()
@@ -320,7 +251,6 @@ mod tests {
 
     #[test]
     fn shell_metacharacters_stay_in_one_argument() {
-        // The point of not using `sh -c`: nothing here starts a second command.
         assert_eq!(
             split_command("creds '; rm -rf /'"),
             Some(vec!["creds".to_string(), "; rm -rf /".to_string()])

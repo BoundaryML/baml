@@ -12,16 +12,12 @@ use crate::{
     sap_model::{TyResolvedRef, TypeIdent, TypeName},
 };
 
-/// Metadata on values produced by the deserializer.
 #[derive(Clone)]
 pub struct DeserializerMeta<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
 {
     pub flags: DeserializerConditions<'s, 'v, 't, N>,
-    /// The type that was deserialized to produce this value.
-    ///
-    /// May also be a subtype of the expected type.
     pub ty: TyResolvedRef<'t, N>,
 }
 impl<'t, N: TypeIdent> DeserializerMeta<'_, '_, 't, N> {

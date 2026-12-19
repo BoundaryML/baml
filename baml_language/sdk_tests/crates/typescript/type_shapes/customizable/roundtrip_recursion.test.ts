@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/recursion — ported from test_recursion.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {
@@ -32,11 +31,6 @@ describe("roundtrip recursion", () => {
     expect(round_trip_int_binary_tree_sync(t)).toEqual(t);
   });
   it("recursion_int_binary_tree_deeper_than_the_wire_is_refused", () => {
-    // A class level costs the wire three of the 100 nested messages it
-    // carries (the class, its field's entry, the field's value), and an
-    // argument sits two messages below the call: a chain of 32 trees crosses,
-    // and 33 is refused before anything is sent, with the error an argument
-    // that cannot be encoded raises, never a panic.
     const leftChain = (nodes: number): IntBinaryTree => {
       let tree = new IntBinaryTree({ value: nodes, left: null, right: null });
       for (let value = nodes - 1; value > 0; value--) {

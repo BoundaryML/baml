@@ -67,8 +67,6 @@ fn span(capture: Capture) -> SpanRecord<Box<[Capture]>, Box<Capture>> {
     }
 }
 
-// Bound threaded tests so lost wakeups/backpressure failures report rather than
-// hanging the suite. Propagate the original assertion/panic to the test thread.
 fn checked(test: impl FnOnce() + Send + 'static) {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || tx.send(catch_unwind(AssertUnwindSafe(test))).unwrap());
@@ -159,9 +157,6 @@ fn detached_and_borrowed_paths_preserve_order_and_ownership() {
     run::<true>();
 }
 
-/// The processor lifts every capture's charge exactly once, as it takes the
-/// record from the producers: on the borrowed path, on the detached path,
-/// and for records deferred to the finish drain, which never saw a chunk.
 #[test]
 fn captures_are_uncharged_once_when_the_processor_takes_them() {
     struct Charged(Arc<AtomicUsize>);
@@ -197,7 +192,6 @@ fn captures_are_uncharged_once_when_the_processor_takes_them() {
         let thread = allocate_telemetry_id();
         let mut producer = pool.register_producer().unwrap();
         producer.write_span(SpanRecord::ThreadSelected { thread_id: thread });
-        // Two captures in the inputs, one in the type arguments, one value.
         producer.write_span(SpanRecord::FunctionSpanAnnouncement {
             id: allocate_telemetry_id(),
             parent_id: allocate_telemetry_id(),
@@ -220,7 +214,6 @@ fn captures_are_uncharged_once_when_the_processor_takes_them() {
             4,
             "once per capture taken"
         );
-        // A deferred record is uncharged by the finish drain, once.
         deferred.lock().unwrap().push((
             thread,
             btel_records::ContextReference::Empty,
@@ -252,8 +245,6 @@ fn producers_beyond_the_table_are_decoded_with_state_of_their_own() {
     });
     first.write_timing(timing());
     first.seal();
-    // A second thread binds while the first holds the table's only slot: it
-    // is given a slot beyond the table, and its decoder state with it.
     let beyond_thread = allocate_telemetry_id();
     thread::scope(|scope| {
         scope
@@ -365,10 +356,8 @@ fn run_recycles_tiny_pools_under_multiple_producers() {
                         producer.write_timing(timing());
                         producer.write_span(span(Capture(drops.clone())));
                     }
-                    // Preallocated lanes: only the backstop ever allocates.
                     let stats = producer.stats();
                     assert_eq!(stats.allocations, stats.overage_allocations);
-                    // Drop seals the final partial chunks of both lanes.
                 })
             })
             .collect();
@@ -513,7 +502,6 @@ fn all_completions_combine_once_and_borrowed_spans_release_captures() {
             reentry,
         });
     }
-    // Consume Timing before any Span metadata exists. Do not block recycling.
     producer.seal();
     processor.process_available();
     assert!(
@@ -535,7 +523,6 @@ fn all_completions_combine_once_and_borrowed_spans_release_captures() {
     });
     producer.seal();
     processor.process_available();
-    // A later chunk deliberately has no selector: context survives chunk reuse.
     producer.write_span(SpanRecord::LateFunctionSpanCompletionCancelled {
         id: allocate_telemetry_id(),
         parent_id: thread_id,
@@ -569,7 +556,6 @@ fn all_completions_combine_once_and_borrowed_spans_release_captures() {
             count: 3,
             total_duration: ClockDuration::from_ticks(20),
             total_self_await: AwaitDuration::ZERO.saturating_add(ClockDuration::from_ticks(9)),
-            // Errored timing, successful span, cancelled late span.
             errored: 1,
             cancelled: 1,
             ..Default::default()
@@ -632,7 +618,6 @@ fn all_completions_combine_once_and_borrowed_spans_release_captures() {
     );
 }
 
-/// Every function completion form, with the outcome and reentry it implies.
 #[expect(clippy::type_complexity, reason = "test table of record builders")]
 fn completion_forms<I, V>() -> [(fn(CallPathId) -> SpanRecord<I, V>, InvocationOutcome, bool); 18] {
     macro_rules! forms {
@@ -691,7 +676,6 @@ const OUTCOMES: [InvocationOutcome; 3] = [
     InvocationOutcome::Cancelled,
 ];
 
-/// (count, errored, cancelled) per node, summed over every published delta.
 fn outcome_totals(deltas: &[AggregateDelta]) -> FxHashMap<CallPathNodeId, [u64; 3]> {
     let mut totals = FxHashMap::<_, [u64; 3]>::default();
     for d in deltas {
@@ -734,7 +718,6 @@ fn every_completion_form_and_timing_outcome_counts_once_by_outcome() {
             expected_outcome(*outcome),
         );
     }
-    // Thread outcomes and announcements are forwarded, not function invocations.
     for outcome in [InvocationOutcome::Errored, InvocationOutcome::Cancelled] {
         producer.write_span(SpanRecord::ThreadSpanCompletion {
             id: thread_id,
@@ -793,7 +776,6 @@ fn mixed_outcomes_accumulate_across_chunks_flushes_and_collisions() {
     let mut expected = FxHashMap::<_, [u64; 3]>::default();
     let mut spans = 0;
     for i in 0..600_u32 {
-        // 37 paths and reentry nodes overflow the 16 combining slots.
         let path = CallPathId::new_non_root(1 + i % 37).unwrap();
         let reentry = i % 5 == 0;
         let outcome = OUTCOMES[(i as usize * 7 / 3) % 3];
@@ -862,7 +844,7 @@ fn borrowed_spans_keep_context_after_switches_and_producer_retirement() {
     producer.write_span(announcement(a));
     producer.seal();
     processor.process_available();
-    producer.write_span(announcement(a)); // Next chunk has no selector.
+    producer.write_span(announcement(a));
     producer.seal();
     processor.process_available();
     producer.write_span(SpanRecord::ThreadSelected { thread_id: b });
@@ -871,7 +853,6 @@ fn borrowed_spans_keep_context_after_switches_and_producer_retirement() {
     producer.write_span(announcement(a));
     drop(producer);
     processor.process_available();
-    // Reuse the OS thread with a distinct producer identity.
     let mut producer = pool.register_producer().unwrap();
     producer.write_span(SpanRecord::ThreadSelected { thread_id: b });
     producer.write_span(announcement(b));
@@ -904,7 +885,6 @@ fn decoder_slots_stay_fixed_and_live_selectors_survive_other_slot_reuse() {
     });
     live.seal();
     processor.process_available();
-    // A second OS thread repeatedly registers new producer identities.
     for _ in 0..40 {
         let copy = pool.clone();
         thread::spawn(move || {
@@ -919,7 +899,7 @@ fn decoder_slots_stay_fixed_and_live_selectors_survive_other_slot_reuse() {
         processor.process_available();
         assert_eq!(processor.processing.contexts.len(), 2);
     }
-    live.write_timing(timing()); // No selector after repeated reuse of the other slot.
+    live.write_timing(timing());
     drop(live);
     pool.close_admission();
     processor.process_available();
@@ -968,8 +948,6 @@ fn combiner_collisions_and_overflow_preserve_exact_totals() {
         total[4] += u128::from(d.cancelled);
         cache.observe(d, &mut accept);
     }
-    // Force same-key overflow without relying on a particular cache mapping.
-    // Outcome counters split with the count instead of saturating.
     for _ in 0..2 {
         let path = CallPathId::new_non_root(1).unwrap();
         let d = AggregateDelta {
@@ -989,7 +967,7 @@ fn combiner_collisions_and_overflow_preserve_exact_totals() {
         cache.observe(d, &mut accept);
     }
     cache.flush(&mut accept);
-    cache.flush(&mut accept); // Empty flush contributes nothing.
+    cache.flush(&mut accept);
     assert_eq!(actual, expected);
 }
 
@@ -1035,7 +1013,6 @@ fn no_sink_publisher_merges_outcome_counters_within_a_window() {
     }
     let merged = publisher.pending()[&node];
     assert_eq!((merged.count, merged.errored, merged.cancelled), (9, 1, 2));
-    // A count overflow finishes the window; the new delta keeps its own outcomes.
     <NoSinkPublisher as Publisher<(), ()>>::aggregate(
         &mut publisher,
         AggregateDelta {

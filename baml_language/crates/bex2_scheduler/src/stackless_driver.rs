@@ -1,27 +1,3 @@
-//! The driver loop and root tasks of the stackless execution model.
-//!
-//! The driver runs on the host's call stack. It pops ready items from the
-//! single run queue and runs each task until the task suspends or completes,
-//! then returns to the host when nothing is ready, with the next timer
-//! deadline. It never blocks: the host calls it again when a timer is due or
-//! an I/O completion arrives. See `WASM_BACKEND.md`, "Runtime port >
-//! Scheduler".
-//!
-//! Running a task (`stackless_run_frames`):
-//!
-//! 1. First run: set `worker.top_fp` to the stack base and call the task's
-//!    boot function (a `TrampolineFn`). If it returns without suspending, the
-//!    task completed with the value in its boot out-slot.
-//! 2. Resume: the task's saved stack pointer is its top frame. Load
-//!    `worker.resume_value` with the delivered result, look up the frame's
-//!    site, and call the site's resume thunk with `fp | 1`.
-//! 3. After every call: if the suspending byte is set, clear it; the entry
-//!    point that suspended has already recorded the park operation and the
-//!    stack pointer. Otherwise the frame finished with its boxed result in
-//!    `worker.resume_value` (and possibly an exception pending): pop it by its
-//!    site's frame size and resume the next frame the same way. When no frames
-//!    remain, the task completed with `worker.resume_value`.
-
 use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
@@ -56,17 +32,11 @@ use crate::{
     },
 };
 
-/// Monotonic nanoseconds from the clock registered with
-/// [`bex2_heap::set_monotonic_clock`] (the host clock on wasm).
 #[inline]
 pub fn monotonic_now_ns() -> u64 {
     bex2_heap::monotonic_ns()
 }
 
-/// Cooperative pump callback status returned by [`ExternalPumpFn`]:
-/// - `0`: no work ran and no runnable work remains (`Idle`).
-/// - `1`: work ran and may have woken BEX tasks/timers/I/O, with none left runnable (`Progressed`).
-/// - `>= 2`: runnable work still remains in the external runtime (`MoreWork`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ExternalPumpStatus {
     Idle = 0,
@@ -74,9 +44,6 @@ pub(crate) enum ExternalPumpStatus {
     MoreWork = 2,
 }
 
-/// Invokes all registered external runtime pumps once. Returns the highest
-/// [`ExternalPumpStatus`] reported across all pumps. Zero-allocation fast path
-/// when 0–4 pumps are registered.
 pub(crate) fn pump_external_runtimes() -> ExternalPumpStatus {
     if !HAS_EXTERNAL_PUMPS.load(Ordering::Acquire) {
         return ExternalPumpStatus::Idle;
@@ -105,12 +72,10 @@ pub(crate) fn pump_external_runtimes() -> ExternalPumpStatus {
     };
     if let Some(extra) = overflow {
         for pump in extra {
-            // SAFETY: Registered external pump function pointer is `'static`.
             status = fold(status, unsafe { pump() });
         }
     } else {
         for pump in inline[..inline_len].iter().flatten() {
-            // SAFETY: Registered external pump function pointer is `'static`.
             status = fold(status, unsafe { pump() });
         }
     }
@@ -147,7 +112,6 @@ pub(super) fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
     crate::stackless::unpack_net_wait_extra(extra)
 }
 
-/// Zero-sized per-worker local-cache extension (stackless uses one worker and no work-stealing RNG).
 pub(super) struct LocalCacheExtra;
 
 impl LocalCacheExtra {
@@ -157,15 +121,9 @@ impl LocalCacheExtra {
     }
 }
 
-/// Per-worker stackless preemption counters (fuel-poll fallback for hosts
-/// whose monotonic clock stays frozen during synchronous CPU work, such as
-/// Cloudflare Workers).
 pub(super) struct WorkerSlotExtra {
-    /// Number of `safepoint_poll` calls during the current task turn.
     pub(super) turn_polls: AtomicU32,
-    /// Number of `safepoint_poll` calls during the current host driver tick.
     pub(super) tick_polls: AtomicU32,
-    /// Whether the active host driver tick has a finite non-zero budget.
     pub(super) tick_budget_bounded: AtomicBool,
 }
 
@@ -198,7 +156,6 @@ impl Drop for TickPollGuard<'_> {
     }
 }
 
-/// Stackless scheduler backend state: single FIFO run queue and rooted embedder tasks.
 pub(super) struct SchedulerBackend {
     pub(super) run_queue: Mutex<VecDeque<RunItem>>,
     pub(super) roots: Mutex<RootTable>,
@@ -217,10 +174,6 @@ impl SchedulerBackend {
     pub(super) fn bind_self(&self, _sched: &Arc<BexScheduler>) {}
 }
 
-/// Per-turn preemption budget for stackless execution.
-///
-/// Measures the entire turn (including immediate `ContinueSameTask`
-/// continuations) against the configured fuel and time slice.
 pub(super) struct TaskTurn {
     start_ns: u64,
 }
@@ -245,47 +198,29 @@ impl TaskTurn {
         _sched: &BexScheduler,
         worker: &mut OSWorker,
     ) -> bool {
-        // Preserve preemption budget across immediate continuations (e.g. tight
-        // `sleep(0ns)` loops): charge fuel and yield back to the driver once fuel
-        // or the turn time slice is exhausted.
         let remaining = worker.fuel().saturating_sub(1);
         worker.set_fuel(remaining);
         remaining <= 0 || monotonic_now_ns().saturating_sub(self.start_ns) >= time_slice_ns()
     }
 }
 
-/// Result of one [`BexScheduler::run_until_idle`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DriverStatus {
-    /// No task is ready. Call the driver again at `next_deadline_ns` (monotonic
-    /// clock), or earlier when the host delivers a wake-up; `None` means no
-    /// timer is armed.
     Idle {
-        /// Earliest armed timer deadline.
         next_deadline_ns: Option<u64>,
     },
-    /// The host time budget ran out while tasks were still ready. Call the
-    /// driver again after giving the host event loop a turn.
     Yielded,
 }
 
-/// Identifies a root task started with [`BexScheduler::spawn_root_task`] or
-/// [`BexScheduler::spawn_program_init`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RootTaskId(pub u64);
 
-/// The outcome of a root task.
 #[derive(Debug, Clone, Copy)]
 pub enum RootTaskOutcome {
-    /// The task has not finished.
     Pending,
-    /// The task returned `Value`.
     Returned(Value),
-    /// The task finished with an uncaught exception.
     Threw {
-        /// The thrown value.
         value: Value,
-        /// Its `baml.errors.Context`.
         context: Value,
     },
 }
@@ -300,44 +235,32 @@ struct RootEntry {
     kind: RootKind,
     task: *mut BexTask,
     task_gen: u32,
-    /// Arguments and type arguments of the boot call; the task's boot pointers
-    /// point into these boxes, and the collector updates them in place.
     args: Box<[Value]>,
     type_args: Box<[Value]>,
     outcome: RootTaskOutcome,
-    /// Called once when the task finishes, after `outcome` is recorded.
     on_done: Option<Box<dyn FnOnce() + Send>>,
-    /// True once [`BexScheduler::cancel_root_task`] has abandoned this root.
     cancelled: bool,
 }
 
-/// Root tasks started by the embedder, with their arguments and outcomes. All
-/// values in it are GC roots.
 #[derive(Default)]
 pub(super) struct RootTable {
     next_id: u64,
     entries: HashMap<u64, RootEntry>,
-    /// Reverse index `task_ptr as usize -> root_id` for O(1) completion lookup.
     task_to_root: HashMap<usize, u64>,
-    /// Values the embedder keeps alive between driver runs (see
-    /// [`BexScheduler::pin_values`]).
     pins: HashMap<u64, Vec<Value>>,
 }
 
-// SAFETY: the table is only touched by the single stackless worker.
 unsafe impl Send for RootTable {}
 
 impl RootTable {
     unsafe fn visit(&mut self, visitor: &mut dyn RootVisitor) {
         for values in self.pins.values_mut() {
             for v in values {
-                // SAFETY: rooted values owned by the table.
                 unsafe { visitor.visit_value(v, false) };
             }
         }
         for e in self.entries.values_mut() {
             for v in e.args.iter_mut().chain(e.type_args.iter_mut()) {
-                // SAFETY: rooted values owned by the table.
                 unsafe { visitor.visit_value(v, false) };
             }
             match &mut e.outcome {
@@ -352,18 +275,13 @@ impl RootTable {
     }
 }
 
-/// The collector's view of the running task's frames: from `worker.top_fp` to
-/// the running task's stack base. Suspended tasks are scanned from their saved
-/// stack pointers by the scheduler's root visitor instead.
 unsafe fn running_stack(ext_ptr: *mut c_void) -> RunningStack {
-    // SAFETY: the collector passes the worker's extension header.
     let ext = unsafe { &*ext_ptr.cast::<WorkerRuntimeHeader>() };
     let task = ext.current_task.get().cast::<BexTask>();
     let top_fp = ext.top_fp.get();
     if task.is_null() || top_fp == 0 {
         return RunningStack::default();
     }
-    // SAFETY: the running task is a live slab entry.
     let stack_base = unsafe { (*task).boot_fp };
     if top_fp > stack_base {
         return RunningStack::default();
@@ -373,9 +291,6 @@ unsafe fn running_stack(ext_ptr: *mut c_void) -> RunningStack {
 
 static REGISTER_RUNNING_STACK: Once = Once::new();
 
-/// `TrampolineFn` adapter that runs a `ProgramInitFn` passed in place of the
-/// argument pointer. It does nothing after the init function returns, so it is
-/// correct whether or not the init function suspended.
 unsafe extern "C" fn program_init_trampoline(
     worker: *mut c_void,
     init_fn_as_args: *const Value,
@@ -384,19 +299,13 @@ unsafe extern "C" fn program_init_trampoline(
     _type_args: *const Value,
     _type_arg_count: usize,
 ) {
-    // SAFETY: `spawn_program_init` passes a `ProgramInitFn` here.
     let init_fn: ProgramInitFn = unsafe { std::mem::transmute(init_fn_as_args) };
-    // SAFETY: `worker` is the running worker.
     unsafe { init_fn(worker) };
 }
 
 impl BexScheduler {
-    // ========================================================================
-    // Backend hooks shared with `scheduler.rs`
-    // ========================================================================
 
     pub(super) unsafe fn visit_backend_gc_roots(&self, visitor: &mut dyn RootVisitor) {
-        // SAFETY: called during STW GC.
         unsafe { self.visit_root_table(visitor) };
     }
 
@@ -414,10 +323,7 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) -> bool {
-        // SAFETY: `task` is exclusively owned by this turn.
         let t = unsafe { &mut *task };
-        // Stackless root tasks also get their stack on first run, so
-        // roots that have not started hold no stack.
         if t.is_root && t.stack.is_none() {
             match self.try_acquire_stack_fast(Some(slot)) {
                 Ok(stack) => t.init_stack(stack),
@@ -426,7 +332,6 @@ impl BexScheduler {
                         RtPanic::UserPanic(&format!("failed to allocate task stack: {err}")),
                         Value::NULL,
                     );
-                    // SAFETY: `task` is non-moving.
                     let t = unsafe { &mut *task };
                     t.thrown_value = exc;
                     t.thrown_context = ctx;
@@ -441,14 +346,12 @@ impl BexScheduler {
 
     #[inline]
     pub(super) fn is_root_abandoned(&self, task: *mut BexTask) -> bool {
-        // SAFETY: `task` is exclusively owned by the scheduler step.
         let is_root = unsafe { (*task).is_root };
         is_root && self.is_root_cancelled(task)
     }
 
     #[inline]
     pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
-        // SAFETY: `task` is running on `worker`, with its state installed in `worker`.
         unsafe {
             self.stackless_run_frames(worker, task);
         }
@@ -468,23 +371,16 @@ impl BexScheduler {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         ) {
             if let Some(nf) = item.as_native_future() {
-                // SAFETY: Consumes queue's reference on dropped scheduler.
                 unsafe { NativeFutureTask::release_ref(nf) };
             }
         }
     }
 
-    // ========================================================================
-    // Run queue (replaces the native deques, global queue, and parkers)
-    // ========================================================================
-
-    /// Enqueues a runnable item on the single run queue.
     #[inline]
     pub fn enqueue_run_item(&self, _slot: usize, item: RunItem) {
         self.push_global(item);
     }
 
-    /// Enqueues a runnable item on the single run queue.
     #[inline]
     pub fn push_global(&self, item: RunItem) {
         self.backend
@@ -519,7 +415,6 @@ impl BexScheduler {
             .is_empty()
     }
 
-    /// Nothing to wake: the host calls the driver.
     #[inline]
     #[expect(
         clippy::unused_self,
@@ -527,25 +422,19 @@ impl BexScheduler {
     )]
     pub(super) fn wake_all_workers(&self) {}
 
-    /// There are no worker threads or monitor in the stackless model.
     #[inline]
     pub fn ensure_workers_started(&self) {}
 
-    /// Asks the running task to yield at its next fuel poll.
     pub fn force_preempt_slot(&self, slot: usize) {
         if let Some(ws) = self.workers.get(slot) {
             ws.preempt_requested.store(true, Ordering::Release);
         }
     }
 
-    /// Marks the scheduler as shutting down. There are no threads to join.
     pub fn shutdown_background_workers(&self, _worker: &mut OSWorker) {
         self.shutdown.store(true, Ordering::SeqCst);
     }
 
-    /// Returns `true` if the task running on `slot` should let other work run:
-    /// its turn has lasted a time slice, its fuel-poll cap ran out (protecting
-    /// hosts with frozen clocks like Cloudflare Workers), or a yield was requested.
     pub(super) fn should_yield(&self, slot: usize) -> bool {
         let ws = &self.workers[slot];
         let turn = ws
@@ -571,24 +460,10 @@ impl BexScheduler {
         {
             return true;
         }
-        // Only called while a task runs, so `run_start_ns` holds its start
-        // time; 0 is a valid clock reading, not "not running".
         let start = ws.run_start_ns.load(Ordering::Acquire);
         monotonic_now_ns().saturating_sub(start) >= slice
     }
 
-    // ========================================================================
-    // Driver
-    // ========================================================================
-
-    /// Runs ready tasks until none is ready, then returns the next timer
-    /// deadline. With `budget_ns`, returns [`DriverStatus::Yielded`] once that
-    /// much time has passed and tasks are still ready; a single task turn is
-    /// bounded by the time slice (see `StacklessConfig`).
-    ///
-    /// Each pass first fires expired timers and drains completions from the
-    /// registered I/O poller (`IoPollerOps::poll_nonblocking`), which is how
-    /// host wake-ups reach tasks.
     pub fn run_until_idle(
         self: &Arc<Self>,
         worker: &mut OSWorker,
@@ -597,10 +472,6 @@ impl BexScheduler {
         self.run_until_idle_or_stop(worker, budget_ns, &|| false)
     }
 
-    /// Runs ready tasks until idle, the time budget expires, or `stop()`
-    /// returns `true` (checked before every dequeued item and immediately
-    /// after each item completes so synchronous host callbacks that request
-    /// close stop the tick immediately).
     pub fn run_until_idle_or_stop(
         self: &Arc<Self>,
         worker: &mut OSWorker,
@@ -639,15 +510,10 @@ impl BexScheduler {
             }
             worker.poll_safepoint();
             self.poll_expired_timers();
-            // Drain all ready I/O completions so bursty completions don't wait
-            // behind full task turns.
             while let Some(item) = self.try_poll_io_nonblocking() {
                 self.push_global(item);
             }
             let Some(item) = self.pop_run_item() else {
-                // Before declaring idle, pump any registered cooperative external
-                // runtimes (e.g. `bex2_tokio_compat` / `bex2_blocking` on wasm32)
-                // and re-check timers/I/O.
                 let pump_status = pump_external_runtimes();
                 if pump_status != ExternalPumpStatus::Idle {
                     self.poll_expired_timers();
@@ -687,14 +553,6 @@ impl BexScheduler {
         }
     }
 
-    /// Drains ready cancelled tasks without polling timers, I/O, or external
-    /// runtimes, and without executing uncancelled or detached work (such as
-    /// tasks spawned under a separate `baml.spawn.Root`). Any non-cancelled
-    /// items encountered are preserved and restored to the run queue on return.
-    ///
-    /// Used during teardown (`close()`) so parked ops (e.g.
-    /// `reflect.Package._finish`) run their cancellation cleanup while detached
-    /// tasks cannot execute guest code or host callbacks after close.
     pub fn run_cancelled_until_idle(
         self: &Arc<Self>,
         worker: &mut OSWorker,
@@ -725,7 +583,6 @@ impl BexScheduler {
         };
         let is_cancelled_bex = |item: RunItem| {
             item.as_bex_task().is_some_and(|task| {
-                // SAFETY: `item` transfers exclusive runnable ownership of `task`.
                 let cancelled = unsafe { (*task).is_cancelled() };
                 cancelled || self.is_root_abandoned(task)
             })
@@ -751,10 +608,6 @@ impl BexScheduler {
             if yielded {
                 break;
             }
-            // Recheck deferred items: cancelling a caller (e.g. dropping
-            // `FinishOp`) may have cancelled an earlier-deferred `$init` root
-            // in the same pass. Re-queue any newly cancelled items rather than
-            // returning `Idle` while cancelled cleanup remains queued.
             let mut still_deferred = Vec::new();
             let mut any_newly_cancelled = false;
             for item in deferred.drain(..) {
@@ -786,27 +639,11 @@ impl BexScheduler {
         }
     }
 
-    /// The earliest armed timer deadline, if any.
     pub fn next_timer_deadline(&self) -> Option<u64> {
         let next = self.min_global_timer_deadline();
         (next != u64::MAX).then_some(next)
     }
 
-    /// Runs one turn of `task`: boots or resumes it and resumes frames until it
-    /// suspends or completes. Leaves the park operation in `task.park_op`.
-    ///
-    /// Compiled code reaches the worker through the `BAML_WASM_WORKER`
-    /// global and the task through `worker.current_task`, not through the
-    /// references this function was given. So that those accesses are
-    /// accesses through pointers derived from `worker`, the worker pointer is
-    /// exposed (`expose_provenance`) and installed as the active worker
-    /// before any compiled code runs, and this function touches the worker and
-    /// the task only through raw pointers, re-reading every field after each
-    /// call into compiled code. No Rust reference to either is live across
-    /// such a call.
-    ///
-    /// # Safety
-    /// `task` is running on `worker`, with its state installed in the worker.
     pub(super) unsafe fn stackless_run_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
         if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
             unsafe {
@@ -821,16 +658,9 @@ impl BexScheduler {
             return;
         }
         let wp: *mut OSWorker = ptr::from_mut(worker);
-        // Foreign code may use this provenance: compiled code's accesses
-        // through the worker global are accesses through `wp`.
         let _ = wp.expose_provenance();
         let _active = ActiveWorkerGuard::enter(wp);
         let worker_ptr = wp.cast::<c_void>();
-        // SAFETY (all raw accesses below): the caller owns the running task;
-        // slab tasks never move, and the worker outlives the turn. Fuel is
-        // refilled once per turn by `run_task_step` (and by
-        // `baml_rt_safepoint_poll` when a turn continues), so immediate
-        // `ContinueSameTask` continuations preserve remaining fuel.
         let base = unsafe { (*task).boot_fp };
 
         if unsafe { (*task).sp } == 0 {
@@ -839,12 +669,8 @@ impl BexScheduler {
                 (*wp).set_resume_value(Value::NULL);
             }
             if unsafe { (*task).is_finalizer } {
-                // The finalizer task has no boot function: between cleanups it
-                // parks on `PARK_OP_FINALIZER_NEXT`, which delivers the next
-                // cleanup function as a raw result.
                 let cleanup = unsafe { (*task).resume.take_raw() };
                 if cleanup != 0 {
-                    // SAFETY: `dispatch_or_park_finalizer` stored a `CleanupFn`.
                     let cleanup: bex2_abi::CleanupFn = unsafe { std::mem::transmute(cleanup) };
                     let (_, instance) = value_to_parts(unsafe { (*task).boot_receiver });
                     #[allow(clippy::cast_possible_truncation)]
@@ -862,8 +688,6 @@ impl BexScheduler {
                 unsafe { (*task).park_op = PARK_OP_FINALIZER_NEXT };
                 return;
             }
-            // SAFETY: `boot_fn` was set from a `TrampolineFn` (entry closure,
-            // bound method, raw function, or a root task's trampoline).
             let boot: TrampolineFn = unsafe { std::mem::transmute((*task).boot_fn) };
             unsafe {
                 boot(
@@ -890,7 +714,6 @@ impl BexScheduler {
             return;
         }
 
-        // Resume: deliver the parked call's result to the top frame.
         unsafe {
             let val = (*task).resume.take_value();
             (*wp).set_resume_value(val);
@@ -898,8 +721,6 @@ impl BexScheduler {
         loop {
             let sp = unsafe { (*task).sp };
             if sp == base {
-                // Every frame has returned: the task's result is the last
-                // frame's boxed result.
                 unsafe {
                     (*task).sp = 0;
                     if (*task).is_finalizer {
@@ -916,17 +737,14 @@ impl BexScheduler {
                 sp < base && sp.is_multiple_of(16),
                 "bad frame pointer {sp:#x}"
             );
-            // SAFETY: `sp` is the top frame of this task's stack.
             let site_id = unsafe { ptr::read((sp + FRAME_SITE_OFFSET) as *const u32) };
             let Some(site) = lookup_site(site_id) else {
                 panic!("stackless: frame at {sp:#x} has unregistered site {site_id}");
             };
-            // Read the frame size before resuming: the frame is gone afterwards.
             let frame_size = site.frame_size as usize;
             let thunk = site.resume_thunk;
             assert!(thunk != 0, "stackless: site {site_id} has no resume thunk");
             unsafe { (*wp).set_top_fp(sp) };
-            // SAFETY: the site table maps this site to its function's thunk.
             unsafe { call_resume_thunk(worker_ptr, thunk, sp) };
             if unsafe { (*wp).is_suspending() } {
                 unsafe {
@@ -935,8 +753,6 @@ impl BexScheduler {
                 }
                 return;
             }
-            // The frame finished (possibly with an exception pending, which the
-            // caller's status check sees); its result is in `resume_value`.
             unsafe { (*task).sp = sp + frame_size };
             if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
                 unsafe {
@@ -954,15 +770,6 @@ impl BexScheduler {
         }
     }
 
-    // ========================================================================
-    // Root tasks
-    // ========================================================================
-
-    /// Starts `trampoline(args, type_args)` as a root task. It runs when the
-    /// driver runs; read its outcome with [`Self::root_outcome`].
-    ///
-    /// # Safety
-    /// `trampoline` must be a valid `TrampolineFn` of a registered program.
     pub unsafe fn spawn_root_task(
         &self,
         trampoline: TrampolineFn,
@@ -981,13 +788,6 @@ impl BexScheduler {
         }
     }
 
-    /// Starts the init function of a package loaded at run time as a root
-    /// task. `on_done` runs once the task has finished and its outcome is
-    /// readable with [`Self::take_root_outcome`]; a caller waiting on it uses
-    /// it to wake itself. The static-init state is not involved.
-    ///
-    /// # Safety
-    /// `init` must be the `ProgramInitFn` of a registered module.
     pub unsafe fn spawn_package_init(
         &self,
         init: ProgramInitFn,
@@ -1007,12 +807,6 @@ impl BexScheduler {
         id
     }
 
-    /// Like [`Self::spawn_package_init`] for an `init` that is a
-    /// `TrampolineFn` with no arguments (the init entry point of a wasm
-    /// program module).
-    ///
-    /// # Safety
-    /// `init` must be the init entry point of a loaded program module.
     pub unsafe fn spawn_package_init_trampoline(
         &self,
         init: TrampolineFn,
@@ -1043,18 +837,11 @@ impl BexScheduler {
         }
     }
 
-    /// Starts static program initialization as a root task, unless it already
-    /// ran. Returns `None` when initialization is already done; if it failed
-    /// earlier, the failure is set on `worker` and `None` is returned.
-    ///
-    /// # Safety
-    /// `init` must be the registered program's init function.
     pub unsafe fn spawn_program_init(
         &self,
         worker: &mut OSWorker,
         init: ProgramInitFn,
     ) -> Option<RootTaskId> {
-        // SAFETY: claims the static-init slot for a fresh root task.
         let task = unsafe {
             self.pkg_init
                 .claim_static_init_for_root(worker, &self.tasks)?
@@ -1071,18 +858,11 @@ impl BexScheduler {
         })
     }
 
-    /// Starts static program initialization as a root task that runs `init`,
-    /// a `TrampolineFn` with no arguments (the init entry point of a wasm
-    /// program module). Otherwise like [`Self::spawn_program_init`].
-    ///
-    /// # Safety
-    /// `init` must be the registered program's init trampoline.
     pub unsafe fn spawn_program_init_trampoline(
         &self,
         worker: &mut OSWorker,
         init: TrampolineFn,
     ) -> Option<RootTaskId> {
-        // SAFETY: claims the static-init slot for a fresh root task.
         let task = unsafe {
             self.pkg_init
                 .claim_static_init_for_root(worker, &self.tasks)?
@@ -1117,7 +897,6 @@ impl BexScheduler {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         table.next_id += 1;
         let id = table.next_id;
-        // SAFETY: `task` is exclusively ours until it is enqueued.
         unsafe {
             let t = &mut *task;
             t.is_root = true;
@@ -1126,7 +905,6 @@ impl BexScheduler {
             t.boot_arg_count = args.len();
             t.boot_type_args_ptr = type_args.as_ptr() as usize;
             t.boot_type_arg_count = type_args.len();
-            // The stack is acquired when the task first runs.
             t.has_started = false;
             t.set_state(TASK_RUNNABLE, Ordering::Release);
         }
@@ -1150,7 +928,6 @@ impl BexScheduler {
         RootTaskId(id)
     }
 
-    /// The outcome of root task `id` (`Pending` also for unknown ids).
     pub fn root_outcome(&self, id: RootTaskId) -> RootTaskOutcome {
         let table = self
             .backend
@@ -1163,8 +940,6 @@ impl BexScheduler {
             .map_or(RootTaskOutcome::Pending, |e| e.outcome)
     }
 
-    /// Removes a finished root task's record and returns its outcome; returns
-    /// `None` while it is still running.
     pub fn take_root_outcome(&self, id: RootTaskId) -> Option<RootTaskOutcome> {
         let mut table = self
             .backend
@@ -1177,12 +952,6 @@ impl BexScheduler {
         table.entries.remove(&id.0).map(|e| e.outcome)
     }
 
-    /// Cancels an ordinary or dynamic-package root task so it cannot execute
-    /// any more frames, clears its completion callback, and wakes its parked
-    /// task/subtree through the scheduler's cancellation path so its wait and
-    /// stack are released without waiting for another host event.
-    ///
-    /// Static `RootKind::ProgramInit` roots are never cancelled by this method.
     pub fn cancel_root_task(&self, id: RootTaskId) {
         let cancel_target = {
             let mut table = self
@@ -1202,15 +971,10 @@ impl BexScheduler {
             }
             entry.cancelled = true;
             entry.on_done = None;
-            // Retain `entry.args` / `entry.type_args` until
-            // `complete_stackless_root` removes the record so a concurrent boot
-            // call can never dereference freed argument boxes.
             (!entry.task.is_null()).then_some((entry.task, entry.task_gen))
         };
         if let Some((task, expected_gen)) = cancel_target {
             let mut to_wake = Vec::new();
-            // SAFETY: `task` is a non-moving slab entry; `cancel_subtree` checks
-            // `expected_gen` and `DEAD` under `task.cancel.lock`.
             unsafe {
                 crate::CancelNode::cancel_subtree(
                     &raw mut (*task).cancel,
@@ -1237,10 +1001,7 @@ impl BexScheduler {
             .is_some_and(|e| e.cancelled)
     }
 
-    /// `PARK_OP_COMPLETE` for a root task: records the outcome, finishes
-    /// program init if this was the init task, and frees the task.
     pub(super) fn complete_stackless_root(&self, slot: usize, task: *mut BexTask) {
-        // SAFETY: the completed task is exclusively ours.
         let t = unsafe { &mut *task };
         let has_exc = t.has_exception != 0;
         let outcome = if has_exc {
@@ -1278,13 +1039,6 @@ impl BexScheduler {
         if was_cancelled {
             let expected_gen = t.generation(Ordering::Acquire);
             let mut to_wake = Vec::new();
-            // Coordinate abandonment with root teardown: if `cancel_root_task`
-            // set `entry.cancelled = true` concurrently and has not yet
-            // entered `cancel_subtree`, claim and cancel all linked children
-            // here before `finish_and_free_spawned_task` tears down and
-            // detaches them. `cancel_subtree` is idempotent under `cancel.lock`
-            // and checks `expected_gen`.
-            // SAFETY: `task` is still alive and non-moving until freed below.
             unsafe {
                 crate::CancelNode::cancel_subtree(
                     &raw mut (*task).cancel,
@@ -1303,7 +1057,6 @@ impl BexScheduler {
                 RootTaskOutcome::Threw { value, context } => (value, context),
                 _ => (Value::NULL, Value::NULL),
             };
-            // SAFETY: this task claimed static init in `spawn_program_init`.
             unsafe {
                 self.pkg_init
                     .complete_static_init_for_root(self, has_exc, error, context);
@@ -1319,8 +1072,6 @@ impl BexScheduler {
         }
     }
 
-    /// Keeps `values` alive (and updated by moving collections) until
-    /// [`Self::unpin_values`]. Returns the pin's id.
     pub fn pin_values(&self, values: Vec<Value>) -> u64 {
         let mut table = self
             .backend
@@ -1333,7 +1084,6 @@ impl BexScheduler {
         id
     }
 
-    /// The current values of pin `id` (empty for an unknown id).
     pub fn pinned_values(&self, id: u64) -> Vec<Value> {
         let table = self
             .backend
@@ -1343,7 +1093,6 @@ impl BexScheduler {
         table.pins.get(&id).cloned().unwrap_or_default()
     }
 
-    /// Replaces value `index` of pin `id`.
     pub fn set_pinned_value(&self, id: u64, index: usize, value: Value) {
         let mut table = self
             .backend
@@ -1357,7 +1106,6 @@ impl BexScheduler {
         }
     }
 
-    /// Releases pin `id`, returning its current values.
     pub fn unpin_values(&self, id: u64) -> Vec<Value> {
         let mut table = self
             .backend
@@ -1367,18 +1115,15 @@ impl BexScheduler {
         table.pins.remove(&id).unwrap_or_default()
     }
 
-    /// Visits the root table's values (arguments and outcomes).
     pub(super) unsafe fn visit_root_table(&self, visitor: &mut dyn RootVisitor) {
         let mut table = self
             .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: the table owns these values.
         unsafe { table.visit(visitor) };
     }
 
-    /// Raises a panic on `worker` explaining that `op` cannot run here.
     pub fn stackless_unsupported(worker: &mut OSWorker, op: &'static str) {
         worker.throw_panic(RtPanic::UserPanic(op));
     }

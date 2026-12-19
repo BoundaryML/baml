@@ -1,4 +1,3 @@
-//! Private bindings injected into the generated Python facades.
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
 use pyo3::prelude::*;
 use pyo3_stub_gen::derive::gen_stub_pyfunction;
@@ -97,8 +96,6 @@ pub fn _begin_host_invocation(
     caller: (String, u32),
     inputs: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<(_HostExecution, BamlPyHandle, Vec<u8>)> {
-    // The definition and options are the marker's, read once when the function
-    // was instrumented: a call reads no runtime state for them.
     let marker = &marker.marker;
     let inputs = inputs
         .filter(|_| marker.options.inputs == Some(true))
@@ -125,9 +122,6 @@ pub fn _begin_host_invocation(
     ))
 }
 
-/// The marker of an instrumented function, which the decorator keeps beside
-/// the function and the bridge reads when the function is registered as a
-/// callback.
 #[pyo3_stub_gen::derive::gen_stub_pyclass]
 #[pyclass(frozen)]
 pub struct _HostMarker {
@@ -160,7 +154,6 @@ pub fn _define_host_marker(
     Ok(_HostMarker { marker })
 }
 
-/// Transfer the lifetime owner and its separate inherited carrier to Python.
 pub(crate) fn stream_frame(
     execution: bex_project::HostInvocation,
     state: BamlPyHandle,

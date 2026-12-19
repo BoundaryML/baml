@@ -12,7 +12,6 @@ import { BcsUnavailable } from "../../unavailable";
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Add a BCS page" };
 
-/** Adds a sub-page to a proposal, under `?parent=` when given. */
 export default async function AddBcsPage({
   params,
   searchParams,

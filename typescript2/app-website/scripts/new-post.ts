@@ -25,27 +25,18 @@ import { hideBin } from 'yargs/helpers';
 import { $ } from 'zx';
 import type { Author, OpenGraph, Post } from '../lib/types';
 
-/**
- * Take the tagged string and remove indentation and word-wrapping.
- *
- * @package util
- */
-
 function unwrap(
   strings: TemplateStringsArray | string,
   ...expressions: any[]
 ): string {
-  // Handle plain strings
   if (typeof strings === 'string') {
     return dedent(strings);
   }
 
-  // Handle template literals
   if (!strings || !Array.isArray(strings.raw)) {
     return '';
   }
 
-  // Interleave the strings with the substituted expressions
   const result = strings.raw.reduce((acc, str, i) => {
     const expression = expressions[i] ?? '';
     return acc + str + expression;
@@ -54,12 +45,10 @@ function unwrap(
   return dedent(result);
 }
 
-// Types
 interface Args {
   verbose: boolean;
 }
 
-// CLI Configuration
 const argv = yargs(hideBin(process.argv))
   .option('verbose', {
     alias: 'v',
@@ -70,7 +59,6 @@ const argv = yargs(hideBin(process.argv))
   .help()
   .parse() as Args;
 
-// Logging utility
 const log = {
   error: (message: string) => {
     clackLog.error(message);
@@ -90,10 +78,8 @@ const log = {
   },
 };
 
-// Make zx silent by default, but enable if verbose
 $.verbose = argv.verbose;
 
-// Helper Functions
 function handleCancel() {
   outro(pc.red('Operation cancelled'));
   process.exit(0);
@@ -174,7 +160,6 @@ async function getLinkedInProfileImage(
   const localImagePath = `/profile-${username}.jpeg`;
   let imageUrl: string | undefined;
 
-  // First task: Attempt to fetch and extract profile image URL
   await tasks([
     {
       task: async () => {
@@ -202,12 +187,10 @@ async function getLinkedInProfileImage(
     },
   ]);
 
-  // If we couldn't get the image URL, return early
   if (!imageUrl) {
     return undefined;
   }
 
-  // Second task: Download the image if we have the URL
   await tasks([
     {
       task: async () => {
@@ -226,7 +209,6 @@ async function getLinkedInProfileImage(
     return undefined;
   });
 
-  // Clean up any remaining temp files
   await $`rm -f /tmp/linkedin-profile.html`.quiet();
 
   return localImagePath;
@@ -242,13 +224,10 @@ async function promptForNewAuthor(
       'Enter your LinkedIn URL (optional) Find it here: https://www.linkedin.com',
     placeholder: 'https://linkedin.com/in/username',
     validate: (value) => {
-      // Empty is valid since it's optional
       if (!value.trim()) return;
 
       try {
-        // Check if it's a valid URL
         const url = new URL(value.trim());
-        // Check if it's a LinkedIn profile URL
         if (
           !url.hostname.includes('linkedin.com') ||
           !url.pathname.startsWith('/in/')
@@ -263,7 +242,6 @@ async function promptForNewAuthor(
 
   if (isCancel(linkedinInput)) handleCancel();
 
-  // Handle LinkedIn URL and image
   let imageUrl: string | undefined;
   let linkedinUrl: string | undefined;
 
@@ -277,7 +255,6 @@ async function promptForNewAuthor(
     }
   }
 
-  // If no image URL yet, prompt for manual image URL
   if (!imageUrl) {
     const manualImageInfo = await text({
       message: 'Enter your profile image URL (optional):',
@@ -299,16 +276,14 @@ async function selectAuthor(
   gitUser: string,
 ): Promise<Partial<Author> & { name: string }> {
   const authorsList = Array.from(authors.keys());
-  // Check if git user matches any existing author (case insensitive)
   const matchingAuthor = authorsList.find(
     (name) => name.toLowerCase() === gitUser.toLowerCase(),
   );
 
   const authorChoice = await select({
-    initialValue: matchingAuthor, // Pre-select the matching author if found
+    initialValue: matchingAuthor,
     message: 'Select the author',
     options: [
-      // Only show "Add new author" if git user doesn't match any existing author
       ...(!matchingAuthor
         ? [
             {
@@ -323,7 +298,6 @@ async function selectAuthor(
 
   if (isCancel(authorChoice)) handleCancel();
 
-  // Ensure authorChoice is a string before using it
   const choice = String(authorChoice);
   return choice === 'new'
     ? await promptForNewAuthor(gitUser)
@@ -430,7 +404,6 @@ async function createGitBranch(
     placeholder: defaultBranchName,
     validate: (value) => {
       if (!value.trim()) return 'Branch name cannot be empty';
-      // Ensure the branch name doesn't start with a slash
       if (value.startsWith('/')) return 'Branch name cannot start with a slash';
       return;
     },
@@ -456,7 +429,6 @@ function cleanUndefined<T extends Record<string, any>>(obj: T): T {
 function generateMdxContent(post: Partial<Post>): string {
   log.info(`Generating MDX content for post: ${post.title}`);
 
-  // Create frontmatter object and clean undefined values recursively
   const frontmatter = cleanUndefined({
     author: post.author,
     date: post.date,
@@ -468,7 +440,6 @@ function generateMdxContent(post: Partial<Post>): string {
     isPublished: true,
   });
 
-  // Use gray-matter to stringify with proper YAML formatting
   return matter.stringify(post.body || '', frontmatter);
 }
 
@@ -497,7 +468,6 @@ Press Ctrl+C to cancel.`,
 
     log.info('Starting post generation...');
 
-    // Collect all information first
     currentStep = 'getting git user';
     const gitUser = await getGitUser();
 
@@ -540,7 +510,6 @@ Press Ctrl+C to cancel.`,
       },
     );
 
-    // Ensure strings
     const postTitle = String(postInfo.title);
     const postDescription = String(postInfo.description);
     const postType = String(postInfo.type);
@@ -555,26 +524,21 @@ Press Ctrl+C to cancel.`,
 
     log.info(`Title set: ${postTitle}`);
 
-    // Handle author selection
     currentStep = 'selecting author';
     const authors = await findExistingAuthors();
     const author = await selectAuthor(authors, gitUser);
 
-    // Handle OG data
     currentStep = 'gathering OG data';
     const ogData = await promptForOg(postTitle, postDescription);
 
-    // Generate slug and dates
     currentStep = 'generating slug and dates';
     const slug = slugify(postTitle);
     const isoDate = new Date().toISOString().split('T')[0] as string;
     const formattedDate = formatDate(new Date());
 
-    // Create directories
     currentStep = 'planning directories';
     const { postsDir, mediaDir } = await createDirectories(isoDate, slug);
 
-    // Construct the media path for the blog post
     const mediaPath = mediaDir ? `/blog/${isoDate}-${slug}` : '/';
 
     const body = unwrap`
@@ -642,7 +606,6 @@ Press Ctrl+C to cancel.`,
   That's it! This example shows most of the markdown features you can use in your blog posts. Remember to replace the example media paths with your actual media files.
   `;
 
-    // Create post object
     currentStep = 'creating post object';
     const post: Partial<Post> = {
       author,
@@ -672,7 +635,6 @@ Press Ctrl+C to cancel.`,
       ? await createGitBranch(gitUser, slug, postTitle, mdxPath, mediaDir)
       : undefined;
 
-    // Now create everything in sequence
     currentStep = 'creating files and directories';
     await tasks([
       {
@@ -725,7 +687,6 @@ Press Ctrl+C to cancel.`,
         : []),
     ]);
 
-    // Success message
     outro(
       pc.green(`
 ✅ Successfully created:

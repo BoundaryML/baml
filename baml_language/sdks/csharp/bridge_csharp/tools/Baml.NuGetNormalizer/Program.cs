@@ -14,7 +14,7 @@ internal static class Program
     private const string CorePropertiesRelationshipType =
         "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
     private const int CanonicalFileExternalAttributes =
-        unchecked((int)0x81A40000); // regular file, Unix mode 0644
+        unchecked((int)0x81A40000);
     private static readonly DateTimeOffset CanonicalTimestamp =
         new(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
 

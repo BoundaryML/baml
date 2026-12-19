@@ -1,7 +1,3 @@
-//! Native implementations for the narrow Rust-backed surface in the `ai`
-//! stdlib package. Prompt assembly lives here because it must preserve media
-//! values and split rendered fragments on typed role markers.
-
 use bex_heap::TlabHolder;
 use bex_vm_types::{
     ArrayReadGuard, MapReadGuard,
@@ -36,5 +32,4 @@ mod generated {
 }
 pub use generated::*;
 
-/// The VM's native implementations for the `ai` package.
 pub struct PackageAiImpl;

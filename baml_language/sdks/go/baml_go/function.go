@@ -9,16 +9,12 @@ import (
 	"github.com/boundaryml/baml-go/internal/cffi"
 )
 
-// Function is an owned BAML closure returned to Go. It retains the captured
-// BAML environment and may be invoked repeatedly.
 type Function struct {
 	key        uint64
 	parameters []string
 	owner      *resultOwner
 }
 
-// Function decodes a returned FUNCTION_REF and transfers its result ownership
-// into an invokable Go value.
 func (value Value) Function() (Function, error) {
 	if value.value == nil {
 		return Function{}, errors.New("decode BAML function: empty value")
@@ -41,12 +37,10 @@ func (value Value) Function() (Function, error) {
 	return Function{key: handle.GetKey(), parameters: parameters, owner: value.owner}, nil
 }
 
-// ParameterNames returns the BAML parameter names in invocation order.
 func (function Function) ParameterNames() []string {
 	return append([]string(nil), function.parameters...)
 }
 
-// Call invokes the closure through the native handle table.
 func (function Function) Call(ctx context.Context, args map[string]Input, options ...CallOption) (Value, error) {
 	if function.key == 0 || function.owner == nil {
 		return Value{}, errors.New("call BAML function: invalid or released function handle")
@@ -63,8 +57,6 @@ func (function Function) Call(ctx context.Context, args map[string]Input, option
 	return value, err
 }
 
-// CallPositional invokes the closure with required arguments in declaration
-// order and supplied optional arguments by name.
 func (function Function) CallPositional(
 	ctx context.Context,
 	required []Input,
@@ -88,7 +80,6 @@ func (function Function) CallPositional(
 	return function.Call(ctx, arguments, options...)
 }
 
-// ReturnedFunction preserves the owning callable identity alongside its typed Call surface.
 type ReturnedFunction[Call any] struct {
 	Call     Call
 	function Function

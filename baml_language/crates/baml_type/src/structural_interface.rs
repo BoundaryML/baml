@@ -1,8 +1,5 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// Language interfaces with a shared native implementation when no explicit
-/// implementation applies. The declaring interface's identity grants this
-/// capability; a method's spelling alone never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 #[repr(u8)]
 pub enum StructuralInterface {
@@ -18,8 +15,6 @@ impl StructuralInterface {
         matches!(self, Self::Compare)
     }
 
-    /// `(method_name, native_function_name)` pairs provided by this structural
-    /// interface when no explicit implementation applies.
     pub const fn native_methods(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::ToString => &[("to_string", "_to_string_default")],

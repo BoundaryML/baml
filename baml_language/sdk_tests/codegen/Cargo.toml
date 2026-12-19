@@ -1,24 +1,3 @@
-# Codegen for the `sdk_tests/crates/<generator>/` crates: it discovers
-# fixtures, compiles each through the full compiler, runs the language
-# generator, and installs the result into `<fixture>/generated/`.
-#
-# The `[[bin]]` is the entry point a generator crate's `setup.sh` runs
-# before its tests. Because it is a normal binary — not a build script —
-# `cargo check` and `cargo clippy` only *check* this crate and its
-# compiler/sdkgen closure instead of building it, and nothing regenerates
-# during an ordinary workspace build.
-#
-# The `[lib]` holds the per-generator modules plus the shared fixture
-# loader, so the generators stay unit-testable and the binary stays a thin
-# CLI over them.
-#
-# Test-side glue (run_test_cmd, the per-generator `test_suite!()` macros)
-# lives in the sibling `sdk_test_harness_runner` crate, which each
-# generator crate wires in as a `[dev-dependencies]`.
-#
-# Package named `sdk_test_*` so cargo-stow's
-# `ignore_crates = ["sdk_test_*"]` rule (see baml_language/stow.toml)
-# covers it; the folder name stays short.
 [package]
 name = "sdk_test_codegen"
 version = "0.1.0"
@@ -33,9 +12,6 @@ name = "sdk_test_codegen"
 path = "src/main.rs"
 
 [dependencies]
-# The shared fixture table lives in the runner so the codegen side and the
-# test side cannot disagree about the corpus. It is std-only, so this costs
-# one tiny unit and cannot cycle back.
 sdk_test_harness_runner = { path = "../harness_runner" }
 baml_artifact = { workspace = true }
 baml_version = { workspace = true }

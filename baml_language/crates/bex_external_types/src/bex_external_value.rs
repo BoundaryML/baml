@@ -1,79 +1,25 @@
-//! BexExternalValue - owned value tree for FFI.
-//!
-//! `BexExternalValue` is a fully-owned value tree with no heap references.
-//! Use when you need to traverse and convert the entire object graph,
-//! such as for FFI conversion to Python/JS objects.
-//!
-//! # Identity
-//!
-//! Every value carries the concrete type it has. A scalar, `null`, enum
-//! variant, media value or handle implies its own; a list carries its
-//! element type, a map its key and value types, a class instance its class
-//! and fully bound type arguments, a host callable its function type. The
-//! engine builds a value as what it says it is and then asks whether that
-//! type is a member of the slot the value was bound for; it never reads a
-//! slot into a value.
-//!
-//! # Union Types
-//!
-//! When a value the engine produced comes from a union type (e.g., `int | string`
-//! or `Success | Failure`), it's wrapped in the `Union` variant with metadata
-//! about the union:
-//!
-//! ```ignore
-//! // Function returns Success | Failure
-//! let result: BexExternalValue = engine.call_function("GetStatus", &[]).await?;
-//!
-//! match result {
-//!     BexExternalValue::Union { value, metadata } => {
-//!         println!("Selected: {}", metadata.selected_option);
-//!         println!("Could have been: {:?}", metadata.union_type);
-//!     }
-//!     _ => {}
-//! }
-//! ```
-
-// Re-export RuntimeTy and TypeName from baml_type for convenience
 pub use baml_type::{RuntimeTy, TypeName, WireHead};
 use indexmap::IndexMap;
 
-/// A type as the engine's boundary states it: compiled declarations by name,
-/// runtime declarations by a rooted handle to the declaration object.
 pub type WireTy = baml_type::WireTy<crate::Handle>;
-/// A parameter of a [`WireTy`] function type.
 pub type WireFunctionParamTy = baml_type::RealizedFunctionParamTy<WireHead<crate::Handle>>;
 
-/// A type as an annotation beside a value crossing by reference: compiled
-/// declarations by name, runtime ones by their label. It references nothing,
-/// so it cannot carry a live head at all.
 pub type AnnotationTy = baml_type::WireTy<std::convert::Infallible>;
 
-/// Metadata about a union type, embedded with values from union-typed contexts.
-///
-/// This mirrors `CFFIValueUnionVariant` from the CFFI protocol, enabling
-/// easy serialization for FFI consumers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UnionMetadata {
-    /// Name of the union type (for named type aliases like `type Result = Success | Failure`).
     pub name: Option<String>,
 
-    /// Whether this union is optional (T?).
-    /// An optional type `T?` is equivalent to `T | null`.
     pub is_optional: bool,
 
-    /// Whether there's only one non-null option in the union.
-    /// This simplifies FFI handling - languages can unwrap directly.
     pub is_single_pattern: bool,
 
-    /// The full union type for serialization.
     pub union_type: WireTy,
 
-    /// Which option of the union was selected (e.g., `RuntimeTy::Int`, `RuntimeTy::String`, `RuntimeTy::Class("Success")`).
     pub selected_option: WireTy,
 }
 
 impl UnionMetadata {
-    /// Create metadata for a union type.
     pub fn new(union_type: WireTy, selected_option: WireTy) -> Self {
         let (is_optional, is_single_pattern) = match &union_type {
             WireTy::Union(members) => {
@@ -94,11 +40,6 @@ impl UnionMetadata {
     }
 }
 
-/// A `baml.spawn.CancelToken` the runtime issued to a host body without
-/// building one on its heap: the token's state, which every holder shares, and
-/// the heap of the runtime that issued it. It crosses to the host as a
-/// reference to a `CancelToken` (`ty` names the class); sent back into BAML,
-/// the issuing runtime builds the instance, and any other refuses it.
 #[derive(Clone)]
 pub struct CancelTokenCapability {
     pub state: std::sync::Arc<bex_vm_types::cancellation::CancelTokenState>,
@@ -119,7 +60,6 @@ impl CancelTokenCapability {
         }
     }
 
-    /// Whether `heap`'s runtime issued this token.
     pub fn issued_by(&self, heap: &std::sync::Arc<dyn crate::WeakHeapRef>) -> bool {
         std::ptr::addr_eq(self.issuer.as_ptr(), std::sync::Arc::as_ptr(heap))
     }
@@ -133,7 +73,6 @@ impl std::fmt::Debug for CancelTokenCapability {
     }
 }
 
-/// One token: the same shared state, issued by the same runtime.
 impl PartialEq for CancelTokenCapability {
     fn eq(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.state, &other.state)
@@ -143,36 +82,11 @@ impl PartialEq for CancelTokenCapability {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BexExternalAdt {
-    /// A reflected type, carried at the sys-op lane's head so a definition
-    /// table can be keyed by declaration identity rather than by name.
-    ///
-    /// Deliberately pointer-free: the collector can run while a sys-op is
-    /// awaiting, so anything a sys-op holds across that boundary must survive
-    /// objects moving. A tag does; an address does not.
     Type(baml_type::RuntimeTy<baml_type::TaggedTypeName>),
-    /// A reflected type as the host boundary states it: a compiled
-    /// declaration by name, a runtime declaration by a rooted handle to the
-    /// declaration object. Inbound it is anchored to the declarations it
-    /// references and lands as a fresh `type` value over them; outbound every
-    /// runtime declaration it names is a row the host holds.
     WireType(WireTy),
-    /// The Rust-backed payload inside a rendered `ai.Prompt`.
     PromptAst(std::sync::Arc<bex_vm_types::PromptAst>),
-    /// A media value (image, audio, etc.) passed as a function argument.
     Media(std::sync::Arc<bex_vm_types::MediaValue>),
-    /// A host body's `baml.spawn.CancelToken`, which the runtime issues
-    /// without a heap object.
     CancelToken(CancelTokenCapability),
-    /// GC-rooted reference to an engine-owned heap value, with its boundary
-    /// kind and the engine's statement of its type.
-    ///
-    /// `kind` selects the host's family of wrapper. `ty` is the object's type
-    /// as the engine sends it: a host may pick the compiled class's wrapper by
-    /// it and keep its type arguments to state a generic receiver's type in
-    /// later calls. It flows one way only. A handle a host sends back carries
-    /// no statement, and the engine judges the live object it resolves to, so
-    /// nothing a host says about a reference is trusted. `heap_handle` keeps
-    /// the object alive so the engine can re-enter it for method calls.
     TaggedHeapHandle {
         kind: TaggedHeapHandleKind,
         ty: AnnotationTy,
@@ -180,25 +94,15 @@ pub enum BexExternalAdt {
     },
 }
 
-/// Trusted role of a rooted heap capability crossing a host boundary.
-///
-/// This is deliberately independent of [`RuntimeTy`]. A runtime-created type
-/// may share a display name with a compiled type, so a name-shaped wire type
-/// can describe a value but cannot establish its identity or behavior.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaggedHeapHandleKind {
     Callable,
     Stream,
     FunctionSpec,
     RuntimeValue,
-    /// A runtime value a host hands back to configure a call. A host holds
-    /// it as it holds any [`Self::RuntimeValue`].
     TraceControl(TraceControl),
 }
 
-/// The payload of a `trace.Options` or `trace.ReservedSpan` instance. Both
-/// are shared and never change, so the reference carries the payload itself
-/// and reading it never waits on the heap.
 #[derive(Clone, Debug)]
 pub enum TraceControl {
     Options(bex_vm_types::payload::TraceOptions),
@@ -206,7 +110,6 @@ pub enum TraceControl {
 }
 
 impl TraceControl {
-    /// The control `payload` holds, if it holds one.
     pub fn of(payload: &bex_vm_types::RustPayload) -> Option<Self> {
         use bex_vm_types::RustPayload;
         match payload {
@@ -257,7 +160,6 @@ impl TraceControl {
     }
 }
 
-/// One control: the same shared payload.
 impl PartialEq for TraceControl {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -271,64 +173,29 @@ impl PartialEq for TraceControl {
 
 impl Eq for TraceControl {}
 
-/// A deep-copied value tree with no heap references.
-///
-/// Use `BexEngine::call_function` to get the result. When the return type
-/// is a union, the value will be wrapped in the `Union` variant with metadata.
-///
-/// Inbound, every value is the serialization of a concretely typed value: a
-/// container names its component types, an instance its class and type
-/// arguments, a callable its function type. The engine builds the value as it
-/// is and checks the result against its slot; nothing is read from the slot
-/// into the value.
-///
-/// # When to use BexValue vs BexExternalValue
-///
-/// - **BexValue**: When you want to keep data in the heap and access lazily.
-///   Good for passing handles across FFI without copying.
-///
-/// - **BexExternalValue**: When you need to convert the entire value to another format
-///   (Python objects, JSON, etc.). Since you're traversing anyway, might as
-///   well have owned data.
 #[derive(Clone, Default)]
 pub enum BexExternalValue {
-    /// Null value.
     #[default]
     Null,
 
-    /// 64-bit signed integer.
     Int(i64),
 
-    /// Arbitrary-precision signed integer.
     Bigint(num_bigint::BigInt),
 
-    /// 64-bit floating point.
     Float(f64),
 
-    /// Boolean value.
     Bool(bool),
 
-    /// Owned string.
     String(bex_str::BexStr),
 
-    /// Owned array of values with element type.
     Array {
-        /// The element type of the list (`int | string` for a `(int | string)[]`).
-        /// Inbound, every item must be a member of it; the list's concrete type
-        /// is `element_type[]`.
         element_type: WireTy,
-        /// The array items.
         items: Vec<BexExternalValue>,
     },
 
-    /// Owned map with string keys and type information.
     Map {
-        /// The key type (usually `RuntimeTy::String`); every key must be a member.
         key_type: WireTy,
-        /// The value type (`int | string` for a `map<string, int | string>`);
-        /// every value must be a member.
         value_type: WireTy,
-        /// The map entries.
         entries: IndexMap<String, BexExternalValue>,
     },
 
@@ -337,67 +204,31 @@ pub enum BexExternalValue {
         items: Vec<BexExternalValue>,
     },
 
-    /// Class instance with class name and field values.
     Instance {
-        /// The class, as a host spells it (`user.Reading`, `baml.errors.Io`).
         class_name: String,
-        /// The class's type arguments, in declaration order; empty for a
-        /// non-generic class. A generic instance arrives fully bound: a
-        /// `GenericBox<int>` carries `[int]` (the value-level type channel,
-        /// distinct from a call's `CallFunctionArgs.type_args`), and lands in
-        /// the VM `Object::Instance::class_type_args`.
         type_args: Vec<WireTy>,
         fields: IndexMap<String, BexExternalValue>,
     },
 
-    /// Enum variant with enum name and variant name.
     Variant {
         enum_name: String,
         variant_name: String,
     },
 
-    /// Value from a union type with metadata.
-    ///
-    /// When the declared type is a union (e.g., `int | string`), the actual
-    /// value the engine produced is wrapped with metadata about the union for
-    /// FFI serialization. Outbound only: a host states the type of a node in
-    /// the node itself, so an inbound union envelope is refused.
     Union {
-        /// The actual value (one of the union options).
         value: Box<BexExternalValue>,
-        /// Metadata about the union type.
         metadata: UnionMetadata,
     },
 
-    /// Binary data (byte array).
     Uint8Array(Vec<u8>),
 
     Handle(crate::Handle),
 
-    // This is a tagged union.
-    // Once BAML has support for ADTs, we can remove this
-    // and use instances of ADT variants directly similar to how we handle
-    // builtin classes and enums.
     Adt(BexExternalAdt),
 
-    /// Reference to a value owned by the host language, by its key and kind.
-    ///
-    /// Inbound, an opaque host value: it lands as a `baml.host.Value`. A host
-    /// callable arrives as [`HostCallable`](Self::HostCallable) with the
-    /// function type it inhabits; outbound, the engine hands a bound callable
-    /// back to its host's dispatch as this variant, since the host identifies
-    /// it by key alone.
-    ///
-    /// `Drop` of the last clone fires the registered `HostReleaseFn`.
-    /// See [`bex_resource_types::HostValueArc`].
     HostValue(std::sync::Arc<bex_resource_types::HostValueArc>),
 
-    /// A host-language callable with the function type it inhabits: the type
-    /// the host declared for it, or the type of the slot it was passed to. The
-    /// engine binds it to an `Object::HostClosure` of exactly this type.
     HostCallable {
-        /// The callable in the host's registry
-        /// (`HostValueKind::Callable`).
         handle: std::sync::Arc<bex_resource_types::HostValueArc>,
         params: Box<[WireFunctionParamTy]>,
         ret: Box<WireTy>,
@@ -602,11 +433,6 @@ impl BexExternalAdt {
 }
 
 impl BexExternalValue {
-    /// Construct a union value (`A | B | ...`) with metadata.
-    ///
-    /// ```ignore
-    /// BexExternalValue::union(BexExternalValue::Int(42), [RuntimeTy::int(), RuntimeTy::string()], RuntimeTy::int())
-    /// ```
     pub fn union(
         value: BexExternalValue,
         members: impl IntoIterator<Item = WireTy>,
@@ -619,7 +445,6 @@ impl BexExternalValue {
         }
     }
 
-    /// Construct an enum variant value.
     pub fn variant(enum_name: impl Into<String>, variant_name: impl Into<String>) -> Self {
         BexExternalValue::Variant {
             enum_name: enum_name.into(),
@@ -627,7 +452,6 @@ impl BexExternalValue {
         }
     }
 
-    /// Construct a non-generic class instance value (empty `type_args`).
     pub fn instance(
         class_name: impl Into<String>,
         fields: IndexMap<&str, BexExternalValue>,
@@ -635,9 +459,6 @@ impl BexExternalValue {
         Self::instance_generic(class_name, vec![], fields)
     }
 
-    /// Construct a class instance value carrying concrete class type arguments
-    /// (De Bruijn order). Use for generic class instances; `instance` is the
-    /// terse non-generic shorthand.
     pub fn instance_generic(
         class_name: impl Into<String>,
         type_args: Vec<WireTy>,
@@ -653,7 +474,6 @@ impl BexExternalValue {
         }
     }
 
-    /// Get the type name for error messages.
     pub fn type_name(&self) -> &'static str {
         match self {
             BexExternalValue::Null => "null",
@@ -676,12 +496,6 @@ impl BexExternalValue {
         }
     }
 
-    /// This value as a host would send it back: every union envelope opened,
-    /// at every depth. The envelope says which member of a declared union a
-    /// value the engine handed out came from; a host value is just the value,
-    /// which states its own type, so an in-process caller that feeds an
-    /// engine result back in (the CLI's JSON output, a playground run) opens
-    /// the envelopes first.
     #[must_use]
     pub fn into_host_value(self) -> Self {
         match self {
@@ -739,37 +553,14 @@ impl BexExternalValue {
         }
     }
 
-    /// Return the inner string if this is a `String` value, peeling off any
-    /// surrounding `Union` wrapper.
-    ///
-    /// Useful when reading optional or union-typed fields from an `Instance`
-    /// (e.g. `ScanOptions { cwd: string? }`): the runtime stores the field as
-    /// `Union { value: String(...), .. }` for static-typed inputs and as
-    /// `String(...)` for ad-hoc literals, and consumers don't usually care
-    /// about that distinction.
     pub fn as_string(&self) -> Option<bex_str::BexStr> {
         match self {
-            BexExternalValue::String(value) => Some(value.clone()), // O(1) now
+            BexExternalValue::String(value) => Some(value.clone()),
             BexExternalValue::Union { value, .. } => value.as_string(),
             _ => None,
         }
     }
 
-    /// Human-readable, structural rendering of this value — the form `baml run`
-    /// prints in debug mode and the form the CLI surfaces for an uncaught
-    /// `throw`.
-    ///
-    /// This is deliberately distinct from the [`Debug`](std::fmt::Debug) impl,
-    /// which leaks Rust-internal shapes: a thrown
-    /// `baml.errors.Io { message: "boom" }` renders here as
-    /// `baml.errors.Io { message: "boom" }` rather than
-    /// `Instance { class_name: "baml.errors.Io", type_args: [], fields: {..} }`,
-    /// and a generic instance's `type_args` are omitted entirely instead of
-    /// dumping `Class(QualifiedTypeName { .. }, [])`.
-    ///
-    /// It is a pure structural pretty-printer, not the VM's `baml.ToString`
-    /// dispatch: it runs without a live VM (e.g. after the VM has unwound on an
-    /// uncaught throw), so it cannot honor user `to_string` overrides.
     pub fn render_readable(&self) -> String {
         match self {
             BexExternalValue::Null => "null".to_string(),
@@ -820,10 +611,6 @@ impl BexExternalValue {
             BexExternalValue::Variant { variant_name, .. } => variant_name.clone(),
             BexExternalValue::Union { value, .. } => value.render_readable(),
             BexExternalValue::Uint8Array(bytes) => format!("<bytes:{}>", bytes.len()),
-            // A rendered prompt handle: render its readable text instead of the
-            // `Adt(PromptAst(Message { .. }))` Rust `Debug` dump (B-627). Nested
-            // inside a `ai.Prompt { _data: .. }` instance, this makes the
-            // CLI's value print readable.
             BexExternalValue::Adt(BexExternalAdt::PromptAst(ast)) => ast.render_text(),
             _ => format!("{self:?}"),
         }
@@ -866,13 +653,6 @@ impl From<&str> for BexExternalValue {
     }
 }
 
-/// Trait for types that can be converted to a [`BexExternalValue`].
-///
-/// Implemented by owned builtin types (`FsFile`, `HttpResponse`, etc.)
-/// and simple types (`String`, `bool`, `()`).
-///
-/// Used by `SysOpOutput<T>::into_result()` to convert typed results
-/// back to the common `BexExternalValue` representation.
 pub trait AsBexExternalValue {
     fn into_bex_external_value(self) -> BexExternalValue;
 }
@@ -978,9 +758,6 @@ impl AsBexExternalValue for Vec<u8> {
     }
 }
 
-/// The value a `rust class` instance's payload stands for on its own,
-/// copied out of the VM: a media value, a rendered prompt, or a host's value.
-/// `None` for state that has no form outside the VM.
 pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalValue> {
     use bex_vm_types::RustPayload;
     match payload {
@@ -1034,9 +811,6 @@ pub fn payload_value(payload: &bex_vm_types::RustPayload) -> Option<BexExternalV
 mod render_readable_tests {
     use super::*;
 
-    /// A thrown error instance renders as `Class { field: value }`, not the
-    /// Rust `Debug` shape `Instance { class_name: .., type_args: [], fields: .. }`.
-    /// This is the exact B-623 repro.
     #[test]
     fn instance_renders_class_and_fields_not_debug() {
         let value = BexExternalValue::instance(
@@ -1049,10 +823,6 @@ mod render_readable_tests {
         );
     }
 
-    /// A generic error instance carrying a `Class(..)` in its `type_args` — the
-    /// shape that used to dump `Class(QualifiedTypeName { .. }, [])`
-    /// under `Debug` — renders readably with the `type_args` omitted and no Rust
-    /// internals leaked.
     #[test]
     fn generic_instance_omits_type_args_and_never_leaks_debug() {
         let inner = BexExternalValue::instance(
@@ -1080,15 +850,11 @@ mod render_readable_tests {
             rendered.contains(r#"errors: [baml.errors.Io {message: "boom"}]"#),
             "unexpected render: {rendered}"
         );
-        // The bug: `Debug` leaks Rust-internal shapes. The readable form must not.
         for leak in ["Instance {", "QualifiedTypeName", "Class("] {
             assert!(!rendered.contains(leak), "leaked `{leak}` in: {rendered}");
         }
     }
 
-    /// A rendered prompt (an `ai.Prompt`'s payload) renders as its
-    /// readable prompt text, not the `Adt(PromptAst(Message { .. }))` Rust
-    /// `Debug` dump. This is the B-627 repro for the CLI value print.
     #[test]
     #[allow(clippy::default_trait_access)]
     fn prompt_ast_renders_readable_text_not_debug() {
@@ -1096,8 +862,6 @@ mod render_readable_tests {
 
         use bex_vm_types::{PromptAst, PromptAstSimple};
 
-        // `metadata` is `serde_json::Value` (not a direct dep of this crate); its
-        // `Default` is `Value::Null`, so use `Default::default()` to avoid naming it.
         let message = |role: &str, text: &str| {
             Arc::new(PromptAst::Message {
                 role: role.to_string(),
@@ -1113,7 +877,6 @@ mod render_readable_tests {
 
         let rendered = value.render_readable();
         assert_eq!(rendered, "[system]\nYou are helpful.\n\n[user]\nHi!");
-        // The bug: the opaque handle used to dump Rust `Debug`. Must not leak.
         for leak in ["Adt(", "PromptAst(", "Message {", "String(", "Null"] {
             assert!(!rendered.contains(leak), "leaked `{leak}` in: {rendered}");
         }

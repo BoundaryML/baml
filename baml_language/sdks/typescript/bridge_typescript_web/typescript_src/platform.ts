@@ -16,13 +16,11 @@ export function currentExecutionState(): string | undefined {
 
 export const supportsSyncStreamPulls = false;
 
-// Web does not provide Node's AsyncLocalStorage/AsyncResource execution model.
 export function captureCallbackContext(_callId: bigint): () => void {
   return () => {};
 }
 
 export function runHostCallback(callId: number, args: Uint8Array, callback: () => void | Promise<void>, execution?: object, _markerIdentity?: object): void | Promise<void> {
-  // Internal Web I/O has no inherited application frame.
   if (!execution) return callback();
   if (_startHostCallExecution(execution) === null) {
     _discardHostCallArgs(args);
@@ -36,11 +34,6 @@ export function runHostCallback(callId: number, args: Uint8Array, callback: () =
   finally { currentFrame = previous; }
 }
 
-/**
- * How the bridge binds a user function as a host callable on this platform.
- * On the Web the runtime registers the frame-decoding wrapper itself and
- * answers the bridge with the callable's key as a decimal string.
- */
 export function registerCallableDispatch(
     dispatch: (callId: number, argsBytes: Uint8Array, execution?: object) => void,
     marker: object | undefined,

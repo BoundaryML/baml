@@ -1,42 +1,19 @@
-//! How a union with a `@json.fallback` member tells its members apart.
-//!
-//! A member's literal fields are its tags. The tree reads one key at a time:
-//! first the keys the fallback class names, which every member has, then
-//! whatever key still tells the remaining members apart. A value no member
-//! has is the fallback's. A member reached is the one, so a literal the tree
-//! never read, or any other field, fails as that member rather than falling
-//! through to the fallback.
-//!
-//! The compiler builds it to reject a union it can't tell apart, the engine
-//! to pick a member, and the Rust generator to write the same choice in
-//! generated code, so the three can't disagree.
-
-/// The choice a union makes for a JSON object.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TagTree<L> {
-    /// This member, an index into the members the tree was built from.
     Member(usize),
-    /// Read `key`: each value leads on, and any other value of the same JSON
-    /// kind is the fallback.
     Read {
         key: String,
         arms: Vec<(L, TagTree<L>)>,
     },
 }
 
-/// Why a union has no [`TagTree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Untagged {
-    /// The fallback class has no literal field to name the tag.
     NoTag,
-    /// This member lacks the tag the fallback class names.
     Member(usize),
-    /// No key tells these two members apart.
     Overlap(usize, usize),
 }
 
-/// The tree for `members`, each its literal fields as JSON keys and values,
-/// given the literal fields of the union's fallback class.
 pub fn tag_tree<L: Clone + PartialEq>(
     members: &[Vec<(String, L)>],
     fallback: &[(String, L)],
@@ -53,7 +30,6 @@ pub fn tag_tree<L: Clone + PartialEq>(
     read(members, &everyone, tag, &preferred)
 }
 
-/// Split `candidates` by `key`.
 fn read<L: Clone + PartialEq>(
     members: &[Vec<(String, L)>],
     candidates: &[usize],
@@ -80,8 +56,6 @@ fn read<L: Clone + PartialEq>(
     })
 }
 
-/// The tree under one tag value: its only member, or the next key that tells
-/// the members holding that value apart.
 fn split<L: Clone + PartialEq>(
     members: &[Vec<(String, L)>],
     candidates: &[usize],
@@ -146,7 +120,6 @@ mod tests {
 
     #[test]
     fn a_tag_decides_and_other_literals_are_left_to_the_member() {
-        // `role` sorts before `type`, and is not what the fallback names.
         let members = [
             member(&[("role", "admin"), ("type", "manager")]),
             member(&[("role", "user"), ("type", "workspace")]),

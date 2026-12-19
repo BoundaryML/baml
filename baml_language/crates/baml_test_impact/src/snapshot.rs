@@ -1,12 +1,5 @@
-//! What one revision's analysis records: the roots (tests and global
-//! initializers), each with a fingerprint of everything it can reach.
-//!
-//! A snapshot is plain data: it can be compared with another revision's, and
-//! it serializes, so a later run can compare against a stored one.
-
 use serde::{Deserialize, Serialize};
 
-/// A 128-bit content hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fingerprint(pub u128);
 
@@ -31,71 +24,39 @@ impl<'de> Deserialize<'de> for Fingerprint {
     }
 }
 
-/// One revision's analysis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactSnapshot {
-    /// The compiler that took the snapshot. The standard library is part of
-    /// every test's behavior and is not fingerprinted, so snapshots from
-    /// different toolchains never compare.
     pub toolchain: String,
-    /// The order `$init` runs the package's global initializers in.
     pub init_order: Fingerprint,
-    /// A hash of every source file's path and text. A test that reads files
-    /// can read the project's own sources.
     #[serde(default)]
     pub sources: Fingerprint,
-    /// Every test declaration and global initializer, sorted by key.
     pub roots: Vec<RootSnapshot>,
-    /// Why this snapshot cannot vouch for a narrowed selection, if it cannot
-    /// (a parse error, a dependency package, …). Empty when it can.
     pub incomplete: Vec<String>,
 }
 
-/// A root: something the engine runs on its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootSnapshot {
-    /// Identity across revisions: the declaring file, the declaration's kind
-    /// and its name (a test's name expression as written), and an ordinal
-    /// among declarations that share all three.
     pub key: String,
     pub kind: RootKind,
-    /// A human-readable label.
     pub display: String,
-    /// A hash of everything the root can reach, and of how it reaches it.
     pub fingerprint: Fingerprint,
-    /// The keys of the mutable globals the root can reach, and
-    /// `$external-state` if it can read state outside the engine.
     pub reads_mutable: Vec<String>,
-    /// The part of `reads_mutable` the root can change.
     #[serde(default)]
     pub writes_mutable: Vec<String>,
-    /// The effects the root can reach, by name (`FsRead`, `Clock`, ...),
-    /// sorted; [`UNKNOWN_EFFECTS`] when they are unknown. [`Self::io`] reads
-    /// them for selection.
     #[serde(default)]
     pub effects: Vec<String>,
 }
 
-/// What [`RootSnapshot::effects`] holds for code whose effects are unknown.
-/// It is not an effect's name, so no project can ignore it.
 pub const UNKNOWN_EFFECTS: &str = "$unknown";
 
-/// What a root's effects mean for selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Io {
-    /// It can read state outside the engine that tests share: files,
-    /// processes, the network, named locks.
     pub reads_external: bool,
-    /// It can change that state.
     pub writes_external: bool,
-    /// It can read input that can differ between runs with no source change:
-    /// environment variables, the clock, randomness, standard input,
-    /// processes or the network.
     pub reads_environment: bool,
 }
 
 impl RootSnapshot {
-    /// What the root's effects, less the `ignored` ones, mean for selection.
     pub fn io(&self, ignored: &std::collections::BTreeSet<String>) -> Io {
         io_of_effects(
             self.effects
@@ -106,8 +67,6 @@ impl RootSnapshot {
     }
 }
 
-/// What effects, by name, mean for selection. A tag records what a call
-/// does; this is test impact's reading of it.
 pub fn io_of_effects<'a>(effects: impl IntoIterator<Item = &'a str>) -> Io {
     let mut io = Io::default();
     for effect in effects {
@@ -130,12 +89,8 @@ pub fn io_of_effects<'a>(effects: impl IntoIterator<Item = &'a str>) -> Io {
     io
 }
 
-/// What kind of root.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RootKind {
-    /// A top-level `test` or `testset`; `site` is the static key it registers
-    /// under at run time (`TestRegistry.retain_sites`).
     Test { site: String },
-    /// A global variable's (or client's) initializer, run by `$init`.
     Initializer,
 }

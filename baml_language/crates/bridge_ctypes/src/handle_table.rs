@@ -1,5 +1,3 @@
-//! Global handle table for opaque `BexExternalValue` variants crossing the FFI boundary.
-
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -13,17 +11,10 @@ use bex_project::{BexExternalAdt, BexExternalValue, ConcreteMediaKind, Handle};
 
 use crate::baml_bridge::cffi::BamlHandleType;
 
-/// A host's reference to an engine object: a key the handle table minted.
-/// Never 0, which the wire and every host reserve for "no handle".
-///
-/// A `TableKey` is not a host-value key (`bex_project::HostKey`) and cannot be
-/// passed where one is expected; the one place a bare `u64` becomes either is
-/// the wire decoder, which decides by the handle's tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TableKey(NonZeroU64);
 
 impl TableKey {
-    /// A key as the C ABI or the wire carries it; `None` for the reserved 0.
     pub const fn new(key: u64) -> Option<Self> {
         match NonZeroU64::new(key) {
             Some(key) => Some(Self(key)),
@@ -31,7 +22,6 @@ impl TableKey {
         }
     }
 
-    /// The key as the C ABI and the wire carry it.
     pub const fn get(self) -> u64 {
         self.0.get()
     }
@@ -43,7 +33,6 @@ impl std::fmt::Display for TableKey {
     }
 }
 
-/// A typed, runtime-owned immutable callback/re-entry capability.
 #[derive(Clone)]
 pub struct InvocationStateHandle {
     pub owner: Arc<dyn bex_project::Bex>,
@@ -59,7 +48,6 @@ impl std::fmt::Debug for InvocationStateHandle {
 
 impl bex_project::BexRustData for InvocationStateHandle {
     fn measure(&self, _: &mut bex_project::Meter) {
-        // The engine owns everything this names.
     }
 }
 
@@ -83,25 +71,12 @@ impl bex_project::BexRustData for TraceReservationHandle {
     }
 }
 
-/// Subset of `BexExternalValue` that can be held as a handle.
-/// Enforces at the type level that primitives/containers never enter the table.
-///
-/// Note: host-value keys (`HOST_VALUE_CALLABLE`, `HOST_VALUE_OPAQUE`) do NOT
-/// live in this table: they are the engine's references to host objects,
-/// typed `bex_project::HostKey` and indexed by `bex_external_types::host_value`
-/// (the dual of this table: the engine holds keys + Arc-with-Drop; the bridge
-/// holds the underlying host object).
 #[derive(Clone, Debug)]
 pub enum CffiHandleTableEntry {
     BexHeapHandle(Handle),
     Adt(TableAdt),
     InvocationState(InvocationStateHandle),
     TraceReservation(TraceReservationHandle),
-    /// The engine's hold on a host value it sent the host
-    /// ([`HOST_VALUE_PIN`](BamlHandleType::HostValuePin)): the host releases
-    /// it with the result that carried the value, after it has read the
-    /// value's key, so the engine cannot give the key's references back
-    /// first. Never a value.
     HostValuePin(Arc<bex_project::HostValueArc>),
 }
 
@@ -129,17 +104,10 @@ impl CffiHandleTableOptions<'_> {
     }
 }
 
-/// What a table row holds of the engine's ADTs: a payload a host holds by
-/// key (a media value, a rendered prompt's tree), a host body's cancel token,
-/// or a rooted engine object. A type never: it crosses as itself, a
-/// `ty_value`.
 #[derive(Clone, Debug)]
 pub enum TableAdt {
     PromptAst(Arc<bex_project::PromptAst>),
     Media(Arc<bex_project::MediaValue>),
-    /// A host body's `baml.spawn.CancelToken`, which a host holds as a
-    /// reference to a `CancelToken` and the issuing runtime builds when it
-    /// comes back.
     CancelToken(bex_project::CancelTokenCapability),
     TaggedHeapHandle {
         kind: bex_project::TaggedHeapHandleKind,
@@ -192,15 +160,6 @@ impl From<TableAdt> for BexExternalAdt {
 }
 
 impl CffiHandleTableEntry {
-    /// The engine object this entry names, if it names one: a heap handle,
-    /// bare or tagged with the engine's proxy kind. Such an entry carries the
-    /// object's identity, so one object has one live key. A payload (media, a
-    /// prompt) or a capability carries none.
-    ///
-    /// A function value carries none either: it crosses as the type of the
-    /// slot it crosses through, and a host names its arguments by that type,
-    /// which the row keeps to bind them. One function in two slots (`(a, b)`
-    /// and `(b, a)`) is two rows.
     fn identity(&self) -> Option<&Handle> {
         match self {
             Self::BexHeapHandle(handle) => Some(handle),
@@ -220,7 +179,6 @@ impl CffiHandleTableEntry {
         }
     }
 
-    /// Map this value to its proto `BamlHandleType` tag.
     pub fn handle_type(&self) -> BamlHandleType {
         match self {
             Self::BexHeapHandle(_) => BamlHandleType::UntaggedBexHeap,
@@ -229,8 +187,6 @@ impl CffiHandleTableEntry {
             Self::HostValuePin(_) => BamlHandleType::HostValuePin,
             Self::Adt(adt) => match adt {
                 TableAdt::PromptAst(_) => BamlHandleType::AdtPromptAst,
-                // A host holds it as it holds any reference to a runtime
-                // value: the row, not the tag, says what it is.
                 TableAdt::CancelToken(_) => BamlHandleType::AdtRuntimeValue,
                 TableAdt::Media(media) => match media.kind {
                     ConcreteMediaKind::Image => BamlHandleType::AdtMediaImage,
@@ -263,7 +219,6 @@ impl TryFrom<BexExternalValue> for CffiHandleTableEntry {
         match value {
             BexExternalValue::Handle(h) => Ok(Self::BexHeapHandle(h)),
             BexExternalValue::Adt(adt) => TableAdt::try_from(adt).map(Self::Adt),
-            // Host values use a separate per-bridge registry, not HANDLE_TABLE.
             BexExternalValue::HostValue(_)
             | BexExternalValue::HostCallable { .. }
             | BexExternalValue::Null
@@ -286,9 +241,6 @@ impl TryFrom<BexExternalValue> for CffiHandleTableEntry {
 }
 
 impl CffiHandleTableEntry {
-    /// The value this entry holds, if it holds one. A capability (invocation
-    /// state, a trace reservation) is control-channel data
-    /// the bridge reads itself: it is never an application value.
     pub fn value(&self) -> Option<BexExternalValue> {
         match self {
             Self::BexHeapHandle(handle) => Some(BexExternalValue::Handle(handle.clone())),
@@ -298,38 +250,14 @@ impl CffiHandleTableEntry {
     }
 }
 
-/// One table row: the value plus its outstanding ownership count.
-///
-/// Every crossing that hands the host a key — an outbound encode or an
-/// explicit clone — owes exactly one release. A refcount (rather than one key
-/// per crossing) is what lets the identity-bearing arm reuse a key without
-/// breaking that contract: the Nth crossing bumps the count, the Nth release
-/// balances it, and the row dies at zero.
-///
-/// LIFETIME DISCIPLINE IS THE BRIDGE'S, per language. The table sees keys,
-/// not owners, so on a shared (identity-arm) key a double release is
-/// indistinguishable from a co-owner's legitimate one: it silently takes that
-/// owner's ownership, and the table cannot detect it. Each bridge therefore
-/// guarantees exactly-once at its wrapper — trivially where release IS drop
-/// (Rust), by tracking a released flag on the wrapper (never in this table)
-/// where a host can reach a handle after releasing it. Tests observe the
-/// balance through [`Self::refcount`].
 struct CffiHandleTableRow {
     value: Arc<CffiHandleTableEntry>,
     refcount: u64,
 }
 
-/// Global handle table mapping [`TableKey`]s to `Arc<CffiHandleTableEntry>`.
-/// Single instance shared by all bridges.
 pub struct CffiHandleTable {
     next_key: AtomicU64,
-    /// Lock order: `entries` before `heap_keys`, always.
     entries: RwLock<HashMap<TableKey, CffiHandleTableRow>>,
-    /// Dedup index for the entries that name an engine object
-    /// ([`CffiHandleTableEntry::identity`]): one live cffi key per heap
-    /// [`Handle`] (`Eq` = slab key + issuing heap), so a host-side key compare
-    /// answers object identity. Payload entries carry no identity and never
-    /// dedup.
     heap_keys: RwLock<HashMap<Handle, TableKey>>,
 }
 
@@ -342,8 +270,6 @@ impl CffiHandleTable {
         }
     }
 
-    /// A fresh key. The counter starts at 1 and never hands out 0, even if it
-    /// ever wrapped.
     fn mint(&self) -> TableKey {
         loop {
             if let Some(key) = TableKey::new(self.next_key.fetch_add(1, Ordering::Relaxed)) {
@@ -352,11 +278,6 @@ impl CffiHandleTable {
         }
     }
 
-    /// Insert a value and return its key, adding one ownership.
-    ///
-    /// An entry naming an engine object that already has a live key returns
-    /// that key (host-side `==` on keys is an identity compare); every other
-    /// value gets a fresh key. Either way the caller now owes one release.
     pub fn insert(&self, value: CffiHandleTableEntry) -> TableKey {
         let mut entries = self
             .entries
@@ -371,8 +292,6 @@ impl CffiHandleTable {
                 let row = entries
                     .get_mut(&key)
                     .unwrap_or_else(|| unreachable!("heap_keys always names a live entry"));
-                // An object crosses in one form, fixed by its kind and its
-                // class's crossing, so the key's entry is this one.
                 debug_assert_eq!(
                     row.value.handle_type(),
                     value.handle_type(),
@@ -403,12 +322,6 @@ impl CffiHandleTable {
         key
     }
 
-    /// Clone a handle: adds one ownership and returns the key to release it
-    /// through.
-    ///
-    /// An entry naming an engine object keeps its key (a copy is another owner
-    /// of the same identity); identity-free values get a fresh key sharing the
-    /// Arc, preserving the historical "each wrapper holds its own key" shape.
     pub fn clone_handle(&self, key: TableKey) -> Option<TableKey> {
         let mut entries = self
             .entries
@@ -425,7 +338,6 @@ impl CffiHandleTable {
         Some(new_key)
     }
 
-    /// Resolve a key to its value (cheap Arc clone). Not an ownership change.
     pub fn resolve(&self, key: TableKey) -> Option<Arc<CffiHandleTableEntry>> {
         self.entries
             .read()
@@ -434,9 +346,6 @@ impl CffiHandleTable {
             .map(|row| row.value.clone())
     }
 
-    /// Release one ownership of a key. Returns true if the key was live.
-    /// The row (and its dedup index entry) is removed when the last
-    /// ownership is released.
     pub fn release(&self, key: TableKey) -> bool {
         let mut entries = self
             .entries
@@ -460,10 +369,6 @@ impl CffiHandleTable {
         true
     }
 
-    /// The outstanding ownership count of a live key — the number of releases
-    /// it still owes. Test instrumentation for the leak audits, which cannot
-    /// see an imbalance on a shared key through [`Self::len`] alone (rows,
-    /// not owners). `None` for a dead or unknown key.
     pub fn refcount(&self, key: TableKey) -> Option<u64> {
         self.entries
             .read()
@@ -472,8 +377,6 @@ impl CffiHandleTable {
             .map(|row| row.refcount)
     }
 
-    /// Return the number of live handle-table rows (a refcounted engine-heap
-    /// row counts once however many owners it has).
     pub fn len(&self) -> usize {
         self.entries
             .read()
@@ -481,14 +384,10 @@ impl CffiHandleTable {
             .len()
     }
 
-    /// Return whether the handle table currently has no live rows.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Atomically resolve and release one ownership — the inbound
-    /// ownership-transfer lane (the host clones a key for the wire; decoding
-    /// the wire consumes that clone). Returns None if the key was absent.
     pub fn drain(&self, key: TableKey) -> Option<Arc<CffiHandleTableEntry>> {
         let mut entries = self
             .entries
@@ -516,7 +415,6 @@ impl Default for CffiHandleTable {
     }
 }
 
-/// Global static handle table instance.
 pub static HANDLE_TABLE: LazyLock<CffiHandleTable> = LazyLock::new(CffiHandleTable::new);
 
 #[cfg(test)]
@@ -526,7 +424,6 @@ mod tests {
     use super::*;
     use crate::{baml_bridge::cffi::baml_outbound_value::Value as BamlValueVariant, value_encode};
 
-    /// Any engine row a test can mint without a heap: a media value.
     fn media_row() -> CffiHandleTableEntry {
         CffiHandleTableEntry::Adt(TableAdt::Media(MediaValue::from_url(
             ConcreteMediaKind::Image,
@@ -558,7 +455,6 @@ mod tests {
         let key1 = table.insert(media_row());
         let key2 = table.clone_handle(key1).unwrap();
         assert_ne!(key1, key2);
-        // Both resolve to something
         assert!(table.resolve(key1).is_some());
         assert!(table.resolve(key2).is_some());
     }
@@ -570,7 +466,6 @@ mod tests {
         let key2 = table.clone_handle(key1).unwrap();
         let arc1 = table.resolve(key1).unwrap();
         let arc2 = table.resolve(key2).unwrap();
-        // Same underlying allocation
         assert!(Arc::ptr_eq(&arc1, &arc2));
     }
 
@@ -600,7 +495,7 @@ mod tests {
         let table = CffiHandleTable::new();
         let key = table.insert(media_row());
         assert!(table.release(key));
-        assert!(!table.release(key)); // second release returns false
+        assert!(!table.release(key));
     }
 
     #[test]
@@ -670,7 +565,6 @@ mod tests {
         ));
     }
 
-    /// A no-op heap for constructing real `Handle`s in-table without a VM.
     struct StubHeap;
 
     impl bex_project::WeakHeapRef for StubHeap {
@@ -696,13 +590,11 @@ mod tests {
         assert_eq!(key1, key2, "one object, one key");
         assert_eq!(table.len(), 1);
 
-        // Two crossings owe two releases; the row survives the first.
         assert!(table.release(key1));
         assert!(table.resolve(key1).is_some());
         assert!(table.release(key1));
         assert!(table.resolve(key1).is_none());
 
-        // The dedup index is cleaned at zero: a later crossing mints fresh.
         let key3 = table.insert(CffiHandleTableEntry::BexHeapHandle(handle));
         assert_ne!(key3, key1);
         assert!(table.release(key3));
@@ -718,7 +610,6 @@ mod tests {
         let key_b = table.insert(CffiHandleTableEntry::BexHeapHandle(
             bex_project::Handle::new(2, heap),
         ));
-        // Same slab key issued by a different heap is a different object.
         let key_c = table.insert(CffiHandleTableEntry::BexHeapHandle(
             bex_project::Handle::new(1, stub_heap()),
         ));
@@ -753,8 +644,6 @@ mod tests {
         }
     }
 
-    /// A tagged heap handle names an engine object as a bare one does: one
-    /// object, one refcounted key, and a clone keeps it.
     #[test]
     fn tagged_heap_handle_dedups_to_one_refcounted_key() {
         let table = CffiHandleTable::new();
@@ -774,13 +663,11 @@ mod tests {
         let other = table.insert(tagged(&bex_project::Handle::new(8, stub_heap())));
         assert_ne!(other, key1, "another object has its own key");
 
-        // Three owners of the shared key; the row lives until the last goes.
         assert!(table.release(key1));
         assert!(table.release(key1));
         assert!(table.resolve(key1).is_some());
         assert!(table.release(key1));
         assert!(table.resolve(key1).is_none());
-        // The dedup index is cleaned at zero: a later crossing mints fresh.
         let key3 = table.insert(tagged(&handle));
         assert_ne!(key3, key1);
         for key in [key3, other] {
@@ -788,9 +675,6 @@ mod tests {
         }
     }
 
-    /// A function value crosses as the type of each slot it crosses through,
-    /// so each crossing keeps its own row: the second does not inherit the
-    /// first's parameter names.
     #[test]
     fn a_function_value_keeps_one_row_per_crossing() {
         let table = CffiHandleTable::new();

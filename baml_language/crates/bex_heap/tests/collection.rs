@@ -1,9 +1,3 @@
-//! Tests the copying collector's tracing and forwarding of every object kind,
-//! its stats, and multi-cycle behavior.
-//!
-//! These tests drive `collect_garbage` directly and are placed in the `tests/`
-//! directory so they can exercise cross-module public APIs.
-
 use std::sync::Arc;
 
 use baml_type::Name;
@@ -18,14 +12,6 @@ use bex_vm_types::{
 };
 use indexmap::IndexMap;
 
-// ============================================================================
-// Survival and Reclamation Tests
-// ============================================================================
-
-/// A runtime package owns its objects — here a type value naming its class,
-/// a generic value, and the class, which carries a back-edge to the package.
-/// The moving collector must preserve and fix up that cycle when rooted, and
-/// reclaim the whole cycle when dropped.
 #[test]
 fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped() {
     fn alloc_cycle(heap: &Arc<BexHeap>) -> (Tlab, bex_vm_types::HeapPtr, bex_vm_types::HeapPtr) {
@@ -83,8 +69,6 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
             type_args: Box::new([]),
             runtime_package: package_ptr,
         }));
-        // SAFETY: this TLAB exclusively owns both fresh Gen0 objects and no GC
-        // can run concurrently in this single-threaded test.
         let Object::Package(package) = (unsafe { package_ptr.get_mut() }) else {
             unreachable!()
         };
@@ -150,13 +134,11 @@ fn test_gc_back_to_back_no_allocations_between() {
     let (_, roots1, _) = unsafe { heap.collect_garbage(&[a]) };
     tlab.invalidate();
 
-    // Second GC with no new allocations
     let (stats, roots2, _) = unsafe { heap.collect_garbage(&[roots1[0]]) };
     tlab.invalidate();
 
     assert_eq!(stats.live_count, 1);
     assert_eq!(stats.collected_count, 0);
-    // Data still correct
     let Object::String(s) = (unsafe { roots2[0].get() }) else {
         panic!("not string")
     };
@@ -168,7 +150,6 @@ fn test_all_garbage_is_reclaimed() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
 
-    // Allocate objects, don't root any
     for i in 0..100 {
         tlab.alloc_string(format!("garbage_{i}"));
     }
@@ -177,18 +158,12 @@ fn test_all_garbage_is_reclaimed() {
     tlab.invalidate();
 
     assert_eq!(stats.live_count, 0);
-    // TLAB pre-allocates a full chunk (1024 slots), so collected_count >= 100
     assert!(stats.collected_count >= 100);
     assert!(new_roots.is_empty());
 
-    // Verify can allocate again from clean state
     let fresh = tlab.alloc_string("fresh".to_string());
     assert_eq!(heap.generation_of(fresh), Generation::Gen0);
 }
-
-// ============================================================================
-// GcStats Pin Tests
-// ============================================================================
 
 #[test]
 fn test_stats_compile_time_not_counted() {
@@ -199,31 +174,21 @@ fn test_stats_compile_time_not_counted() {
     let mut tlab = Tlab::new(Arc::clone(&heap));
     let _garbage = tlab.alloc_string("garbage".to_string());
 
-    // Root only compile-time ptr
     let (stats, _, _) = unsafe { heap.collect_garbage(&[ct_ptr]) };
 
-    // Compile-time object not counted in live_count or collected_count
-    // (only runtime objects are tracked in those stats)
     assert_eq!(stats.live_count, 0);
-    // At least 1 garbage runtime object collected (plus TLAB chunk padding)
     assert!(stats.collected_count >= 1);
 }
-
-// ============================================================================
-// Multi-Cycle Accumulation Tests
-// ============================================================================
 
 #[test]
 fn test_forwarding_map_correctness_across_10_cycles() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
 
-    // One persistent string
     let initial = tlab.alloc_string("persistent_data".to_string());
     let mut root = initial;
 
     for _ in 0..10 {
-        // Allocate garbage each cycle
         for j in 0..50 {
             tlab.alloc_string(format!("garbage_{j}"));
         }
@@ -232,7 +197,6 @@ fn test_forwarding_map_correctness_across_10_cycles() {
         tlab.invalidate();
         root = new_roots[0];
 
-        // Verify data integrity after every cycle
         let Object::String(s) = (unsafe { root.get() }) else {
             panic!("not string")
         };
@@ -240,13 +204,6 @@ fn test_forwarding_map_correctness_across_10_cycles() {
     }
 }
 
-// ============================================================================
-// Survivor Edges and Weak References
-// ============================================================================
-
-/// A survivor written after its collection to reference a fresh nursery
-/// object keeps that object alive through the next collection, which repoints
-/// the edge to the object's new copy.
 #[test]
 fn survivor_edge_to_a_fresh_object_is_traced_and_repointed() {
     let heap = BexHeap::new(vec![]);
@@ -263,7 +220,6 @@ fn survivor_edge_to_a_fresh_object_is_traced_and_repointed() {
     };
     array.lock_mut(tlab.alloc_debt())[0] = Value::object(fresh);
 
-    // Only the container is a root: `fresh` is reachable through it alone.
     let (_, roots, forwarding) = unsafe { heap.collect_garbage(&[survivor]) };
     tlab.invalidate();
     let Object::Array(array) = (unsafe { roots[0].get() }) else {
@@ -280,8 +236,6 @@ fn survivor_edge_to_a_fresh_object_is_traced_and_repointed() {
     assert_eq!(text, "fresh");
 }
 
-/// The same through a chain of fresh objects: survivor → fresh array → fresh
-/// string, every link repointed.
 #[test]
 fn survivor_edge_to_a_fresh_chain_is_traced_and_repointed() {
     let heap = BexHeap::new(vec![]);
@@ -319,9 +273,6 @@ fn survivor_edge_to_a_fresh_chain_is_traced_and_repointed() {
     assert_eq!(text, "leaf");
 }
 
-/// A weak reference follows its object while it lives and reports it dead
-/// once it is collected; a compile-time object is always live; and visiting
-/// the same reference twice in one pass gives the same verdict.
 #[test]
 fn weak_verdicts_follow_the_collection() {
     let heap = BexHeap::new(vec![Object::String("builtin".into())]);
@@ -346,8 +297,6 @@ fn weak_verdicts_follow_the_collection() {
     assert_eq!(builtin_ref.ptr(), builtin);
 }
 
-/// A strong root the collection never reached is a root the collector was
-/// not told about: forwarding catches it rather than leaving it dangling.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "the collection did not reach")]
@@ -360,7 +309,6 @@ fn forwarding_a_root_the_collection_never_saw_panics() {
     ForwardRoots::new(&forwarding, &*heap).visit(&mut root);
 }
 
-/// A helper: an otherwise-empty static-shaped package.
 fn empty_package() -> Package {
     Package {
         name: Name::default(),
@@ -385,20 +333,12 @@ fn empty_package() -> Package {
     }
 }
 
-/// Collect three times with only `root` rooted, following `tracked` through
-/// each collection's forwarding map. Returns the last collection's stats, the
-/// root's final address, and where each tracked object ended up.
-///
-/// Where each object ended up is the only valid expectation for an edge. Its
-/// starting address is not: a later collection can reuse a chunk an earlier
-/// one freed, so an object can come back to the address it started at.
 fn collect_three_times<const N: usize>(
     heap: &BexHeap,
     root: HeapPtr,
     mut tracked: [HeapPtr; N],
 ) -> (GcStats, HeapPtr, [HeapPtr; N]) {
     let mut collect = |root: HeapPtr| {
-        // SAFETY: single-threaded test; no VM is executing.
         let (stats, roots, forwarding) = unsafe { heap.collect_garbage(&[root]) };
         for ptr in &mut tracked {
             *ptr = forwarding.get(*ptr).unwrap();
@@ -411,9 +351,6 @@ fn collect_three_times<const N: usize>(
     (stats, root, tracked)
 }
 
-/// A runtime graft inserts runtime `Object::TypeAlias` pointers into
-/// `Package.type_aliases`; the collector must keep them alive and repoint the
-/// map entry when the alias moves.
 #[test]
 fn package_type_aliases_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -435,8 +372,6 @@ fn package_type_aliases_are_traced_and_forwarded() {
     );
     let package_ptr = tlab.alloc(Object::Package(Box::new(package)));
 
-    // Root only the package: the alias must survive through the map alone, and
-    // the entry must follow the alias through every move.
     let (stats, package_ptr, [moved_alias]) = collect_three_times(&heap, package_ptr, [alias_ptr]);
 
     assert_eq!(stats.live_count, 2, "package and alias should both survive");
@@ -458,9 +393,6 @@ fn package_type_aliases_are_traced_and_forwarded() {
     assert_eq!(alias.path, alias_name);
 }
 
-/// A package's edge table points at the packages it reaches; for a runtime
-/// package those move. The collector must keep them alive through the table
-/// alone and repoint each entry when its target moves.
 #[test]
 fn package_edges_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -503,9 +435,6 @@ fn package_edges_are_traced_and_forwarded() {
     assert_eq!(dependency.name, Name::new("lib"));
 }
 
-/// A package's own cells hold values, and its `$init` is an object of its
-/// image; both live on the package now, so the collector must keep them
-/// alive through the package alone and repoint each when it moves.
 #[test]
 fn package_cells_and_init_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -551,10 +480,6 @@ fn package_cells_and_init_are_traced_and_forwarded() {
     );
 }
 
-/// A field's exact-operand `TypeValue` reaches its declaration through a head,
-/// and that declaration's `owner` is what keeps the package alive. The
-/// collector must walk the whole chain — field type, head, owner — and repoint
-/// each link.
 #[test]
 fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     let heap = BexHeap::new(vec![]);
@@ -611,9 +536,6 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
     })));
 
-    // Root only the outer class: the enum survives through the field type's
-    // head, and the package survives through the enum's owner — across moves
-    // and a compaction.
     let (_, roots, _) = unsafe { heap.collect_garbage(&[class_ptr]) };
     let (_, roots, _) = unsafe { heap.collect_garbage(&roots) };
     let (stats, roots, _) = unsafe { heap.collect_garbage(&roots) };
@@ -633,10 +555,6 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
         panic!("field runtime type ceased to wrap an enum")
     };
     assert_eq!(head.tag(), enum_tag, "a move must not change identity");
-    // The property is that the head points at the live enum and the enum at
-    // the live package: an address comparison against the vacated slot would
-    // be flaky, since a collection may place the moved object exactly where
-    // it was.
     let Object::Enum(enm) = (unsafe { head.ptr().get() }) else {
         panic!("the field type's head does not point at an enum")
     };
@@ -650,7 +568,6 @@ fn a_field_type_value_keeps_its_declaration_and_package_alive() {
     );
 }
 
-/// A class with no fields, as a `rust class` is, allocated at run time.
 fn alloc_tagged_class(
     tlab: &mut Tlab,
     name: &str,
@@ -678,17 +595,12 @@ fn alloc_tagged_class(
     })))
 }
 
-/// A `rust class` instance holds its class by pointer: a collection keeps the
-/// class alive through the instance alone and repoints the instance when the
-/// class moves.
 #[test]
 fn rust_instance_keeps_and_follows_its_class() {
     let heap = BexHeap::new(vec![]);
     let mut tlab = Tlab::new(Arc::clone(&heap));
 
     let class = alloc_tagged_class(&mut tlab, "Tagged", baml_base::RustPayloadKind::Foreign, 1);
-    // Reached by nothing: the control for "the class survives through the
-    // instance", not through anything else.
     let orphan = alloc_tagged_class(&mut tlab, "Orphan", baml_base::RustPayloadKind::Foreign, 1);
     let instance = tlab.alloc(Object::RustInstance(RustInstance::new(
         class,
@@ -725,9 +637,6 @@ fn rust_instance_keeps_and_follows_its_class() {
     );
 }
 
-/// A `reflect.interface.Implementation` holds the interface it witnesses and
-/// the type it is witnessed at: a collection keeps the interface alive through
-/// the witness alone, and repoints both the pointer and the type's head.
 #[test]
 fn an_interface_witness_keeps_and_follows_its_interface() {
     let heap = BexHeap::new(vec![]);
@@ -765,7 +674,6 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
         })),
     )));
 
-    // Only the witness is a root: the interface is reachable through it alone.
     let (_, roots, forwarding) = unsafe { heap.collect_garbage(&[witness]) };
     tlab.invalidate();
     let moved_interface = forwarding
@@ -788,11 +696,6 @@ fn an_interface_witness_keeps_and_follows_its_interface() {
     ));
 }
 
-/// A runtime-allocated impl rule (a session's `implements` block or an
-/// A runtime-allocated impl rule (a compiled package's `implements` block or an
-/// anonymous class's witness) points at a moving interface and moving method
-/// bodies. The collector must keep both alive through the rule and repoint
-/// them when they move — dispatch reads `methods[].fqn` straight off the rule.
 #[test]
 fn impl_rule_edges_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -810,7 +713,6 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         in_class_only: false,
         owner: bex_vm_types::HeapPtr::null(),
     })));
-    // Any heap object serves as the method body's stand-in target.
     let method_ptr = tlab.alloc_string("method body".to_string());
     let rule_ptr = tlab.alloc(Object::ImplRule(Box::new(RuntimeImplRule {
         interface_head: iface_ptr,
@@ -828,9 +730,6 @@ fn impl_rule_edges_are_traced_and_forwarded() {
         field_links: Box::default(),
     })));
 
-    // Root only the rule. Movement is checked through the forwarding map: a
-    // later allocation may reuse a freed address, so inequality with the old
-    // pointer is not a valid movement assertion.
     let (stats, roots, forwarding) = unsafe { heap.collect_garbage(&[rule_ptr]) };
 
     assert_eq!(
@@ -858,9 +757,6 @@ fn impl_rule_edges_are_traced_and_forwarded() {
     assert!(matches!(unsafe { fqn.get() }, Object::String(_)));
 }
 
-/// A runtime-declared interface back-references its owning package and points
-/// at its default-method bodies; the collector must keep both alive through
-/// the interface alone and repoint them as they move.
 #[test]
 fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -896,9 +792,6 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
         owner: package_ptr,
     })));
 
-    // Check each forwarding step. A later allocation may reuse the original
-    // address after its source chunk was freed; comparing against that stale
-    // address after three collections is not a valid movement assertion.
     let mut roots = vec![iface_ptr];
     let mut expected_body = body_ptr;
     let mut expected_structural = structural_ptr;
@@ -941,9 +834,6 @@ fn interface_owner_and_default_bodies_are_traced_and_forwarded() {
     assert_eq!(body.as_str(), "default body");
 }
 
-/// A class's inherent method bodies are direct pointers, exactly like an
-/// interface's default bodies: traced, forwarded across collections, and never
-/// reachable through a name.
 #[test]
 fn class_method_bodies_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -1007,8 +897,6 @@ fn class_method_bodies_are_traced_and_forwarded() {
     assert_eq!(body.as_str(), "method body");
 }
 
-/// A runtime-declared alias back-references its owning package; the collector
-/// must keep the package alive through the alias alone.
 #[test]
 fn type_alias_owner_is_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -1037,12 +925,6 @@ fn type_alias_owner_is_traced_and_forwarded() {
     assert!(matches!(unsafe { alias.owner.get() }, Object::Package(_)));
 }
 
-/// A live future's `Future<T, E>` output-type heads are real GC edges: the
-/// declarations they name stay live and the heads are repointed when those
-/// declarations move. Regression for the walk gap where `Object::Future` was
-/// excluded from `visit_object_heads(_mut)` — its root walk repoints only the
-/// future object itself, so an output type naming a runtime-created class
-/// dangled (and the class could be collected) after a major collection.
 #[test]
 fn future_output_type_heads_are_traced_and_forwarded() {
     let heap = BexHeap::new(vec![]);
@@ -1081,8 +963,6 @@ fn future_output_type_heads_are_traced_and_forwarded() {
     );
     let future_ptr = tlab.alloc(Object::Future(future));
 
-    // Root ONLY the future: the class must survive through the output-type
-    // head alone.
     let (stats, roots, _forwarding) = unsafe { heap.collect_garbage(&[future_ptr]) };
     tlab.invalidate();
     assert_eq!(stats.live_count, 2, "the class is live through the head");
@@ -1106,14 +986,7 @@ fn future_output_type_heads_are_traced_and_forwarded() {
     assert_eq!(class.type_tag, type_tag, "identity survives the move");
 }
 
-// ============================================================================
-// Evacuation Moves Survivors
-// ============================================================================
-
-/// The addresses and capacities of everything `roots` owns outside its slots,
-/// for an array, a byte array and a map, in that order.
 fn backing_storage(roots: &[bex_vm_types::HeapPtr]) -> [(usize, usize); 3] {
-    // SAFETY: single-threaded tests; the roots are live and nothing mutates them.
     unsafe {
         let Object::Array(array) = roots[0].get() else {
             panic!("roots[0] is not an array")
@@ -1135,9 +1008,6 @@ fn backing_storage(roots: &[bex_vm_types::HeapPtr]) -> [(usize, usize); 3] {
     }
 }
 
-/// A collection moves a survivor rather than copying it: whatever the object
-/// owns outside its slot is the same allocation, with the same spare capacity,
-/// however many collections it passes through.
 #[test]
 fn test_survivor_backing_storage_is_moved_not_copied() {
     let heap = BexHeap::new(vec![]);
@@ -1175,7 +1045,6 @@ fn test_survivor_backing_storage_is_moved_not_copied() {
     assert_eq!(heap.generation_of(roots[0]), Generation::Gen2);
 }
 
-/// Counts how many times it has been dropped.
 struct CountsDrops(Arc<std::sync::atomic::AtomicUsize>);
 
 impl Drop for CountsDrops {
@@ -1188,8 +1057,6 @@ impl bex_vm_types::BexRustData for CountsDrops {
     fn measure(&self, _: &mut bex_vm_types::Meter) {}
 }
 
-/// Moving a survivor neither duplicates nor leaks what it owns: a payload is
-/// untouched for as long as its object lives, and dropped once when it dies.
 #[test]
 fn test_survivor_payload_is_dropped_exactly_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1219,14 +1086,12 @@ fn test_survivor_payload_is_dropped_exactly_once() {
         assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
 
-    // Unrooted, the object dies and releases its reference.
     let _ = unsafe { heap.collect_garbage(&[]) };
     assert_eq!(Arc::strong_count(&payload), 1);
     drop(payload);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
-/// Dropping the heap releases what its live objects own.
 #[test]
 fn test_heap_teardown_drops_live_payloads() {
     let heap = BexHeap::new(vec![]);
@@ -1251,7 +1116,6 @@ fn test_heap_teardown_drops_live_payloads() {
     assert_eq!(Arc::strong_count(&payload), 1);
 }
 
-/// A class whose `baml.Cleanup` finalizer is the function at `cleanup`.
 fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
     Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new(name)),
@@ -1277,14 +1141,9 @@ fn class_with_cleanup(name: &str, cleanup: bex_vm_types::HeapPtr) -> Class {
     }
 }
 
-/// A dead instance is still queued for `cleanup` when its class is a runtime
-/// class that the same collection has already moved out of the slot the
-/// instance points at.
 #[test]
 fn test_finalizer_is_queued_when_its_runtime_class_was_evacuated() {
     {
-        // A compile-time class with `cleanup` is what turns the finalizer scan
-        // on; its method body sits in the pool beside it.
         let heap = BexHeap::new(vec![
             Object::String("static cleanup".into()),
             Object::Class(Box::new(class_with_cleanup(
@@ -1294,16 +1153,12 @@ fn test_finalizer_is_queued_when_its_runtime_class_was_evacuated() {
         ]);
         let mut tlab = Tlab::new(Arc::clone(&heap));
 
-        // The runtime class's `cleanup` body is a runtime object too: a method
-        // body stand-in that the collection moves.
         let cleanup = tlab.alloc_string("runtime cleanup".to_string());
         let class = tlab.alloc(Object::Class(Box::new(class_with_cleanup(
             "Runtime", cleanup,
         ))));
         let dead_instance = tlab.alloc_instance(class, Vec::new());
 
-        // Root the class and its method body: both are evacuated by the
-        // trace, before the scan that discovers the unreachable instance.
         let (_, roots, _) = unsafe { heap.collect_garbage(&[class, cleanup]) };
         tlab.invalidate();
         assert_ne!(roots[0], class, "a collection moves the class");

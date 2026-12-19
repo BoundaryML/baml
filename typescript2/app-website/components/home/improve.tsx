@@ -5,17 +5,10 @@ import { Phase } from './phase';
 import { leftVertically, useReducedMotion, useVisible } from './pinned';
 import { ramp } from './scroll';
 
-// Section 7, Improve: what's coming, as one collage a dot steps through. HyperReload's tile is an
-// experiment moving classify from gpt-6-luna to gpt-6-sol a share of traffic at a time: gpt-6-sol takes
-// over in three steps over three days, with what each day cost under it. The experiment runs while the
-// dot is on the tile, filling in from Monday to Wednesday.
-
 const CLOVER = 'var(--color-clover)';
 const GREY = 'rgb(from var(--color-ink) r g b / 0.16)';
 
-// Hours across the chart, Monday 00:00 to Thursday 00:00.
 const HOURS = 72;
-// gpt-6-sol's share of traffic, as [hour, share] corners. Each step ramps up over an hour and a half.
 const ROLLOUT: [number, number][] = [
   [0, 0],
   [10, 0],
@@ -27,7 +20,6 @@ const ROLLOUT: [number, number][] = [
   [HOURS, 1],
 ];
 
-/** gpt-6-sol's share of traffic at an hour, between the corners. */
 function share(hour: number) {
   for (let i = 1; i < ROLLOUT.length; i++) {
     const [h1, s1] = ROLLOUT[i];
@@ -39,18 +31,14 @@ function share(hour: number) {
   return 1;
 }
 
-// What a call costs. classify sends about 300 tokens and gets a one-word label back. Prices are
-// OpenAI's list prices in dollars per million tokens, input then output. Example traffic.
 const CALLS_PER_HOUR = 4200;
 const TOKENS = { input: 300, output: 5 };
 const PRICE = { 'gpt-6-luna': [0.1, 0.5], 'gpt-6-sol': [2, 10] } as const;
-/** Dollars for one call at a model's [input, output] price per million tokens. */
 const perCall = ([input, output]: readonly [number, number]) =>
   (TOKENS.input * input + TOKENS.output * output) / 1e6;
 const LUNA = perCall(PRICE['gpt-6-luna']);
 const SOL = perCall(PRICE['gpt-6-sol']);
 
-/** Dollars spent on classify between two hours. */
 function spend(from: number, to: number) {
   let total = 0;
   for (let h = from; h < to; h += 0.25) {
@@ -61,7 +49,6 @@ function spend(from: number, to: number) {
   return total;
 }
 
-/** A dollar amount formatted as US currency with two decimals. */
 const dollars = (v: number) =>
   v.toLocaleString('en-US', {
     currency: 'USD',
@@ -69,22 +56,17 @@ const dollars = (v: number) =>
     minimumFractionDigits: 2,
     style: 'currency',
   });
-/** A per-call cost written as the cost of a thousand calls. */
 const per1k = (v: number) => `${dollars(v * 1000)} per 1k calls`;
 
 const W = 720;
 const H = 200;
-/** The chart x position of an hour. */
 const x = (hour: number) => (hour / HOURS) * W;
-/** The chart y position of a share of traffic. */
 const y = (s: number) => H - s * H;
 
 const EDGE = ROLLOUT.map(
   ([h, s], i) => `${i ? 'L' : 'M'}${x(h).toFixed(1)},${y(s).toFixed(1)}`,
 ).join('');
 
-// The step labels sit just above each step of gpt-6-sol's area, in the middle of the step. Each
-// appears when the experiment reaches it.
 const STEPS = [
   { at: 11.5, hour: 22.75, label: '10%', share: 0.1 },
   { at: 35.5, hour: 46.75, label: '50%', share: 0.5 },
@@ -106,10 +88,7 @@ const MODELS = [
   },
 ];
 
-/** The rollout chart: gpt-6-sol's share of traffic over three days and each day's spend. `t` is how far
- *  the collage has played this tile, so the experiment runs while the dot is on it, not on scroll. */
 function RolloutChart({ t }: { t: number }) {
-  // How far the experiment has run, in hours.
   const now = Math.min(1, Math.max(0, t / 0.9)) * HOURS;
   const id = useId();
 
@@ -128,7 +107,6 @@ function RolloutChart({ t }: { t: number }) {
         ))}
       </div>
 
-      {/* The plot is drawn for sighted readers; screen readers get the same experiment as a sentence. */}
       <p className="sr-only">
         gpt-6-sol took 10% of classify's traffic on Monday, 50% on Tuesday, and
         100% on Wednesday, replacing gpt-6-luna. The three days cost{' '}
@@ -138,7 +116,6 @@ function RolloutChart({ t }: { t: number }) {
         aria-hidden
         className="mt-6 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3"
       >
-        {/* Share of traffic, recessive: just the ends and the middle, as labels with no gridlines. */}
         <div className="relative w-8 h-44 font-mono text-[11px] text-muted">
           {['100%', '50%', '0'].map((label, i) => (
             <span
@@ -163,7 +140,6 @@ function RolloutChart({ t }: { t: number }) {
                 <rect height={H} width={x(now)} />
               </clipPath>
             </defs>
-            {/* Only the hours the experiment has run are drawn. */}
             <g clipPath={`url(#${id})`}>
               <rect fill={GREY} height={H} width={W} />
               <path
@@ -171,7 +147,6 @@ function RolloutChart({ t }: { t: number }) {
                 fill={CLOVER}
                 opacity={0.55}
               />
-              {/* A gap in the page's surface colour between the two areas. */}
               <path
                 d={EDGE}
                 fill="none"
@@ -236,38 +211,21 @@ function RolloutChart({ t }: { t: number }) {
   );
 }
 
-// ---------- the collage ----------
-
-// Everything that's coming, as one collage you can take in at a glance. A dot runs along under the
-// names, one feature at a time, and the feature it's on lights up and plays; then it wraps around to
-// the first and keeps going. None of these has shipped.
-
 const RED = '#f85149';
 
-// Where the run lives over time: one lane per machine, as in the durable-functions demo.
 const LANES = ['local', 'cloud-1', 'cloud-2'];
-// The recorded demo of durable functions, on YouTube.
 const DEMO = 'https://youtu.be/vAJA9iGXjcc';
-// One run, hopping machines: it moves to cloud-1, cloud-1 dies mid-run, cloud-2 picks it up from the last
-// snapshot, and it finishes back on local. Each hop is [lane, start, end] along the run, 0 to 1; the
-// failed one ends in a crash instead of a handoff.
 const HOPS: [number, number, number][] = [
   [0, 0, 0.26],
   [1, 0.26, 0.5],
   [2, 0.5, 0.76],
   [0, 0.76, 1],
 ];
-// The hop whose machine dies.
 const FAILS = 1;
-// Where the label column ends and the lanes begin.
 const GUTTER = '3.5rem';
-// Lanes are 1rem tall, 0.5rem apart: a lane's middle, from the top of the stack.
 const laneMiddle = (lane: number) => `${0.5 + lane * 1.5}rem`;
 
-/** One run across machines: local, then cloud-1, which dies, then cloud-2 from the last snapshot, and
- *  back to local to finish. */
 function Durable({ t }: { t: number }) {
-  // How far along the run has got, 0 to 1.
   const now = Math.min(1, t / 0.9);
   const at = HOPS.findIndex(([, from, to]) => now >= from && now < to);
   const current = at === -1 ? HOPS.length - 1 : at;
@@ -301,7 +259,6 @@ function Durable({ t }: { t: number }) {
             </div>
           </div>
         ))}
-        {/* Where cloud-1 died. */}
         {now >= HOPS[FAILS][2] && (
           <span
             className="absolute -translate-y-1/2 pl-1 font-mono text-[11px] font-semibold"
@@ -314,8 +271,6 @@ function Durable({ t }: { t: number }) {
             ✗
           </span>
         )}
-        {/* The hops: a line from where the run paused down or up to where it picks back up, with the
-            snapshot it carries. */}
         {HOPS.slice(1).map(([lane, from], k) => {
           const prev = HOPS[k][0];
           if (now < from) return null;
@@ -354,7 +309,6 @@ function Durable({ t }: { t: number }) {
           </span>
         )}
       </p>
-      {/* The demo, as a card that opens it: drawn here, not a screenshot of the video. */}
       <a
         className="focus-ring group mt-3 flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.03] p-2 transition-colors hover:border-clover/50 hover:bg-white/[0.05]"
         href={DEMO}
@@ -382,7 +336,6 @@ function Durable({ t }: { t: number }) {
   );
 }
 
-// Inputs as dots: a test suite tries a handful, a proof covers all of them.
 const TESTED = 5;
 const EVERY = 84;
 
@@ -400,8 +353,6 @@ function Dots({ count, lit }: { count: number; lit: number }) {
   );
 }
 
-/** A rule checked two ways: by tests, against the few inputs someone wrote down, and by a proof,
- *  against every input there is. */
 function Verify({ t }: { t: number }) {
   const tests = Math.min(TESTED, Math.floor((t / 0.2) * TESTED));
   const proof = Math.min(
@@ -439,12 +390,6 @@ function Verify({ t }: { t: number }) {
   );
 }
 
-// One benchmark on one machine (Apple M2 Max): quicksort on the native bench's quick-random input at
-// 65,536 integers (seed 1729). Median per-job wall time of 20 trials; a second 20-trial run agreed within
-// about 2%. BAML rows are built from the ahead-of-time Rust backend with native telemetry (#5240); the
-// Rust, Go, Node and Python rows are line-for-line ports of the same BAML. Times are in microseconds.
-// Tracing records each call, not each loop iteration, so it adds nothing measurable here; the "on" row
-// is the highest level.
 const SPEEDS: { lit?: boolean; name: string; time: number }[] = [
   { lit: true, name: 'BAML interpreted', time: 151_600 },
   { name: 'Python', time: 111_700 },
@@ -455,16 +400,11 @@ const SPEEDS: { lit?: boolean; name: string; time: number }[] = [
   { name: 'Rust', time: 4000 },
 ];
 
-// The axis runs to just past Node, where the compiled rows can be told apart. Anything slower runs off
-// the end, drawn broken, with its time beside it.
 const AXIS = 7500;
 
-/** A time in microseconds, to three significant figures, in ms or µs. */
 const duration = (us: number) =>
   us >= 1000 ? `${(us / 1000).toPrecision(3)} ms` : `${us.toPrecision(3)} µs`;
 
-/** The same work timed several ways: each bar is how long it takes, so shorter is better. Static: the
- *  numbers are the point, not a race. */
 function Native() {
   return (
     <div>
@@ -491,7 +431,6 @@ function Native() {
                   style={{ width: `${Math.min(1, s.time / AXIS) * 100}%` }}
                 />
                 {off && (
-                  // The break: the bar keeps going past the end of the axis.
                   <span className="absolute -inset-y-0.5 right-3 w-1.5 -skew-x-[20deg] bg-raised" />
                 )}
               </div>
@@ -508,16 +447,12 @@ function Native() {
   );
 }
 
-// What a sandbox costs, as one BAML task on the interpreter (M2 Max): about 13 µs to start and finish
-// one, and about 31 KB to hold one parked. Shown as rounded-up bounds.
 const SANDBOX_STATS: [string, string][] = [
   ['<20 µs', 'to start'],
   ['<50 KB', 'of memory'],
   ['Zero', 'infrastructure'],
 ];
 
-// A sandbox from BEP-063, in its proposed syntax: a memory cap, a deadline, and an allow-list of IO.
-// Everything not allowed is denied.
 const SANDBOX_CODE: [string, string?][][] = [
   [['let', 'k'], [' sb = sandbox.'], ['new', 'f'], ['(']],
   [['  max_memory = '], ['2 GB', 'n'], [',']],
@@ -532,15 +467,12 @@ const CODE_TONE: Record<string, string> = {
   n: 'text-head',
 };
 
-// What the agent's code tries, in order, and what the sandbox does about it.
 const ATTEMPTS: { at: number; call: string; ok: boolean; result: string }[] = [
   { at: 0.12, call: 'fs.read("docs/faq.md")', ok: true, result: 'allowed' },
   { at: 0.3, call: 'http.get("pastebin.com")', ok: false, result: 'IoDenied' },
   { at: 0.52, call: 'spawn 50k tasks', ok: false, result: 'MemoryExceeded' },
 ];
 
-/** A sandbox enforcing its policies on an agent's code: what's allowed runs, everything else is stopped,
- *  and the program around it carries on. */
 function Sandbox({ t }: { t: number }) {
   const caught = t > 0.75;
   return (
@@ -587,7 +519,6 @@ function Sandbox({ t }: { t: number }) {
           <span className="text-muted">agent running in the sandbox…</span>
         )}
       </p>
-      {/* So nobody takes these for a VM: they hold no state between runs. */}
       <p className="border-t border-white/8 pt-2 text-[12px] leading-snug text-muted">
         For stateless code. Long-lived, stateful environments still need a
         traditional VM sandbox.
@@ -596,8 +527,6 @@ function Sandbox({ t }: { t: number }) {
   );
 }
 
-// How far along each status is, as the color of its dot: built, being built, written down, still being
-// researched.
 const STAGE: Record<string, string> = {
   Designing: 'bg-white/50',
   'In progress': 'bg-clover',
@@ -606,19 +535,15 @@ const STAGE: Record<string, string> = {
   Researching: 'border border-white/40',
 };
 
-// Furthest along first. Formal verification is still being researched, and comes last.
 const FEATURES: {
-  // The rollout chart draws edge to edge, so its tile has no inner padding.
   bleed?: boolean;
   draw: (t: number) => ReactNode;
   ms: number;
   name: string;
   says: ReactNode;
-  // Where it is today, and where to see it: a BEP, a pull request, a demo.
   status?: {
     label: string;
     links?: { href: string; label: string }[];
-    // What's next, when it isn't a link yet.
     note?: string;
   };
   tile: string;
@@ -662,10 +587,6 @@ const FEATURES: {
     says: (
       <>
         Milliseconds are too slow, megabytes too big.
-        {/* Equal thirds where there is room, but a stat is never narrower than its own text: in
-            fixed thirds "infrastructure" ran out of its column and past the card's padding. Where
-            even that doesn't fit (the cards sit two across from sm to lg, about 200px each here),
-            the last stat wraps to a line of its own. */}
         <span className="mt-2 flex flex-wrap gap-2">
           {SANDBOX_STATS.map(([value, label]) => (
             <span
@@ -710,18 +631,13 @@ const FEATURES: {
   },
 ];
 
-/** The collage and the dot that steps through it. Clicking a feature holds it while the pointer
- *  stays on the collage; leaving lets the loop carry on. */
 function Collage() {
   const ref = useRef<HTMLDivElement>(null);
   const dot = useRef<HTMLSpanElement>(null);
-  // The loop runs only while the collage is on screen, and not at all for reduced motion, where
-  // every tile shows its last frame.
   const visible = useVisible(ref);
   const reduce = useReducedMotion();
   const [stage, setStage] = useState(0);
   const [held, setHeld] = useState(false);
-  // How far the lit feature has played, 0 to 1. Features that aren't lit show their last frame.
   const [t, setT] = useState(1);
   const at = useRef(0);
   useEffect(() => {
@@ -747,7 +663,6 @@ function Collage() {
       }
       setT(p);
       const x = (at.current + p) / FEATURES.length;
-      // Fades out at the right end and back in at the left, so the wrap reads as a loop.
       const edge = Math.min(
         1,
         x * FEATURES.length * 4,
@@ -760,7 +675,6 @@ function Collage() {
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [visible, held, reduce]);
-  // Scrolling away lets go of a pick, so the loop is running again when the reader comes back.
   useEffect(() => {
     if (!visible) setHeld(false);
   }, [visible]);
@@ -770,8 +684,6 @@ function Collage() {
     setT(1);
   };
   return (
-    // A pick holds until the mouse leaves above or below or focus leaves the collage. Touch fires its leave before
-    // the click, so it's left out, and a touch pick holds until the collage scrolls away.
     <div
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setHeld(false);
@@ -793,7 +705,6 @@ function Collage() {
             <li className="min-w-0" key={f.name}>
               <button
                 aria-current={on ? 'step' : undefined}
-                // Below md only the number shows, so the name is given here at every width.
                 aria-label={f.name}
                 className="focus-ring flex w-full cursor-pointer items-start gap-2.5 rounded-lg py-1.5 pr-2 text-left transition-colors hover:bg-white/5"
                 onClick={() => pick(i)}
@@ -814,7 +725,6 @@ function Collage() {
           );
         })}
       </ol>
-      {/* The track the dot runs along, under the names. */}
       <div
         aria-hidden
         className="relative mt-2 h-px overflow-x-clip bg-white/15"
@@ -835,12 +745,8 @@ function Collage() {
               className={`flex min-w-0 flex-col rounded-xl border bg-raised transition-[border-color,opacity] duration-300 ${f.tile} ${on ? 'border-clover/70 opacity-100' : 'border-rule opacity-60 hover:opacity-90'}`}
               key={f.name}
             >
-              {/* Where it stands, then its name, then what it does: each on its own line, so a long name
-                  or a long status never squeezes the other. */}
               <div className="px-4 pt-4">
                 {f.status && (
-                  // On a touch screen the row sits 4px further from the title, which is the room the
-                  // link's and the title's touch targets need to meet without overlapping.
                   <p className="mb-2 pointer-coarse:mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] uppercase tracking-wider">
                     <span className="flex items-center gap-1.5 text-ink-2">
                       <span
@@ -853,10 +759,6 @@ function Collage() {
                     )}
                     {f.status.links?.map((l) => (
                       <a
-                        // The link is 17px tall. On a touch screen its target grows to 39px: up
-                        // through the card's top padding, and 6px down, which is where the
-                        // title's target starts. Not the .tap overlay: that is centered, so it
-                        // reached 14px down into the title and took taps meant for it.
                         className="focus-ring rounded-md normal-case tracking-normal text-clover hover:underline pointer-coarse:relative pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-top-4 pointer-coarse:before:-bottom-1.5 pointer-coarse:before:content-['']"
                         href={l.href}
                         key={l.href}
@@ -869,9 +771,6 @@ function Collage() {
                   </p>
                 )}
                 <button
-                  // Taller on a touch screen (42px), pulled back by its margins so the card keeps
-                  // its rhythm. The top margin stops 6px below the status row, where the link's
-                  // target ends.
                   className="focus-ring flex cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-md text-left font-display text-[17px] font-medium text-head md:text-[18px] pointer-coarse:py-2 pointer-coarse:-mt-1.5 pointer-coarse:-mb-2"
                   onClick={() => pick(i)}
                   type="button"
@@ -898,7 +797,6 @@ function Collage() {
   );
 }
 
-/** The Improve phase: everything coming next, as one collage the dot steps through. */
 export default function Improve() {
   return (
     <Phase

@@ -39,7 +39,6 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
           theme: isDark ? "dark" : "default",
           securityLevel: "strict",
         });
-        // Ids must be valid CSS selectors; useId's colons are not
         const renderId = `mermaid-${id.replace(/[^a-zA-Z0-9-]/g, "")}`;
         const { svg } = await mermaid.render(renderId, code);
         if (!cancelled) {
@@ -59,7 +58,6 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     };
   }, [code, id, isDark]);
 
-  // Fall back to a plain code block when the diagram fails to parse
   if (error) {
     return <ShikiCodeBlock code={code} language="text" />;
   }

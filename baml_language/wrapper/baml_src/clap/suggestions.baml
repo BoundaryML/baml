@@ -1,10 +1,6 @@
-// "Did you mean" candidates, chosen the way clap chooses them.
-
-// Candidates must be more similar than this to be suggested.
 const SUGGESTION_THRESHOLD = 0.7;
 
 class Suggestions {
-    // The candidates similar to `value`, least similar first.
     function did_you_mean(value: string, candidates: string[]) -> string[] {
         candidates
             .map((candidate: string) -> _Scored {
@@ -21,7 +17,6 @@ class Suggestions {
             })
     }
 
-    // Jaro similarity: 1.0 for equal strings, 0.0 for nothing in common.
     function jaro(left: string, right: string) -> float {
         let a = left.chars();
         let b = right.chars();
@@ -31,7 +26,6 @@ class Suggestions {
         if (a.length() == 0 || b.length() == 0) {
             return 0.0;
         }
-        // Characters match when equal and no further apart than this.
         let longer = if (a.length() > b.length()) {
             a.length()
         } else {
@@ -66,7 +60,6 @@ class Suggestions {
         if (matches == 0) {
             return 0.0;
         }
-        // Matched characters that appear in a different order.
         let transpositions = 0;
         let k = 0;
         i = 0;

@@ -1,15 +1,7 @@
-/// A BAML `throws` value surfaced to Swift (the `error` arm of the
-/// `BamlOutboundResult` envelope). Mirrors Python's `BamlError`
-/// wrapper contract: the thrown BAML value rides along and is
-/// decodable into its generated model via `value(as:)`; `className`
-/// carries the thrown value's FQN (peeled through any union-throws
-/// wrapper); `bamlTrace` carries the engine stack.
 public struct BamlError: Error {
     public let message: String
     public let className: String?
     public let bamlTrace: [String]
-    /// The raw thrown value. Python decodes eagerly via its typemap
-    /// (`.value`); Swift decodes on demand against the expected type.
     public let payload: BamlOutboundValue?
 
     public init(
@@ -24,8 +16,6 @@ public struct BamlError: Error {
         self.payload = payload
     }
 
-    /// Decode the thrown value as a generated model — the typed analog
-    /// of Python's `exc.value` + `isinstance`.
     public func value<T: BamlDecodable>(as type: T.Type) throws -> T {
         guard let payload else {
             throw BamlDecodeError.unsupported("thrown value has no payload")
@@ -42,9 +32,6 @@ public struct BamlError: Error {
 }
 
 extension BamlError {
-    /// The error the engine raises for an argument it cannot read, a
-    /// `baml.errors.InvalidArgument`, for a value the host refuses before
-    /// sending it: one `catch` handles both, and `value(as:)` decodes both.
     static func invalidArgument(_ message: String) -> BamlError {
         var field = BamlBridge_Cffi_V1_BamlOutboundMapEntry()
         field.key = "message"
@@ -58,7 +45,6 @@ extension BamlError {
     }
 }
 
-/// A BAML panic (the `panic` arm of the envelope, non-exit).
 public struct BamlPanic: Error {
     public let message: String
     public let className: String?
@@ -85,9 +71,6 @@ public struct BamlPanic: Error {
     }
 }
 
-/// The bridge's own failure: it could not carry a value it was handed in
-/// good faith (an engine handle it could not clone). Never a property of
-/// the BAML program.
 public struct BamlBridgeFailure: Error, CustomStringConvertible {
     public let message: String
 

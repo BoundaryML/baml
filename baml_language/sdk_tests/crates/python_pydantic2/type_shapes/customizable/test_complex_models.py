@@ -1,4 +1,3 @@
-"""Roundtrip coverage for a complex nested object graph."""
 
 from baml_sdk.complex_models import (
     AccountTier,

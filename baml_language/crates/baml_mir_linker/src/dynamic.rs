@@ -1,12 +1,3 @@
-//! Dynamic linking against source-less mounted [`BcuMeta`] (`PackageInterface`)
-//! dependencies — zero dependency MIR bodies compiled or linked!
-//!
-//! Each mounted dependency package (both built-in stdlib packages and
-//! previously loaded user/dynamic packages) is converted into a lightweight stub
-//! [`BcuModule`] synthesized solely from its [`BcuMeta`], then linked with the
-//! newly compiled root package's [`BcuModule`] through the standard
-//! [`crate::link`] pipeline.
-
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
     BcuMeta, BcuModule, BcuModuleTables, COMPILER_VERSION, ExportedClassBody, ExportedFunction,
@@ -29,8 +20,6 @@ use crate::{
     LinkedMirProgram, MirLinkError, MirPackageInput, PackageEdge, PackageIdx, PackageKind,
 };
 
-/// One source-less mounted dependency package (stdlib or user/dynamic) handed
-/// to [`link_dynamic`].
 #[derive(Clone, Debug)]
 pub struct MountedPackageInput<'a> {
     pub display_name: Name,
@@ -39,20 +28,12 @@ pub struct MountedPackageInput<'a> {
     pub meta: &'a BcuMeta,
 }
 
-/// Output of [`link_dynamic`]: a [`LinkedMirProgram`] where `root_package`
-/// carries real MIR bodies and all other packages are interface-only stubs,
-/// plus side maps for resolving external `implements`-block method calls.
 #[derive(Clone, Debug)]
 pub struct LinkedDynamicProgram {
     pub program: LinkedMirProgram,
-    /// For each stub `FuncId` corresponding to an `ExportedImpl` method on a
-    /// mounted package: `(owning_pkg_idx, impl_idx_in_meta, method_name)`.
     pub external_impl_methods: FxHashMap<FuncId, (PackageIdx, u32, String)>,
 }
 
-/// Links a single newly compiled package (`root_meta`, `root_bcu`) against
-/// source-less mounted dependencies (`mounted`), synthesizing lightweight stub
-/// [`BcuModule`]s directly from each dependency's [`BcuMeta`].
 pub fn link_dynamic(
     mounted: &[MountedPackageInput<'_>],
     root_name: Name,
@@ -89,7 +70,6 @@ pub fn link_dynamic(
             kind: pkg.kind,
             edges: pkg.edges.clone(),
             symbol_suffix: None,
-            // Not used: a stub never names a Rust symbol.
             rust_digest: stub.meta_digest,
             meta: pkg.meta,
             module: stub,
@@ -124,12 +104,6 @@ pub fn link_dynamic(
     })
 }
 
-/// Synthesizes a minimal, valid stub [`BcuModule`] from a [`BcuMeta`] so the
-/// standard MIR linker can bind imports from a consumer package without ever
-/// compiling or carrying the dependency's MIR bodies.
-///
-/// Returns `(stub_module, impl_methods)` where each `impl_methods` entry is
-/// `(local_func_index, impl_index_in_meta, method_name)`.
 pub fn stub_bcu_from_meta(
     meta: &BcuMeta,
     kind: PackageKind,
@@ -149,7 +123,6 @@ fn stub_bcu_from_meta_in(
     let mut import_type_index: FxHashMap<WireName, TypeDefId> = FxHashMap::default();
     let mut impl_methods: Vec<(u32, u32, String)> = Vec::new();
 
-    // 1. Pre-populate all local nominal type definitions in deterministic `meta.rows.types` order.
     let mut class_method_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
     let mut iface_default_work: Vec<(TypeDefId, &[ExportedFunction<WireName>])> = Vec::new();
 
@@ -293,7 +266,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 2. Globals (`meta.rows.values`).
     for (ns, items) in &meta.rows.values {
         for (name, _val) in items {
             globals.push_local(LocalGlobal {
@@ -305,7 +277,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 3. Free functions (`meta.rows.functions`).
     for (ns, items) in &meta.rows.functions {
         for (name, func) in items {
             let key = FuncKey::Free(WireName::qualified(DepSlot::SELF, ns.clone(), name.clone()));
@@ -313,7 +284,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 4. Class inherent methods (and attach FuncIds onto each stub `LocalClassDecl::methods`).
     for (class_tid, methods) in class_method_work {
         let mut method_ids = Vec::with_capacity(methods.len());
         for m in methods {
@@ -335,7 +305,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 5. Interface default methods.
     for (iface_tid, defaults) in iface_default_work {
         let mut default_ids: Vec<(Name, FuncId)> = Vec::with_capacity(defaults.len());
         for m in defaults {
@@ -361,8 +330,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 6. Exported `implements`-block methods (so consumers calling e.g. `dep.Maker.make(5)`
-    //    bind cleanly to the stub `FuncKey::ImplMethod`).
     let mut intern_wire_type = |wn: &WireName| -> TypeDefId {
         if wn.slot() == DepSlot::SELF
             && let Some(&tid) = local_type_index.get(&(wn.namespace().clone(), wn.name().clone()))
@@ -449,7 +416,6 @@ fn stub_bcu_from_meta_in(
         }
     }
 
-    // 7. Well-known types for `LangPackage::Baml`.
     let well_known_types = if kind == PackageKind::Language(LangPackage::Baml) {
         collect_stub_well_known_types(&local_type_index)
     } else {
@@ -548,7 +514,6 @@ fn resolve_mounted_dep_slots(
 ) -> Vec<Option<usize>> {
     let mut slots: Vec<Option<usize>> = vec![None; meta.dependencies.len() + 1];
     slots[0] = Some(pkg_idx);
-    // BFS over `meta.dependencies` edges starting from slot 0 (SELF).
     let mut queue = std::collections::VecDeque::new();
     queue.push_back(DepSlot::SELF);
     while let Some(slot) = queue.pop_front() {

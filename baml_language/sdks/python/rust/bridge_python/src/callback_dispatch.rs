@@ -1,7 +1,3 @@
-//! Per-SDK-entry callback execution. No callable registration owns a loop or
-//! context. Routes are removed with their entry; dispatched Python tasks keep
-//! their own arguments and Context until their bodies actually finish.
-
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, PoisonError, mpsc},
@@ -95,15 +91,12 @@ impl Drop for DispatchScope {
                 None
             }
         };
-        // Do not drop Python owners while holding the routing lock.
         drop(removed);
     }
 }
 
 pub(crate) fn route(dispatch: Dispatch) {
     let Some(origin) = sys_native::host_dispatch::origin_call_id(dispatch.call_id) else {
-        // Cancellation already evicted this dispatch. Do not execute stale
-        // work; the signature kept for its result is let go with it.
         drop(host_value::take_callback_signature(dispatch.call_id));
         return;
     };
@@ -141,8 +134,6 @@ pub(crate) fn route(dispatch: Dispatch) {
                 let start =
                     PyModule::import(py, "baml_bridge._dispatch")?.getattr("_start_dispatch")?;
                 let kwargs = PyDict::new(py);
-                // Contexts may not be entered concurrently, and callback writes
-                // must not contaminate a sibling dispatch of this same entry.
                 kwargs.set_item("context", context.bind(py).call_method0("copy")?)?;
                 event_loop.bind(py).call_method(
                     "call_soon_threadsafe",

@@ -20,7 +20,6 @@ testset "wrapper update checks" {
             fixture.close();
         }
         fixture.project(BASE_VERSION);
-        // An omitted setting enables passive refresh, just like toolchain channels.
         fixture.write(USER_CONFIG_FILE, "");
         fixture.wrapper_archive();
         let state = fixture.read(CHANNEL_STATE_FILE);

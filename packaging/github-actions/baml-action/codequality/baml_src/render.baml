@@ -1,28 +1,17 @@
-/// The most function rows the table shows.
 const MAX_ROWS = 50;
 
-/// The largest radius the radar draws, as a percentage of the base. Larger
-/// values are drawn at the edge; the axis label still gives the real figure.
 const RADAR_CAP = 300n;
 
-/// The smallest top the radar's scale gets, so the base's 100% ring always
-/// has room outside it.
 const RADAR_MIN_TOP = 150n;
 
-/// Where the comment points and what it calls things.
 class Context {
     server_url: string,
     repo: string,
     head_sha: string,
     base_label: string,
-    /// Project directory relative to the repository root: empty, or ending in `/`.
     project_prefix: string,
-    /// The `project` input, which keys the comment marker.
     project: string,
 
-    /// Takes `server_url` with or without trailing slashes, and `project_prefix`
-    /// as `git rev-parse --show-prefix` prints it, which may be `.` or use
-    /// backslashes on Windows.
     function new(
         server_url: string,
         repo: string,
@@ -32,7 +21,6 @@ class Context {
         project: string,
     ) -> Self {
         Context {
-            // Trailing slashes, as in "https://github.com/".
             server_url: server_url.trim_end().replace(baml.regex.new("/+$"), ""),
             repo: repo,
             head_sha: head_sha,
@@ -75,7 +63,6 @@ class Context {
     }
 }
 
-/// What a metric rewards, so that a bigger value on the radar reads as better.
 function health_name(metric: Metric) -> string {
     match (metric) {
         Metric.Cognitive => "Readable",
@@ -86,10 +73,6 @@ function health_name(metric: Metric) -> string {
     }
 }
 
-/// One spoke of the radar: the base's average for a metric divided by the
-/// head's, as a percentage, so above 100 means the head is simpler. Null when
-/// the head's average is zero and the base's is not, which no percentage
-/// expresses.
 class RadarAxis {
     metric: Metric,
     health: bigint?,
@@ -127,9 +110,6 @@ class RadarAxis {
     }
 }
 
-/// A Mermaid radar of code health per function, with the base at 100% on
-/// every axis so metrics of very different sizes share one chart. Null when
-/// the base has no functions or no average moved.
 function radar(c: Comparison, ctx: Context) -> string? {
     if (!c.before.functions) {
         return null;
@@ -150,7 +130,6 @@ function radar(c: Comparison, ctx: Context) -> string? {
         },
         RADAR_MIN_TOP,
     );
-    // Round the scale up to a multiple of 50.
     let top = (largest + 49n) / 50n * 50n;
     let spokes = axes
         .map((a) -> {
@@ -168,10 +147,6 @@ function radar(c: Comparison, ctx: Context) -> string? {
         })
         .join(", ");
     let base_label = ctx.base_label.replace_all("\"", "'");
-    // Mermaid's default radar is 600px square, taller than the text around it.
-    // Brand colors (BoundaryML/brand design.md): Pasture 300 for the base,
-    // Clover 200 for the head, both legible on light and dark. Mid-grey
-    // hairlines keep the grid faint in either theme.
     ````
         Code health per function vs \`${ctx.base_label}\` (bigger is better, \`${ctx.base_label}\` = 100%):
 
@@ -209,8 +184,6 @@ function radar(c: Comparison, ctx: Context) -> string? {
     ````
 }
 
-/// One row per function whose change is significant, worse first. Null when
-/// none is.
 function function_table(c: Comparison, ctx: Context) -> string? {
     let rows = c.worse.concat(c.better)
         .filter((change) -> {
@@ -229,7 +202,6 @@ function function_table(c: Comparison, ctx: Context) -> string? {
     table
 }
 
-/// The comment body: blocks separated by blank lines.
 function render(outcome: Outcome, ctx: Context) -> string {
     let blocks: (string | null)[] = match (outcome) {
         Unmeasured => {

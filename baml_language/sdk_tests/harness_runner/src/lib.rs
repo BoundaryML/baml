@@ -1,25 +1,3 @@
-//! Test-side runtime for the `sdk_tests/crates/<generator>/` crates, wired in
-//! as their `[dev-dependencies]`.
-//!
-//! Each generator crate declares its suite in source, by invoking that
-//! generator's `test_suite!` macro with its fixture rows:
-//!
-//! ```text
-//! // crates/python_pydantic2/src/lib.rs
-//! sdk_test_harness_runner::python_pydantic2::test_suite! {
-//!     fixture docstrings_etc;
-//!     fixture function_calls;
-//! }
-//! ```
-//!
-//! That expands to one `mod <fixture>` per row, each holding the generator's
-//! toolchain checks. The per-generator macros live below, alongside
-//! [`setup_guard!`] (asserts the crate's setup.sh ran this run),
-//! [`fixture_manifest!`] (pins the rows against the corpus), and
-//! [`run_test_cmd`] (the toolchain-command runner).
-//!
-//! The rows are source rather than generated because `sdk_test_codegen` runs
-//! from `setup.sh`, which nextest fires *after* these test binaries are built.
 #![allow(clippy::disallowed_methods)]
 
 use std::{
@@ -35,33 +13,10 @@ pub mod fixtures;
 
 pub use command::{assert_stdout_contains, run_command};
 
-/// Test-side helper. Runs `cmd` inside
-/// `<CARGO_MANIFEST_DIR>/<fixture>/generated/`, panicking on
-/// non-zero exit. Cargo sets `CARGO_MANIFEST_DIR` for the test
-/// binary at runtime so the helper resolves the right generator
-/// crate without the macro having to thread it through.
-///
-/// `cache_subdir` names the per-toolchain subdirectory under
-/// `<workspace>/target/` used for the tool's cache (`uv-cache` for
-/// uv, `pnpm-store` for pnpm). `cache_env_var` is the environment
-/// variable the tool reads (`UV_CACHE_DIR`,
-/// `npm_config_store_dir`, …).
-///
-/// If `uv` is managed by mise but its shim isn't on PATH, the
-/// helper falls back to `mise which uv` before giving up. On Windows,
-/// `pnpm` is commonly exposed as `pnpm.cmd` and `gradle` as
-/// `gradle.bat` (there is no bare `gradle.exe`); Rust's process
-/// launcher does not consistently apply shell-style `PATHEXT`
-/// expansion when asked to spawn `pnpm` / `gradle`, so the helper
-/// retries the explicit shim (`pnpm.cmd` / `gradle.bat`).
 pub fn run_test_cmd(fixture: &str, cmd: &str, cache_subdir: &str, cache_env_var: &str) {
     run_test_cmd_with_env(fixture, cmd, cache_subdir, cache_env_var, &[]);
 }
 
-/// Same as [`run_test_cmd`], but treats the listed process exit codes as
-/// successful outcomes. This lets a harness model tool-specific non-error
-/// statuses explicitly—for example, pytest uses exit code 5 when collection
-/// succeeds but finds no tests.
 pub fn run_test_cmd_allowing_exit_codes(
     fixture: &str,
     cmd: &str,
@@ -79,28 +34,15 @@ pub fn run_test_cmd_allowing_exit_codes(
     );
 }
 
-/// `<generator crate>/<fixture>/<subdir>`, for tests that need to look at a
-/// fixture's inputs rather than run a toolchain against its output.
-///
-/// Resolves against `CARGO_MANIFEST_DIR`, which cargo sets for the test
-/// binary at run time, so callers need not thread the crate root through.
 pub fn fixture_path(fixture: &str, subdir: &str) -> PathBuf {
     PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set"))
         .join(fixture)
         .join(subdir)
 }
 
-/// Whether `dir` holds any file whose name ends with `suffix`, at any depth.
-///
-/// Suffix rather than extension: the TypeScript suites key off `.test.ts`,
-/// which is not an extension.
 pub fn has_file_with_suffix(dir: &Path, suffix: &str) -> bool {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        // A fixture legitimately may have no overlay directory at all. Any
-        // other failure must not be reported as "no tests here": callers use
-        // this to decide whether to run a suite, so a swallowed error would
-        // skip it and report green.
         Err(error) if error.kind() == ErrorKind::NotFound => return false,
         Err(error) => panic!("failed to read {}: {error}", dir.display()),
     };
@@ -118,10 +60,6 @@ pub fn has_file_with_suffix(dir: &Path, suffix: &str) -> bool {
     })
 }
 
-/// The engine cdylib the generated SDKs load at run time.
-///
-/// Cargo puts it in `<target>/<profile>/`, and the test binary somewhere below
-/// that, at a depth that depends on the version of Cargo.
 pub fn engine_library() -> PathBuf {
     let exe = env::current_exe().expect("current test binary path");
     let name = if cfg!(target_os = "windows") {
@@ -144,9 +82,6 @@ pub fn engine_library() -> PathBuf {
         })
 }
 
-/// Run the Go toolchain against one generated fixture. Prefer the repository's
-/// mise-managed Go binary so a globally installed `go` cannot accidentally use
-/// a different GOROOT than the pinned compiler.
 pub fn run_go_test(fixture: &str) {
     let manifest = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
@@ -163,12 +98,6 @@ pub fn run_go_test(fixture: &str) {
             .env("CGO_ENABLED", "1")
             .env("GOCACHE", workspace_root.join("target/go-build-cache"))
             .env("GOMODCACHE", workspace_root.join("target/go-mod-cache"))
-            // Go makes module-cache directories read-only by default, and
-            // deleting a file needs write permission on its PARENT directory —
-            // so `cargo clean` aborts on the first file under `target/
-            // go-mod-cache` with "Permission denied", leaving the whole Rust
-            // target tree behind. `-modcacherw` keeps those directories
-            // writable, which is exactly what this flag exists for.
             .env("GOFLAGS", "-modcacherw")
             .env("BAML_BRIDGE_PATH", go_runtime_library(workspace_root)),
         &format!("fixture `{fixture}` `{}` test ./...", go.display()),
@@ -186,8 +115,6 @@ fn go_runtime_library(workspace_root: &Path) -> PathBuf {
     workspace_root.join("target").join("debug").join(filename)
 }
 
-/// Run a toolchain command from a workspace-relative directory. Used for
-/// package-level checks that do not belong to a generated fixture app.
 pub fn run_workspace_cmd(relative_dir: &str, cmd: &str, cache_subdir: &str, cache_env_var: &str) {
     let manifest = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
@@ -218,10 +145,6 @@ pub fn run_workspace_cmd(relative_dir: &str, cmd: &str, cache_subdir: &str, cach
     );
 }
 
-/// Java-fixture variant of [`run_test_cmd`]: injects
-/// `BAML_BRIDGE_PATH` pointing at the workspace-built
-/// `bridge_java` cdylib (produced by `crates/java/setup.sh`), so the
-/// generated `Baml` anchor can `System.load` the engine during tests.
 pub fn run_java_test_cmd(fixture: &str, cmd: &str, cache_subdir: &str, cache_env_var: &str) {
     let manifest = std::path::PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
@@ -247,8 +170,6 @@ pub fn run_java_test_cmd(fixture: &str, cmd: &str, cache_subdir: &str, cache_env
     );
 }
 
-/// Same as [`run_test_cmd`] but threads additional environment
-/// variables into the child process.
 pub fn run_test_cmd_with_env(
     fixture: &str,
     cmd: &str,
@@ -284,8 +205,6 @@ fn run_test_cmd_with_env_allowing_exit_codes(
         dir.display()
     );
 
-    // sdk-test crates live at `<workspace>/sdk_tests/crates/<generator>/`,
-    // so the workspace root is the 3rd ancestor of the manifest dir.
     let workspace_root = workspace_root_from_manifest(&manifest);
     let cache_dir = workspace_root.join("target").join(cache_subdir);
 
@@ -313,8 +232,6 @@ fn workspace_root_from_manifest(manifest: &Path) -> &Path {
         .expect("sdk-test crate not at <workspace>/sdk_tests/crates/<generator>/")
 }
 
-/// Assert the generated TypeScript Node SDK fixture is native ESM output, not
-/// CommonJS masquerading under a `"type": "module"` package.
 pub fn assert_typescript_node_generated_esm(fixture: &str, runtime_dir: &str) {
     let manifest = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
@@ -381,8 +298,6 @@ pub fn assert_typescript_node_generated_esm(fixture: &str, runtime_dir: &str) {
     );
 }
 
-/// Assert that the browser generator emits ESM with browser-oriented module
-/// resolution and dispatches exclusively through the web bridge package.
 pub fn assert_typescript_web_generated_esm(fixture: &str, runtime_dir: &str) {
     let manifest = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set; run via `cargo test`"),
@@ -436,8 +351,6 @@ pub fn assert_typescript_web_generated_esm(fixture: &str, runtime_dir: &str) {
     );
     let inlined_bytecode = fs::read_to_string(generated.join("baml_sdk/_inlinedbaml.ts"))
         .unwrap_or_else(|e| panic!("{fixture}: read generated bytecode module: {e}"));
-    // The bytecode is emitted as a single string literal; an empty program
-    // would still emit the export, so non-emptiness means a populated literal.
     let has_bytecode_payload = inlined_bytecode.lines().any(|line| {
         line.starts_with("export const BYTECODE = \"")
             && line.len() > "export const BYTECODE = \"\";".len()
@@ -516,9 +429,6 @@ fn run_test_process(
             }
             fallback.output()
         }
-        // Gradle ships as `gradle.bat` on Windows (no bare `gradle.exe`),
-        // and Rust's launcher doesn't reliably apply PATHEXT (see the
-        // `pnpm.cmd` note above), so retry the explicit batch launcher.
         #[cfg(windows)]
         Err(err) if err.kind() == ErrorKind::NotFound && prog == "gradle" => {
             let mut fallback = Command::new("gradle.bat");
@@ -574,21 +484,6 @@ fn resolve_mise_tool(tool: &str) -> io::Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-/// Panic unless the per-generator setup script ran *this* test run.
-///
-/// Each `crates/<generator>/setup.sh` appends `<env_var>=1` to the
-/// file at `$NEXTEST_ENV` (a nextest setup-script feature): nextest
-/// then injects that var into the matched tests' processes for that
-/// run only. So presence of the var is a per-run breadcrumb proving
-/// the setup script executed — not a stale on-disk marker, and not
-/// the weaker "are we under nextest at all" check (`NEXTEST=1` is set
-/// regardless of which scripts ran).
-///
-/// The breadcrumb is absent under plain `cargo test`, and that is a failure,
-/// not a pass: setup.sh is what generates each fixture's SDK, so without it
-/// these tests would run against a stale tree or none at all. Called from the
-/// `mod setup_guard { #[test] fn ran }` block the [`setup_guard!`] macro
-/// expands to.
 #[doc(hidden)]
 pub fn __check_setup_ran(env_var: &str) {
     if env::var_os(env_var).is_some() {
@@ -606,20 +501,6 @@ pub fn __check_setup_ran(env_var: &str) {
     );
 }
 
-/// Emit the `mod setup_guard { #[test] fn ran }` test that asserts
-/// the per-generator setup script ran this test run (via
-/// [`__check_setup_ran`]). `sdk_test_codegen`'s scaffold
-/// emitter stamps one invocation per generator scaffold, passing the
-/// env var that generator's `setup.sh` writes to `$NEXTEST_ENV`:
-///
-/// ```text
-/// // Default — fail loudly if setup.sh didn't run.
-/// ::sdk_test_harness_runner::setup_guard!("SDK_TEST_PYTHON_PYDANTIC2_SETUP");
-///
-/// // An optional setup guard may be ignored with the same reason as its suite.
-/// ::sdk_test_harness_runner::setup_guard!(
-///     ignore = "target temporarily disabled", "SDK_TEST_TYPESCRIPT_SETUP");
-/// ```
 #[macro_export]
 macro_rules! setup_guard {
     ($env:literal) => {
@@ -641,15 +522,10 @@ macro_rules! setup_guard {
     };
 }
 
-/// Emit the `mod fixture_manifest { #[test] fn matches_corpus }` oracle that
-/// pins a generator crate's declared fixtures against
-/// [`crate::fixtures::SHARED`] and the corpus on disk. Invoked once by each
-/// generator's `test_suite!` expansion, with that suite's fixture names.
 #[macro_export]
 macro_rules! fixture_manifest {
     ( $( $name:ident ),+ $(,)? ) => {
         mod fixture_manifest {
-            /// The fixtures this crate declares tests for.
             const DECLARED: &[&str] = &[ $( stringify!($name) ),+ ];
 
             #[test]
@@ -660,16 +536,7 @@ macro_rules! fixture_manifest {
     };
 }
 
-/// Python + pydantic2 generator's test-side glue. Invoked from
-/// `crates/python_pydantic2/src/lib.rs`.
 pub mod python_pydantic2 {
-    /// Declare the Python suite: three toolchain checks per fixture, plus the
-    /// shared setup guard and fixture-manifest oracle.
-    ///
-    /// The fixture list is source rather than build-script output because
-    /// `sdk_test_codegen` runs from `setup.sh`, which nextest fires *after*
-    /// this crate's test binary is already compiled. `fixture_manifest!`
-    /// keeps the list honest.
     #[macro_export]
     macro_rules! python_pydantic2_test_suite {
         ( $( fixture $name:ident; )+ ) => {
@@ -702,9 +569,6 @@ pub mod python_pydantic2 {
 
                     #[test]
                     fn pytest() {
-                        // Exit 5 is pytest's "collected no tests", which is a
-                        // pass for a fixture whose overlay is all static
-                        // type-check probes.
                         $crate::run_test_cmd_allowing_exit_codes(
                             stringify!($name),
                             "uv run pytest -v",
@@ -721,8 +585,6 @@ pub mod python_pydantic2 {
     pub use crate::python_pydantic2_test_suite as test_suite;
 }
 
-/// Expand one gated Java check. `macro_rules!` cannot expand to an attribute
-/// position, so the gate has to emit the whole item.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __java_gate {
@@ -738,19 +600,7 @@ macro_rules! __java_gate {
     };
 }
 
-/// Java generator's test-side glue. Invoked from `crates/java/src/lib.rs`.
 pub mod java {
-    /// Declare one compile-and-test gate per Java fixture, plus the shared
-    /// setup guard and fixture-manifest oracle. Gradle's `test` task compiles
-    /// both the generated SDK and test sources before running JUnit.
-    ///
-    /// Each gate is marked `on` or `later`. `later` emits the test `#[ignore]`d
-    /// until the generated API supports that fixture.
-    ///
-    /// ```text
-    /// fixture type_shapes      { junit: on    }
-    /// fixture unsupported_only { junit: later }
-    /// ```
     #[macro_export]
     macro_rules! java_test_suite {
         ( $( fixture $name:ident { junit: $junit:ident } )+ ) => {
@@ -772,8 +622,6 @@ pub mod java {
                     }
 
                     $crate::__java_gate!($junit, junit, {
-                        // Fixtures without test sources still check that the
-                        // generated SDK compiles.
                         if !$crate::has_file_with_suffix(
                             &$crate::fixture_path(stringify!($name), "customizable"),
                             ".java",
@@ -796,13 +644,6 @@ pub mod java {
     pub use crate::java_test_suite as test_suite;
 }
 
-/// Expand one Swift fixture's check, gated or not. `macro_rules!` cannot
-/// expand to an attribute position, so the gate has to emit the whole item.
-///
-/// An ungated fixture still skips off-macOS — there is no Swift toolchain on
-/// the other CI hosts. A gated one is `#[ignore]`d everywhere: it is known
-/// broken on the only platform that can run it, so there is nothing for the
-/// host check to add.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __swift_gate {
@@ -818,26 +659,7 @@ macro_rules! __swift_gate {
     };
 }
 
-/// Swift generator's test-side glue. Invoked from `crates/swift/src/lib.rs`.
 pub mod swift {
-    /// Declare the Swift suite: one `swift test` per fixture, plus the shared
-    /// setup guard and fixture-manifest oracle.
-    ///
-    /// A row may carry `later "<reason>"` to mark that fixture's suite as
-    /// known-broken; it is then emitted `#[ignore]`d with that reason. Each
-    /// row states its own reason because the causes differ — an emitter gap is
-    /// not a hanging test.
-    ///
-    /// ```text
-    /// fixture type_shapes;
-    /// fixture llm_functions later "sdkgen_swift skips the streaming projections";
-    /// ```
-    ///
-    /// Everything that touches the Swift toolchain is macOS-only: this crate's
-    /// nextest setup binding is host-gated, so off-macOS no setup script runs
-    /// and nothing is generated. The setup guard is `cfg`-ed out there too, or
-    /// a Linux run would fail it before reaching the ignores. The manifest
-    /// oracle stays live on every host — it only reads the corpus.
     #[macro_export]
     macro_rules! swift_test_suite {
         ( $( fixture $name:ident $( later $reason:literal )? ; )+ ) => {
@@ -847,20 +669,10 @@ pub mod swift {
 
             $(
                 mod $name {
-                    // One test per fixture on purpose: `swift test` builds
-                    // first, and a sibling `swift build` test would contend for
-                    // the same SwiftPM `.build` lock (nextest runs a fixture's
-                    // tests concurrently; SwiftPM serializes them, doubling
-                    // wall clock — and a killed run leaves the lock held by an
-                    // orphaned swift-build).
                     $crate::__swift_gate!( $( ($reason) )? ; swift_test, {
                         $crate::run_test_cmd(
                             stringify!($name),
                             "swift test",
-                            // SwiftPM reads no env var for its cache location;
-                            // the real sharing is its default per-user cache.
-                            // Threaded through for API uniformity with the
-                            // uv/pnpm targets.
                             "swiftpm-cache",
                             "BAML_SWIFTPM_CACHE_DIR",
                         );
@@ -873,23 +685,7 @@ pub mod swift {
     pub use crate::swift_test_suite as test_suite;
 }
 
-/// C++ generator's test-side glue. Invoked from `crates/cpp/src/lib.rs`.
 pub mod cpp {
-    /// Declare one compile-and-run check per C++ fixture, plus the shared
-    /// setup guard and fixture-manifest oracle. Run mode also compiles SDKs
-    /// for fixtures that have no executable tests yet.
-    ///
-    /// The fixture list is source rather than build-script output because
-    /// `sdk_test_codegen` runs from `setup.sh`, which nextest fires *after*
-    /// this crate's test binary is already compiled. `fixture_manifest!`
-    /// keeps the list honest.
-    ///
-    /// ```text
-    /// sdk_test_harness_runner::cpp::test_suite! {
-    ///     fixture docstrings_etc;
-    ///     fixture function_calls;
-    /// }
-    /// ```
     #[macro_export]
     macro_rules! cpp_test_suite {
         ( $( fixture $name:ident; )+ ) => {
@@ -907,8 +703,6 @@ pub mod cpp {
                         );
                     }
 
-                    /// Compile and execute in one process so nextest does
-                    /// not build the same SDK and protobuf stack twice.
                     #[test]
                     fn run() {
                         cmd("bash test.sh run");
@@ -921,25 +715,9 @@ pub mod cpp {
     pub use crate::cpp_test_suite as test_suite;
 }
 
-/// Rust generator's test-side glue. Invoked from `crates/rust/src/lib.rs`.
 pub mod rust {
-    /// Edition stamped into every generated fixture crate, and the `--edition`
-    /// its `rustfmt` gate passes. `sdk_test_codegen::rust` reads the same
-    /// const when it writes each `Cargo.toml`, so the two cannot diverge.
     pub const GENERATED_EDITION: &str = "2024";
 
-    /// Declare the Rust suite: three toolchain checks per fixture, plus the
-    /// shared setup guard and fixture-manifest oracle.
-    ///
-    /// `fmt` checks the hand-ported test files reachable from `tests/main.rs`
-    /// (rustfmt follows the enabled `mod` declarations; generated `src/` is
-    /// intentionally not checked — the emitter's pretty-printer is its
-    /// canonical format), `clippy` lints the generated library, and
-    /// `cargo_test` compiles and runs the enabled ports. Both build with
-    /// every feature of the generated crate (its optional `serde` impls).
-    /// Only `cargo_test` gets `BAML_BRIDGE_PATH`: `baml_bridge` is
-    /// dylib-only, so the fixture's tests load the engine cdylib at run
-    /// time, while fmt and clippy never execute it.
     #[macro_export]
     macro_rules! rust_test_suite {
         ( $( fixture $name:ident; )+ ) => {
@@ -952,13 +730,6 @@ pub mod rust {
                     const CACHE_ENV_VAR: &str = "CARGO_TARGET_DIR";
 
                     fn cmd_env(command: &str, extra_env: &[(&str, &str)]) {
-                        // Never spawn cargo without the generated manifest in
-                        // place: cargo discovers manifests *upward*, so in its
-                        // absence a fixture-level `cargo test` would silently
-                        // become a workspace-wide one — re-entering this very
-                        // test suite and forking cargo processes without bound.
-                        // (The `--manifest-path Cargo.toml` pin on the commands
-                        // below is the second layer of the same defense.)
                         let manifest = ::std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                             .join(stringify!($name))
                             .join("generated")
@@ -1017,26 +788,16 @@ pub mod rust {
     pub use crate::rust_test_suite as test_suite;
 }
 
-/// Node TypeScript test-side glue. Invoked from
-/// `crates/typescript/src/lib.rs`.
 pub mod typescript {
-    /// Declare the Node suite: three checks per fixture, one bridge-wide
-    /// `attw` check, plus the shared setup guard and fixture-manifest oracle.
     #[macro_export]
     macro_rules! typescript_test_suite {
         ( $( fixture $name:ident; )+ ) => {
             $crate::setup_guard!("SDK_TEST_TYPESCRIPT_SETUP");
             $crate::fixture_manifest!( $( $name ),+ );
 
-            /// Not per-fixture: one check of the bridge package itself.
             mod bridge_typescript {
                 #[test]
                 fn attw() {
-                    // Runs the bridge's own `attw` package script rather than
-                    // `pnpm exec attw`, so a local `pnpm attw` and this test
-                    // stay the same check — the script stages the pack without
-                    // the native addon (`typescript_src/attw-check.js` explains
-                    // why).
                     $crate::run_workspace_cmd(
                         "sdks/typescript/bridge_typescript",
                         "pnpm run attw",
@@ -1069,8 +830,6 @@ pub mod typescript {
 
                     #[test]
                     fn vitest_node() {
-                        // A fixture whose overlay carries no `.test.ts` has
-                        // nothing for vitest to collect.
                         if !$crate::has_file_with_suffix(
                             &$crate::fixture_path(stringify!($name), "generated/node"),
                             ".test.ts",
@@ -1087,25 +846,13 @@ pub mod typescript {
     pub use crate::typescript_test_suite as test_suite;
 }
 
-/// Go generator's test-side glue. Invoked from `crates/go/src/lib.rs`.
 pub mod go {
-    /// Declare the Go suite: one `go test ./...` per fixture, plus the shared
-    /// setup guard and fixture-manifest oracle.
-    ///
-    /// Takes two row kinds. `fixture` rows come from the shared corpus and are
-    /// the ones checked against [`crate::fixtures::SHARED`]; a `synthetic` row has no
-    /// `baml_src` and is staged from a hand-built `SymbolPool` by
-    /// `sdk_test_codegen::go`, so it sits outside that check by construction.
-    ///
-    /// Also emits `FIXTURES`, the full list, so crate-local tests that sweep
-    /// every generated tree stay in step with the suite.
     #[macro_export]
     macro_rules! go_test_suite {
         ( $( fixture $name:ident; )+ $( synthetic $synthetic:ident; )* ) => {
             $crate::setup_guard!("SDK_TEST_GO_SETUP");
             $crate::fixture_manifest!( $( $name ),+ );
 
-            /// Every fixture this suite covers, corpus rows and synthetic alike.
             pub(crate) const FIXTURES: &[&str] = &[
                 $( stringify!($name), )+
                 $( stringify!($synthetic), )*
@@ -1134,15 +881,7 @@ pub mod go {
     pub use crate::go_test_suite as test_suite;
 }
 
-/// Browser and Cloudflare Workers TypeScript test-side glue. Invoked from
-/// `crates/typescript_web/src/lib.rs`.
 pub mod typescript_web {
-    /// Declare the Web and Workers suite: six checks per fixture, plus the
-    /// shared setup guard and fixture-manifest oracle.
-    ///
-    /// This crate owns no checked-in TypeScript tests — `sdk_test_codegen`
-    /// copies the canonical corpus over from the sibling `crates/typescript`
-    /// package into local Web and Workers trees.
     #[macro_export]
     macro_rules! typescript_web_test_suite {
         ( $( fixture $name:ident; )+ ) => {
@@ -1160,7 +899,6 @@ pub mod typescript_web {
                         );
                     }
 
-                    /// Whether the named runtime tree carries any vitest file.
                     fn has_tests(runtime: &str) -> bool {
                         $crate::has_file_with_suffix(
                             &$crate::fixture_path(
@@ -1193,8 +931,6 @@ pub mod typescript_web {
 
                     #[test]
                     fn vitest_web() {
-                        // A fixture whose overlay carries no `.test.ts` has
-                        // nothing for vitest to collect.
                         if !has_tests("web") {
                             return;
                         }
@@ -1206,9 +942,6 @@ pub mod typescript_web {
                         if has_tests("workers") {
                             cmd("pnpm exec vitest run --config vitest.workers.config.ts");
                         }
-                        // The integration config drives the worker startup
-                        // smoke, which every fixture has whether or not it
-                        // carries a ported suite.
                         cmd("pnpm exec vitest run --config vitest.integration.config.ts");
                     }
                 }

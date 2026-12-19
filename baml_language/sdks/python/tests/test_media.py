@@ -1,10 +1,3 @@
-"""Media type tests for BamlImage, BamlAudio, BamlVideo, BamlPdf.
-
-Tests the PyO3 media constructors (from_url, from_file, from_base64)
-and accessors (url(), name(), mime_type()). A media value built
-from a file holds the file's content, read when it is built, and its base
-name; never its path.
-"""
 
 import pytest
 
@@ -14,15 +7,9 @@ from baml_bridge.baml_py import BamlImage, BamlAudio, BamlVideo, BamlPdf
 
 @pytest.fixture(scope="module", autouse=True)
 def runtime():
-    """`from_file` is BAML's `from_file`: it needs a runtime, with any program."""
     return BamlRuntime.initialize_runtime(
         ".", {"main.baml": "function media_test_program() -> int { 1 }"}
     )
-
-
-# ---------------------------------------------------------------------------
-# BamlImage
-# ---------------------------------------------------------------------------
 
 
 class TestBamlImage:
@@ -41,7 +28,6 @@ class TestBamlImage:
         path = tmp_path / "cat.png"
         path.write_bytes(b"hello")
         img = BamlImage.from_file(str(path))
-        # The file can go: the value holds its content.
         path.unlink()
         assert img.name() == "cat.png"
         assert img.mime_type() == "image/png"
@@ -54,8 +40,6 @@ class TestBamlImage:
         assert img.mime_type() == "image/x-custom"
 
     def test_from_missing_file_raises_when_built(self, tmp_path):
-        # The error BAML code would get. Its class, `baml.errors.Io`, is only
-        # known with a generated SDK: the SDK test crates assert it.
         with pytest.raises(BamlError):
             BamlImage.from_file(str(tmp_path / "missing.png"))
 
@@ -72,11 +56,6 @@ class TestBamlImage:
     def test_from_base64_with_mime(self):
         img = BamlImage.from_base64("aGVsbG8=", mime_type="image/jpeg")
         assert img.mime_type() == "image/jpeg"
-
-
-# ---------------------------------------------------------------------------
-# BamlAudio
-# ---------------------------------------------------------------------------
 
 
 class TestBamlAudio:
@@ -98,11 +77,6 @@ class TestBamlAudio:
         assert audio.mime_type() == "audio/mpeg"
 
 
-# ---------------------------------------------------------------------------
-# BamlVideo
-# ---------------------------------------------------------------------------
-
-
 class TestBamlVideo:
     def test_from_url(self):
         video = BamlVideo.from_url("https://example.com/clip.mp4")
@@ -120,17 +94,11 @@ class TestBamlVideo:
         assert video.mime_type() == "video/mp4"
 
 
-# ---------------------------------------------------------------------------
-# BamlPdf
-# ---------------------------------------------------------------------------
-
-
 class TestBamlPdf:
     def test_from_url(self):
         pdf = BamlPdf.from_url("https://example.com/doc.pdf")
         assert pdf.url() == "https://example.com/doc.pdf"
         assert pdf.name() is None
-        # As BAML's `Pdf.from_url`: a PDF's MIME type defaults to application/pdf.
         assert pdf.mime_type() == "application/pdf"
 
     def test_from_url_with_mime(self):

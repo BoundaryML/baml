@@ -1,7 +1,3 @@
-/**
- * BEP CLI Script - embedded as a string constant.
- * The __BEP_API_BASE__ placeholder is replaced at export time.
- */
 export const BEP_SCRIPT = `#!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"

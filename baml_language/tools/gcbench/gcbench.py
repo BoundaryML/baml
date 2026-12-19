@@ -1,18 +1,4 @@
 #!/usr/bin/env python3
-"""gcbench: measure the garbage collector's cost on BAML programs.
-
-Each workload is packed with `baml-cli pack` and run by the VM, once per row:
-a build of the CLI and pack host, plus environment variables (for example a
-collector setting swept over several values).
-
-    gcbench.py build     pack, verify and count collections (no timing)
-    gcbench.py run       build what is missing, then measure and summarise
-    gcbench.py summary   re-print the summary of a results.json
-    gcbench.py calibrate suggest per-workload iteration counts for a target time
-    gcbench.py memtrace  resident memory over time (Linux)
-
-See README.md. Python 3.11+ standard library only.
-"""
 
 import argparse
 import hashlib
@@ -34,18 +20,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BAML_LANGUAGE = HERE.parent.parent
 WORKLOADS = BAML_LANGUAGE / "tools/speedtest/workloads"
-# gcbench's own workloads (e.g. baseline/empty, a program that allocates nothing),
-# used when an id is not found under speedtest's.
 OWN_WORKLOADS = HERE / "workloads"
 DEFAULT_CLI = "target/release/baml-cli"
 ENTRY = "gcbench_entry"
-# Inherited variables that would change a collector's behaviour: only a variant's
-# own env may set them. BAML_TELEMETRY and BAML_HOME are set per run; a swept
-# variable is dropped too (see clean_env), so an inherited value cannot leak into
-# the baseline. glibc's malloc tunables change the footprint on Linux.
 CONTROLLED_ENV = re.compile(r"^(BAML_GC_|BAML_TELEMETRY$|BAML_HOME$|MALLOC_|GLIBC_TUNABLES$)")
-# Set by a job queue that runs gcbench while it holds back other work: when the
-# machine still looks busy, measure after a short wait, with a warning.
 QUEUED_ENV = "GCBENCH_QUEUED"
 MIB = 1 << 20
 NCPU = os.cpu_count() or 1
@@ -76,23 +54,19 @@ def file_digest(path):
     return h.hexdigest()[:16]
 
 
-# ---------------------------------------------------------------- configuration
-
-
 @dataclass
 class Variant:
     label: str
-    baml_cli: Path | None = None    # the CLI that packs
-    pack_host: Path | None = None   # the host embedded in the packed program
-    pack_toml: str = ""             # appended to the packed project's baml.toml
+    baml_cli: Path | None = None
+    pack_host: Path | None = None
+    pack_toml: str = ""
     env: dict = field(default_factory=dict)
-    sweep_var: str | None = None    # run once per value of this environment variable
+    sweep_var: str | None = None
     sweep_values: list = field(default_factory=list)
-    relative_to: str | None = None  # the sweep tables' reference variant (default: the baseline)
+    relative_to: str | None = None
 
     @property
     def env_vars(self):
-        """What a run adds to the inherited environment."""
         return dict(self.env)
 
     def describe(self):
@@ -105,10 +79,8 @@ class Variant:
 
 @dataclass
 class Instance:
-    """One row of the comparison: a variant, at one value of its swept
-    environment variable if it has one."""
     variant: Variant
-    value: str | None = None            # the swept variable's value, or None
+    value: str | None = None
 
     @property
     def label(self):
@@ -116,13 +88,10 @@ class Instance:
 
     @property
     def setting(self):
-        """The environment this instance adds beyond its variant's."""
         return {self.variant.sweep_var: self.value} if self.value is not None else {}
 
 
 def parse_sweep(label, raw):
-    """sweep = { var = "NAME", values = [1.5, 2, "3"] }: values become strings,
-    written as in the config (an int stays an int: 2, not 2.0)."""
     if raw is None:
         return None, []
     if not isinstance(raw, dict) or not isinstance(raw.get("var"), str) or not raw.get("values"):
@@ -134,8 +103,6 @@ def parse_sweep(label, raw):
 
 
 def config_path(p):
-    """A path from the config: `${VAR}` and `~` are expanded; a relative path is
-    relative to baml_language/."""
     p = Path(os.path.expandvars(str(p))).expanduser()
     return p if p.is_absolute() else BAML_LANGUAGE / p
 
@@ -157,15 +124,15 @@ def load_config(path):
     labels = [v.label for v in variants]
     if len(set(labels)) != len(labels):
         sys.exit(f"duplicate variant labels in {path}")
-    rows = [i.label for i in instances(variants)]  # a plain label may not collide with a generated one
+    rows = [i.label for i in instances(variants)]
     if len(set(rows)) != len(rows):
         sys.exit(f"duplicate row labels in {path}: {sorted({r for r in rows if rows.count(r) > 1})}")
     baseline = raw.get("baseline", "vm")
     swept = {v.label for v in variants if v.sweep_var}
     for name, ref in [("baseline", baseline)] + [(f"variant {v.label}: relative_to", v.relative_to) for v in variants]:
-        if ref and ref not in labels and name != "baseline":  # a missing baseline only warns (see prepare)
+        if ref and ref not in labels and name != "baseline":
             sys.exit(f"{name} names no variant: {ref!r}")
-        if ref in swept:  # a swept variant has no row of its own to compare against
+        if ref in swept:
             sys.exit(f"{name} names a swept variant ({ref!r}); name a variant without `sweep`")
     return {
         "baseline": baseline,
@@ -178,7 +145,6 @@ def load_config(path):
 
 
 def missing_binaries(variants):
-    """Exit, naming every selected variant whose baml-cli or pack host is missing."""
     missing = [f"{v.label}: no {what} at {path}" for v in variants
                for what, path in (("baml-cli", v.baml_cli), ("baml-pack-host", v.pack_host)) if not path.is_file()]
     if missing:
@@ -195,9 +161,6 @@ def git_info(path):
 
 
 def binary_identity(path, version=False):
-    """A binary's content hash (the cache key), plus where it came from: the
-    checkout's commit at the time of the run, the build time and, for the CLI,
-    what `--version` says."""
     if path in _identities:
         return _identities[path]
     ident = {"path": str(path), "sha256": file_digest(path),
@@ -210,12 +173,7 @@ def binary_identity(path, version=False):
 
 
 def cli_env():
-    # The CLI refuses to run inside coding agents without an installed skill;
-    # the harness is not an agent session (speedtest does the same).
     return {**os.environ, "DEV_BAML_CLI_DISABLE_AGENT_DETECTION": "1"}
-
-
-# -------------------------------------------------------------------- workloads
 
 
 @dataclass
@@ -258,10 +216,6 @@ def resolve_workloads(names, default):
 
 
 def wrapper(w, n):
-    """The entry function packed beside the workload's main.baml. It calls the workload n
-    times (after one setup(), when it has one), folds every result into `acc` so no
-    call can be dropped, and returns "<first result> <acc>": the first half is checked
-    against bench.toml's expect, the second must agree between rows."""
     fold = {"int": "r % 1000003", "string": "r.length()", "bool": "if (r) { 1 } else { 0 }"}.get(w.result_type)
     if fold is None:
         raise ValueError(f"result type {w.result_type} is not supported")
@@ -283,9 +237,6 @@ function {ENTRY}() -> string{w.throws} {{
 """
 
 
-# ----------------------------------------------------------------------- builds
-
-
 @dataclass
 class Exe:
     path: Path | None
@@ -294,20 +245,12 @@ class Exe:
 
 
 def pack_project_toml(variant):
-    """The packed project's baml.toml. The packed program reads BAML_TELEMETRY
-    only if baml.toml names it (as speedtest's rows do); without this the level is
-    fixed at pack time. The variant's pack_toml follows the [pack.env_var_names]
-    table, so keys before its first table header add names to that table."""
     toml = ('[package]\nname = "gcbench_workload"\n\n'
             '[pack.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n')
     return toml + ("\n" + variant.pack_toml.strip() + "\n" if variant.pack_toml.strip() else "")
 
 
 def build_vm(variant, w, n, cache):
-    """Pack the workload with the variant's baml-cli and pack host: a project with
-    main.baml and the generated entry function beside it, packed into one
-    executable. The cache key is both binaries' content, the sources and the
-    project file, so a rebuilt CLI or host repacks and an unchanged one does not."""
     try:
         entry = wrapper(w, n)
     except ValueError as e:
@@ -323,9 +266,6 @@ def build_vm(variant, w, n, cache):
 
     if complete():
         return Exe(final / "exe", key)
-    # Pack in a private directory and publish it complete with one rename, so a
-    # concurrent invocation never sees, or deletes, a half-built entry. A failed
-    # pack is not cached: the next invocation tries again.
     import tempfile
     (cache / "vm").mkdir(parents=True, exist_ok=True)
     d = Path(tempfile.mkdtemp(prefix=f".{key}-", dir=cache / "vm"))
@@ -346,9 +286,6 @@ def build_vm(variant, w, n, cache):
     if not ok:
         shutil.rmtree(d, ignore_errors=True)
         return Exe(None, key, error)
-    # Publish with one rename, and never delete a published entry: an entry only
-    # ever appears here complete, so one that exists is another invocation's copy
-    # of the same program, possibly in use.
     try:
         d.rename(final)
     except OSError:
@@ -357,8 +294,6 @@ def build_vm(variant, w, n, cache):
             return Exe(None, key, f"unusable cache entry {final}: remove it and run again")
     return Exe(final / "exe", key)
 
-
-# ---------------------------------------------------------------------- running
 
 TIME_FIELDS = {
     "max_rss_bytes": r"(\d+)\s+maximum resident set size",
@@ -370,16 +305,10 @@ TIME_FIELDS = {
 }
 
 
-# What the CPU column is: cycles from `/usr/bin/time -l` on macOS; on Linux,
-# where perf counters are often closed to unprivileged users, user + system CPU time in
-# nanoseconds from the child's resource usage. Stored in the trial's "cycles"
-# field either way, so every ratio and table works the same; labels follow this.
 CPU_METRIC = "cycles" if sys.platform == "darwin" else "cpu_ns"
 
 
 def run_once(cmd, env, timeout=None):
-    """One process, measured. macOS: under /usr/bin/time -l, in its own process
-    group so a timeout kills the program and not only `time`. Linux: run_once_linux."""
     if sys.platform != "darwin":
         return run_once_linux(cmd, env, timeout)
     start = time.perf_counter_ns()
@@ -401,16 +330,12 @@ def run_once(cmd, env, timeout=None):
     trial["stdout"] = lines[-1] if lines else ""
     if p.returncode != 0:
         trial["stderr_tail"] = "\n".join(l for l in err.splitlines()[-40:] if not re.match(r"^\s+[\d.]+\s+[a-z]", l))[-1500:]
-        if p.returncode < 0:  # `time` re-raises the program's signal on itself
+        if p.returncode < 0:
             trial["signal"] = -p.returncode
     return trial
 
 
 def run_once_linux(cmd, env, timeout=None):
-    """One process, reaped with wait4 so its own resource usage comes back:
-    peak resident memory (ru_maxrss, KiB on Linux), user + system CPU time and
-    page faults. The program is the direct child (no wrapper), so the numbers
-    are the program's."""
     import threading
     start = time.perf_counter_ns()
     p = subprocess.Popen(list(map(str, cmd)), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -439,7 +364,7 @@ def run_once_linux(cmd, env, timeout=None):
     wall = time.perf_counter_ns() - start
     if timer:
         timer.cancel()
-    p.returncode = os.waitstatus_to_exitcode(status)  # so Popen never waits on the reaped pid
+    p.returncode = os.waitstatus_to_exitcode(status)
     for t in readers:
         t.join()
     out = bufs.get("out", b"").decode(errors="replace")
@@ -462,8 +387,6 @@ def run_once_linux(cmd, env, timeout=None):
 
 
 def outcome(w, trial):
-    """(outcome, acc). ok: right result; timeout: killed for running too long;
-    wrong: exit 0 with a wrong result; crash: any other exit or a signal."""
     if trial["exit"] == "timeout":
         return "timeout", None
     if trial["exit"] != 0:
@@ -479,11 +402,10 @@ def describe_failure(trial):
 
 
 def check_output(w, trial):
-    """(ok, acc): the program prints "<first result> <acc>"."""
     if trial["exit"] != 0:
         return False, None
     out = trial["stdout"]
-    if out.startswith('"'):  # a string result prints JSON-quoted, as `baml run` prints it
+    if out.startswith('"'):
         try:
             out = json.loads(out)
         except ValueError:
@@ -493,9 +415,6 @@ def check_output(w, trial):
 
 
 def verify(inst, w, cmd, timeout):
-    """Run once untimed and check the result. A success is remembered next to the
-    executable, per instance environment and expected result, so later
-    invocations skip it."""
     env_vars = inst.variant.env_vars | inst.setting
     marker = Path(cmd[0]).parent / f"verified-{digest(env_vars, w.expect, [str(c) for c in cmd[1:]])}.json"
     if marker.exists():
@@ -516,13 +435,6 @@ GC_QUERY = "SELECT duration, context_metadata FROM spans WHERE span_name = 'baml
 
 
 def gc_probe(inst, w, exe, timeout):
-    """GC counts and pauses for a program, from one untimed run with telemetry
-    on: the engine records every collection as a `baml.gc` span (its duration is
-    the pause, from the request to the end of the collection, parking included;
-    finalizers run after it), and `baml-cli local recordings query` reads them
-    back. The timed runs keep telemetry off, so this costs them nothing; the
-    probe's own counts can differ slightly from a telemetry-off run. The
-    collection at shutdown is left out. Cached next to the executable."""
     v = inst.variant
     env_vars = v.env_vars | inst.setting
     marker = Path(exe).parent / f"gcprobe-{digest(env_vars)}.json"
@@ -565,7 +477,6 @@ def gc_probe(inst, w, exe, timeout):
 
 
 def apply_probe(a, probe, n):
-    """Fill a row's GC columns from its probe runs (1 and n iterations)."""
     cold, steady = probe.get("cold") or {}, probe.get("steady") or {}
     if "collections" not in cold or "collections" not in steady:
         return
@@ -583,11 +494,10 @@ def apply_probe(a, probe, n):
 
 
 def command(exes, phase, n):
-    """The command line for one phase: cold = one iteration, steady = n iterations."""
     return [exes[1 if phase == "cold" else n]]
 
 
-SWEPT_VARS = set()  # every variable any configured variant sweeps (filled by main)
+SWEPT_VARS = set()
 
 
 def clean_env(base):
@@ -602,9 +512,6 @@ _home_root = None
 
 
 def run_trial(inst, cmd, timeout=None):
-    """run_once with the instance's environment and a fresh, empty BAML_HOME per
-    run (as speedtest's trials do), so nothing a program writes there carries
-    over from one run to the next."""
     env = run_env(inst)
     global _home_root
     if _home_root is None:
@@ -618,12 +525,7 @@ def run_trial(inst, cmd, timeout=None):
     return run_once(cmd, env | {"BAML_HOME": str(home)}, timeout)
 
 
-# ------------------------------------------------------------------ machine load
-
-
 def busy_cores():
-    """Cores in use right now, measured over one second (load average lags by
-    minutes, so right after builds drain it still reads high on an idle machine)."""
     try:
         if sys.platform == "darwin":
             out = subprocess.run(["top", "-l", "2", "-n", "0", "-s", "1"], capture_output=True, text=True).stdout
@@ -644,13 +546,6 @@ def load_snapshot():
 
 
 def gate(args):
-    """Refuse to measure on a busy machine: wait up to --wait-idle seconds for it to
-    quiet down, then exit (or, with --force, carry on with a loud warning).
-
-    With GCBENCH_QUEUED set (a job queue that holds back its other work, which may
-    still show as busy), the wait is at most 30 s and then it measures with a
-    warning. Every round records the outside load, and the summary names the
-    noisy rounds."""
     queued = bool(os.environ.get(QUEUED_ENV))
     deadline = time.time() + (min(args.wait_idle, 30) if queued else args.wait_idle)
     while True:
@@ -678,13 +573,7 @@ def gate(args):
         time.sleep(5)
 
 
-# ------------------------------------------------------------------------ build
-
-
 def prepare(cfg, args, cache):
-    """Pack, verify and probe everything. Returns the plan. A row that fails
-    verification on a workload is dropped from that workload (and reported
-    loudly); the rest of its variant still runs."""
     variants = select_variants(cfg, args.variants)
     missing_binaries(variants)
     if cfg["baseline"] not in {v.label for v in variants}:
@@ -722,9 +611,6 @@ def prepare(cfg, args, cache):
                         log(f"  {wid}: {inst.label}: no GC numbers: {errors[0]}")
                     probes[(inst.label, wid)] = probe
             exes[(v.label, wid)] = {k: e.path for k, e in built.items()}
-        # Every row must compute the same accumulated result, in the cold program
-        # and in the steady one: the baseline's (or, without one, the most
-        # common). A row that disagrees is dropped.
         for k, by_label in accs.items():
             live = {label: acc for label, acc in by_label.items() if (label, wid) not in dropped}
             if not live:
@@ -754,8 +640,6 @@ def prepare(cfg, args, cache):
 
 
 def select_variants(cfg, names):
-    """--variants takes labels and group names; the baseline (and any variant a
-    sweep is relative to) always comes along, since the ratios need it."""
     if not names:
         return cfg["variants"]
     wanted = set()
@@ -778,7 +662,6 @@ def select_variants(cfg, names):
 
 
 def instances(variants, values=None):
-    """values: sweep values to keep (from --values), e.g. {"2", "4"}."""
     out = []
     for v in variants:
         if v.sweep_var:
@@ -786,9 +669,6 @@ def instances(variants, values=None):
         else:
             out.append(Instance(v))
     return out
-
-
-# ---------------------------------------------------------------------- measure
 
 
 def measure(cfg, args, cache):
@@ -830,7 +710,7 @@ def measure(cfg, args, cache):
         round_start = time.perf_counter()
         for w, n in plan["workloads"]:
             k = r % len(insts)
-            for inst in insts[k:] + insts[:k]:  # rotate so no variant always runs first
+            for inst in insts[k:] + insts[:k]:
                 exes = plan["exes"].get((inst.variant.label, w.id))
                 if exes is None or (inst.label, w.id) in skip:
                     continue
@@ -845,13 +725,13 @@ def measure(cfg, args, cache):
                     if t["outcome"] in ("crash", "wrong"):
                         failures.append(f"{inst.label} {w.id} {phase}: {t['outcome']}: {describe_failure(t)}")
                         warn_loudly(f"FAILED {failures[-1]}")
-                    elif not t["ok"]:  # timeout
+                    elif not t["ok"]:
                         log(f"  {inst.label} {w.id} {phase}: {t['outcome']}")
                     results["trials"].append({"round": r, "workload": w.id, "variant": inst.variant.label,
                                               "instance": inst.label, "value": inst.value, "phase": phase, "iters": 1 if phase == "cold" else n, **t})
         results["meta"]["round_seconds"].append(round(time.perf_counter() - round_start, 1))
         log(f"round {r + 1} took {results['meta']['round_seconds'][-1]:.0f} s")
-        write_atomic(path, json.dumps(results, indent=1))  # after every round: a killed run keeps its data
+        write_atomic(path, json.dumps(results, indent=1))
     results["meta"]["load_end"] = load_snapshot()
     write_atomic(path, json.dumps(results, indent=1))
     text = summarize(results)
@@ -866,8 +746,6 @@ def measure(cfg, args, cache):
 
 
 def write_atomic(path, text):
-    """Replace a file only once the new contents are fully written. The temporary
-    file is this process's own, so two writers to one directory never share it."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text)
     os.replace(tmp, path)
@@ -885,16 +763,13 @@ def machine():
         info |= {"cpu": cpu.group(1) if cpu else "?", "model": platform.node(),
                  "memory_gib": round(int(mem.group(1)) / 2**20) if mem else "?",
                  "libc": " ".join(platform.libc_ver()), "affinity_cores": len(os.sched_getaffinity(0))}
-        try:  # a cgroup CPU limit (a job runner may cap the cores)
+        try:
             info["cgroup_cpu_max"] = Path("/sys/fs/cgroup" + Path("/proc/self/cgroup").read_text().strip()
                                           .split("::")[-1] + "/cpu.max").read_text().strip()
         except (OSError, IndexError):
             pass
     info["cpu_metric"] = CPU_METRIC
     return info
-
-
-# ---------------------------------------------------------------------- summary
 
 
 def pct(values, q):
@@ -908,7 +783,6 @@ def med(values):
 
 
 def aggregate(trials, n):
-    """Cold and steady-state numbers for one (instance, workload) from its rounds."""
     cold = [t for t in trials if t["phase"] == "cold" and t["ok"] and t.get("cycles")]
     steady = [t for t in trials if t["phase"] == "steady" and t["ok"] and t.get("cycles")]
     bad = [t.get("outcome", "failed") for t in trials if not t["ok"]]
@@ -919,7 +793,7 @@ def aggregate(trials, n):
     bc = min(cold, key=lambda t: t["cycles"])
     a["cold"] = {"cycles_best": bc["cycles"], **{f"{k}_med": med(t[k] for t in cold) for k in
                  ("cycles", "instructions", "wall_ns", "page_faults", "peak_bytes")}}
-    if not steady:  # steady numbers subtract the cold run, so they need both
+    if not steady:
         return a
     bs = min(steady, key=lambda t: t["cycles"])
     per = lambda s, c: (s - c) / (n - 1) if n > 1 and s is not None and c is not None else None
@@ -933,7 +807,6 @@ def aggregate(trials, n):
 
 
 def failed(meta, label, wid):
-    """Whether this row (or its whole variant) was dropped from the workload by a failure."""
     variant = next((i["variant"] for i in meta.get("instances", []) if i["label"] == label), label)
     return any(p.startswith((variant + ":", label + ":")) for p in meta["skipped"].get(wid, []))
 
@@ -943,10 +816,6 @@ def geomean(xs):
 
 
 def by_value(meta, agg, what, metric):
-    """For each variant that sweeps an environment variable: one row per value,
-    with the geometric mean over the workloads and one column per workload, each
-    relative to the variant's reference (relative_to, default the baseline: the
-    same build at its default settings)."""
     swept = list(dict.fromkeys(i["variant"] for i in meta.get("instances", []) if i.get("value") is not None))
     variants = {v["label"]: v for v in meta["variants"]}
     workloads = list(meta["workloads"])
@@ -1078,14 +947,7 @@ def summarize(results):
     return "\n".join(lines) + "\n"
 
 
-# -------------------------------------------------------------------- calibrate
-
-
 def calibrate(cfg, args, cache):
-    """Suggest per-workload iteration counts: pack the baseline (or the first
-    variant) at 1 and K iterations, run each twice, and pick the N whose steady
-    run takes about --target seconds. Prints an [iters_override] table to paste
-    into the config. Not a measurement; keep the counts fixed while comparing."""
     if not cfg["variants"]:
         sys.exit("calibrate needs a variant in the config")
     v = next((v for v in cfg["variants"] if v.label == cfg["baseline"]), cfg["variants"][0])
@@ -1098,7 +960,7 @@ def calibrate(cfg, args, cache):
     for wid in resolve_workloads(args.workloads, cfg["workloads"]):
         w = load_workload(wid)
         walls, kk, error = {}, k, None
-        for _ in range(4):  # refine until the K-iteration run's extra time is at least a quarter of the target
+        for _ in range(4):
             for n in (1, kk):
                 if n in walls:
                     continue
@@ -1125,8 +987,6 @@ def calibrate(cfg, args, cache):
 
 
 def parse_env_sets(text):
-    """'plain=;mmap=MALLOC_MMAP_THRESHOLD_=131072,MALLOC_ARENA_MAX=1' ->
-    {"plain": {}, "mmap": {"MALLOC_MMAP_THRESHOLD_": "131072", "MALLOC_ARENA_MAX": "1"}}"""
     out = {}
     for part in filter(None, (x.strip() for x in text.split(";"))):
         name, _, rest = part.partition("=")
@@ -1135,9 +995,6 @@ def parse_env_sets(text):
 
 
 def trace_rss(cmd, env, interval):
-    """Run one process and sample its resident memory (/proc/<pid>/status VmRSS)
-    every `interval` seconds until it exits. Returns the samples [(ms, KiB)],
-    the kernel's peak (ru_maxrss, KiB), the exit status and the last stdout line."""
     import tempfile
     with tempfile.TemporaryFile() as out:
         start = time.perf_counter()
@@ -1163,9 +1020,6 @@ def trace_rss(cmd, env, interval):
 
 
 def memtrace(cfg, args, cache):
-    """Resident memory over time (Linux): the baseline variant's N-iteration
-    executable per workload, once per environment set (--env-sets), sampling
-    VmRSS every --interval seconds. Writes memtrace.json and memtrace.md."""
     if not Path("/proc/self/status").exists():
         sys.exit("memtrace needs Linux (/proc/<pid>/status)")
     plan = prepare(cfg, args, cache)
@@ -1218,9 +1072,6 @@ def memtrace(cfg, args, cache):
     log(f"wrote {out / 'memtrace.json'} and {out / 'memtrace.md'}")
 
 
-# ---------------------------------------------------------------------- command
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["build", "run", "summary", "calibrate", "memtrace"])
@@ -1250,7 +1101,7 @@ def main():
         return
     cfg = load_config(args.config)
     SWEPT_VARS.update(v.sweep_var for v in cfg["variants"] if v.sweep_var)
-    cache = Path(args.cache).expanduser().resolve()  # baml-cli pack runs in another directory
+    cache = Path(args.cache).expanduser().resolve()
     if args.command == "calibrate":
         calibrate(cfg, args, cache)
     elif args.command == "memtrace":

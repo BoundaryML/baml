@@ -30,8 +30,6 @@ fn parse_error(message: String) -> VmRustFnError {
     VmRustFnError::BamlError(VmBamlError::ParseError { message })
 }
 
-/// Interprets a civil ("wall-clock") reading — nanoseconds since
-/// 1970-01-01T00:00:00, as if the reading were UTC — as a datetime.
 pub(crate) fn civil_datetime(
     ns: &num_bigint::BigInt,
     what: &str,
@@ -69,7 +67,6 @@ pub(crate) fn date_for_days(days: i64, what: &str) -> Result<Date, VmRustFnError
         })
 }
 
-/// Formats `2026-03-18` into `out`. Negative years carry a sign.
 pub(crate) fn format_date_into(out: &mut String, date: Date) {
     let year = date.year();
     if year < 0 {
@@ -80,8 +77,6 @@ pub(crate) fn format_date_into(out: &mut String, date: Date) {
     let _ = write!(out, "-{:02}-{:02}", u8::from(date.month()), date.day());
 }
 
-/// Formats `07:32:00` / `07:32:00.5` into `out`, truncating trailing
-/// subsecond zeros.
 pub(crate) fn format_clock_into(
     out: &mut String,
     hour: u8,
@@ -183,13 +178,9 @@ impl BamlClassTimeInstant for PackageBamlImpl {
 impl BamlClassTimeZonedDateTime for PackageBamlImpl {
     fn parse(vm: &mut BexVm, s: &bex_str::BexStr) -> Result<Value, VmRustFnError> {
         let full = s.as_str();
-        // Split an optional RFC 9557 bracketed timezone annotation:
-        // `2026-03-18T13:04:27-07:00[America/Los_Angeles]`.
         let (timestamp, iana) = match (full.strip_suffix(']'), full.find('[')) {
             (Some(stripped), Some(open)) if open < stripped.len() => {
                 let annotation = &stripped[open + 1..];
-                // RFC 9557 marks annotations the producer considers essential
-                // with a leading `!`; the identifier follows either way.
                 let annotation = annotation.strip_prefix('!').unwrap_or(annotation);
                 if annotation.is_empty() {
                     return Err(parse_error(format!(
@@ -208,10 +199,6 @@ impl BamlClassTimeZonedDateTime for PackageBamlImpl {
         })?;
         let offset_ns = i64::from(datetime.offset().whole_seconds()) * NANOS_PER_SECOND;
         let (offset_value, iana_value) = match iana {
-            // An IANA annotation wins over the numeric offset; the offset was
-            // still used above to compute the absolute time. The identifier
-            // is validated lazily, on first resolution against the host's
-            // timezone database.
             Some(iana) => (Value::NULL, Value::object(vm.alloc_string(iana))),
             None => (vm.int_value(offset_ns), Value::NULL),
         };

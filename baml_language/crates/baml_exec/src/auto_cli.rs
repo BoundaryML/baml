@@ -1,22 +1,6 @@
-// Type-driven coercion for individual auto-CLI parameter values.
-//
-// The argv-level parser lives in `clap_target`; this module owns the
-// per-value coercion step (`"42" + RuntimeTy::Int` -> `BexExternalValue::Int(42)`).
-// Split this way because the clap path and the (much) simpler "single
-// raw token" path both need the same semantic conversion, but only the
-// clap path needs full argv parsing.
-
 use anyhow::{Context, Result};
 use bex_engine::{BexExternalValue, RuntimeTy};
 
-/// Whether a parameter of type `ty` can be passed directly as a
-/// `--name value` flag via auto-CLI. Mirrors the accepted arms of
-/// [`parse_cli_value`] — keep the two in sync. Anything that returns
-/// `false` must arrive via `--json-args` (or in a mixed call, can come
-/// through either, since `--json-args` is universal).
-///
-/// `Optional<T>` unwraps to the inner type — `string?` is still a
-/// primitive (the user just passes `--name null` or the value).
 pub fn is_auto_cli_primitive(ty: &RuntimeTy) -> bool {
     match ty {
         RuntimeTy::String
@@ -25,21 +9,11 @@ pub fn is_auto_cli_primitive(ty: &RuntimeTy) -> bool {
         | RuntimeTy::Bool
         | RuntimeTy::Null
         | RuntimeTy::Enum(..) => true,
-        // `T?` is `T | null`: a nullable wrapper around a primitive is still
-        // CLI-passable; a genuine multi-member union is not.
         RuntimeTy::Union(..) if ty.is_nullable_union() => is_auto_cli_primitive(&ty.strip_null()),
         _ => false,
     }
 }
 
-/// Convert a CLI string value to a typed [`BexExternalValue`] based on
-/// the target type.
-///
-/// Structured types (`Class`, `List`, `Map`, `Union`) are rejected with a
-/// pointer at `--json-args`, per BEP-027 §"Open questions" #5: class
-/// parameters can't be passed through auto-CLI. `--json-args` is the
-/// universal path (inline / `@file` / `-`) and the only one that
-/// survives nontrivial shell quoting.
 pub fn parse_cli_value(raw: &str, ty: &RuntimeTy) -> Result<BexExternalValue> {
     match ty {
         RuntimeTy::String => Ok(BexExternalValue::String(raw.into())),
@@ -72,8 +46,6 @@ pub fn parse_cli_value(raw: &str, ty: &RuntimeTy) -> Result<BexExternalValue> {
             }
         }
 
-        // `T?` is `T | null`: accept the literal `null`, else parse the value
-        // against the non-null inner type.
         RuntimeTy::Union(..) if ty.is_nullable_union() => {
             if raw == "null" {
                 Ok(BexExternalValue::Null)
@@ -87,16 +59,6 @@ pub fn parse_cli_value(raw: &str, ty: &RuntimeTy) -> Result<BexExternalValue> {
             variant_name: raw.to_string(),
         }),
 
-        // Per BEP-027 §"Open questions" #5: anything auto-CLI can't
-        // faithfully represent must be delivered via `--json-args`.
-        // Structured types (class/list/map/union) are the obvious case;
-        // media, literals, type aliases, opaque types, and the engine-
-        // internal types (function/future) fall in the same
-        // bucket — they either can't survive shell quoting or aren't
-        // valid CLI parameter types. The previous catchall silently
-        // String-coerced everything that fell through; that hides
-        // genuine "this param can't be passed this way" errors behind a
-        // confusing downstream type mismatch.
         _ => anyhow::bail!(
             "type `{ty}` can't be passed through auto-CLI; \
              deliver it via `--json-args '{{ \"<param>\": ... }}'` \
@@ -146,8 +108,6 @@ mod tests {
         }
     }
 
-    // ── parse_cli_value: primitives ─────────────────────────────────────
-
     #[test]
     fn parse_cli_value_string_is_primitive() {
         assert_string(&parse_cli_value("hello", &ty_string()).unwrap(), "hello");
@@ -179,8 +139,6 @@ mod tests {
         }
     }
 
-    /// BEP-027 §"Auto-CLI conventions": booleans use `--flag=true` /
-    /// `--flag=false`, not `--flag` / `--no-flag`.
     #[test]
     fn parse_cli_value_bool_requires_true_or_false() {
         assert!(matches!(
@@ -216,9 +174,6 @@ mod tests {
         assert!(matches!(raw, BexExternalValue::Int(7)));
     }
 
-    /// BEP-027 §"Auto-CLI conventions": *"Enum values match the declared
-    /// variant name exactly (case-sensitive)."* The parser just constructs
-    /// the variant verbatim; runtime SAP rejects unknown variants.
     #[test]
     fn parse_cli_value_enum_constructs_variant_verbatim() {
         let raw = parse_cli_value("Concise", &ty_enum("Style")).unwrap();
@@ -234,10 +189,6 @@ mod tests {
         }
     }
 
-    // ── parse_cli_value: complex types rejected (BEP-027 Open Q #5) ────
-
-    /// Lists must be delivered via `--json-args`, not inline in auto-CLI.
-    /// The error names `--json-args` so the user knows where to look.
     #[test]
     fn parse_cli_value_list_rejected_with_json_args_hint() {
         let err = parse_cli_value("[1, 2, 3]", &ty_list(ty_int())).unwrap_err();
@@ -249,7 +200,6 @@ mod tests {
         assert!(msg.contains("--json-args"), "got: {msg}");
     }
 
-    /// Classes are the canonical case from BEP-027 Open Q #5.
     #[test]
     fn parse_cli_value_class_rejected_with_json_args_hint() {
         let err = parse_cli_value(r#"{"x": 1}"#, &ty_class("Foo")).unwrap_err();
@@ -261,11 +211,6 @@ mod tests {
         assert!(msg.contains("--json-args"), "got: {msg}");
     }
 
-    /// Media (image / audio / video / pdf) can't survive shell quoting —
-    /// previously the `_ =>` catchall silently String-coerced these,
-    /// passing a raw filename through to the engine and producing a
-    /// confusing downstream type mismatch. Reject up-front with the same
-    /// `--json-args` pointer as structured types (BEP-027 Open Q #5).
     #[test]
     fn parse_cli_value_media_rejected_with_json_args_hint() {
         let ty = RuntimeTy::Class(TypeName::from_dotted_path("baml.media.Image"), Box::new([]));
@@ -278,10 +223,6 @@ mod tests {
         assert!(msg.contains("--json-args"), "got: {msg}");
     }
 
-    /// Engine-internal types (`Function`) aren't valid auto-CLI inputs.
-    /// The pre-fix catchall would silently produce `String(raw)` and let
-    /// the engine fail later with a type mismatch; we now reject at the
-    /// CLI boundary.
     #[test]
     fn parse_cli_value_engine_internal_type_rejected() {
         let ty = RuntimeTy::Function {
@@ -296,8 +237,6 @@ mod tests {
             "got: {msg}"
         );
     }
-
-    // ── is_auto_cli_primitive ────────────────────────────────────────────
 
     #[test]
     fn is_auto_cli_primitive_recognizes_scalars() {
@@ -315,8 +254,6 @@ mod tests {
         assert!(!is_auto_cli_primitive(&ty_list(ty_int())));
     }
 
-    /// `int?` is still a primitive in CLI terms — `--name null` or
-    /// `--name 7` both work. `User?` is not, since `User` isn't.
     #[test]
     fn is_auto_cli_primitive_unwraps_optional() {
         assert!(is_auto_cli_primitive(&ty_optional(ty_string())));

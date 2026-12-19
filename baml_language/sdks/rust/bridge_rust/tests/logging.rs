@@ -1,7 +1,3 @@
-//! The bridge prints nothing on its own: every message goes through the
-//! `log` facade, so an app without a logger sees nothing and an app with one
-//! gets the records.
-
 use std::{collections::HashMap, convert::Infallible, process::Command, sync::Mutex};
 
 mod common;
@@ -11,7 +7,6 @@ use baml_bridge::{loader, runtime};
 const TEST_NAME: &str = "the_bridge_logs_only_through_the_log_facade";
 const CHILD: &str = "BAML_BRIDGE_TEST_LOGGING_CHILD";
 
-/// Every record logged in this process, as `(level, target, message)`.
 struct Capture(Mutex<Vec<(log::Level, String, String)>>);
 
 impl log::Log for Capture {
@@ -32,14 +27,12 @@ impl log::Log for Capture {
 
 static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
 
-/// The child: load the engine and make a call with no logger installed.
 fn load_and_call() {
     common::locate_dev_engine();
     let files = HashMap::from([(
         "main.baml".to_string(),
         "function answer() -> int { 42 }".to_string(),
     )]);
-    // The vfs rejects trailing slashes (macOS's temp_dir ends in one).
     let root = std::env::temp_dir();
     let root = root.to_string_lossy();
     runtime::initialize_from_files(root.trim_end_matches('/'), &files)
@@ -59,7 +52,6 @@ fn the_bridge_logs_only_through_the_log_facade() {
     let home = std::env::temp_dir().join(format!("baml-bridge-logging-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("create BAML_HOME");
-    // `BAML_LOG` is set to show that it no longer turns on any output.
     let output = Command::new(std::env::current_exe().expect("test binary"))
         .args(["--exact", TEST_NAME, "--nocapture"])
         .env(CHILD, "1")

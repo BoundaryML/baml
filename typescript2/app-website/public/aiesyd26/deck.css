@@ -1,6 +1,3 @@
-/* The deck's look is the workshop guide's (page/workshop.src.html, AGENTS.md "UI styling").
-   Light only. Serif headings, Geist for text and diagrams, Geist Mono for code.
-   Slides are a 1920x1080 canvas, scaled to fit the window. */
 :root{color-scheme:light;
 --bg:#FFFFFF;--panel:#F9F9F9;--raised:#F5F5F4;--rule:#E6E6E4;--node:#D4D4D2;--edge:#BDBDBB;
 --ink:#1E1E1E;--body:#282828;--muted:#6B6866;--faint:#969696;--accent:#6D2EA3;
@@ -23,38 +20,30 @@ code{font-family:var(--mono)}
 .slide{position:absolute;inset:0;padding:110px 140px;opacity:0;pointer-events:none;transition:opacity .35s var(--ease)}
 .slide.active{opacity:1;pointer-events:auto}
 
-/* ---- type ---- */
 h1,h2,h3{font-family:var(--serif);color:var(--ink);margin:0;letter-spacing:-.015em;font-weight:500}
 .kicker,.lbl{font:500 20px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
 .muted{color:var(--muted)}
 .mono{font-family:var(--mono)}
 
-/* a slide with a heading at the top and a figure below */
 .head h2{font-size:68px;line-height:1.12;max-width:1500px}
 .head .kicker{margin-bottom:22px}
 .head .body{position:absolute;left:140px;right:140px;top:300px;bottom:110px}
 
-/* one big line */
 .statement{display:flex;flex-direction:column;justify-content:center}
 .statement h2{font-size:104px;line-height:1.08;max-width:1600px}
 .statement .kicker{margin-bottom:34px}
 .statement .sub{margin-top:36px;font-size:34px;color:var(--muted);max-width:1400px}
 
-/* section title slides */
 .title{display:flex;flex-direction:column;justify-content:center}
 .title .t-wrap{max-width:1500px}
 .title .kicker{margin-bottom:30px;font-size:22px}
 .title h1{font-size:128px;line-height:1.02;letter-spacing:-.02em}
 
-/* ---- reveal ---- */
 [data-at]{opacity:0;transform:translateY(10px);transition:opacity .45s var(--ease),transform .45s var(--ease)}
 [data-at].shown{opacity:1;transform:none}
 [data-at][data-anim=fade]{transform:none}
 .gone{opacity:0!important;transition:opacity .3s var(--ease)}
 
-/* ---- timeline ---- */
-/* progress: fixed to the window's bottom edge, above everything, notes included */
-/* hover the bottom 22px and it opens into a navigator: the deck's parts, a heading tooltip, click to jump */
 .prog{position:fixed;left:0;right:0;bottom:0;height:22px;z-index:50;cursor:pointer;font-family:var(--sans)}
 .prog .bar{position:absolute;left:0;right:64px;bottom:0;height:6px;background:rgba(0,0,0,.035);transition:height .2s var(--ease)}
 .prog .bar i{display:block;height:100%;width:0;background:rgba(0,0,0,.16);transition:width .4s var(--ease)}
@@ -85,7 +74,6 @@ h1,h2,h3{font-family:var(--serif);color:var(--ink);margin:0;letter-spacing:-.015
 .tl.big .tl-l{display:block;font:500 25px/1.25 var(--sans);color:var(--ink)}
 .tl.big .tl-seg[data-k=qa]::after{content:"5:00";position:absolute;left:100%;margin-left:16px;top:24px;font:500 22px/1 var(--mono);color:var(--faint)}
 
-/* ---- panels, guide diagram parts (scaled up from the guide) ---- */
 .panel{background:var(--panel);border-radius:20px}
 .node{position:absolute;border:2.4px solid var(--node);border-radius:16px;background:var(--bg);box-shadow:var(--shadow);
   padding:20px 26px;transition:background .35s var(--ease),border-color .35s var(--ease),opacity .45s var(--ease),transform .45s var(--ease)}
@@ -107,13 +95,11 @@ svg.edges .on{stroke:var(--ink)}
 svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .packet{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 6px var(--accent-soft);opacity:0}
 
-/* chat bubbles, as in the guide's chat */
 .bubble{display:inline-block;max-width:900px;font:30px/1.4 var(--sans);padding:18px 26px}
 .bubble.user{background:var(--blue);color:var(--blue-t);border-radius:28px 28px 8px 28px}
 .bubble.reply{background:var(--bg);color:var(--ink);border:2.4px solid var(--rule);border-radius:28px 28px 28px 8px}
 .chip{display:inline-block;font:500 22px/1 var(--sans);padding:10px 18px;border-radius:999px;background:var(--raised);color:var(--muted);border:1.6px solid var(--rule)}
 
-/* screenshots: a grey panel, a frame that clips, and a zoomable image */
 .shot{position:absolute;overflow:hidden;border-radius:14px;border:1.6px solid var(--rule);background:#0B0B0B;box-shadow:var(--shadow)}
 .shot img{position:absolute;left:0;top:0;transform-origin:0 0;transition:transform 1s var(--ease)}
 .shot .cv{position:absolute;left:0;top:0;transform-origin:0 0;transition:transform 1s var(--ease)}
@@ -122,7 +108,6 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .src{position:absolute;font:400 22px/1.3 var(--mono);color:var(--faint);text-decoration:none}
 .src:hover{color:var(--accent)}
 
-/* ---- presenter notes ---- */
 .notes-btn{position:fixed;right:22px;bottom:34px;z-index:20;font:500 14px/1 var(--sans);padding:10px 16px;border-radius:999px;
   border:1px solid var(--rule);background:var(--bg);color:var(--muted);box-shadow:var(--shadow);cursor:pointer;
   opacity:0;transform:translateY(6px);transition:opacity .2s,transform .2s}
@@ -150,7 +135,6 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .n-next{margin-top:14px;padding-top:10px;border-top:1px solid var(--rule);color:var(--faint);font-size:.85em}
 .n-next b{font:500 11px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;margin-right:8px}
 
-/* ---- the autonomy ladder (components.js) ---- */
 .ladder{position:absolute;display:flex;flex-direction:column;gap:14px;padding-left:120px}
 .ladder::before{content:"";position:absolute;left:44px;top:10px;bottom:10px;border-left:3px solid var(--edge)}
 .ladder .lad-agent{position:absolute;left:0;top:0;writing-mode:vertical-rl;transform:rotate(180deg);height:calc(100% - 120px);text-align:center}
@@ -178,7 +162,6 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .ladder.small .rung.wf{margin-top:10px}
 .ladder.small .rung.cur{box-shadow:0 0 0 3px var(--accent-soft)}
 
-/* ---- code and terminals, as in the guide (components.js: Deck.code, Deck.term) ---- */
 .code{margin:0;background:var(--code-bg);border-radius:16px;overflow:hidden}
 .code-file{font:400 max(22px,.78em)/1 var(--sans);color:var(--muted);padding:22px 30px 0}
 .code pre{margin:0;padding:20px 30px 24px;font:inherit;font-family:var(--mono);line-height:1.55;color:var(--body);tab-size:4}
@@ -193,7 +176,6 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .term .l{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .term .cmd{color:var(--ink)}.term .p{color:var(--accent)}.term .out{color:#504945}.term .note{color:var(--faint);font-style:italic}
 
-/* ---- the outline down the right (deck.js renderAside, arch.js Deck.aside) ---- */
 .ready #stage{transition:transform .35s var(--ease)}
 .outline{display:none;position:fixed;top:0;right:0;bottom:0;z-index:5;width:clamp(240px,19vw,400px);overflow:auto;
   padding:clamp(18px,2.2vw,44px) clamp(14px,1.4vw,28px) 40px;background:var(--panel);border-left:1px solid var(--rule);
@@ -222,8 +204,6 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .o-ch:hover,.o-subs li[data-go]:hover{background:var(--raised)}
 .o-list>li.cur .o-ch:hover{background:var(--accent-soft)}
 
-/* ---- the question board corner: on every slide, inside the canvas (deck.js, ASK) ---- */
-/* one row, the QR on the right, kept short: kickers and code panels start at y=110 */
 .deck-ask{position:absolute;right:16px;top:12px;z-index:4;display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;
   column-gap:14px;row-gap:8px;justify-items:end;text-decoration:none;color:var(--muted)}
 .deck-ask img{grid-column:2;grid-row:1 / 5;display:block;width:101px;height:101px;padding:6px;background:#fff;border:1.6px solid var(--rule);border-radius:12px}

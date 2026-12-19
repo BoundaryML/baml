@@ -1,13 +1,7 @@
-// root.TestCollector: collector for tests and testsets.
-// `registry` creates a TestCollector, runs every `TestFile` the package
-// declares against it, then reads collector.tests and collector.testsets.
-
 class TestRegistration {
     name: string,
     body: TestBody,
     runner: TestRunner?,
-    /// The static declaration this entry was registered from (see
-    /// `TestCollector.register_test_at`). Nested tests append their byte offset.
     site: string?,
 }
 
@@ -15,14 +9,9 @@ class TestSetRegistration {
     name: string,
     collector: TestSetBody,
     runner: TestSetRunner?,
-    /// The static declaration this entry was registered from (see
-    /// `TestCollector.register_test_set_at`). Nested testsets append their byte offset.
     site: string?,
 }
 
-/// Registration failures are structural discovery errors, not failed tests.
-/// Callers must let this typed error escape instead of converting it into a
-/// synthetic "(failed to expand)" leaf.
 class InvalidTestName {
     message: string,
 }
@@ -32,9 +21,6 @@ class TestCollector {
     source_site: string?,
     tests: TestRegistration[],
     testsets: TestSetRegistration[],
-    // How many registered names count as duplicates of each id, for tests
-    // and for testsets. Registration keeps them; editing `tests` or
-    // `testsets` directly does not.
     test_counts: map<string, int>,
     testset_counts: map<string, int>,
 
@@ -101,12 +87,6 @@ class TestCollector {
         }
     }
 
-    /// Compiler-only top-level registration entry points. The owner is derived
-    /// from the declaring file (`root` plus its BAML namespaces); nested items use
-    /// the compiler's nested methods above and inherit this canonical prefix. `site`
-    /// names the declaration statically (`<file key>#<index>`), so a caller can
-    /// keep a subset of declarations without knowing their runtime names (see
-    /// `TestRegistry.retain_sites`).
     function register_test_at(
         self,
         owner: string,
@@ -142,8 +122,6 @@ class TestCollector {
     }
 }
 
-/// (internal) `name` under `prefix`, the canonical id before any duplicate
-/// suffix. `kind` is "test" or "testset", for the error.
 function _qualified_test_name(kind: string, prefix: string, name: string) -> string {
     if (name.includes("::")) {
         throw InvalidTestName {
@@ -157,8 +135,6 @@ function _qualified_test_name(kind: string, prefix: string, name: string) -> str
     }
 }
 
-/// (internal) The id a registration takes when `count` earlier ones already
-/// count as duplicates of `full_name`: `name`, then `name#2`, `name#3`, ...
 function _numbered_test_name(full_name: string, count: int) -> string {
     if (count > 0) {
         full_name + "#" + string.from(count + 1)
@@ -167,9 +143,6 @@ function _numbered_test_name(full_name: string, count: int) -> string {
     }
 }
 
-/// (internal) Number `full_name` against `counts`, and count the id it takes.
-/// An id counts toward itself and toward its prefix before every `#`, so an
-/// explicit `name#x` is a duplicate of `name`.
 function _claim_test_name(counts: map<string, int>, full_name: string) -> string {
     let final_name = root._numbered_test_name(full_name, counts.get(full_name) ?? 0);
     let parts = final_name.split("#");
@@ -182,10 +155,6 @@ function _claim_test_name(counts: map<string, int>, full_name: string) -> string
     final_name
 }
 
-/// One source file's top-level `test` / `testset` blocks. The compiler
-/// declares one per file with tests, as a global of the declaring package,
-/// and lists them all in that package's `$tests`: `register` registers the
-/// file's blocks on the collector it is given.
 class TestFile {
     register: TestSetBody,
 
@@ -206,12 +175,6 @@ implement reflect._TestSource for TestFile {
     }
 }
 
-/// The tests `package` declares, unexpanded. The compiler lists a package's
-/// `TestFile`s in one global named `$tests`, in file order, declared in the
-/// namespace of the package's first test file; each listed registrar is run
-/// against one collector. A package with no tests has no list. Defaults
-/// to the program's root package, which is what a host that runs tests asks
-/// for.
 function registry(package: reflect.Package = reflect.Package.root()) -> TestRegistry {
     let collector = TestCollector.new("");
     let globals = package.globals();
@@ -229,10 +192,8 @@ function registry(package: reflect.Package = reflect.Package.root()) -> TestRegi
     TestRegistry.new(collector)
 }
 
-// --- Serialization wire types ---
-
 class SerializedTest {
-    type: string, // "test" | "lazyTestSet"
+    type: string,
     name: string,
 }
 
@@ -243,8 +204,6 @@ class SerializedTestSet {
 }
 
 type SerializedTestDef = SerializedTest | SerializedTestSet;
-
-// --- TestRegistry: wraps a TestCollector with lazy expansion state ---
 
 class TestRegistry {
     collector: TestCollector,
@@ -259,11 +218,6 @@ class TestRegistry {
         }
     }
 
-    /// Serialize registry to pure-data list for the UI.
-    /// Checks expansions map to determine lazy vs expanded for each testset.
-    ///
-    /// Tests are serialized before testsets by design — tests are leaf items,
-    /// testsets are containers.
     function serialize(self) -> SerializedTestDef[] {
         let items: SerializedTestDef[] = [];
         for (let t in self.collector.tests) {
@@ -293,17 +247,13 @@ class TestRegistry {
         return items;
     }
 
-    /// Find test by name in root collector, then recurse into expanded sub-registries.
     function run_test(self, name: string) -> TestReport {
-        // Check tests in this registry's collector
         for (let t in self.collector.tests) {
             if (t.name == name) {
                 return root._run_test(t.body, t.runner, root._default_test_timeout_ms());
             }
         }
-        // Recurse into expanded sub-registries
         for (let (let k, let sub) in self.expansions.entries()) {
-            // Check if the name could be in this sub-registry (segment-aware prefix match)
             if (name.starts_with(k + "::")) {
                 return sub.run_test(name);
             }
@@ -343,11 +293,6 @@ class TestRegistry {
         )
     }
 
-    /// CLI entry point: glob-filter in BAML, run (honoring testset runners), and
-    /// flatten into a tolerated-aware flat report the Rust driver prints directly.
-    ///   * no filters -> run_all (whole tree)
-    ///   * any filter -> glob the leaf names, then run the selection (parent runners
-    ///                   still apply to the selected subset)
     function run_filtered(
         self,
         profile_include: string[],
@@ -361,9 +306,6 @@ class TestRegistry {
         fail_fast: string,
         cutoff_ratio: float,
     ) -> FlatTestReport {
-        // Always discover the selected leaf IDs first. Besides supplying canonical
-        // console identities, this makes structural registration errors actionable
-        // even when the unfiltered execution path preserves run_all semantics.
         let selected_names = root._select_names_layered(
             self,
             profile_include,
@@ -391,17 +333,6 @@ class TestRegistry {
         flat
     }
 
-    /// Keep only the top-level registrations declared at one of `sites`, before
-    /// any testset is expanded. Incremental test selection (`baml test
-    /// --since REV --incremental`) uses this: it knows which declarations a change can
-    /// affect, but not the names they register at run time. Registration has
-    /// already run for every declaration, so names (including `#N` duplicate
-    /// suffixes) are the same as in an unpruned run.
-    ///
-    /// `known` is every site the selection analyzed. A registration without a
-    /// site, or with a site not in `known`, is one the selection could not see,
-    /// so it is kept. `known` is null only when nothing changed, and then only
-    /// `sites` (empty) is kept.
     function retain_sites(self, sites: string[], known: string[]?) -> null {
         let wanted: map<string, bool> = {};
         for (let s in sites) {
@@ -434,7 +365,6 @@ class TestRegistry {
         null
     }
 
-    /// CLI `--list` support: the selected leaf names, without running anything.
     function list_filtered(
         self,
         profile_include: string[],
@@ -451,7 +381,6 @@ class TestRegistry {
         )
     }
 
-    /// List selected leaves with their scheduling priorities.
     function list_filtered_ranked(
         self,
         profile_include: string[],
@@ -471,17 +400,13 @@ class TestRegistry {
         (names, priorities)
     }
 
-    /// Expand a lazy testset by name. Searches recursively through expanded
-    /// sub-registries so nested testsets can be expanded too.
     function expand_set(self, name: string) -> SerializedTestDef[] {
-        // Try root collector first
         for (let ts in self.collector.testsets) {
             if (ts.name == name) {
                 self._expand_testset_registry(ts);
                 return self.serialize();
             }
         }
-        // Search in expanded sub-registries using segment-aware prefix match
         for (let (let k, let sub) in self.expansions.entries()) {
             if (name.starts_with(k + "::")) {
                 return sub.expand_set(name);
@@ -498,10 +423,6 @@ class TestRegistry {
                 let sub_collector = TestCollector.new(ts.name);
                 sub_collector.source_site = ts.site;
                 (ts.collector)(sub_collector);
-                // `loading_time_ms` is an `int`, so narrowing the bigint millisecond
-                // count is declared fallible. An expansion would have to run for
-                // ~146 million years to leave `int`'s range; there is no honest
-                // duration to report if it somehow did.
                 let elapsed = start.elapsed().to_milliseconds().to_int() catch (_) {
                     baml.errors.InvalidArgument { message } => {
                         baml.sys.panic("testing: expansion duration: " + message)
@@ -554,11 +475,6 @@ function _testset_children_selected(
     }
     for (let ts in registry.collector.testsets) {
         let prefix = `${ts.name}::`;
-        // Select testsets by descendant match only. `names` holds leaf paths, and a
-        // testset contributes only "name::..." descendants — never a bare "name" — so
-        // an exact ts.name match can happen only when a same-named top-level `test`
-        // was selected (tests and testsets dedupe in separate collections, so the
-        // names can collide). Honoring that would wrongly run the whole testset.
         if (names.some((n) -> { n.starts_with(prefix) })) {
             children.push(
                 root._testset_child_selected(registry, ts, names, run, under_runner),
@@ -570,9 +486,6 @@ function _testset_children_selected(
     children
 }
 
-/// (internal) A test as a schedulable child. `under_runner`: some enclosing
-/// testset has a runner, which judges this test's failure as part of its own
-/// verdict, so the failure alone does not trigger `--fail-fast`.
 function _test_child(
     registration: TestRegistration,
     parent: string,
@@ -588,8 +501,6 @@ function _test_child(
     TestSetChild {
         name: name,
         run: () -> ChildReport {
-            // A custom runner can call `run` without asking `admit`: a test
-            // the cutoff has passed still does not start.
             if (!schedule.admits(priority)) {
                 return TestReport {
                     outcome: "skip",
@@ -628,9 +539,6 @@ function _testset_child(
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
-            // A custom runner can call `run` without asking `admit`: a
-            // testset the cutoff has passed does not expand or run its own
-            // runner.
             if (!schedule.admits(priority)) {
                 run.unreserve(ts.name);
                 return TestSetReport {
@@ -643,8 +551,6 @@ function _testset_child(
                     result_names: [],
                 };
             }
-            // A collector that throws has no children to signal, so the
-            // testset signals for it, as a runner signals its verdict.
             let expansion_failed = false;
             let report = root._run_testset(
                 root._testset_children(
@@ -663,8 +569,6 @@ function _testset_child(
                     root._expansion_error_report(ts.name)
                 },
             };
-            // Signal before releasing the reservation, so a waiting
-            // lower-priority child sees the raised cutoff.
             let signaled = root._signal_testset(
                 schedule,
                 priority,
@@ -697,9 +601,6 @@ function _testset_child_selected(
         test_run: run,
         is_container: true,
         run: () -> ChildReport {
-            // A custom runner can call `run` without asking `admit`: a
-            // testset the cutoff has passed does not expand or run its own
-            // runner.
             if (!schedule.admits(priority)) {
                 run.unreserve(ts.name);
                 return TestSetReport {
@@ -712,8 +613,6 @@ function _testset_child_selected(
                     result_names: [],
                 };
             }
-            // A collector that throws has no children to signal, so the
-            // testset signals for it, as a runner signals its verdict.
             let expansion_failed = false;
             let report = root._run_testset(
                 root._testset_children_selected(
@@ -733,8 +632,6 @@ function _testset_child_selected(
                     root._expansion_error_report(ts.name)
                 },
             };
-            // Signal before releasing the reservation, so a waiting
-            // lower-priority child sees the raised cutoff.
             let signaled = root._signal_testset(
                 schedule,
                 priority,
@@ -752,9 +649,6 @@ function _testset_child_selected(
     }
 }
 
-/// (internal) A testset with a runner is judged by its aggregate verdict: when
-/// that fails, and no enclosing runner judges it in turn (`signals`), the
-/// failure triggers `--fail-fast` at the testset's priority.
 function _signal_testset(
     schedule: _Schedule,
     priority: float,
@@ -781,7 +675,6 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
             let report: TestReport => report.outcome,
             let report: TestSetReport => report.outcome,
         };
-        // Cut off before it started: in no report, like a refused child.
         if (outcome == "skip") {
             continue;
         }
@@ -829,32 +722,14 @@ function _aggregate_reports(named_results: _NamedChildReport[]) -> TestSetReport
     }
 }
 
-/// (internal) One run's state, created by the run's entry point and passed
-/// down to every child it builds: the gate on concurrently RUNNING leaf test
-/// bodies, the per-test deadline, and the change-aware schedule. A test body
-/// that starts a run of its own gets a state, and so a budget, of its own.
-///
-/// A leaf acquires a slot BEFORE its body is spawned, so a gated test costs
-/// nothing (no VM thread, no watchdog timer) until a slot frees. A freed slot
-/// goes to the highest-priority waiting leaf, earliest first among equals, so
-/// `baml test --since` starts the most likely affected tests first across
-/// every testset, not only among siblings.
 class _TestRun {
-    // Free slots.
     free: int,
-    // Per-test deadline in milliseconds. Zero or negative means no deadline.
     timeout_ms: int,
     waiters: _Waiter[],
-    // Testsets spawned but not yet dispatching, by name, at their priority.
-    // A free slot does not go to a lower-priority leaf while one is pending:
-    // otherwise a top-level leaf takes it before a higher-priority testset
-    // has expanded far enough to ask. Cleared when anything beneath the
-    // testset is dispatched, and when it finishes.
     reserved: map<string, float>,
     schedule: _Schedule,
     leaf_parents: map<string, string>,
 
-    /// Wait for a slot for the leaf `name` at `priority`.
     function acquire(self, name: string, priority: float) -> null throws never {
         let me = _Waiter {
             priority: priority,
@@ -865,9 +740,6 @@ class _TestRun {
             self.waiters.push(me);
             self._grant()
         });
-        // Park briefly rather than spin. Only a waiting dispatcher polls, and
-        // there is at most one per currently-expanding testset, so the wakeup
-        // load is bounded by testset nesting, not by test count.
         while (!me.granted) {
             baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
         }
@@ -881,7 +753,6 @@ class _TestRun {
         })
     }
 
-    /// Hold free slots for the testset `name`, just spawned at `priority`.
     function reserve(self, name: string, priority: float) -> null throws never {
         baml.sync.atomic(self, () -> null {
             self._clear_ancestors(name);
@@ -890,8 +761,6 @@ class _TestRun {
         })
     }
 
-    /// Something beneath `name`'s ancestors is dispatching (`name` itself):
-    /// drop their reservations, which it satisfies.
     function clear(self, name: string) -> null throws never {
         if (self.reserved.length() == 0) {
             return null;
@@ -902,8 +771,6 @@ class _TestRun {
         })
     }
 
-    /// The testset `name` finished, or never started: drop its own
-    /// reservation.
     function unreserve(self, name: string) -> null throws never {
         if (self.reserved.length() == 0) {
             return null;
@@ -914,7 +781,6 @@ class _TestRun {
         })
     }
 
-    // Callers hold `atomic(self)`.
     function _clear_ancestors(self, name: string) -> null throws never {
         for (let key in self.reserved.keys()) {
             if (name.starts_with(key + "::")) {
@@ -926,9 +792,6 @@ class _TestRun {
         null
     }
 
-    // Hand free slots to the highest-priority waiters, earliest first among
-    // equals, while none is outranked by a pending reservation. Callers hold
-    // `atomic(self)`.
     function _grant(self) -> null throws never {
         let floor = -1.0;
         for (let p in self.reserved.values()) {
@@ -963,27 +826,17 @@ class _TestRun {
     }
 }
 
-/// (internal) A leaf waiting for a slot.
 class _Waiter {
     priority: float,
     granted: bool,
 }
 
-/// (internal) The run's change-aware schedule: each leaf's priority from
-/// `baml test --since`, and the `--fail-fast` cutoff. Priorities lie in
-/// [0, 1], so a cutoff of -1 admits everything and 2 admits nothing.
 class _Schedule {
     priorities: map<string, float>,
-    // "off" | "tiered" | "immediate"
     fail_fast: string,
-    // `tiered`: after a failure at priority p, children at or above
-    // `ratio * p` still start.
     ratio: float,
     cutoff: float,
 
-    /// A leaf's priority by its full name. 0 for a name the change analysis
-    /// never saw (one only known at run time), so it starts last and is cut
-    /// first.
     function priority_of(self, name: string, site: string?) -> float {
         if (self.priorities.length() == 0) {
             return 0.0;
@@ -996,14 +849,11 @@ class _Schedule {
         if let p: float = self.priorities.get(name) {
             return p;
         }
-        // A repeated name registers as `name#<n>`.
         if let at: int = name.last_index_of("#") {
             if let p: float = self.priorities.get(name.slice(0, at)) {
                 return p;
             }
         }
-        // A name computed at run time: the change analysis files it under a
-        // pattern with a `*` segment (`root::*::inner`).
         let best = 0.0;
         for (let key in self.priorities.keys()) {
             if (key.includes("*") && root._pattern_matches(key, name, false)) {
@@ -1020,9 +870,6 @@ class _Schedule {
         best
     }
 
-    /// A testset's priority: its strongest leaf's, counting leaves filed
-    /// under a computed (`*`) segment. Never the exact entry for `name`,
-    /// which is a test's when a test shares the testset's name.
     function testset_priority_of(self, name: string, site: string?) -> float {
         if let key: string = site {
             if let p: float = self.priorities.get("@set:" + key) {
@@ -1048,13 +895,10 @@ class _Schedule {
         best
     }
 
-    /// Whether a child at `priority` may still start.
     function admits(self, priority: float) -> bool {
         priority >= self.cutoff
     }
 
-    /// A failure at `priority`: raise the cutoff. With no priorities, `tiered`
-    /// has nothing to rank by and stops like `immediate`.
     function signal(self, priority: float) -> null throws never {
         if (self.fail_fast == "off") {
             return null;
@@ -1075,10 +919,6 @@ class _Schedule {
     }
 }
 
-/// (internal) Whether the change analysis's id `pattern` names the runtime id
-/// `name`: segment by segment (`::`), where `*` stands for any one computed
-/// name and `x` also matches a repeat `x#<n>`. With `beneath`, `pattern` need
-/// only extend `name` (a leaf beneath the testset `name`).
 function _pattern_matches(pattern: string, name: string, beneath: bool) -> bool {
     let want = pattern.split("::");
     let have = name.split("::");
@@ -1100,7 +940,6 @@ function _pattern_matches(pattern: string, name: string, beneath: bool) -> bool 
     true
 }
 
-/// (internal) A schedule from the CLI's parallel priority arrays.
 function _schedule(names: string[], values: float[], fail_fast: string, ratio: float) -> _Schedule {
     let priorities: map<string, float> = {};
     let i = 0;
@@ -1120,16 +959,10 @@ function _schedule(names: string[], values: float[], fail_fast: string, ratio: f
     }
 }
 
-/// (internal) The per-test deadline when the caller does not choose one: 5 minutes.
 function _default_test_timeout_ms() -> int {
     300000
 }
 
-/// (internal) A run admitting `max_concurrency` leaves at once, each with a
-/// `timeout_ms` deadline. A zero or negative `max_concurrency` means "no
-/// explicit budget": fall back to a bound that keeps a pathological fan-out
-/// from creating thousands of live VM threads while staying above any real
-/// machine's core count (the CLI always passes an explicit budget).
 function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
     let capacity = if (max_concurrency > 0) {
         max_concurrency
@@ -1148,20 +981,12 @@ function _test_run(max_concurrency: int, timeout_ms: int) -> _TestRun {
 
 function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throws never {
     let futures: baml.future.Future<_NamedChildReport, never>[] = [];
-    // Highest priority first; stable, so without `--since` (every priority 0)
-    // children start in registration order.
     let ordered = children
         .slice(0, children.length())
         .sort_by_key((child: TestSetChild) -> float { 0.0 - child.priority });
     for (let child in ordered) {
         let run = child.test_run;
-        // A child `--fail-fast` has cut off is left out of the report. Each
-        // check runs only once the child holds its place in the shared order
-        // (a reservation, or a slot): `admit` releases the parent testset's
-        // reservation, and doing that first would let a lower-priority leaf
-        // already waiting elsewhere take the slot this child is owed.
         if (child.is_container) {
-            // Without priorities there is no order to hold a place in.
             if (run.schedule.priorities.length() > 0) {
                 run.reserve(child.name, child.priority)
             } else {
@@ -1171,40 +996,27 @@ function _run_children_parallel(children: TestSetChild[]) -> TestSetReport throw
                 run.unreserve(child.name);
                 continue;
             }
-            // Containers only spawn and await; admitting them freely cannot
-            // oversubscribe the machine, and gating them could deadlock the
-            // slots their own leaves need.
             futures.push(spawn { (child.name, (child.run)()) })
         } else {
-            // Already cut off: skip without waiting for a slot.
             if (!run.schedule.admits(child.priority)) {
                 continue;
             }
-            // Acquire on the dispatcher, before the spawn exists: the whole
-            // point is that an inadmissible leaf has no thread yet.
             run.acquire(child.name, child.priority);
-            // The cutoff may have risen while this leaf waited for a slot.
             if (!(child.admit)()) {
                 run.release();
                 continue;
             }
             futures.push(spawn {
                 let named = (child.name, (child.run)());
-                // `run` is total: a leaf is `run_test`, whose runner arm
-                // catches middleware panics precisely so this release is
-                // reached on every outcome.
                 run.release();
                 named
             })
         }
     }
-    // No catch: the children's bodies cannot throw, so the futures are
-    // `Future<_NamedChildReport, never>` and awaiting them is infallible.
     let named_results = await baml.future.all(futures);
     root._aggregate_reports(named_results)
 }
 
-/// (internal) Run a test body once, turning every way it can end into a report.
 function _run_body(body: TestBody) -> RunReport throws never {
     {
         body();
@@ -1245,13 +1057,6 @@ function _run_body(body: TestBody) -> RunReport throws never {
     }
 }
 
-/// (internal) Run a single test with error handling and optional runner middleware.
-/// With a positive `timeout_ms` the body runs in a task of its own, raced
-/// against that deadline (the CLI defaults it to 5 minutes and
-/// `--test-timeout` overrides): a hung test (a stalled network read, a
-/// deadlocked await) becomes a FAIL with a "timed out" message instead of
-/// hanging the whole run. A non-positive value means no deadline: the body is
-/// called directly, in this task, with no spawn, timer, race or cancellation.
 function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> TestReport {
     let base_run: TestReportThunk = () -> TestReport {
         let start = baml.time.Instant.now();
@@ -1259,10 +1064,6 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
             let work: baml.future.Future<RunReport, never> = spawn { root._run_body(body) };
             let timer: baml.future.Future<RunReport, never> = spawn {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(timeout_ms));
-                // Read before the race cancels the body: where it is stuck,
-                // and every task it is waiting on. Guard with `catch_all_panics`
-                // so native/non-host runtimes that panic with `HostUnavailable`
-                // still surface the timeout message.
                 let report = baml.future._task_report(work._id()) catch_all_panics (_) {
                     _ => "",
                 };
@@ -1276,9 +1077,6 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
                         + stuck,
                 }
             };
-            // `race` cancels the loser when one side settles, so a timed-out
-            // body is actively cancelled and a finished test's timer does not
-            // linger.
             (await baml.future.race([work, timer])) catch_all (e) {
                 _ => {
                     RunReport {
@@ -1291,8 +1089,6 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
         } else {
             root._run_body(body)
         };
-        // `duration_ms` is an `int`; see the note in expand_testset_registry for
-        // why narrowing the bigint millisecond count cannot fail here.
         let duration = start.elapsed().to_milliseconds().to_int() catch (_) {
             baml.errors.InvalidArgument { message } => {
                 baml.sys.panic("testing: test duration: " + message)
@@ -1312,10 +1108,6 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
     match (runner) {
         null => base_run(),
         let r: TestRunner => {
-            // Runner middleware is user code with no totality contract of its
-            // own. Catching here is what makes `run_test` total: a panicking
-            // runner becomes a failed report, never a throw that escapes the
-            // leaf's task.
             {
                 let wrapped: TestReportThunk = r(base_run);
                 wrapped()
@@ -1337,11 +1129,6 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
     }
 }
 
-/// (internal) Run all children of a testset with optional runner middleware.
-///
-/// A custom `TestSetRunner` receives the children as a plain closure and runs
-/// them however it likes. The built-in runners are sequential (inherently
-/// capped) or share the run's slots (`PassRate`).
 function _run_testset(children: TestSetChild[], runner: TestSetRunner?) -> TestSetReport {
     match (runner) {
         null => root._run_children_parallel(children),
@@ -1349,35 +1136,18 @@ function _run_testset(children: TestSetChild[], runner: TestSetRunner?) -> TestS
     }
 }
 
-// ---------------------------------------------------------------------------
-// CLI runner: BAML-side glob filtering, name collection, and tolerated-aware
-// flattening (run_filtered / list_filtered). The Rust driver passes raw
-// include/exclude patterns and prints the returned FlatTestReport directly.
-// ---------------------------------------------------------------------------
-
-/// (internal) The report for a testset that errored (e.g. its generator threw or panicked
-/// during expansion): one error with no per-leaf detail.
 function _expansion_error_report(name: string) -> TestSetReport {
     TestSetReport {
         outcome: "error",
         passed: 0,
         failed: 1,
         total: 1,
-        // Canonically nested under the testset so filters can still select/exclude
-        // it. The catch in testset_child(_selected) routes
-        // runner/execution panics here too — not just expansion failures — so the
-        // label stays generic ("testset error") rather than claiming an expansion
-        // failure specifically. (collect_subtree_names_layered, which is purely an expansion
-        // step, keeps the more precise "failed to expand".)
         failed_names: [name + "::(testset error)"],
         results: [],
         result_names: [],
     }
 }
 
-/// (internal) Match a CLI selector against a canonical test id. Plain selectors are
-/// case-sensitive substrings. A selector containing '*' is an anchored glob
-/// where '*' matches any run of characters (including '::').
 function _glob_match(subject: string, pattern: string) -> bool {
     let parts = pattern.split("*");
     let n = parts.length();
@@ -1420,8 +1190,6 @@ function _any_pattern_matches(pats: string[], canonical_id: string) -> bool {
     false
 }
 
-/// (internal) Replicates TestFilter::includes: exclude wins; with includes present only
-/// included leaves are selected; with no includes everything not excluded is.
 function _leaf_selected(name: string, include: string[], exclude: string[]) -> bool {
     if (root._any_pattern_matches(exclude, name)) {
         return false;
@@ -1432,9 +1200,6 @@ function _leaf_selected(name: string, include: string[], exclude: string[]) -> b
     root._any_pattern_matches(include, name)
 }
 
-/// (internal) Apply a profile and an explicit CLI layer independently. This is deliberately
-/// not equivalent to concatenating their include arrays: profile AND CLI is the
-/// contract, while includes within either layer remain OR.
 function _leaf_selected_layered(
     name: string,
     profile_include: string[],
@@ -1446,19 +1211,12 @@ function _leaf_selected_layered(
         && root._leaf_selected(name, cli_include, cli_exclude)
 }
 
-/// (internal) A trailing-star exclusion that matches the canonical descendant prefix proves
-/// that every leaf below a lazy testset is excluded. This intentionally handles
-/// only the provable/common case and otherwise expands conservatively.
 function _subtree_excluded(prefix: string, excludes: string[]) -> bool {
     let descendant_prefix = prefix + "::";
     for (let pattern in excludes) {
-        // A plain substring already present in the descendant prefix will be
-        // present in every leaf below it.
         if (pattern.index_of("*") == null && descendant_prefix.index_of(pattern) != null) {
             return true;
         }
-        // Matching the descendant prefix with a trailing-star glob proves every
-        // possible suffix is excluded. This includes `*` and `root*`.
         if (pattern.ends_with("*") && root._glob_match(descendant_prefix, pattern)) {
             return true;
         }
@@ -1466,10 +1224,6 @@ function _subtree_excluded(prefix: string, excludes: string[]) -> bool {
     false
 }
 
-/// (internal) Whether an include selector could match at least one leaf below `prefix`.
-/// A plain substring can always occur in a future leaf name, so it expands
-/// conservatively. For an explicit glob, the literal portion before the first
-/// `*` must be compatible with the canonical descendant prefix.
 function _pattern_may_match_descendant(pattern: string, prefix: string) -> bool {
     let descendant_prefix = prefix + "::";
     match (pattern.index_of("*")) {
@@ -1496,8 +1250,6 @@ function _subtree_may_be_selected(prefix: string, include: string[], exclude: st
     false
 }
 
-/// (internal) Glob-filter the registry while traversing it. Profile-excluded lazy subtrees
-/// are pruned before their executable testset collectors are invoked.
 function _select_names_layered(
     registry: TestRegistry,
     profile_include: string[],
@@ -1520,8 +1272,6 @@ function _select_names_layered(
         }
     }
     for (let ts in registry.collector.testsets) {
-        // Each filter layer narrows independently. If either layer proves the
-        // subtree cannot contribute a selected leaf, do not execute its collector.
         if (
             root._subtree_may_be_selected(ts.name, profile_include, profile_exclude)
                 && root._subtree_may_be_selected(ts.name, cli_include, cli_exclude)
@@ -1542,8 +1292,6 @@ function _select_names_layered(
     out
 }
 
-// Discovery expanded the selected testsets, including those cut off before
-// execution. Read the cached registrations without invoking collectors again.
 function _collect_priorities(
     registry: TestRegistry,
     schedule: _Schedule,
@@ -1615,7 +1363,6 @@ function _collect_subtree_names_layered(
     }
 }
 
-/// (internal) Leaf tallies split into hard failures vs. runner-tolerated failures.
 class _LeafCounts {
     passed: int,
     failed: int,
@@ -1627,17 +1374,11 @@ class _LeafIdentities {
     passed: string[],
     failed: string[],
     tolerated: string[],
-    // Durations in milliseconds, parallel to the arrays above; `-1` for a
-    // leaf with no measured run. Left EMPTY by the fallback classifiers,
-    // which have names but no reports.
     passed_ms: int[],
     failed_ms: int[],
     tolerated_ms: int[],
 }
 
-/// (internal) Classify each leaf in a child-report list as passed / hard-failed /
-/// tolerated. A failing leaf is tolerated iff some enclosing testset's runner
-/// passed (tolerated_by_parent flows down). Replaces the Rust extract_leaf_summary.
 function _count_leaves(results: ChildReport[], tolerated_by_parent: bool) -> _LeafCounts {
     let passed = 0;
     let failed = 0;
@@ -1710,10 +1451,6 @@ function _count_leaves(results: ChildReport[], tolerated_by_parent: bool) -> _Le
     }
 }
 
-/// (internal) Flatten a whole-tree or selected-run TestSetReport into the CLI flat report.
-/// Aggregate outcome is preserved (honoring testset runners); counts split hard
-/// vs tolerated failures; failed_names are the report's (hard) failed names; and
-/// failure messages are gathered from every failing run.
 function _flatten_with_tolerated(
     report: TestSetReport,
     selected_names: string[],
@@ -1749,10 +1486,6 @@ function _flatten_with_tolerated(
         tolerated_ms: [],
     };
     root._collect_leaf_identities(report, top_tolerated, selected_names, executed);
-    // Built-in reports carry names parallel to their executed child results.
-    // Custom runners written before result_names existed may not; fall back to
-    // selection/failure correlation only when the executed partition cannot
-    // account for the leaf counts.
     let identities = if (
         executed.passed.length() == counts.passed
             && executed.failed.length() == counts.failed
@@ -1762,9 +1495,6 @@ function _flatten_with_tolerated(
     } else if (selected_names.length() == counts.total) {
         root._classify_selected_names(selected_names, report.failed_names, all_failed_names)
     } else {
-        // An older custom runner may execute only part of the selection without
-        // returning result_names. In that case the aggregate counts remain valid,
-        // but assigning the unexecuted names would fabricate PASS identities.
         _LeafIdentities {
             passed: [],
             failed: [],
@@ -1774,9 +1504,6 @@ function _flatten_with_tolerated(
             tolerated_ms: [],
         }
     };
-    // A testset runner can fail the aggregate without marking any child
-    // failed. That verdict counts as one failure, so a failed run never
-    // reports "0 failed".
     let verdict_failures = if (report.outcome != "pass" && counts.failed == 0) {
         1
     } else {
@@ -1799,7 +1526,6 @@ function _flatten_with_tolerated(
         skipped_names_known: true,
         priorities: {},
     };
-    // Before the verdict failure, which has no leaf name of its own.
     let skipped_names = root._skipped_names(flat, selected_names);
     flat.skipped_names_known = skipped_names != null;
     flat.skipped_names = skipped_names ?? [];
@@ -1808,9 +1534,6 @@ function _flatten_with_tolerated(
     flat
 }
 
-/// (internal) The selected leaves that appear nowhere in `flat`: never run.
-/// Null when `flat`'s identities do not account for every counted leaf (an
-/// older custom runner), since then a missing name proves nothing.
 function _skipped_names(flat: FlatTestReport, selected_names: string[]) -> string[]? {
     let reported =
         flat.passed_names.length() + flat.failed_names.length() + flat.tolerated_names.length();
@@ -1949,8 +1672,6 @@ function _collect_leaf_identities(
     }
 }
 
-/// (internal) Collect failures from every nested report, including failures hidden from a
-/// parent aggregate because a testset runner tolerated them.
 function _collect_all_failed_names(report: TestSetReport, out: string[]) -> void {
     for (let name in report.failed_names) {
         if (!root._name_in(name, out)) {
@@ -1965,8 +1686,6 @@ function _collect_all_failed_names(report: TestSetReport, out: string[]) -> void
     }
 }
 
-/// (internal) Gather failure messages from every failing run of every leaf, recursing into
-/// nested testsets.
 function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
     for (let r in results) {
         match (r) {
@@ -1986,8 +1705,6 @@ function _collect_leaf_messages(results: ChildReport[], out: string[]) -> void {
     }
 }
 
-/// (internal) Whether `retain_sites` keeps a registration declared at `site`:
-/// it was selected, or the selection did not analyze it.
 function _site_retained(
     site: string?,
     wanted: map<string, bool>,

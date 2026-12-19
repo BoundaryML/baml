@@ -1,11 +1,3 @@
-// Roundtrip coverage for `baml_sdk.lists` — list Ty variants.
-//
-// Port of python_pydantic2/type_shapes/customizable/roundtrip_tests/
-// test_lists.py — same test names, cases, inputs, assertions.
-//
-// java-port note: for the union-shaped elements below, see TestUnions.java
-// for the generic-family shape (`(int | string)` -> `Union2<Long, String>`,
-// int = Arm0, string = Arm1) this port assumes.
 package roundtrip_tests;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,18 +18,11 @@ class TestLists {
 
     @Test
     void test_lists_round_trip_empty_list() {
-        // Regression for Bug A (35b), fixed by `SetInParent()` on the
-        // `list_value` oneof arm in proto.py: an empty list used to encode
-        // as an unset oneof, which the engine read as null and returned as
-        // `None`.
         assertEquals(List.of(), Fns.round_trip_ints(List.of()));
     }
 
     @Test
     void test_lists_round_trip_optional_strings() {
-        // java-port note: `List.of` rejects null elements; `Arrays.asList`
-        // permits them and is used wherever a list literal carries a
-        // `null` element.
         List<String> xs = Arrays.asList("a", null, "b");
         assertEquals(xs, Fns.round_trip_optional_strings(xs));
     }

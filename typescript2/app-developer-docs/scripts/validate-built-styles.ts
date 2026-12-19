@@ -6,8 +6,6 @@ import { z } from 'zod';
 
 import { validateBuiltStyles } from '../lib/built-styles';
 
-// Book preferences use request-time cookies. Inspect actual production HTML,
-// including the stylesheet links Next emits, rather than assuming a static export.
 const directory = resolve(import.meta.dirname, '..');
 const app = next({ dev: false, dir: directory });
 await app.prepare();

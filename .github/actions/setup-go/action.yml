@@ -5,7 +5,6 @@ inputs:
   go-version:
     description: "Go version to install"
     required: false
-    # Includes crypto/x509 distrust of the compromised eMudhra intermediates.
     default: "1.26.10"
   cache:
     description: "Enable Go module caching"

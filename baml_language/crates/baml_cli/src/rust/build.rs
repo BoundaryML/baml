@@ -1,12 +1,3 @@
-//! Compiles the Rust that one program needs into one library file.
-//!
-//! `.baml/rust/program/<id>/` is a small Cargo workspace of its own, with one
-//! crate that depends on the connectors of each package. It is not part of the
-//! user's workspace, so it gets copies of the `[profile]` and `[patch]` sections
-//! and of the `Cargo.lock`. Next to it is an empty crate that depends on all
-//! packages of the project, so that all programs can use the same compiled
-//! [`libraries`](super::libraries).
-
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -33,8 +24,6 @@ use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
 };
 
-/// Compiles `packages` for a program whose root package has its home at `home`.
-/// `all` also has the packages that only their Rust uses.
 pub(crate) fn build(
     packages: &[RustPackage],
     all: &[RustPackage],
@@ -47,11 +36,8 @@ pub(crate) fn build(
     let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
-    // Two builds of one program write the same crate and lockfiles. Cargo locks
-    // only what it compiles.
     let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
-    // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
         RustDirs::of(home).versions()
     } else {
@@ -82,9 +68,6 @@ pub(crate) fn build(
         NativeBuildProfile::Dev => "dev",
         NativeBuildProfile::Release => "release",
     };
-    // A package that is not for wasm can ask for features that do not compile
-    // there, such as the network of `tokio`. Those must not get into a program
-    // without that package.
     let can_share =
         triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
     let command = |share_features: bool| {
@@ -113,8 +96,6 @@ pub(crate) fn build(
         )
     };
     let mut output = run(can_share)?;
-    // Some `build.rs` scripts run a nightly Cargo, which then also believes that
-    // it is another one.
     if can_share && !output.status.success() && output::build_script_failed(&output.stderr) {
         output = run(false)?;
     }
@@ -146,7 +127,6 @@ pub(crate) fn build(
     Ok(compiled.link)
 }
 
-/// Runs `cargo check` on the Rust that the users of `packages` wrote.
 pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions) -> Result<()> {
     if packages.is_empty() {
         return Ok(());
@@ -160,8 +140,6 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     let command = || {
         let mut command = cargo.command(&home.dir);
         command.args(["check", "--quiet"]);
-        // What `baml test --native` compiles for this computer can be used
-        // again, and the other way round.
         shared_args(&mut command, &home.dir, "dev", &host, &profiles);
         if console::colors_enabled_stderr() {
             command.args(["--color", "always"]);
@@ -192,35 +170,24 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     Ok(())
 }
 
-/// The package's own crate for `cargo --package`. Its name alone could also mean
-/// a library that it uses.
 fn package_id(package: &RustPackage) -> Result<String> {
     let url = url::Url::from_file_path(&package.dir)
         .map_err(|()| anyhow!("{} is not an absolute path", package.dir.display()))?;
     Ok(format!("path+{url}#{}", package.crate_name))
 }
 
-/// The crates of all packages that the project uses, so that every command has
-/// the same settings for them.
 fn user_crates(members: &Members, project: &Home) -> BTreeSet<String> {
     let outside = project.outside().iter().map(OutsidePackage::crate_name);
     members.own().map(str::to_owned).chain(outside).collect()
 }
 
-// ── The program crate ────────────────────────────────────────────────────────
-
-/// The crate that everything is packed into.
 struct Program {
     dir: PathBuf,
-    /// Its `[profile]`.
     profiles: toml::Table,
-    /// Has the id too, because Cargo puts the libraries of all programs in one
-    /// folder and other programs may be built at the same time.
     name: String,
 }
 
 impl Program {
-    /// Writes the crate for this combination of packages.
     fn write(
         packages: &[RustPackage],
         home: &Path,
@@ -231,7 +198,6 @@ impl Program {
         strict: bool,
     ) -> Result<Self> {
         check_names(packages)?;
-        // The same packages in another order are the same program.
         let mut connectors: Vec<PathBuf> = packages.iter().map(RustPackage::connectors).collect();
         connectors.sort();
         let mut id = Sha256::new();
@@ -240,7 +206,6 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        // Two platforms can be built at the same time, each with its own lockfile.
         id.update(triple);
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
@@ -285,8 +250,6 @@ impl Program {
         write_inside(home, &program.dir.join(CARGO_TOML), &file)?;
         write_inside(home, &program.dir.join("src").join(LIB_RS), &code)?;
 
-        // Nothing compiles this one. Cargo refuses two crates with the same name
-        // and version, and a user's crate can have any name, so it has the id too.
         let folder = program.dir.join("every_package");
         let name = format!("baml_every_package_{id}");
         let mut file = toml::toml! {
@@ -323,10 +286,6 @@ fn check_names(packages: &[RustPackage]) -> Result<()> {
     Ok(())
 }
 
-/// What every command of baml passes to Cargo for the Rust of the project at
-/// `home`, so that Cargo can use what another one compiled: `build.rs`
-/// scripts run once. Cargo uses again only what it compiled with the same
-/// settings, for the same target.
 fn shared_args(
     command: &mut Command,
     home: &Path,
@@ -342,12 +301,8 @@ fn shared_args(
     command
         .args(["--profile", profile, "--target", triple, "--target-dir"])
         .arg(RustDirs::of(home).target())
-        // Native runtimes catch Rust panics; the wasm runtime is built with
-        // `panic = "abort"`, and Rust linked with it has to match.
         .args(["--config", &format!("profile.{profile}.panic=\"{panic}\"")])
         .args(["--config", &format!("profile.{profile}.lto=false")]);
-    // The settings of each crate in [`profiles`]. Only the program's own
-    // `Cargo.toml` has them.
     let packages = profiles
         .get(profile)
         .and_then(|settings| settings.get("package"))
@@ -361,8 +316,6 @@ fn shared_args(
     }
 }
 
-/// The user's profiles, where libraries have no debug info and no incremental
-/// cache unless they say so. Both take a lot of disk space.
 fn profiles(own: Option<&toml::Value>, user_crates: &BTreeSet<String>) -> Result<toml::Table> {
     let mut profiles = match own {
         Some(profiles) => profiles
@@ -383,7 +336,6 @@ fn profiles(own: Option<&toml::Value>, user_crates: &BTreeSet<String>) -> Result
     Ok(profiles)
 }
 
-/// The table at `key`, which is created if it is missing.
 fn subtable<'t>(table: &'t mut toml::Table, key: &str) -> Result<&'t mut toml::Table> {
     table
         .entry(key)
@@ -392,7 +344,6 @@ fn subtable<'t>(table: &'t mut toml::Table, key: &str) -> Result<&'t mut toml::T
         .with_context(|| format!("`{key}` in `[profile]` is not a table"))
 }
 
-/// `[patch]`, for a `Cargo.toml` in another folder.
 fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
     let mut patch = patch.clone();
     let sources = patch.as_table_mut().into_iter().flatten();
@@ -405,7 +356,6 @@ fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
     patch
 }
 
-/// Says which of the packages in an error are not the user's to fix.
 fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     let stderr = stderr.replace('\\', "/");
     let is_named = |package: &&RustPackage| {
@@ -422,8 +372,6 @@ fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     outside.collect()
 }
 
-/// The text of the project's `Cargo.lock`, with every library that its packages
-/// use.
 fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
@@ -437,8 +385,6 @@ fn project_lockfile(
     read(&home.join(CARGO_LOCK))
 }
 
-/// Makes the program use the library versions in `versions`, the text of the
-/// project's `Cargo.lock`.
 fn lock_program(
     cargo: &Cargo,
     home: &Path,
@@ -448,8 +394,6 @@ fn lock_program(
 ) -> Result<()> {
     copy_lockfile(versions, program)?;
     if locked {
-        // The copy never has the program's own crates at first, so `--locked`
-        // works only after Cargo has added them. Nothing else may be new.
         complete_lockfile(cargo, program, false)?;
         let added = added_libraries(versions, &read(&program.join(CARGO_LOCK))?)?;
         if !added.is_empty() {
@@ -463,8 +407,6 @@ fn lock_program(
     Ok(())
 }
 
-/// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
-/// Cargo cannot write it, because there is no `Cargo.toml` for it.
 fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String> {
     let path = home.join(CARGO_LOCK);
     let before = if path.is_file() {
@@ -477,8 +419,6 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
     if home.join(CARGO_TOML).is_file() {
-        // The lockfile is of something else, so baml leaves it alone. It still
-        // has to have every library for `--locked`.
         let added = added_libraries(&before, &after)?;
         if locked && !added.is_empty() {
             let more = match added.len() {
@@ -507,8 +447,6 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     Ok(after)
 }
 
-/// A lockfile without the crates that are folders, such as those that baml
-/// writes.
 fn only_libraries(lockfile: &str) -> String {
     const PACKAGE: &str = "[[package]]\n";
     let mut parts = lockfile.split(PACKAGE);
@@ -524,8 +462,6 @@ fn only_libraries(lockfile: &str) -> String {
     libraries
 }
 
-/// Adds what is missing to the `Cargo.lock` in `dir`, as Cargo would in a build.
-/// With `locked`, stops if anything is.
 fn complete_lockfile(cargo: &Cargo, dir: &Path, locked: bool) -> Result<()> {
     let command = || {
         let mut command = cargo.command(dir);
@@ -546,8 +482,6 @@ fn complete_lockfile(cargo: &Cargo, dir: &Path, locked: bool) -> Result<()> {
     Ok(())
 }
 
-/// Starts the program's `Cargo.lock` with `versions`, the project's. Cargo adds
-/// the program's own crates to it, so what was copied is remembered next to it.
 fn copy_lockfile(versions: &str, program: &Path) -> Result<()> {
     let lockfile = program.join(CARGO_LOCK);
     let copied = program.join("copied.lock");
@@ -558,8 +492,6 @@ fn copy_lockfile(versions: &str, program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The downloaded libraries in the lockfile `program` that are not the same in
-/// the lockfile `project`.
 fn added_libraries(project: &str, program: &str) -> Result<Vec<String>> {
     let libraries = |lockfile: &str| -> Result<Vec<[String; 4]>> {
         let lockfile: toml::Table = lockfile.parse().context("cannot read a `Cargo.lock`")?;
@@ -583,10 +515,6 @@ fn added_libraries(project: &str, program: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-// ── Other platforms ──────────────────────────────────────────────────────────
-
-/// Links build scripts' test programs for `triple` with baml's own linker,
-/// unless the user has chosen one.
 fn set_linker(command: &mut Command, triple: &str) {
     let name = format!("{}_LINKER", cargo_target_env_prefix(triple));
     if native_link::non_empty_os_var(&name).is_none()
@@ -597,8 +525,6 @@ fn set_linker(command: &mut Command, triple: &str) {
     }
 }
 
-/// Compute Cargo's target-specific env var prefix for `target_triple`, e.g.
-/// `x86_64-unknown-linux-musl` -> `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL`.
 fn cargo_target_env_prefix(target_triple: &str) -> String {
     format!(
         "CARGO_TARGET_{}",

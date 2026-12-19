@@ -1,26 +1,3 @@
-/// Copy-on-write heap box for recursive struct fields.
-///
-/// A Swift struct cannot directly contain itself (`struct Node { var
-/// next: Node? }` has infinite size — `Optional` stores its wrapped
-/// value inline). BAML's recursive classes (`IntBinaryTree`, mutual
-/// A/B recursion, larger SCCs) therefore box their cycle-forming
-/// fields:
-///
-/// ```swift
-/// public struct IntBinaryTree: Equatable {
-///     public var value: Int
-///     @BamlIndirect public var left: IntBinaryTree?
-///     @BamlIndirect public var right: IntBinaryTree?
-/// }
-/// ```
-///
-/// `sdkgen_swift` applies the wrapper automatically to any field whose
-/// (optional-stripped) class type can reach the containing class
-/// through direct (non-List/Map) references. List/Map fields never
-/// need it — their storage is already heap-allocated.
-///
-/// The box copies on write, so value semantics are preserved: mutating
-/// a copy never shows through the original.
 @propertyWrapper
 public struct BamlIndirect<Value> {
     private final class Box {
@@ -60,6 +37,4 @@ extension BamlIndirect: Hashable where Value: Hashable {
     }
 }
 
-// The box is only ever mutated through CoW `wrappedValue.set`, which
-// enforces unique ownership before writing.
 extension BamlIndirect: @unchecked Sendable where Value: Sendable {}

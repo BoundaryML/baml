@@ -1,8 +1,3 @@
-//! bridge_typescript - napi-rs Node.js bindings for BAML using bex_engine.
-//!
-//! This crate provides the same API surface as `bridge_python`
-//! but powered by napi-rs instead of PyO3.
-
 #[cfg_attr(
     test,
     expect(
@@ -48,10 +43,6 @@ fn init() {
         eprintln!("failed to register BAML Node.js bridge: {error}");
     }
 
-    // Wire the bridge_cffi C entry points to this bridge's per-process
-    // Node host-value registry. First-call-wins inside bridge_cffi, so
-    // repeated module loads (rare under napi-rs, which loads each addon
-    // once per Node process) are harmless.
     bridge_cffi::register_host_dispatch_v2(host_value::host_dispatch_callback);
     bridge_cffi::register_host_release_callback(host_value::host_release_callback);
 }
@@ -72,10 +63,6 @@ pub fn get_bridge_runtime_version() -> &'static str {
 }
 
 #[napi(js_name = "shutdownRuntime")]
-/// Finalize the SDK lifetime, drain work and finish telemetry delivery.
-/// Repeated calls are harmless; the OS process's exit outcome remains unknown.
-/// BAML calls made afterwards fail. Runs automatically on `beforeExit`; await
-/// it yourself before `process.exit()` or other early exits.
 pub async fn shutdown_runtime() -> napi::Result<()> {
     bridge_cffi::shutdown_runtime(None)
         .await

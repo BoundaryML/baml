@@ -98,7 +98,6 @@ func Setup() *Tree {
 	return &Tree{doc: doc, users: list.([]any)}
 }
 
-// path follows the `.field` and `[index]` steps of a jq-style selector.
 func path(j any, selector string) (any, error) {
 	current := j
 	i := 0
@@ -143,7 +142,6 @@ func path(j any, selector string) (any, error) {
 
 var errDecode = errors.New("does not decode")
 
-// encoding/json parses every number of an untyped document as a float64.
 func toInt(v any) (int, error) {
 	f, ok := v.(float64)
 	if !ok || f != math.Trunc(f) {

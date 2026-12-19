@@ -1,7 +1,5 @@
 "use client";
 
-// A member's GitHub picture, from their login: GitHub serves every account's at github.com/<login>.png.
-// If it cannot load, the member's initial in a colored circle, as BEP comments show authors.
 import { useEffect, useRef, useState } from "react";
 import { Bot } from "lucide-react";
 import { KNOWN_AGENTS, agentName } from "../../../convex/bcsAgents";
@@ -23,7 +21,6 @@ type Size = keyof typeof SIZES;
 export function GitHubAvatar({ login, size = "md" }: { login: string; size?: Size }) {
   const [failed, setFailed] = useState(false);
   const image = useRef<HTMLImageElement>(null);
-  // An image that failed before React attached onError (during hydration) reports nothing: check.
   useEffect(() => {
     const element = image.current;
     if (element?.complete && element.naturalWidth === 0) setFailed(true);
@@ -43,7 +40,6 @@ export function GitHubAvatar({ login, size = "md" }: { login: string; size?: Siz
     );
   }
   return (
-    // A plain image: GitHub resizes it, so Next's image optimizer would only add a hop.
     // eslint-disable-next-line @next/next/no-img-element
     <img
       ref={image}
@@ -58,11 +54,6 @@ export function GitHubAvatar({ login, size = "md" }: { login: string; size?: Siz
   );
 }
 
-/**
- * Who wrote a comment: the member's picture and login. A comment an agent wrote for the member (from
- * the agent routes, never the browser or the plain CLI) also shows the agent's picture overlapping
- * the member's, as GitHub shows a co-author, and a label naming the agent.
- */
 export function CommentAuthor({ login, agent, size = "md" }: { login: string; agent?: string; size?: Size }) {
   const name = <span className="font-medium text-foreground">{login}</span>;
   if (!agent) {

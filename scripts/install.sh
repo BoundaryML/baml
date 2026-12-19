@@ -18,10 +18,6 @@ USAGE
 bootstrap_toolchain() {
   bootstrap_wrapper="$1"
   bootstrap_selector="$2"
-  # Published wrappers span three CLI generations. Probe before installing so
-  # an operational failure never causes a retry with a different scope. The
-  # oldest (through 0.2.5) has no `use --help` and treats it as a version to
-  # fetch, so a failed probe means plain `use`.
   bootstrap_help="$("$bootstrap_wrapper" toolchain use --help 2>/dev/null)" || bootstrap_help=""
   case "$bootstrap_help" in
     *--global*) "$bootstrap_wrapper" toolchain use "$bootstrap_selector" --global ;;
@@ -56,8 +52,6 @@ detect_linux_libc() {
     return 0
   fi
 
-  # The musl wrapper is self-contained, so it is the safe bootstrap fallback
-  # when a minimal Linux environment exposes neither getconf nor a useful ldd.
   printf '%s\n' musl
 }
 

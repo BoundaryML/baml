@@ -1,15 +1,3 @@
-//! In-process Apple-Silicon performance-counter probe (cycles + instructions
-//! retired) for the VM dispatch loop, plus a deterministic VM-op counter.
-//!
-//! Enabled only when `DEV_BAML_VM_KPERF=1`. Reads the per-thread FIXED PMCs
-//! (cycles, instructions) around each `exec()` call on whatever worker thread
-//! runs it, accumulates the deltas process-globally, and prints a summary at
-//! exit (cyc/op, instr/op, IPC) so we can compare the VM against a reference
-//! interpreter on a stable, frequency-independent basis.
-//!
-//! macOS/aarch64 only; a no-op shim elsewhere. Needs the process to have PMC
-//! access (run under `sudo`), otherwise it disables itself silently.
-
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[allow(
     unsafe_code,
@@ -39,7 +27,7 @@ mod imp {
     static INIT: std::sync::Once = std::sync::Once::new();
     static ENABLED: AtomicBool = AtomicBool::new(false);
     static N_FIXED: AtomicU32 = AtomicU32::new(0);
-    static GET_THREAD: AtomicU64 = AtomicU64::new(0); // fn ptr as usize
+    static GET_THREAD: AtomicU64 = AtomicU64::new(0);
 
     static ACC_CYCLES: AtomicU64 = AtomicU64::new(0);
     static ACC_INSTRS: AtomicU64 = AtomicU64::new(0);
@@ -56,7 +44,6 @@ mod imp {
         }
     }
 
-    /// Idempotent: runs `init()` once, returns whether counters are live.
     #[inline]
     pub fn enabled() -> bool {
         INIT.call_once(|| {
@@ -65,7 +52,6 @@ mod imp {
         ENABLED.load(Ordering::Relaxed)
     }
 
-    /// One-time setup; returns whether counters are live.
     fn init() -> bool {
         match baml_env::bool_var("DEV_BAML_VM_KPERF") {
             Ok(Some(true)) => {}
@@ -78,7 +64,7 @@ mod imp {
         unsafe {
             let path =
                 CString::new("/System/Library/PrivateFrameworks/kperf.framework/kperf").unwrap();
-            let h = dlopen(path.as_ptr(), 2 /* RTLD_NOW */);
+            let h = dlopen(path.as_ptr(), 2 );
             if h.is_null() {
                 eprintln!("[kperf] dlopen failed; disabled");
                 return false;
@@ -104,8 +90,6 @@ mod imp {
                 eprintln!("[kperf] kpc_force_all_ctrs_set failed (need sudo); disabled");
                 return false;
             }
-            // kpc_* return 0 on success; bail (fail closed) on any error so a
-            // failed setup never feeds zeroed reads into the wrapping deltas.
             if set_counting(KPC_CLASS_FIXED_MASK) != 0 || set_thread(KPC_CLASS_FIXED_MASK) != 0 {
                 eprintln!("[kperf] failed to enable counting (need sudo?); disabled");
                 return false;
@@ -124,9 +108,6 @@ mod imp {
         }
     }
 
-    /// Read (cycles, instructions) for the current thread, or `None` if the
-    /// counters aren't live or the kernel rejects the read. Apple fixed PMCs are
-    /// [cycles, instructions, ...].
     #[inline]
     fn read() -> Option<(u64, u64)> {
         let f = GET_THREAD.load(Ordering::Relaxed);
@@ -136,22 +117,17 @@ mod imp {
         let get_thread: GetThread = unsafe { std::mem::transmute(f as usize as *const c_void) };
         let n = N_FIXED.load(Ordering::Relaxed);
         let mut buf = [0u64; 32];
-        // Non-zero return (e.g. EINVAL on too-small a buffer) means the values
-        // are garbage; reject so they don't become huge wrapped deltas.
         if get_thread(0, n, buf.as_mut_ptr()) != 0 {
             return None;
         }
         Some((buf[0], buf[1]))
     }
 
-    /// Snapshot at the start of an `exec()` call. `None` if the read failed.
     #[inline]
     pub fn exec_start() -> Option<(u64, u64)> {
         read()
     }
 
-    /// Accumulate the delta over an `exec()` call plus the ops it dispatched.
-    /// Skips the sample entirely if either the start or end read failed.
     #[inline]
     pub fn exec_end(start: Option<(u64, u64)>, ops: u64) {
         let (Some((c0, i0)), Some((c1, i1))) = (start, read()) else {
@@ -168,9 +144,6 @@ mod imp {
         let i = ACC_INSTRS.load(Ordering::Relaxed);
         let ops = ACC_OPS.load(Ordering::Relaxed);
         let calls = EXEC_CALLS.load(Ordering::Relaxed);
-        // Total instructions/cycles come straight from the hardware counters and
-        // are the primary metric — always reported. The per-op breakdown needs
-        // the VM op counter, which is only populated under the `kperf` feature.
         eprintln!(
             "[kperf] exec calls={calls}  VM ops={ops}\n\
              [kperf]   cycles={:.3}e9  instructions={:.3}e9  IPC={:.3}",
@@ -191,7 +164,6 @@ mod imp {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use imp::{enabled, exec_end, exec_start};
 
-// ── No-op shim for every other platform ──────────────────────────────────
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 mod shim {
     #[inline]

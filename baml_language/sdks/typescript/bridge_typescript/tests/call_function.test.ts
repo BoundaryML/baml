@@ -1,17 +1,5 @@
-/**
- * Tests for bridge_typescript: callFunctionSync and callFunction (async) covering
- * classes, enums, unions, lists, maps, nested classes, and error cases.
- *
- * All BAML source is embedded inline. No LLM calls — only pure expression
- * functions — so these run without API keys.
- */
-
 import { BamlRuntime } from '../dist/native.js';
 import { callFunctionSync, callFunction, FunctionResult } from '../dist/index.js';
-
-// ============================================================================
-// BAML source used by tests
-// ============================================================================
 
 const BAML_SOURCE = `
 // ── Simple scalars (keep two for smoke testing) ──
@@ -128,17 +116,9 @@ function EchoBigint(x: bigint) -> bigint {
 }
 `;
 
-// ============================================================================
-// Helper
-// ============================================================================
-
 function makeRuntime(bamlSource: string): BamlRuntime {
     return BamlRuntime.initializeRuntime('.', { 'main.baml': bamlSource });
 }
-
-// ============================================================================
-// Tests
-// ============================================================================
 
 describe('callFunctionSync', () => {
     let rt: BamlRuntime;
@@ -146,8 +126,6 @@ describe('callFunctionSync', () => {
     beforeAll(() => {
         rt = makeRuntime(BAML_SOURCE);
     });
-
-    // ── Smoke tests (simple scalars) ──
 
     it('ReturnOne → 1', () => {
         const result = callFunctionSync(rt, 'ReturnOne', {});
@@ -159,8 +137,6 @@ describe('callFunctionSync', () => {
         const result = callFunctionSync(rt, 'Identity', { s: 'hello' });
         expect(result.result()).toBe('hello');
     });
-
-    // ── Enum results ──
 
     it('PickColor(1) → "Red"', () => {
         const result = callFunctionSync(rt, 'PickColor', { x: 1 });
@@ -182,8 +158,6 @@ describe('callFunctionSync', () => {
         expect(result.result()).toBe('Inactive');
     });
 
-    // ── Class results ──
-
     it('MakePoint(3, 4) → { x: 3, y: 4 }', () => {
         const result = callFunctionSync(rt, 'MakePoint', { x: 3, y: 4 });
         expect(result.result()).toEqual({ x: 3, y: 4 });
@@ -198,8 +172,6 @@ describe('callFunctionSync', () => {
         });
     });
 
-    // ── Nested class results ──
-
     it('MakeContact returns nested class', () => {
         const result = callFunctionSync(rt, 'MakeContact', {
             name: 'Bob',
@@ -211,8 +183,6 @@ describe('callFunctionSync', () => {
             address: { city: 'Seattle', zip: 98101 },
         });
     });
-
-    // ── Union results ──
 
     it('IntOrString(true, 42) → int branch', () => {
         const result = callFunctionSync(rt, 'IntOrString', { asInt: true, x: 42 });
@@ -235,13 +205,8 @@ describe('callFunctionSync', () => {
     });
 
     it('raw [] is rejected for int[] | string[] when no declared types are known', () => {
-        // A runtime built from sources has no generated descriptor, so the
-        // bridge states `[]` as the compiler types it with no annotation
-        // (`unknown[]`) and the engine will not pick a union member for it.
         expect(() => callFunctionSync(rt, 'ClassifyAmbiguousEmptyList', { value: [] })).toThrow(/unknown\[\]/);
     });
-
-    // ── Lists and maps ──
 
     it('MakeIntList(1, 2, 3) → [1, 2, 3]', () => {
         const result = callFunctionSync(rt, 'MakeIntList', { a: 1, b: 2, c: 3 });
@@ -253,8 +218,6 @@ describe('callFunctionSync', () => {
         expect(result.result()).toEqual({ a: 1, b: 2, c: 3 });
     });
 
-    // ── Class with list field ──
-
     it('MakeTagged returns class with list field', () => {
         const result = callFunctionSync(rt, 'MakeTagged', { label: 'test' });
         expect(result.result()).toEqual({
@@ -262,8 +225,6 @@ describe('callFunctionSync', () => {
             scores: [10, 20, 30],
         });
     });
-
-    // ── Bigint round-trip ──
 
     it('EchoBigint round-trips a small bigint', () => {
         const result = callFunctionSync(rt, 'EchoBigint', { x: 42n });
@@ -287,8 +248,6 @@ describe('callFunctionSync', () => {
         expect(value).toBe(-42n);
     });
 
-    // ── Error case ──
-
     it('throws for unknown function', () => {
         expect(() => callFunctionSync(rt, 'NonExistent', {})).toThrow();
     });
@@ -301,8 +260,6 @@ describe('callFunction (async)', () => {
         rt = makeRuntime(BAML_SOURCE);
     });
 
-    // ── Smoke tests (simple scalars) ──
-
     it('ReturnOne → 1', async () => {
         const result = await callFunction(rt, 'ReturnOne', {});
         expect(result).toBeInstanceOf(FunctionResult);
@@ -313,8 +270,6 @@ describe('callFunction (async)', () => {
         const result = await callFunction(rt, 'Identity', { s: 'hello' });
         expect(result.result()).toBe('hello');
     });
-
-    // ── Enum results ──
 
     it('PickColor(1) → "Red"', async () => {
         const result = await callFunction(rt, 'PickColor', { x: 1 });
@@ -336,8 +291,6 @@ describe('callFunction (async)', () => {
         expect(result.result()).toBe('Inactive');
     });
 
-    // ── Class results ──
-
     it('MakePoint(3, 4) → { x: 3, y: 4 }', async () => {
         const result = await callFunction(rt, 'MakePoint', { x: 3, y: 4 });
         expect(result.result()).toEqual({ x: 3, y: 4 });
@@ -352,8 +305,6 @@ describe('callFunction (async)', () => {
         });
     });
 
-    // ── Nested class results ──
-
     it('MakeContact returns nested class', async () => {
         const result = await callFunction(rt, 'MakeContact', {
             name: 'Bob',
@@ -365,8 +316,6 @@ describe('callFunction (async)', () => {
             address: { city: 'Seattle', zip: 98101 },
         });
     });
-
-    // ── Union results ──
 
     it('IntOrString(true, 42) → int branch', async () => {
         const result = await callFunction(rt, 'IntOrString', { asInt: true, x: 42 });
@@ -388,8 +337,6 @@ describe('callFunction (async)', () => {
         expect(result.result()).toEqual({ x: 1, y: 2 });
     });
 
-    // ── Lists and maps ──
-
     it('MakeIntList(1, 2, 3) → [1, 2, 3]', async () => {
         const result = await callFunction(rt, 'MakeIntList', { a: 1, b: 2, c: 3 });
         expect(result.result()).toEqual([1, 2, 3]);
@@ -400,8 +347,6 @@ describe('callFunction (async)', () => {
         expect(result.result()).toEqual({ a: 1, b: 2, c: 3 });
     });
 
-    // ── Class with list field ──
-
     it('MakeTagged returns class with list field', async () => {
         const result = await callFunction(rt, 'MakeTagged', { label: 'test' });
         expect(result.result()).toEqual({
@@ -409,8 +354,6 @@ describe('callFunction (async)', () => {
             scores: [10, 20, 30],
         });
     });
-
-    // ── Bigint round-trip ──
 
     it('EchoBigint round-trips a small bigint', async () => {
         const result = await callFunction(rt, 'EchoBigint', { x: 42n });
@@ -433,8 +376,6 @@ describe('callFunction (async)', () => {
         expect(typeof value).toBe('bigint');
         expect(value).toBe(-42n);
     });
-
-    // ── Error case ──
 
     it('rejects for unknown function', async () => {
         await expect(callFunction(rt, 'NonExistent', {})).rejects.toThrow();

@@ -1,10 +1,3 @@
-"""Smoke tests for the type_shapes sdk-test crate.
-
-The actual type-shape verification happens in `pyright baml_sdk` (run by
-the `pyright` test in `tests/sdk_test.rs`). These pytest cases just
-confirm each generated namespace imports cleanly and that the symbols
-listed in 18a are reachable.
-"""
 
 
 def test_main_root_imports_cleanly():
@@ -43,7 +36,6 @@ def test_main_deep_namespace_thing_reachable():
     from baml_sdk.a.b import Thing  # noqa: F401
 
 
-# SDK_PARITY_LINT(skip): validates Python Pydantic extra-field compatibility
 def test_main_generated_models_ignore_extra_fields():
     from baml_sdk.generics import Wrapper
     from baml_sdk.lorem import Resume

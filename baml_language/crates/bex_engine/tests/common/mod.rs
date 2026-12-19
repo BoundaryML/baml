@@ -1,28 +1,7 @@
-//! Shared test utilities for `BexEngine` testing.
-//!
-//! This module provides common infrastructure for testing async execution
-//! of BAML programs through `bex_engine`.
-//!
-//! # Do not add plain behavior tests here
-//!
-//! An [`EngineProgram`] with an empty `fs`, empty `inputs`, and
-//! `expected: Ok(value)` is just a BAML `test` block written in Rust — and it
-//! pays a full compile per test to run. Those belong in
-//! `crates/baml_tests/baml_src/` instead; see
-//! `baml_language/TEST_INSTRUCTIONS.md` ("Where does a new test go?").
-//!
-//! This harness earns its keep only when the test needs something BAML cannot
-//! express: host argument injection via `inputs`, a virtual filesystem via
-//! `fs`, cancellation tokens, GC/heap observation, wall-clock timing, or a
-//! host-level `EngineError` (as opposed to a BAML-catchable throw).
-
-// Allow dead code since not all test files use all utilities
 #![allow(dead_code)]
 
 use std::{io::Write, sync::Arc};
 
-// Keep the stdlib sources and identical bytecode, but reuse the build-time
-// prefix instead of recompiling it in every isolated nextest process.
 use baml_test_support::compile_source;
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use bex_external_types::BexExternalAdt;
@@ -31,17 +10,11 @@ use indexmap::IndexMap;
 use sys_native::SysOpsExt;
 use tempfile::TempDir;
 
-/// Test input for engine execution.
 pub(crate) struct EngineProgram {
-    /// Virtual filesystem: maps relative paths to file contents.
     pub fs: IndexMap<&'static str, &'static str>,
-    /// The BAML source code to compile and execute.
     pub source: &'static str,
-    /// The function name to execute.
     pub entry: &'static str,
-    /// Input arguments to pass to the function.
     pub inputs: Vec<BexExternalValue>,
-    /// Expected result: Ok(value) for success, Err(message) for expected error.
     pub expected: Result<BexExternalValue, &'static str>,
 }
 
@@ -57,12 +30,10 @@ impl Default for EngineProgram {
     }
 }
 
-/// Compile BAML source code into bytecode.
 pub(crate) fn compile_for_engine(source: &str) -> Program {
     compile_source(source)
 }
 
-/// Set up the virtual filesystem for a test.
 fn setup_virtual_fs(fs: &IndexMap<&'static str, &'static str>) -> anyhow::Result<TempDir> {
     let temp_dir = TempDir::new()?;
     let root = temp_dir.path();
@@ -79,7 +50,6 @@ fn setup_virtual_fs(fs: &IndexMap<&'static str, &'static str>) -> anyhow::Result
     Ok(temp_dir)
 }
 
-/// Assert that engine execution produces the expected value.
 pub(crate) async fn assert_engine_executes(input: EngineProgram) -> anyhow::Result<()> {
     let temp_dir = setup_virtual_fs(&input.fs)?;
     let root_path = temp_dir.path().display().to_string();
@@ -126,7 +96,6 @@ pub(crate) async fn assert_engine_executes(input: EngineProgram) -> anyhow::Resu
     Ok(())
 }
 
-/// Extract the full rendered text from a `PromptAst` value.
 pub(crate) fn prompt_ast_to_string(value: &BexExternalValue) -> String {
     match value {
         BexExternalValue::Instance {

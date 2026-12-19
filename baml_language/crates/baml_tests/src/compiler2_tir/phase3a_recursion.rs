@@ -1,8 +1,3 @@
-//! Phase 3B-18/19 cycle validation tests.
-//!
-//! Tests that invalid (unguarded) type alias cycles produce diagnostics,
-//! while valid recursive types (guarded by containers) are accepted.
-
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
 

@@ -4,7 +4,6 @@ use super::{
 };
 use crate::sap_model::TypeIdent;
 
-/// Lower is better
 pub trait WithScore {
     fn score(&self) -> i32;
 }
@@ -12,7 +11,7 @@ pub trait WithScore {
 impl<N: TypeIdent> WithScore for Flag<'_, '_, '_, N> {
     fn score(&self) -> i32 {
         match self {
-            Flag::InferedObject(_) => 0, // Don't penalize for this but instead handle it at the top level
+            Flag::InferedObject(_) => 0,
             Flag::OptionalDefaultFromNoValue => 1,
             Flag::DefaultFromNoValue => 100,
             Flag::DefaultFromInProgress(_) => 0,
@@ -31,14 +30,11 @@ impl<N: TypeIdent> WithScore for Flag<'_, '_, '_, N> {
             Flag::ImpliedKey(_) => 2,
             Flag::JsonToString(_) => 2,
             Flag::SingleToArray => 1,
-            // Parsing errors are bad.
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             Flag::ArrayItemParseError(x, _) => 1 + (*x as i32),
             Flag::MapKeyParseError(_x, _) => 1,
             Flag::MapValueParseError(_x, _) => 1,
-            // Harmless to drop additional matches
             Flag::FirstMatch(_, _) => 1,
-            // No penalty for picking an option from a union
             Flag::UnionMatch(_, _) => 0,
             Flag::StrMatchOneFromMany(values) =>
             {
@@ -54,7 +50,6 @@ impl<N: TypeIdent> WithScore for Flag<'_, '_, '_, N> {
             Flag::FloatToInt(_) => 1,
             Flag::FloatToBigint(_) => 1,
             Flag::NoFields(_) => 1,
-            // No scores for incompleteness.
             Flag::Incomplete => 0,
             Flag::Pending => 0,
         }

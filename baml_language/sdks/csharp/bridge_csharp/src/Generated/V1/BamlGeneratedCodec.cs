@@ -113,10 +113,6 @@ public readonly partial struct BamlGeneratedCodecContext
         return BamlGeneratedValue.CreateHandle(value);
     }
 
-    /// <summary>
-    /// Encode an instance of a class that crosses by reference: the engine
-    /// reference it holds.
-    /// </summary>
     public BamlGeneratedValue Opaque(
         BamlGeneratedOpaque value,
         string expectedIdentity)
@@ -221,20 +217,9 @@ public readonly partial struct BamlGeneratedCodecContext
 
     public BamlGeneratedHostResult VoidResult() => new(type: null, encode: null);
 
-    /// <summary>
-    /// The declared throws type of a host callable that no BAML error a host
-    /// builds inhabits (<c>never</c>, <c>baml.errors.HostCallable</c>), as its
-    /// canonical serialized <c>BamlTy</c>. The callable can still raise an
-    /// exception of the host's own.
-    /// </summary>
     public BamlGeneratedHostThrows Throws(ReadOnlySpan<byte> metadata) =>
         new(metadata.ToArray(), restate: null);
 
-    /// <summary>
-    /// The declared throws type of a host callable, as the type the call binds
-    /// it to. A BAML error the callable throws is read and written back by
-    /// this type's codec, so it crosses stated as the declared type.
-    /// </summary>
     public BamlGeneratedHostThrows Throws<T>(BamlGeneratedType<T> type)
     {
         BamlGeneratedRegistry capturedRegistry = registry;
@@ -244,12 +229,6 @@ public readonly partial struct BamlGeneratedCodecContext
             thrown => capturedRegistry.Encode(declaration, capturedRegistry.Decode(declaration, thrown)));
     }
 
-    /// <summary>
-    /// The throws type of a host callable whose declaration left it open: an
-    /// implicit effect parameter the caller never binds. A host callable may
-    /// throw anything, so it is <c>unknown</c>, and a BAML error crosses as the
-    /// value it is.
-    /// </summary>
     public BamlGeneratedHostThrows UnknownThrows() =>
         new(new BamlTy { Unknown = new BamlTyUnknown() }.ToByteArray(), restate: static thrown => thrown);
 
@@ -294,10 +273,6 @@ public readonly partial struct BamlGeneratedCodecContext
             itemTypeMetadata);
     }
 
-    /// <summary>
-    /// A tuple stated as its own tuple type: one carrier per slot, in slot
-    /// order. It crosses inbound as a list stating that tuple type.
-    /// </summary>
     public BamlGeneratedValue Tuple(
         IEnumerable<BamlGeneratedValue> values,
         ReadOnlySpan<byte> tupleTypeMetadata)
@@ -478,10 +453,6 @@ public readonly partial struct BamlGeneratedCodecContext
         return handle;
     }
 
-    /// <summary>
-    /// Decode an instance of a class that crosses by reference: the engine
-    /// reference the bridge returned for it.
-    /// </summary>
     public BamlGeneratedOpaque ReadOpaque(
         BamlGeneratedValue value,
         string expectedIdentity)
@@ -645,12 +616,6 @@ public readonly partial struct BamlGeneratedCodecContext
             _ => BamlHandleType.AdtTaggedHeapHandle,
         };
 
-    /// <summary>
-    /// Require a handle to name the expected class and be of the expected
-    /// kind. Its type arguments are the engine's statement and are not
-    /// checked: the engine judges the live object whenever the handle comes
-    /// back.
-    /// </summary>
     private static void RequireHandleType(
         global::Baml.BamlHandle value,
         string expectedIdentity,
@@ -694,13 +659,6 @@ public readonly partial struct BamlGeneratedCodecContext
         return required.ReadList();
     }
 
-    /// <summary>
-    /// The slots of a tuple the bridge returned for the tuple type
-    /// <paramref name="expectedTupleType"/>, after checking its arity. A tuple
-    /// that carries its own type must carry exactly that one; one that carries
-    /// none (a plain list taking a requested tuple shape) takes the declared
-    /// type's identity.
-    /// </summary>
     public IReadOnlyList<BamlGeneratedValue> ReadTuple(
         BamlGeneratedValue value,
         ReadOnlySpan<byte> expectedTupleType,
@@ -1084,10 +1042,6 @@ public readonly struct BamlGeneratedUnionValue
     public BamlGeneratedValue Value { get; }
 }
 
-/// <summary>
-/// The engine reference an instance of a class that crosses by reference
-/// holds. Equal to another when it is the same engine reference.
-/// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class BamlGeneratedOpaque : IDisposable, IEquatable<BamlGeneratedOpaque>
 {
@@ -1098,10 +1052,6 @@ public sealed class BamlGeneratedOpaque : IDisposable, IEquatable<BamlGeneratedO
 
     internal global::Baml.BamlHandle Handle { get; }
 
-    /// <summary>
-    /// The engine reference, for an invocation control that hands the runtime
-    /// the instance itself (a trace selection).
-    /// </summary>
     public global::Baml.BamlHandle InvocationHandle => Handle;
 
     public bool IsClosed => Handle.IsClosed;
@@ -1234,7 +1184,6 @@ public sealed class BamlGeneratedValue
 
     internal byte[]? ItemTypeMetadata => itemTypeMetadata;
 
-    /// <summary>A tuple's own type, when it carries one.</summary>
     internal byte[]? TupleTypeMetadata =>
         kind == PrimitiveCarrierKind.Tuple ? itemTypeMetadata : null;
 
@@ -1295,10 +1244,6 @@ public sealed class BamlGeneratedValue
             bigIntValue: value,
             sourcePath: sourcePath);
 
-    /// <summary>
-    /// A list stated as <c>E[]</c>, <paramref name="itemTypeMetadata"/> being
-    /// <c>E</c>: every list crosses with its statement.
-    /// </summary>
     internal static BamlGeneratedValue CreateList(
         IReadOnlyList<BamlGeneratedValue> values,
         ReadOnlySpan<byte> itemTypeMetadata,
@@ -1312,13 +1257,6 @@ public sealed class BamlGeneratedValue
             sourcePath: sourcePath);
     }
 
-    /// <summary>
-    /// A tuple, one carrier per slot. <paramref name="tupleTypeMetadata"/> is
-    /// the tuple's own type: a tuple a codec built states it, and one the
-    /// engine returned carries its instantiated type (the wire's
-    /// <c>tuple_value.tuple_type</c>). Only a plain list taking a requested
-    /// tuple shape has none; its identity is the type it decodes as.
-    /// </summary>
     internal static BamlGeneratedValue CreateTuple(
         IReadOnlyList<BamlGeneratedValue> values,
         byte[]? tupleTypeMetadata,
@@ -1329,7 +1267,6 @@ public sealed class BamlGeneratedValue
             itemTypeMetadata: tupleTypeMetadata,
             sourcePath: sourcePath);
 
-    /// <summary>The arity of a serialized tuple type.</summary>
     internal static int TupleArity(ReadOnlySpan<byte> tupleTypeMetadata)
     {
         BamlTy type;
@@ -1354,10 +1291,6 @@ public sealed class BamlGeneratedValue
         return type.Tuple.Items.Count;
     }
 
-    /// <summary>
-    /// A map stated as <c>map&lt;K, V&gt;</c>: every map crosses with its
-    /// statement.
-    /// </summary>
     internal static BamlGeneratedValue CreateMap(
         IReadOnlyList<KeyValuePair<string, BamlGeneratedValue>> entries,
         ReadOnlySpan<byte> keyTypeMetadata,
@@ -1981,7 +1914,6 @@ public sealed class BamlGeneratedValue
         }
         catch (InvalidProtocolBufferException)
         {
-            // Preserve the protocol diagnostic below.
         }
 
         throw new BamlProtocolException(
@@ -2036,7 +1968,6 @@ public sealed class BamlGeneratedValue
             }
             catch (InvalidProtocolBufferException)
             {
-                // Preserve the exact metadata diagnostic below.
             }
         }
 

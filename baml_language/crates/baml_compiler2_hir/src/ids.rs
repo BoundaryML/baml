@@ -1,14 +1,7 @@
-//! Position-independent item identifiers for `compiler2_hir`.
-//!
-//! `LocalItemId<T>` packs a 16-bit name hash and a 16-bit collision index
-//! into 32 bits.
-
 use std::{
     hash::{Hash, Hasher},
     marker::PhantomData,
 };
-
-// ── Marker types — one per item kind ────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionMarker;
@@ -25,16 +18,8 @@ pub struct LetMarker;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImplMarker;
 
-// ── LocalItemId ──────────────────────────────────────────────────────────────
-
-/// Position-independent item ID.
-///
-/// Upper 16 bits = name hash, lower 16 bits = collision index.
-/// Following rust-analyzer's approach: hash for position-independence,
-/// index for collision handling.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalItemId<T> {
-    /// Upper 16 bits: hash, lower 16 bits: collision index.
     packed: u32,
     _phantom: PhantomData<T>,
 }
@@ -58,9 +43,6 @@ impl<T> LocalItemId<T> {
     }
 }
 
-// ── hash_name ────────────────────────────────────────────────────────────────
-
-/// Hash a `baml_base::Name` to 16 bits for use in `LocalItemId`.
 pub fn hash_name(name: &baml_base::Name) -> u16 {
     use std::collections::hash_map::DefaultHasher;
 
@@ -71,14 +53,6 @@ pub fn hash_name(name: &baml_base::Name) -> u16 {
     h
 }
 
-/// Hash an `implements` block's structural identity — its interface-target head
-/// and for-target head — to 16 bits for use in `LocalItemId<ImplMarker>`.
-///
-/// Impls have no declared name, so this position-independent seed (plus the
-/// `LocalItemId` collision index) gives them stable IDs that survive reordering
-/// of unrelated items and whitespace edits. Multiple impls sharing a
-/// `(iface_head, for_head)` (e.g. `Converter<int>` and `Converter<float>` on
-/// one class) collide here and are disambiguated by the collision index.
 pub fn hash_impl_key(iface_head: &baml_base::Name, for_head: &baml_base::Name) -> u16 {
     use std::collections::hash_map::DefaultHasher;
 
@@ -90,9 +64,6 @@ pub fn hash_impl_key(iface_head: &baml_base::Name, for_head: &baml_base::Name) -
     h
 }
 
-// ── ItemKind ─────────────────────────────────────────────────────────────────
-
-/// Item kinds for collision tracking in the `ItemTree`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
     Function,

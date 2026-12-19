@@ -1,8 +1,3 @@
-//! Incrementality testing infrastructure for the BAML compiler.
-//!
-//! This module provides utilities to verify that Salsa queries are properly
-//! memoized and that editing files only recomputes the necessary queries.
-
 mod scenarios;
 
 use std::{
@@ -15,17 +10,12 @@ use salsa::{Database, Event, EventKind, Setter};
 
 use crate::engine::TestDbExt;
 
-/// Test database wrapper with Salsa event logging for incrementality verification.
-///
-/// This wraps `ProjectDatabase` and captures all Salsa events, allowing tests to
-/// verify which queries were executed (cache misses) vs which were cached (hits).
 pub struct IncrementalTestDb {
     db: ProjectDatabase,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
 impl IncrementalTestDb {
-    /// Create a new test database with event logging enabled.
     pub fn new() -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let mut db = ProjectDatabase::new_with_event_callback({
@@ -34,32 +24,22 @@ impl IncrementalTestDb {
                 events.lock().unwrap().push(event);
             })
         });
-        // Set up a project root so TIR queries work
         db.workspace(Path::new("."));
         Self { db, events }
     }
 
-    /// Get mutable access to the database for modifying inputs.
     pub fn db_mut(&mut self) -> &mut ProjectDatabase {
         &mut self.db
     }
 
-    /// Get immutable access to the database for queries.
     pub fn db(&self) -> &ProjectDatabase {
         &self.db
     }
 
-    /// Clear the event log.
     pub fn clear_events(&self) {
         self.events.lock().unwrap().clear();
     }
 
-    /// Execute a closure and return the names of all queries that were executed.
-    ///
-    /// This clears the event log before execution, runs the closure, then
-    /// extracts all `WillExecute` events to get the list of query names.
-    ///
-    /// Returns: (closure_result, list_of_executed_query_names)
     pub fn log_executed<R>(&self, f: impl FnOnce(&ProjectDatabase) -> R) -> (R, Vec<String>) {
         self.clear_events();
         let result = f(&self.db);
@@ -67,7 +47,6 @@ impl IncrementalTestDb {
         (result, executed)
     }
 
-    /// Extract the names of queries that were executed from the event log.
     fn extract_executed_queries(&self) -> Vec<String> {
         self.events
             .lock()
@@ -84,28 +63,6 @@ impl IncrementalTestDb {
             .collect()
     }
 
-    /// Execute a closure and assert that specific queries were executed a certain number of times.
-    ///
-    /// # Arguments
-    ///
-    /// * `f` - The closure to execute
-    /// * `expected` - A slice of (query_name_substring, expected_count) pairs
-    ///
-    /// # Panics
-    ///
-    /// Panics if any expected count doesn't match the actual count.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// test_db.assert_executed(
-    ///     |db| { baml_compiler_hir::file_items(db, file); },
-    ///     &[
-    ///         ("parse_typed", 1),        // Should execute once
-    ///         ("file_lowering", 0),  // Should NOT execute (cached)
-    ///     ],
-    /// );
-    /// ```
     pub fn assert_executed<R>(
         &self,
         f: impl FnOnce(&ProjectDatabase) -> R,
@@ -130,9 +87,6 @@ impl IncrementalTestDb {
         result
     }
 
-    /// Execute a closure and assert that specific queries were NOT executed.
-    ///
-    /// This is a convenience method equivalent to `assert_executed` with count 0.
     pub fn assert_not_executed<R>(
         &self,
         f: impl FnOnce(&ProjectDatabase) -> R,
@@ -168,15 +122,12 @@ class Foo {
 "#,
         );
 
-        // First execution should run queries
         let (_, executed) = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
 
-        // Should have executed some queries
         assert!(!executed.is_empty(), "Expected some queries to execute");
 
-        // Should include expected queries
         assert!(
             executed.iter().any(|s| s.contains("parse_typed")),
             "Expected parse_typed to execute. Got: {:?}",
@@ -197,7 +148,6 @@ class Bar {
 "#,
         );
 
-        // First execution
         test_db.assert_executed(
             |db| {
                 let _ = baml_compiler2_hir::file_semantic_index(db, file);
@@ -205,7 +155,6 @@ class Bar {
             &[("parse_typed", 1)],
         );
 
-        // Second execution without any changes - everything should be cached
         test_db.assert_executed(
             |db| {
                 let _ = baml_compiler2_hir::file_semantic_index(db, file);
@@ -227,12 +176,10 @@ class Original {
 "#,
         );
 
-        // First execution
         let _ = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
 
-        // Modify the file
         file.set_text(test_db.db_mut()).to(r#"
 class Modified {
     field string
@@ -240,7 +187,6 @@ class Modified {
 "#
         .to_string());
 
-        // After modification, queries should re-execute
         let (_, executed) = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
@@ -263,12 +209,10 @@ class Modified {
 }"#,
         );
 
-        // First execution
         let _ = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
 
-        // Add whitespace only
         file.set_text(test_db.db_mut()).to(r#"class Foo {
     name string
 }
@@ -276,12 +220,10 @@ class Modified {
 "#
         .to_string());
 
-        // After whitespace change: the parse must re-run
         let (_, executed) = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
 
-        // At minimum, the parse should re-execute
         assert!(
             executed.iter().any(|s| s.contains("parse_typed")),
             "Expected parse_typed to re-execute after whitespace change"

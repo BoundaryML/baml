@@ -10,31 +10,20 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// typePosition is where a type crosses the wire, which decides the heads it
-// may carry.
 type typePosition uint8
 
 const (
-	// typeAnnotation is metadata beside an outbound value. It references
-	// nothing, so it may label an unnameable declaration but never carries a
-	// live row.
 	typeAnnotation typePosition = iota + 1
-	// typeHeld is a BAMLType Go holds: built from names, or returned by the
-	// engine with its live rows and display labels.
 	typeHeld
-	// typeStated is a type Go sends. The engine resolves every head, so a
-	// display label, which names nothing, is refused.
 	typeStated
 )
 
-// headed is the head oneof every nominal type message carries.
 type headed interface {
 	GetName() string
 	GetLive() uint64
 	GetAnonymousLabel() string
 }
 
-// nominalNode returns value's head when value is a nominal type.
 func nominalNode(value *cffi.BamlTy) (kind string, node headed, ok bool) {
 	switch item := value.GetTy().(type) {
 	case *cffi.BamlTy_ClassTy:
@@ -52,9 +41,6 @@ func nominalNode(value *cffi.BamlTy) (kind string, node headed, ok bool) {
 	}
 }
 
-// validateHead checks that a nominal head names its declaration in a way
-// position admits. The oneof sets at most one arm, and an empty name, zero
-// key or empty label names nothing, so the getters decide the arm exactly.
 func validateHead(kind string, node headed, position typePosition) error {
 	switch {
 	case node.GetLive() != 0:
@@ -72,7 +58,6 @@ func validateHead(kind string, node headed, position typePosition) error {
 	return nil
 }
 
-// setLiveHead points a nominal node's live head at key.
 func setLiveHead(value *cffi.BamlTy, key uint64) {
 	switch item := value.GetTy().(type) {
 	case *cffi.BamlTy_ClassTy:
@@ -90,7 +75,6 @@ func setLiveHead(value *cffi.BamlTy, key uint64) {
 	}
 }
 
-// bamlTypeChildren lists the types directly beneath value.
 func bamlTypeChildren(value *cffi.BamlTy) []*cffi.BamlTy {
 	switch item := value.GetTy().(type) {
 	case *cffi.BamlTy_ClassTy:
@@ -128,8 +112,6 @@ func bamlTypeChildren(value *cffi.BamlTy) []*cffi.BamlTy {
 	}
 }
 
-// visitLiveHeads calls visit on every node of value whose head is live, once
-// per occurrence, stopping at the first error.
 func visitLiveHeads(value *cffi.BamlTy, visit func(node *cffi.BamlTy, key uint64) error) error {
 	stack := []*cffi.BamlTy{value}
 	for len(stack) > 0 {
@@ -149,8 +131,6 @@ func visitLiveHeads(value *cffi.BamlTy, visit func(node *cffi.BamlTy, key uint64
 	return nil
 }
 
-// liveHeadKeys lists the row key of every live head in value, once per
-// occurrence: each occurrence is one engine reference.
 func liveHeadKeys(value *cffi.BamlTy) []uint64 {
 	var keys []uint64
 	_ = visitLiveHeads(value, func(_ *cffi.BamlTy, key uint64) error {
@@ -160,8 +140,6 @@ func liveHeadKeys(value *cffi.BamlTy) []uint64 {
 	return keys
 }
 
-// repointLiveHeads returns a copy of value whose every live head names the
-// key replace returns for it, leaving value untouched.
 func repointLiveHeads(value *cffi.BamlTy, replace func(uint64) (uint64, error)) (*cffi.BamlTy, error) {
 	copied := proto.Clone(value).(*cffi.BamlTy)
 	err := visitLiveHeads(copied, func(node *cffi.BamlTy, key uint64) error {
@@ -175,14 +153,8 @@ func repointLiveHeads(value *cffi.BamlTy, replace func(uint64) (uint64, error)) 
 	return copied, err
 }
 
-// liveTypeRows owns the engine references behind a BAMLType's live heads,
-// one per occurrence, and releases them once no BAMLType shares it. A type
-// composed from others retains their rows rather than cloning them, so
-// Array, Optional and the composite constructors never release twice.
 type liveTypeRows struct {
-	// keys are the references this owner releases.
 	keys []uint64
-	// parts are the owners of composed subtrees, kept reachable.
 	parts []*liveTypeRows
 }
 
@@ -198,9 +170,6 @@ func finalizeLiveTypeRows(rows *liveTypeRows) {
 	rows.keys = nil
 }
 
-// composeBAMLType is the type value built around parts' trees. It shares
-// their rows and keeps the first part's error, so a composite of an invalid
-// part reports that part's fault.
 func composeBAMLType(value *cffi.BamlTy, parts ...BAMLType) BAMLType {
 	var owners []*liveTypeRows
 	for _, part := range parts {
@@ -221,9 +190,6 @@ func composeBAMLType(value *cffi.BamlTy, parts ...BAMLType) BAMLType {
 	}
 }
 
-// adoptReturnedType copies a `type` value the engine returned into a BAMLType
-// holding its own reference per live head, so it outlives the result that
-// carried it, as media and opaque handles do.
 func adoptReturnedType(returned *cffi.BamlTy) (BAMLType, error) {
 	rows := &liveTypeRows{}
 	adopted, err := repointLiveHeads(returned, func(key uint64) (uint64, error) {
@@ -248,15 +214,10 @@ func adoptReturnedType(returned *cffi.BamlTy) (BAMLType, error) {
 	return BAMLType{value: adopted, rows: rows}, nil
 }
 
-// transfers reports whether stating value hands the engine references, so
-// its encoding must wait for a call's input transaction.
 func (value BAMLType) transfers() bool {
 	return value.err == nil && len(liveHeadKeys(value.value)) != 0
 }
 
-// stated is value's wire spelling for one inbound occurrence. The engine
-// drains one reference per live head, so each is a fresh clone of the row Go
-// keeps, journaled so a request that never reaches the engine releases it.
 func (value BAMLType) stated(transaction *inputTransaction) (*cffi.BamlTy, error) {
 	if err := validateBAMLTypeValue(value, typeStated); err != nil {
 		return nil, err
@@ -280,8 +241,6 @@ func (value BAMLType) stated(transaction *inputTransaction) (*cffi.BamlTy, error
 	return stated, nil
 }
 
-// typesTransfer reports whether stating any of types hands the engine
-// references.
 func typesTransfer(types []BAMLType) bool {
 	return slices.ContainsFunc(types, BAMLType.transfers)
 }

@@ -2,7 +2,6 @@ use std::mem::{MaybeUninit, size_of};
 
 use crate::sync::{AtomicUsize, Ordering, Padded, UnsafeCell};
 
-/// Private SPSC storage. The registry supplies exactly one writer and reader.
 pub(crate) struct Ring<T> {
     write: Padded<AtomicUsize>,
     read: Padded<AtomicUsize>,
@@ -10,10 +9,6 @@ pub(crate) struct Ring<T> {
     mask: usize,
 }
 
-// SAFETY: Only the sole writer initializes free slots; only the sole reader
-// moves out published slots. Release/acquire cursors transfer exclusive slot
-// ownership. Endpoints use &mut self and cannot be cloned. T crosses threads
-// by ownership transfer, so Send is sufficient; shared &T is never exposed.
 unsafe impl<T: Send> Sync for Ring<T> {}
 
 #[derive(Default)]
@@ -43,7 +38,6 @@ impl<T> Ring<T> {
         }
     }
 
-    /// Only after acquiring a reusable pair (or allocating it).
     pub(crate) fn writer(&self) -> Cursor {
         let next = self.write.0.load(Ordering::Relaxed);
         Cursor { next, peer: next }
@@ -59,12 +53,9 @@ impl<T> Ring<T> {
         }
     }
 
-    /// Caller owns the writer and has just established space with `has_space`.
     #[inline(always)]
     pub(crate) fn write(&self, cursor: &mut Cursor, value: T) {
         self.slots[cursor.next & self.mask].with_mut(|slot| {
-            // SAFETY: This slot is free, and no reader can access it until
-            // publication below. Writing MaybeUninit does not drop stale bits.
             unsafe {
                 (*slot).write(value);
             }
@@ -82,8 +73,6 @@ impl<T> Ring<T> {
             }
         }
         let value = self.slots[cursor.next & self.mask].with_mut(|slot| {
-            // SAFETY: The acquired publication initialized this slot. The
-            // reader is exclusive and does not release it until after moving.
             unsafe { (*slot).assume_init_read() }
         });
         cursor.next = cursor.next.wrapping_add(1);
@@ -104,13 +93,10 @@ impl<T> Ring<T> {
 
 impl<T> Drop for Ring<T> {
     fn drop(&mut self) {
-        // No endpoint can survive its shared allocation. Destruction therefore
-        // runs with exclusive storage ownership, never concurrently with a writer.
         let mut read = self.read.0.load(Ordering::Relaxed);
         let write = self.write.0.load(Ordering::Relaxed);
         while read != write {
             self.slots[read & self.mask].with_mut(|slot| {
-                // SAFETY: Exactly this unread range remains initialized.
                 unsafe {
                     (*slot).assume_init_drop();
                 }

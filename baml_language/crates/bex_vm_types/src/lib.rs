@@ -1,15 +1,3 @@
-//! Baml virtual machine.
-//!
-//! This crate implements a stack based virtual machine similar to the `CPython`
-//! VM or Lox VM from [Crafting Interpreters](https://craftinginterpreters.com/).
-//!
-//! Main entry point is `Vm::exec` (in `bex_vm` crate) which runs the VM cycle:
-//! 1. Decode Instruction.
-//! 2. Execute Instruction.
-//! 3. Increment instruction pointer and repeat loop.
-//!
-//! The instructions that the VM runs are defined in [`Instruction`] enum.
-
 pub mod bytecode;
 pub mod cancellation;
 pub mod class_builder;
@@ -78,81 +66,34 @@ pub use rust_data::{
 pub use thin_vec::ThinVec;
 pub use type_head::TypeHead;
 
-/// The name prefix of the helper that evaluates one global's initializer.
 const INIT_LET_HELPER_PREFIX: &str = "$init_let.";
 
-/// The rendered name of the helper that evaluates the initializer of the
-/// global rendered `global` (`<package>.<namespace…>.<name>`):
-/// `$init_let.<global>`. The helper's identity
-/// ([`types::FunctionIdentity::InitLet`]) is the global it initializes, so
-/// this is the one spelling every rendering of it uses.
 #[must_use]
 pub fn init_let_helper_name(global: &str) -> String {
     format!("{INIT_LET_HELPER_PREFIX}{global}")
 }
 
-/// The global a rendered function name initializes, when it is a
-/// [`init_let_helper_name`]: how the engine reads off a failing `$init`'s
-/// stack which global failed.
 #[must_use]
 pub fn init_let_helper_global(function_name: &str) -> Option<&str> {
     function_name.strip_prefix(INIT_LET_HELPER_PREFIX)
 }
 
-// ── The runtime's instantiation of the `baml_type` family ────────────────────
-//
-// The runtime carries the *same* types the compiler does, at a different head:
-// a [`TypeHead`] (tag identity + pointer) instead of a `TypeName` that must be
-// looked up in a package map. These aliases name that instantiation, so runtime
-// code writes `bex_vm_types::RuntimeTy` where compiler code writes
-// `baml_type::RuntimeTy`.
-//
-// The shadowing is deliberate. A module that needs both forms gets a name
-// collision and must say which it means — which is exactly the place where
-// mixing a compiled type with a loaded one would otherwise pass silently.
-
-/// [`baml_type::RuntimeTy`] at the runtime's head. Declaration-facing: keeps
-/// type variables and projections for reflection and dispatch.
 pub type RuntimeTy = baml_type::RuntimeTy<TypeHead>;
 
-/// [`baml_type::RealizedTy`] at the runtime's head. Value-facing: no type
-/// variables, so it is what a live value's type is.
 pub type RealizedTy = baml_type::RealizedTy<TypeHead>;
 
-/// [`baml_type::TyTemplate`] at the runtime's head. Signature-facing: leaves may
-/// be positional `TypeArgRef`s awaiting a frame's type arguments.
 pub type TyTemplate = baml_type::TyTemplate<TypeHead>;
 
-/// [`baml_type::RuntimeInterface`] at the runtime's head.
 pub type RuntimeInterface = baml_type::RuntimeInterface<TypeHead>;
 
-/// [`baml_type::Interface`] at the runtime's head. An interface *instantiation*
-/// — which interface, at which args and associated bindings.
 pub type Interface = baml_type::Interface<TypeHead>;
 
-/// [`baml_type::Ty`] at the runtime's head. The algebra's own spelling — the
-/// widest member, admitting every position the others rule out.
 pub type Ty = baml_type::Ty<TypeHead>;
 
-/// [`baml_type::ConcreteRealizedTy`] at the runtime's head. What a live value's
-/// type narrows to once it is known to name no abstract position.
 pub type ConcreteRealizedTy = baml_type::ConcreteRealizedTy<TypeHead>;
 
-/// [`baml_type::RealizedFunctionParamTy`] at the runtime's head.
 pub type RealizedFunctionParamTy = baml_type::RealizedFunctionParamTy<TypeHead>;
 
-// ── Crossing between the two heads ───────────────────────────────────────────
-//
-// Emit is the one legitimate producer of runtime types without a heap: it
-// writes each head as the declaration's object operand and leaves the pointer
-// unfilled, for the linker to tag and the loader to bind. The reverse
-// direction is [`TypeHead::to_name`], which needs a live heap and so can fail.
-
-/// A head that could not be named when converting a type out of the VM.
-///
-/// Carries the tag rather than a stand-in name: a boundary that cannot say what
-/// a type *is* must fail rather than hand the host something that looks like a
-/// real type but names nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnnameableHead(pub baml_type::typetag::TypeTag);
 
@@ -184,40 +125,14 @@ pub use types::{
     map_string_hash, payload, sys_op_for_path, type_tags,
 };
 
-/// Used to check if the VM should yield early.
-///
-/// ## Why do we need this?
-///
-/// #### On multi-threaded targets
-///
-/// A thread that is running an infinite loop (or that otherwise just doesn't yield for a long time)
-/// would prevent all other threads from continuing whenever they are waiting for a GC to complete,
-/// since GCs require all threads to be parked.
-///
-/// #### On single-threaded targets (WASM)
-///
-/// A thread that is running an infinite loop (or that otherwise just doesn't yield for a long time)
-/// would prevent the VM from running any other instructions, since the VM is single-threaded.
-/// This may eventually crash the program since the GC cannot run, resulting in unpreventable heap growth.
-///
-/// #### Solution
-///
-/// [`EarlyYieldCheck`] increments a counter every time it is called (should be called for every __*control flow* instruction__).
-/// - For single-threaded targets, it always returns `true` after a certain number of increments.
-/// - For multi-threaded targets, it checks an atomic flag every `N` increments. If the flag is set, it returns `true`.
-///   The flag should be set by another thread that wants to park the VM.
 pub struct EarlyYieldCheck {
     gc_pressure: Option<::std::sync::Arc<::std::sync::atomic::AtomicBool>>,
     counter: u64,
     interval: u64,
-    /// Only used in non-WASM targets, since WASM currently doesn't support threads.
-    /// If another thread wants us to park (e.g. for a GC) they will set this to true.
     #[cfg(not(target_arch = "wasm32"))]
     park_requested: ::std::sync::Arc<::std::sync::atomic::AtomicBool>,
 }
 
-/// Legacy interval for checks constructed without allocation-pressure tracking.
-/// Production VMs set their interval through [`EarlyYieldCheck::with_gc_pressure`].
 pub const EARLY_YIELD_INTERVAL: u64 = 1 << 25;
 
 impl EarlyYieldCheck {
@@ -251,7 +166,6 @@ impl EarlyYieldCheck {
             park_requested,
         }
     }
-    /// Create with a custom interval (for testing).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn with_interval(
         park_requested: ::std::sync::Arc<::std::sync::atomic::AtomicBool>,
@@ -268,19 +182,12 @@ impl EarlyYieldCheck {
             park_requested,
         }
     }
-    /// Decrement and return true if we should yield: [`Self::tick`] followed
-    /// by [`Self::poll`] when the interval has elapsed.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub fn should_early_yield(&mut self) -> bool {
         self.tick() && self.poll()
     }
 
-    /// Count one control-flow check; true when the interval has elapsed and
-    /// the caller should [`Self::poll`].
-    ///
-    /// Counts down to zero so the check is a single `subs` + `b.ne` on ARM —
-    /// the subtraction sets the zero flag, no separate compare needed.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub fn tick(&mut self) -> bool {
@@ -288,9 +195,6 @@ impl EarlyYieldCheck {
         self.counter == 0
     }
 
-    /// [`Self::tick`] when that tick leaves the interval running; false, and
-    /// no tick, when it would elapse it. A dispatch fast path that cannot
-    /// poll uses this, then hands the elapsing tick to the full check.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub fn tick_unless_due(&mut self) -> bool {
@@ -302,18 +206,11 @@ impl EarlyYieldCheck {
         }
     }
 
-    /// Make the next [`Self::tick`] elapse, so the flags are polled at the
-    /// next control-flow check instead of up to an interval later. For a VM
-    /// that has just learned it took spending over the GC budget.
     #[inline]
     pub fn poll_soon(&mut self) {
         self.counter = 1;
     }
 
-    /// Read the flags and restart the interval; true if the VM should yield.
-    ///
-    /// GC parks at async yield points anyway; this is the fallback for tight
-    /// compute loops.
     #[cold]
     #[inline(never)]
     pub fn poll(&mut self) -> bool {
@@ -329,8 +226,6 @@ impl EarlyYieldCheck {
 
         #[cfg(target_arch = "wasm32")]
         {
-            // Shorter polling must preserve cooperative yielding
-            // even when this VM has not itself spent the allocation budget.
 
             if self.gc_pressure.is_some() {
                 return true;
@@ -357,7 +252,6 @@ mod tests {
 
     use super::EarlyYieldCheck;
 
-    /// Small interval for fast tests.
     const TEST_INTERVAL: u64 = 1 << 10;
     const POLL_WINDOW: u64 = TEST_INTERVAL + 100;
 

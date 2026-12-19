@@ -1,5 +1,3 @@
-//! Cold function-definition metadata for one recording. The engine supplies
-//! an owned table before execution; lookups never touch the VM heap.
 use std::sync::Arc;
 
 use btel_types::{FunctionId, FunctionMetadata, FunctionMetadataTable};
@@ -10,10 +8,7 @@ use crate::proto::{self, function_definition::Resolution};
 #[derive(Default)]
 pub(crate) struct FunctionDefinitions {
     table: Option<Arc<FunctionMetadataTable>>,
-    // Definitions registered after startup: a host's, and those of packages
-    // compiled at run time.
     late: FxHashMap<FunctionId, FunctionMetadata>,
-    // Functions whose metadata this recording already published.
     published: FxHashSet<FunctionId>,
 }
 
@@ -28,11 +23,6 @@ impl FunctionDefinitions {
             .or_insert_with(|| metadata.clone());
     }
 
-    /// The one-based line of `pc` in `function`'s own source file, as the
-    /// function's line table places it: what a reader resolves from the
-    /// published definition (`btel_core::reader::source_map`). `None` without a
-    /// table, for a PC the table does not cover, and for code inlined from
-    /// another file, whose line is not a line of this function's file.
     pub(crate) fn line(&self, function: FunctionId, pc: u32) -> Option<u32> {
         let metadata = self
             .late
@@ -48,10 +38,6 @@ impl FunctionDefinitions {
         (entry.file_id == own_file).then_some(entry.line)
     }
 
-    /// The definition to publish for a newly referenced function, if any.
-    /// Known metadata is published once per recording: later files resolve
-    /// the reference through the earlier definition. Unknown functions keep
-    /// the per-reference `MetadataUnavailable` observation.
     pub(crate) fn resolve(&mut self, function: FunctionId) -> Option<Resolution> {
         if self.published.contains(&function) {
             return None;
@@ -122,8 +108,6 @@ fn convert(m: &FunctionMetadata) -> proto::FunctionMetadata {
     }
 }
 
-/// Packed parallel arrays; the file array is omitted when every entry is in
-/// the function's own definition file.
 fn source_map(m: &FunctionMetadata, map: &btel_types::SourceMap) -> proto::SourceMap {
     let own_file = m.source_span.as_ref().map(|span| span.file_id);
     let same_file = own_file.is_some_and(|file| map.entries.iter().all(|e| e.file_id == file));
@@ -196,8 +180,6 @@ mod tests {
         }
     }
 
-    /// Code of 30 bytes: nothing maps PCs 0..4, lines 10 and 11 of the
-    /// function's own file follow, and PCs 20..30 are code from another file.
     fn map() -> SourceMap {
         SourceMap {
             code_bytes: 30,
@@ -217,7 +199,6 @@ mod tests {
             unreachable!()
         };
         let mut definitions = FunctionDefinitions::default();
-        // Without a table, no function has a line.
         assert_eq!(definitions.line(mapped, 4), None);
         definitions.set_table(Arc::new(FunctionMetadataTable {
             functions: vec![
@@ -229,33 +210,26 @@ mod tests {
         definitions.register_late(&metadata(host, Some(own_span()), Some(map())));
 
         for (pc, line) in [
-            // Before the first entry: no instruction there is mapped.
             (0, None),
             (3, None),
-            // An entry applies from its PC until the next entry's.
             (4, Some(10)),
             (11, Some(10)),
             (12, Some(11)),
             (19, Some(11)),
-            // Code inlined from another file has no line in this one.
             (20, None),
             (29, None),
-            // At or past the end of the code, and the saturated sentinel.
             (30, None),
             (31, None),
             (u32::MAX - 1, None),
             (u32::MAX, None),
         ] {
             assert_eq!(definitions.line(mapped, pc), line, "pc {pc}");
-            // A host-registered definition resolves like a table one.
             assert_eq!(definitions.line(host, pc), line, "host pc {pc}");
             assert_eq!(definitions.line(unmapped, pc), None, "no map, pc {pc}");
-            // Without a definition span there is no own file to be a line of.
             assert_eq!(definitions.line(no_span, pc), None, "no span, pc {pc}");
             assert_eq!(definitions.line(unknown, pc), None, "unknown, pc {pc}");
         }
 
-        // An empty table covers no PC.
         let empty = allocator.allocate().unwrap();
         definitions.register_late(&metadata(
             empty,

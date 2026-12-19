@@ -55,9 +55,6 @@ function isGraphRunCandidate(
     return true;
   }
 
-  // A run used to also match by any function in its call tree. The run store
-  // no longer carries one, so a run is a candidate only when its target says
-  // so -- which is what this already resolved to in practice.
   return false;
 }
 

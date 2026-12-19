@@ -1,6 +1,3 @@
-//! End-to-end tests for the toolchain-owned BAML skill (`baml skill add` and
-//! the hidden deprecated `baml agent install` alias).
-
 mod common;
 
 use std::{fs, path::Path, process::Command};
@@ -76,9 +73,6 @@ fn init_warns_then_skill_add_silences_authoring_commands() {
         );
     }
 
-    // `fmt --dry-run` is an authoring command gated by the same skill check,
-    // without paying for compilation and SDK generation just to prove the
-    // freshly installed skill is accepted.
     let output = run_from(&project, baml_home.path(), &["fmt", "--dry-run"]);
     assert!(
         output.status.success(),

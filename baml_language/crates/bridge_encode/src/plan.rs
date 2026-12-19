@@ -1,14 +1,3 @@
-//! Deciding what a value becomes on the wire, without doing anything.
-//!
-//! The planner is a pure function of a read snapshot and a slot: it has no
-//! access to the host, so it cannot run host code, register anything or copy
-//! a payload. Its product is a [`Node`] tree with a type on every node that
-//! states one, and nothing else. A union is decided by trying its members and
-//! ranking the fits in one place, [`Planner::tiebreak`]; a generic class or
-//! container slot the call left open is solved from the value and then
-//! restated with the solution. Because planning has no effects, a plan for
-//! the same node under the same slot is computed once and shared.
-
 use std::{collections::HashMap, rc::Rc};
 
 use baml_type::{ClassCrossing, Literal, Name, ParamTy, WireHead};
@@ -23,20 +12,10 @@ use crate::{
     rules::{Answer, ScalarSlot},
 };
 
-/// How many planning steps one request may take: a backstop for a value and
-/// slot whose trials would otherwise multiply.
 pub(crate) const FUEL: usize = 1 << 24;
 
-/// The wire shape of one value, decided. Only the four variants the wire
-/// requires a statement on carry a type `T`: a list, map, class or callable
-/// node states its type, every other node implies it. While a value is
-/// planned a statement is a [`SlotTy`], which may still be open; the plan the
-/// root returns states [`StatedTy`]s only. Children are shared: a node
-/// planned once under a slot is the same node wherever that plan is reused.
 pub(crate) enum Node<'t, V, T = SlotTy> {
     Null,
-    /// A scalar; the payload of a string or bytes is read from `value` when
-    /// the wire is written.
     Scalar {
         value: &'t Tree<V>,
         scalar: Scalar,
@@ -45,12 +24,10 @@ pub(crate) enum Node<'t, V, T = SlotTy> {
         enumeration: Head,
         variant: String,
     },
-    /// A leaf whose payload the host produces at commit.
     Leaf {
         value: &'t Tree<V>,
         kind: LeafKind,
     },
-    /// A host function, registered at commit under `signature`.
     Callable {
         value: &'t Tree<V>,
         signature: T,
@@ -66,22 +43,13 @@ pub(crate) enum Node<'t, V, T = SlotTy> {
     Class {
         ty: T,
         fields: Vec<(String, Child<'t, V, T>)>,
-        /// How many declared fields the host left out and this node reads
-        /// as `null`: a transformation with a cost of its own, the last one
-        /// a choice among union members weighs ([`Planner::tiebreak`]).
         omitted: usize,
     },
 }
 
-/// A node under a container or class, shared with every plan that reuses it.
 pub(crate) type Child<'t, V, T = SlotTy> = Rc<Node<'t, V, T>>;
 
-/// A map key, decided. The boundary carries string keys only for now (the
-/// decoder refuses every other key kind), so this has one variant; a typed
-/// key (`map<Color, V>`, `map<int, V>`) is a new variant here and a new rule
-/// in [`Planner::key`], nowhere else.
 pub(crate) enum KeyNode<'t, V> {
-    /// The text of a string key, read from `value` when the wire is written.
     String(&'t Tree<V>),
 }
 
@@ -94,8 +62,6 @@ impl<V> Clone for KeyNode<'_, V> {
 }
 
 impl<V, T> Node<'_, V, T> {
-    /// How many declared class fields, anywhere in this node, the host left
-    /// out and the plan reads as `null`.
     pub(crate) fn omissions(&self) -> usize {
         match self {
             Node::Null
@@ -119,9 +85,6 @@ impl<V, T> Node<'_, V, T> {
 }
 
 impl<V> Node<'_, V> {
-    /// The concrete type this node has, with a [`hole`] where an empty
-    /// container gives no evidence of one and [`opaque`] where a handle has
-    /// a type only the engine can see.
     pub(crate) fn ty(&self) -> SlotTy {
         match self {
             Node::Null => SlotTy::Null,
@@ -141,14 +104,10 @@ impl<V> Node<'_, V> {
     }
 }
 
-/// One step from the node a failure is about back up to the root; pushed as
-/// the failure unwinds, so a success allocates nothing.
 pub(crate) enum Step<'t, V> {
     Field(String),
     Index(usize),
-    /// A map key itself.
     Key(&'t Tree<V>),
-    /// A map entry's value, under its key.
     Entry(&'t Tree<V>),
 }
 
@@ -163,19 +122,14 @@ impl<V> Clone for Step<'_, V> {
     }
 }
 
-/// Why a walk did not produce a node.
 pub(crate) struct Failure<'t, V: HostValue> {
-    /// Innermost first.
     pub steps: Vec<Step<'t, V>>,
     pub kind: FailKind<'t, V>,
 }
 
 pub(crate) enum FailKind<'t, V: HostValue> {
-    /// Not a member of the slot's type: a union tries its other members.
     Unfit(UnfitKind<&'t Tree<V>>),
-    /// A fault in the facts or the value: final.
     Fault(FaultKind),
-    /// The host raised while answering (reading a string to compare).
     Host(V::Error),
 }
 
@@ -210,9 +164,6 @@ impl<'t, V: HostValue> Failure<'t, V> {
         matches!(self.kind, FailKind::Unfit(_))
     }
 
-    /// Render for the caller, under `root`: every step's key is described
-    /// here, once, and never for a failure a union discarded. Every piece of
-    /// host text in the result is bounded.
     pub(crate) fn into_error(self, root: PathSegment) -> crate::error::Error<V::Error> {
         let mut path = vec![root];
         for step in self.steps.into_iter().rev() {
@@ -243,39 +194,23 @@ impl<'t, V: HostValue> Failure<'t, V> {
     }
 }
 
-/// A failure is boxed: the `Ok` arm is the hot one, and a failure carries
-/// whole types.
 type Planned<'t, V> = Result<Rc<Node<'t, V>>, Box<Failure<'t, V>>>;
 
-/// A whole value's plan: every statement decided and realized.
 pub(crate) type Decided<'t, V> = Result<Rc<Node<'t, V, StatedTy>>, Box<Failure<'t, V>>>;
 
-/// How a shape stands to a union member before planning it: the order
-/// [`Planner::tiebreak`] prefers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
-    /// The value knows its type and the member is it.
     Identity,
-    /// The member is the structural type of the value's shape.
     Natural,
-    /// The walker cannot judge the member (an interface, a type variable,
-    /// `unknown`, a handle): the value goes as it is and the engine decides,
-    /// which beats changing it. Under `T | float` a Python `1` is an `int`
-    /// that binds `T`, as the compiler types the literal.
     Open,
-    /// The member takes the value only by the language's conversion.
     Conversion,
 }
 
-/// A planning memo key: the node (by address, which the snapshot keeps
-/// stable) and the slot.
 type MemoKey = (usize, SlotTy);
 
 pub(crate) struct Planner<'f, 't, V: HostValue> {
     facts: &'f Facts,
     fuel: usize,
-    /// Every plan so far, shared: a union or a solve that plans a node again
-    /// under the same slot gets the same node back.
     memo: HashMap<MemoKey, Memo<'t, V>>,
 }
 
@@ -293,16 +228,8 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }
     }
 
-    /// Plan a whole value against `slot`. A type variable the call left open
-    /// is bound by what the value says; a value that says nothing (an empty
-    /// container) or whose type only the engine can see (a handle inside a
-    /// container) leaves it unbound, which is refused here: the caller names
-    /// the type. Every statement of the plan returned is realized.
     pub(crate) fn plan_root(&mut self, tree: &'t Tree<V>, slot: &SlotTy) -> Decided<'t, V> {
         let node = self.plan(tree, slot)?;
-        // A bare handle states nothing and is the engine's to judge: under an
-        // open slot (`self: Stream<T>`) the engine binds the variable from
-        // the live value.
         let engine_binds = matches!(
             *node,
             Node::Leaf {
@@ -319,9 +246,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         self.decide(&node).map_err(Failure::fault)
     }
 
-    /// `node` with every statement in stated form and realized. The root
-    /// refused every variable the value left open, so a statement that is not
-    /// realized here is the walker's own fault.
     fn decide(&self, node: &Node<'t, V>) -> Result<Rc<Node<'t, V, StatedTy>>, FaultKind> {
         let state = |ty: &SlotTy| {
             let ty = self.facts.stated_form(ty.clone());
@@ -376,12 +300,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }))
     }
 
-    /// Plan `tree` against `slot`. The node's type may carry a [`hole`] or an
-    /// [`opaque`] where `slot` mentions a type variable nothing in the value
-    /// binds; a consumer solving that variable fills a hole from the value's
-    /// siblings, and the root refuses what stays open.
-    /// Spend `steps` of the request's planning fuel: one per node planned, one
-    /// per element joined into a container's type.
     fn spend(&mut self, steps: usize) -> Result<(), Box<Failure<'t, V>>> {
         match self.fuel.checked_sub(steps) {
             Some(left) => {
@@ -426,15 +344,11 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             return self.leaf_in(tree, kind, slot);
         }
         match slot {
-            // The value as the language says it is. A hole or an opaque type
-            // is `unknown`, as the compiler types `[]` with no annotation.
             SlotTy::Unknown | SlotTy::Interface(..) => {
                 let node = self.natural(tree)?;
                 let ty = fill(&node.ty(), &SlotTy::Unknown);
                 Ok(restate(node, ty))
             }
-            // A type variable the call left open: the value's own type is the
-            // evidence that binds it, holes included.
             SlotTy::TypeVar(_) => self.natural(tree),
             SlotTy::Union(members) => {
                 let members = self.facts.flatten(members);
@@ -459,34 +373,22 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             SlotTy::Tuple(elements) => self.tuple(tree, slot, elements),
             SlotTy::Map { key, value } => self.map(tree, slot, key, value),
             SlotTy::Class(WireHead::Static(name), args) => self.class(tree, slot, name, args),
-            // A declaration the engine created at run time: the facts know
-            // nothing of it, and only a value the engine handed out, a
-            // handle, inhabits it. Handles were taken above.
             SlotTy::Enum(WireHead::Live(_) | WireHead::Anonymous(_))
             | SlotTy::EnumVariant(WireHead::Live(_) | WireHead::Anonymous(_), _)
             | SlotTy::Class(WireHead::Live(_) | WireHead::Anonymous(_), _) => {
                 Err(Failure::unfit(UnfitKind::RuntimeDeclaration { found: tree }))
             }
             SlotTy::Function { .. } => Self::callable(tree, slot),
-            // Only a leaf inhabits these, and leaves were handled above.
             SlotTy::PromptAst
             | SlotTy::Type
             | SlotTy::Resource
             | SlotTy::Future(..)
             | SlotTy::Never
             | SlotTy::AssociatedTypeProjection { .. }
-            // A recursive alias the facts do not know: nothing to judge against.
             | SlotTy::TypeAlias(_) => Err(mismatch(tree, slot)),
         }
     }
 
-    // ── Slots that fix nothing ──────────────────────────────────────────────
-
-    /// The value's natural node: its own type, with a [`hole`] where an empty
-    /// container gives no evidence of one and an [`opaque`] where a handle's
-    /// type is the engine's. A container states the one type its elements
-    /// share, their union otherwise; an empty element takes the type its
-    /// siblings agree on (`[[], [1]]` is `int[][]`); a handle never does.
     fn natural(&mut self, tree: &'t Tree<V>) -> Planned<'t, V> {
         let node = match &tree.shape {
             Shape::Null => Node::Null,
@@ -501,8 +403,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                 enumeration,
                 variant,
             } => {
-                // The facts may not reach this enum (a declaration the
-                // program made at run time): the host names what it has.
                 if let Some(facts) = self.facts.enumeration(enumeration)
                     && !facts.variants.contains(variant)
                 {
@@ -564,7 +464,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                 }
                 Some(facts) => {
                     let facts = facts.clone();
-                    // The arguments the value knows, or none: the fields decide.
                     let fixed: Vec<Option<SlotTy>> = match type_args {
                         Some(args) => self
                             .host_type_args(&facts, args)?
@@ -579,9 +478,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                         .collect();
                     return self.fields(&facts, &fixed, &present, FieldSource::Instance);
                 }
-                // The facts do not reach this class: the host names it and
-                // its fields are what they are, nothing here to fill a hole
-                // in one; the engine checks them against the class it knows.
                 None => {
                     let args: Vec<SlotTy> = match type_args {
                         Some(args) => args.iter().map(|arg| self.host_stated(arg)).collect(),
@@ -602,13 +498,9 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                     }
                 }
             },
-            // A callable has no type of its own: only a function slot gives
-            // it one, and an open slot fixes none.
             Shape::Callable => {
                 return Err(Failure::unfit(UnfitKind::UntypedCallable { found: tree }));
             }
-            // A handle's type is the engine's to know: as evidence it is
-            // opaque, which no sibling fills.
             Shape::Leaf(kind) => Node::Leaf {
                 value: tree,
                 kind: *kind,
@@ -618,10 +510,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         Ok(Rc::new(node))
     }
 
-    /// A map key against the key slot. The boundary carries string keys only
-    /// for now (the decoder refuses every other kind), so this is the one
-    /// place that rule lives: the slot has to be one a string inhabits, and
-    /// a key that is not a string is reported as a key.
     fn key(
         &mut self,
         key: &'t Tree<V>,
@@ -674,17 +562,10 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         Ok(Rc::new(Node::List { ty, items: nodes }))
     }
 
-    // ── Host-supplied types ─────────────────────────────────────────────────
-
-    /// A type the host spelled (an instance's own type arguments), in stated
-    /// form. A host spells realized types only, so no host-chosen variable
-    /// ever reaches a solve.
     fn host_stated(&self, ty: &StatedTy) -> SlotTy {
         self.facts.stated_form(SlotTy::from(ty))
     }
 
-    /// An instance's own type arguments for `class`, in stated form and of
-    /// the class's arity.
     fn host_type_args(
         &self,
         class: &crate::facts::ClassFacts,
@@ -715,16 +596,12 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         Ok(Some(known))
     }
 
-    // ── Unions ──────────────────────────────────────────────────────────────
-
     fn union<'m>(&mut self, tree: &'t Tree<V>, members: &[&'m SlotTy]) -> Planned<'t, V> {
         let mut ranked: Vec<(Rank, &'m SlotTy)> = members
             .iter()
             .filter_map(|member| self.rank(tree, member).map(|rank| (rank, *member)))
             .collect();
         ranked.sort_by_key(|(rank, _)| *rank);
-        // The one member that took the value's shape but refused something
-        // inside it: its own failure is the useful one to report.
         let mut inner: Option<Box<Failure<'t, V>>> = None;
         let mut index = 0;
         while index < ranked.len() {
@@ -766,16 +643,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }
     }
 
-    /// Choose among the members of one rank that took the value: the one
-    /// place a union member is chosen. Candidates whose planned type is the
-    /// same type count as one (a scalar under two members, `null` under
-    /// `int? | string?`; unions compare as sets). Among distinct types, the
-    /// one equal to the value's natural type wins, as the compiler would type
-    /// the literal. Failing that, reading an omitted field as `null` is a
-    /// transformation with a small cost of its own, weighed last: the member
-    /// whose plan made the fewest such reads wins (`{text}` under
-    /// `Note { text, meta: json } | Tag { text }` is a `Tag`); otherwise the
-    /// value is `Ambiguous` among exactly those.
     fn tiebreak<'m>(
         &mut self,
         tree: &'t Tree<V>,
@@ -805,9 +672,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             [] => unreachable!("tiebreak is called with at least one fit"),
             [(_, index)] => *index,
             _ => {
-                // The value's own type, computed only now that it decides. A
-                // value with no natural type has none to prefer; a fault or the
-                // host's own error while finding it is final.
                 let natural = match as_tuple {
                     Some(items) => self.natural_tuple(tree, items),
                     None => self.natural(tree),
@@ -851,8 +715,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         Ok(fits.swap_remove(chosen).1)
     }
 
-    /// How `tree`'s shape stands to `member`, or `None` when the shape can
-    /// never take it (a list under `int`), which saves planning it.
     fn rank(&self, tree: &Tree<V>, member: &SlotTy) -> Option<Rank> {
         let member = self.facts.unfold(member);
         if matches!(
@@ -910,14 +772,11 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
             (Shape::Callable, SlotTy::Function { .. }) => Some(Rank::Natural),
             (Shape::Callable, _) => None,
             (Shape::Leaf(LeafKind::Handle), _) => Some(Rank::Open),
-            // Media of any kind fits the interface every media class implements.
             (Shape::Leaf(LeafKind::Media(_)), SlotTy::Interface(WireHead::Static(name), ..))
                 if name.render_dotted(false) == baml_type::MediaKind::INTERFACE_NAME =>
             {
                 Some(Rank::Identity)
             }
-            // A media wrapper class is known by how the compiler says it
-            // crosses, never by its spelling.
             (Shape::Leaf(LeafKind::Media(kind)), SlotTy::Class(WireHead::Static(name), args))
                 if args.is_empty()
                     && self.facts.class(name).is_some_and(|class| {
@@ -945,8 +804,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }
     }
 
-    // ── Scalars, literals, enums ────────────────────────────────────────────
-
     fn scalar(tree: &'t Tree<V>, slot: &SlotTy, kind: ScalarSlot) -> Planned<'t, V> {
         let Shape::Scalar(scalar) = &tree.shape else {
             return Err(mismatch(tree, slot));
@@ -967,8 +824,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         let kind = match literal {
             Literal::Int(_) => ScalarSlot::Int,
             Literal::Bigint(_) => ScalarSlot::Bigint,
-            // No float value inhabits a float literal type: the parser admits
-            // none and the engine judges none a member.
             Literal::Float(_) => {
                 return Err(Failure::unfit(UnfitKind::LiteralMismatch {
                     expected: slot.clone(),
@@ -1029,8 +884,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                 enumeration,
                 variant,
             } if enumeration == name => variant.clone(),
-            // A string names a variant, by the language's convention for
-            // enums it has no value of its own for.
             Shape::Scalar(Scalar::String) => tree.value.text().map_err(Failure::host)?.into_owned(),
             _ => return Err(mismatch(tree, slot)),
         };
@@ -1052,16 +905,11 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }))
     }
 
-    // ── Containers ──────────────────────────────────────────────────────────
-
     fn list(&mut self, tree: &'t Tree<V>, slot: &SlotTy, inner: &SlotTy) -> Planned<'t, V> {
         let Some(items) = sequence(&tree.shape) else {
             return Err(mismatch(tree, slot));
         };
         let inner = if mentions_type_var(inner) {
-            // The slot leaves the element type open: solve what the elements
-            // say, then plan them against the solution. A variable no element
-            // binds is a hole, for the container above to fill.
             let mut found = Distinct::default();
             for (index, item) in items.iter().enumerate() {
                 let ty = self
@@ -1145,7 +993,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         } else {
             value_slot.clone()
         };
-        // Keys are strings on the wire, so a key variable is a string.
         let key_slot = if mentions_type_var(key_slot) {
             SlotTy::String
         } else {
@@ -1178,8 +1025,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         let Some(facts) = self.facts.class(name) else {
             return Err(Failure::fault(FaultKind::UnknownClass(name.clone())));
         };
-        // A handle was taken as a leaf before this: what reaches here is a
-        // value the host built, which only a `Fields` class admits.
         if !facts.crossing.host_builds() {
             return Err(Failure::unfit(UnfitKind::ByReference {
                 class: name.clone(),
@@ -1193,8 +1038,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                 stated: slot_args.len(),
             }));
         }
-        // What the slot fixes of each argument: nothing where it mentions a
-        // variable the call left open.
         let fixed: Vec<Option<SlotTy>> = slot_args
             .iter()
             .map(|arg| (!mentions_type_var(arg)).then(|| arg.clone()))
@@ -1209,8 +1052,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                     return Err(mismatch(tree, slot));
                 }
                 let fixed = match type_args {
-                    // The value knows its arguments: they have to be the
-                    // slot's wherever the slot fixes one.
                     Some(args) => {
                         let args = self.host_type_args(&facts, args)?;
                         let agree = args.iter().zip(&fixed).all(|(arg, fixed)| {
@@ -1248,11 +1089,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }
     }
 
-    /// A class's fields against their declared types, with `fixed` the type
-    /// argument at each position that is already known. An argument that is
-    /// not is solved from the fields: they are planned with it open, it is
-    /// bound by the types they have, and they are planned again against the
-    /// solution so each states the type the class gives it.
     fn fields(
         &mut self,
         class: &crate::facts::ClassFacts,
@@ -1329,7 +1165,6 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
                     .plan(value, &slot)
                     .map_err(|failure| failure.at(Step::Field(name.clone())))?,
                 None => {
-                    // A field left out is null where the class allows null.
                     let nullable = match self.facts.unfold(&slot) {
                         SlotTy::Null => true,
                         SlotTy::Union(members) => {
@@ -1358,22 +1193,16 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
         }))
     }
 
-    // ── Callables and leaves ────────────────────────────────────────────────
-
     fn callable(tree: &'t Tree<V>, slot: &SlotTy) -> Planned<'t, V> {
         if !matches!(tree.shape, Shape::Callable) {
             return Err(mismatch(tree, slot));
         }
-        // A callable's type is its slot's: it has none of its own to bind a
-        // variable from, so one the slot leaves open is a hole.
         Ok(Rc::new(Node::Callable {
             value: tree,
             signature: holes_for_vars(&callable_signature(slot)),
         }))
     }
 
-    /// A leaf in `slot`: a handle is judged live by the engine and fits any
-    /// slot; the others fit the slot of their kind, or one that fixes nothing.
     fn leaf_in(&mut self, tree: &'t Tree<V>, kind: LeafKind, slot: &SlotTy) -> Planned<'t, V> {
         if let SlotTy::Union(members) = slot {
             let members = self.facts.flatten(members);
@@ -1387,50 +1216,33 @@ impl<'f, 't, V: HostValue> Planner<'f, 't, V> {
     }
 }
 
-/// Where a class's fields come from, which decides the rules for a field the
-/// value does not have.
 #[derive(Debug, Clone, Copy)]
 enum FieldSource {
     Instance,
     Mapping,
 }
 
-// ── Solving type variables from values ──────────────────────────────────────
-
-/// What one declaration's type variable is bound to so far.
 #[derive(Debug, Clone, Default)]
 enum Binding {
-    /// Nothing has said.
     #[default]
     Unbound,
-    /// A value under a union arrived and a known sibling took it (`null`
-    /// under `T | null`, `"hi"` under `T | string`): nothing pins the
-    /// variable, so it is `never` unless some other value binds it.
     Absorbed,
     Bound(SlotTy),
-    /// Two values disagree; the first is kept so a message can name it.
     Conflict(SlotTy),
 }
 
-/// What a container's elements or a class's fields say its type variables
-/// are. A type with a hole (an empty container's) is evidence only until a
-/// value with elements binds the variable, and never conflicts with one; an
-/// opaque type (a handle's) is kept as it is, so the consumer refuses it.
 #[derive(Debug)]
 struct Solution {
     bindings: Vec<Binding>,
 }
 
 impl Solution {
-    /// A solution for a declaration with `arity` type parameters.
     fn new(arity: usize) -> Self {
         Solution {
             bindings: vec![Binding::Unbound; arity],
         }
     }
 
-    /// A solution for the variables `template` mentions: sized by the
-    /// template, which comes from the program's facts, never from the host.
     fn for_template(template: &SlotTy) -> Self {
         let mut arity = 0;
         visit_vars(template, &mut |param| {
@@ -1443,7 +1255,6 @@ impl Solution {
         Self::new(arity)
     }
 
-    /// Learn from a value of type `found` under `template`.
     fn learn(&mut self, template: &SlotTy, found: &SlotTy) {
         match template {
             SlotTy::TypeVar(param) => {
@@ -1494,10 +1305,6 @@ impl Solution {
                     }
                 }
             }
-            // `T | X` learns `T` from whatever of the value's type is not an
-            // `X`: `int` from `int`, and from `int | null` under `T | null`;
-            // `Box<T> | null` learns through the one open member. A value a
-            // known member took leaves the open member's variables absorbed.
             SlotTy::Union(members) => {
                 let (open, fixed): (Vec<&SlotTy>, Vec<&SlotTy>) =
                     members.iter().partition(|member| mentions_type_var(member));
@@ -1565,8 +1372,6 @@ impl Solution {
         }
     }
 
-    /// A known member took the value: every variable of `open` that nothing
-    /// else binds is `never`.
     fn absorb(&mut self, open: &SlotTy) {
         visit_vars(open, &mut |param| {
             if let Some(binding) = self.slot(param)
@@ -1577,8 +1382,6 @@ impl Solution {
         });
     }
 
-    /// The binding of a declared variable; `None` for a sentinel or an index
-    /// the declaration does not have.
     fn slot(&mut self, param: &ParamTy) -> Option<&mut Binding> {
         if is_sentinel(param) {
             return None;
@@ -1600,7 +1403,6 @@ impl Solution {
         matches!(self.bindings.get(index), Some(Binding::Conflict(_)))
     }
 
-    /// `template` with every solved variable substituted.
     fn apply(&self, template: &SlotTy) -> SlotTy {
         substitute(template, &|param| {
             usize::try_from(param.index())
@@ -1610,7 +1412,6 @@ impl Solution {
     }
 }
 
-/// Every type variable `ty` mentions, in order of appearance.
 fn visit_vars(ty: &SlotTy, f: &mut impl FnMut(&ParamTy)) {
     if let SlotTy::TypeVar(param) = ty {
         f(param);
@@ -1618,11 +1419,6 @@ fn visit_vars(ty: &SlotTy, f: &mut impl FnMut(&ParamTy)) {
     ty.visit_children(&mut |child| visit_vars(child, f));
 }
 
-// ── Holes and opaque types: where a value gives no evidence ─────────────────
-
-/// The index of the anonymous type variable a hole is spelled as, and of the
-/// one an opaque type is spelled as: indexes no declaration has, so nothing
-/// resolves or binds them.
 const HOLE_INDEX: u32 = u32::MAX;
 const OPAQUE_INDEX: u32 = u32::MAX - 1;
 
@@ -1630,17 +1426,10 @@ fn is_sentinel(param: &ParamTy) -> bool {
     param.index() == HOLE_INDEX || param.index() == OPAQUE_INDEX
 }
 
-/// A type the value gives no evidence of: an empty container's element type,
-/// a type variable nothing bound. A sibling with elements fills it. An
-/// anonymous type variable until something does; `never` would do, but
-/// `throws never` is a type a value has.
 fn hole() -> SlotTy {
     SlotTy::TypeVar(ParamTy::new(HOLE_INDEX, Name::new("_")))
 }
 
-/// A type the value has but the host cannot see: a handle's. No sibling
-/// fills it; under `unknown` it is `unknown`, under an open type variable the
-/// call is refused.
 fn opaque() -> SlotTy {
     SlotTy::TypeVar(ParamTy::new(OPAQUE_INDEX, Name::new("?")))
 }
@@ -1653,7 +1442,6 @@ fn is_open(ty: &SlotTy) -> bool {
     matches!(ty, SlotTy::TypeVar(param) if is_sentinel(param))
 }
 
-/// Does `ty` mention a hole or an opaque type anywhere?
 fn has_open(ty: &SlotTy) -> bool {
     if is_open(ty) {
         return true;
@@ -1663,9 +1451,6 @@ fn has_open(ty: &SlotTy) -> bool {
     found
 }
 
-/// `ty` with every hole and opaque type filled by `with`. A union one of
-/// whose members is `unknown` is `unknown`: there is no narrower type to
-/// state.
 fn fill(ty: &SlotTy, with: &SlotTy) -> SlotTy {
     if is_open(ty) {
         return with.clone();
@@ -1676,10 +1461,6 @@ fn fill(ty: &SlotTy, with: &SlotTy) -> SlotTy {
     }
 }
 
-/// `ty` with every declared type variable a hole: what a slot's variable is
-/// once the value under the slot has had its say and bound nothing. The
-/// opaque sentinel stays: a handle's type is the engine's, and no sibling may
-/// fill it (`[[handle], [1]]` under `T[][]` is not `int[][]`).
 fn holes_for_vars(ty: &SlotTy) -> SlotTy {
     substitute(ty, &|param: &ParamTy| {
         if is_sentinel(param) {
@@ -1690,8 +1471,6 @@ fn holes_for_vars(ty: &SlotTy) -> SlotTy {
     })
 }
 
-/// Would `holey`, with its holes filled, be `target`? A hole takes anything,
-/// an opaque type nothing; elsewhere the two have to agree.
 fn fills(holey: &SlotTy, target: &SlotTy) -> bool {
     if is_hole(holey) {
         return true;
@@ -1713,20 +1492,10 @@ fn fills(holey: &SlotTy, target: &SlotTy) -> bool {
                 && holey_args.len() == args.len()
                 && holey_args.iter().zip(args.iter()).all(|(h, t)| fills(h, t))
         }
-        // A hole sits in a list's element, a map's value or a callable's
-        // signature; a signature's holes are anonymous and no sibling fills
-        // them, so anything else has to be the same type.
         _ => equivalent(holey, target),
     }
 }
 
-/// `node` stated under `target`: `target` itself when it has the node's shape
-/// (an empty list inside an `int[][]` states `int[]`), the member the node
-/// inhabits when `target` is a union, and otherwise (an `unknown` target, a
-/// union with no member of its shape) the node's own type with `unknown` for
-/// what stays open. The statement is pushed down to every child whose type
-/// has a hole. A node that states no type, or whose type is already closed,
-/// is itself.
 fn restate<V>(node: Rc<Node<'_, V>>, target: SlotTy) -> Rc<Node<'_, V>> {
     let own = node.ty();
     if !has_open(&own) {
@@ -1773,15 +1542,10 @@ fn restate<V>(node: Rc<Node<'_, V>>, target: SlotTy) -> Rc<Node<'_, V>> {
             value,
             signature: ty,
         }),
-        // `ty` fills `own`, so it has the node's shape; a list or map here is
-        // stated as its own type with `unknown` for what stays open, which
-        // does (`fill` keeps the shape).
         (Node::List { .. } | Node::Map { .. }, _) => {
             debug_assert!(false, "a {own} restated as {ty}");
             restate(node, fill(&own, &SlotTy::Unknown))
         }
-        // A class's holes are filled where it is planned; a scalar, variant
-        // or leaf states nothing.
         (
             Node::Class { .. }
             | Node::Null
@@ -1793,11 +1557,6 @@ fn restate<V>(node: Rc<Node<'_, V>>, target: SlotTy) -> Rc<Node<'_, V>> {
     }
 }
 
-/// The element type of a natural container, from the types its elements
-/// have: the one they share, their union otherwise, a hole for none. An
-/// element whose type has a hole takes the type a sibling has when it can
-/// (`[[], [1]]` is `int[][]`) and is restated to it; what no sibling fills
-/// stays as it is, for the slot above to fill or refuse.
 fn join<V>(nodes: &mut [Rc<Node<'_, V>>]) -> SlotTy {
     let tys: Vec<SlotTy> = nodes.iter().map(|node| node.ty()).collect();
     let (element, restated) = merge(&tys);
@@ -1809,18 +1568,10 @@ fn join<V>(nodes: &mut [Rc<Node<'_, V>>]) -> SlotTy {
     element
 }
 
-/// What the elements of one container say their element type is, as evidence
-/// for the slot's variables: the one type they share, their union otherwise
-/// (`[1, "a"]` under `T[]` binds `T = int | string`, as the compiler types the
-/// literal). An element with a hole adds nothing the others already say.
 fn evidence(found: Distinct) -> SlotTy {
     merge(&found.into_vec()).0
 }
 
-/// Types kept distinct by identity, in first-seen order: two spellings of
-/// one type (a union's members in another order) are one entry. Keyed by the
-/// canonical form, so adding is linear in the number of types, however many
-/// are already held.
 #[derive(Default)]
 struct Distinct(IndexMap<SlotTy, SlotTy>);
 
@@ -1834,8 +1585,6 @@ impl Distinct {
     }
 }
 
-/// The one type `tys` make together, and for each of them the type it is
-/// restated to when a sibling fills its holes.
 fn merge(tys: &[SlotTy]) -> (SlotTy, Vec<Option<SlotTy>>) {
     let mut members = Distinct::default();
     for ty in tys {
@@ -1866,11 +1615,6 @@ fn merge(tys: &[SlotTy]) -> (SlotTy, Vec<Option<SlotTy>>) {
     (element, restated)
 }
 
-// ── Type identity ───────────────────────────────────────────────────────────
-
-/// `ty` with every union's members in one order and without duplicates, so
-/// two spellings of one type compare equal: a union's member order is never
-/// an identity.
 fn canonical(ty: &SlotTy) -> SlotTy {
     match ty.map_children(&mut canonical) {
         SlotTy::Union(members) => {
@@ -1890,7 +1634,6 @@ fn canonical(ty: &SlotTy) -> SlotTy {
     }
 }
 
-/// Are `a` and `b` the same type?
 fn equivalent(a: &SlotTy, b: &SlotTy) -> bool {
     a == b || canonical(a) == canonical(b)
 }
@@ -1909,7 +1652,6 @@ fn mismatch<'t, V: HostValue>(tree: &'t Tree<V>, slot: &SlotTy) -> Box<Failure<'
     })
 }
 
-/// How a scalar stands to a member: by the language's rule for its slot.
 fn scalar_rank<V: HostValue>(scalar: &Scalar, member: &SlotTy) -> Option<Rank> {
     let kind = match member {
         SlotTy::Int => ScalarSlot::Int,
@@ -1925,7 +1667,6 @@ fn scalar_rank<V: HostValue>(scalar: &Scalar, member: &SlotTy) -> Option<Rank> {
             Literal::String(_) => ScalarSlot::String,
             Literal::Bool(_) => ScalarSlot::Bool,
         },
-        // A string names a variant, by conversion.
         SlotTy::Enum(_) | SlotTy::EnumVariant(..) => {
             return matches!(scalar, Scalar::String).then_some(Rank::Conversion);
         }
@@ -1949,12 +1690,6 @@ fn scalar_ty(scalar: &Scalar) -> SlotTy {
     }
 }
 
-/// `ai.Prompt` is the class a rendered prompt inhabits; a program declares it
-/// as a class, the wire carries the prompt itself.
-/// The function type a host callable is bound to: the slot's, with a throws
-/// clause that mentions a type variable stated as `unknown`. Such a clause is
-/// an effect parameter the caller never binds (`throws E`, `throws E | Err`),
-/// and a host callable may throw anything.
 pub(crate) fn callable_signature(slot: &SlotTy) -> SlotTy {
     match slot {
         SlotTy::Function {
@@ -1970,7 +1705,6 @@ pub(crate) fn callable_signature(slot: &SlotTy) -> SlotTy {
     }
 }
 
-/// The type of a host media value of `kind`: its `baml.media` class.
 fn media_slot(kind: baml_type::ConcreteMediaKind) -> SlotTy {
     SlotTy::Class(
         WireHead::Static(baml_type::TypeName::from_dotted_path(

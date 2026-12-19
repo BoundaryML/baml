@@ -6,13 +6,6 @@ using Baml.Generated.V1;
 
 namespace Baml.Cffi;
 
-/// <summary>
-/// The host's table of objects the engine references by host key. Each key
-/// counts the references the host has handed the engine: a registration
-/// starts at one, for the send it is registered for, and the engine's release
-/// callback gives references back. An entry is dropped once the engine holds
-/// none, its own send is settled, and no dispatch of it is running.
-/// </summary>
 internal sealed class HostValueRegistry
 {
     private readonly object gate = new();
@@ -97,11 +90,6 @@ internal sealed class HostValueRegistry
         }
     }
 
-    /// <summary>
-    /// Start a dispatched invocation of the callable registered at
-    /// <paramref name="hostKey"/>. The started invocation owns
-    /// <paramref name="arguments"/>; when none starts, the caller still does.
-    /// </summary>
     internal HostInvocation? TryStartInvocation(
         ulong hostKey,
         uint hostCallId,
@@ -128,7 +116,6 @@ internal sealed class HostValueRegistry
                 return null;
             }
 
-            // The engine dispatches only a callable it holds a reference to.
             if (!TryGetEntry(hostKey, out Entry? entry)
                 || entry.Object is not CallableObject callable
                 || entry.References == 0)
@@ -191,12 +178,6 @@ internal sealed class HostValueRegistry
         invocation.DisposeCancellation();
     }
 
-    /// <summary>
-    /// The engine giving back <paramref name="count"/> references to
-    /// <paramref name="key"/>. A release of an unknown key, of no references,
-    /// or of more references than the engine holds is counted as stale and
-    /// changes nothing.
-    /// </summary>
     internal void Release(ulong key, ulong count)
     {
         lock (gate)
@@ -214,11 +195,6 @@ internal sealed class HostValueRegistry
         }
     }
 
-    /// <summary>
-    /// The exception registered at <paramref name="key"/>, claimed once: a
-    /// second restore of the same registration finds nothing, however long
-    /// the engine still holds it.
-    /// </summary>
     internal bool TryRestoreException(ulong key, [NotNullWhen(true)] out ExceptionDispatchInfo? exception)
     {
         lock (gate)
@@ -266,7 +242,6 @@ internal sealed class HostValueRegistry
         }
     }
 
-    /// <summary>The registration's send reached the engine, which now holds its reference.</summary>
     internal void Commit(ulong key)
     {
         lock (gate)
@@ -282,7 +257,6 @@ internal sealed class HostValueRegistry
         }
     }
 
-    /// <summary>The registration's send never reached the engine: its one reference comes back.</summary>
     internal void Abort(ulong key)
     {
         lock (gate)
@@ -373,13 +347,8 @@ internal sealed class HostValueRegistry
     {
         internal HostObject Object { get; } = hostObject;
 
-        /// <summary>
-        /// References the host has handed the engine and not had back,
-        /// including the one of a send not yet settled.
-        /// </summary>
         internal ulong References { get; set; } = 1;
 
-        /// <summary>The registration's own send has neither reached the engine nor been rolled back.</summary>
         internal bool SendPending { get; set; } = true;
 
         internal int ActiveLeases { get; set; }
@@ -403,7 +372,6 @@ internal sealed class HostValueRegistry
     {
         internal ExceptionDispatchInfo Exception { get; } = exception;
 
-        /// <summary>The exception has been rethrown once; it is never restored again.</summary>
         internal bool Claimed { get; set; }
     }
 
@@ -487,7 +455,6 @@ internal sealed class HostInvocation
 
     internal ulong FunctionCallId { get; }
 
-    /// <summary>The invocation's arguments and the engine references they carry, owned until bound or completed.</summary>
     internal Baml.Proto.HostCallArguments Arguments { get; }
 
     internal BamlGeneratedHostCallable Callable { get; }

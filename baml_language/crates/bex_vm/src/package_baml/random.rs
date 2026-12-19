@@ -1,15 +1,3 @@
-//! `baml.random` seedable pseudo-random generators (`rust function`).
-//!
-//! The cryptographic [`SystemRandom`] generator is host-backed and lives in the
-//! sys-ops path (`sys_native` / `bridge_wasm`); the seedable PRNGs implemented
-//! here run inline in the VM.
-//!
-//! Each generator is a `rust class` instance owning its state. Drawing goes
-//! through the state's mutex: advancing it needs interior mutability, and
-//! concurrent draws from one generator across `spawn` fibers are serialized
-//! rather than racing on the backing `RngCore` state. A deep copy copies the
-//! state, so the copy draws the same stream from then on, independently.
-
 use bex_vm_types::{OwnedState, types::Value};
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};
@@ -24,11 +12,8 @@ use crate::{
     errors::{VmPanic, VmRustFnError},
 };
 
-/// Minimum seed length, in bytes, for the seedable PRNGs.
 const SEED_LEN: usize = 32;
 
-/// Materialize a 32-byte seed from a BAML `uint8array`, panicking if it is too
-/// short. Bytes beyond the first 32 are ignored.
 fn seed_array(seed: &[u8]) -> Result<[u8; SEED_LEN], VmRustFnError> {
     let head = seed.get(..SEED_LEN).ok_or_else(|| {
         VmRustFnError::Panic(VmPanic::UserPanic {
@@ -43,8 +28,6 @@ fn seed_array(seed: &[u8]) -> Result<[u8; SEED_LEN], VmRustFnError> {
     Ok(arr)
 }
 
-/// Convert a `bytes` count into a buffer length, panicking if it is negative
-/// (per the `Rng.random` contract).
 fn byte_count(bytes: i64) -> Result<usize, VmRustFnError> {
     usize::try_from(bytes).map_err(|_| {
         VmRustFnError::Panic(VmPanic::UserPanic {
@@ -53,11 +36,6 @@ fn byte_count(bytes: i64) -> Result<usize, VmRustFnError> {
     })
 }
 
-/// Draw `n` random bytes from a locked generator.
-///
-/// Allocates fallibly (`try_reserve`) so an unsatisfiable request surfaces as a
-/// catchable [`VmPanic::AllocFailure`] rather than aborting the host process via
-/// the global allocator's OOM handler.
 fn fill<R: RngCore>(state: &OwnedState<R>, n: usize) -> Result<Vec<u8>, VmRustFnError> {
     let mut buf = Vec::new();
     buf.try_reserve(n).map_err(|_| VmPanic::AllocFailure {
@@ -68,15 +46,9 @@ fn fill<R: RngCore>(state: &OwnedState<R>, n: usize) -> Result<Vec<u8>, VmRustFn
     Ok(buf)
 }
 
-/// Draw a uniformly random `int` from a locked generator: the
-/// `Rng.random_int` contract, every one of the 2^64 values equally likely.
 fn next_int<R: RngCore>(state: &OwnedState<R>) -> i64 {
     state.lock().next_u64().cast_signed()
 }
-
-// =========================================================================
-// Xoshiro256PlusPlus
-// =========================================================================
 
 impl BamlClassRandomXoshiro256PlusPlus for PackageBamlImpl {
     fn _new(vm: &mut BexVm, seed: &[u8]) -> Result<Value, VmRustFnError> {
@@ -102,10 +74,6 @@ impl BamlClassRandomXoshiro256PlusPlus for PackageBamlImpl {
         Ok(next_int(rng.payload()))
     }
 }
-
-// =========================================================================
-// ChaCha20
-// =========================================================================
 
 impl BamlClassRandomChaCha20 for PackageBamlImpl {
     fn _new(vm: &mut BexVm, seed: &[u8]) -> Result<Value, VmRustFnError> {

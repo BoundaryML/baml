@@ -1,5 +1,3 @@
-// Keep the private package-root surface aligned with Node. Codegen does not
-// expose trace.instrument for browsers or Workers until host recording exists.
 export class TraceUsageError extends TypeError {}
 
 type Body = (this: any, ...args: any[]) => any;

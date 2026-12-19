@@ -109,7 +109,6 @@ fn context_runs_reach_local_recordings_and_verified_cas_through_the_span_buffer(
     producer.seal();
     processor.process_available();
 
-    // A new chunk without a context marker must not inherit the prior selection.
     producer.write_span(SpanRecord::ThreadSelected { thread_id: thread });
     producer.write_span(SpanRecord::FunctionSpanAnnouncement {
         id: allocate_telemetry_id(),

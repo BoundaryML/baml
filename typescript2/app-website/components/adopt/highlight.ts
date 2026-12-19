@@ -8,8 +8,6 @@ import {
 } from 'shiki';
 import { LANGS, SAMPLES, SHIKI } from './code';
 
-/** Every code sample on /adopt, highlighted once on the server with the same Shiki setup as the
- *  blog, keyed by the code itself. */
 export async function highlightAll() {
   const highlighter = await getSingletonHighlighter({
     langs: [

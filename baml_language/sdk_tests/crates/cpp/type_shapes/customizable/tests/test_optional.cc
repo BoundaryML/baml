@@ -1,5 +1,3 @@
-// Roundtrip coverage for baml_sdk::optional - optional Ty variants.
-// Port of roundtrip_tests/test_optional.py.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -37,9 +35,9 @@ BAML_TEST(optional_round_trip_optional_union) {
 
 BAML_TEST(optional_round_trip_optional_container) {
   const OptionalContainer c{
-      std::nullopt,                                           // optional_int
-      Resume{"x"},                                            // optional_class
-      baml::variant<int64_t, std::string>{std::string("y")},  // optional_union
+      std::nullopt,
+      Resume{"x"},
+      baml::variant<int64_t, std::string>{std::string("y")},
   };
   BAML_ASSERT(baml_sdk::optional::round_trip_optional_container(c) == c);
 }

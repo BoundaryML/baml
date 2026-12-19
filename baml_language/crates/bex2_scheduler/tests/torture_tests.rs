@@ -1,17 +1,3 @@
-//! Gate 3 Scheduler Torture Suite for `bex2_scheduler`:
-//! 1. High-fanout cancellation & VMA ceiling (20,000+ parked tasks from 1 parent,
-//!    8-shard `CancelNode` promotion, `< 100` stack arenas / VMAs, `MADV_FREE`/`MADV_DONTNEED`
-//!    physical scavenging, fast cascade cancel, zero leaked `BexTask`s / `WaiterNode`s).
-//! 2. Cooperative preemption & starvation (`N` infinite CPU-bound loops on `N` `OSWorker`s
-//!    + timer task completing `< 50 ms` via `stack_limit = usize::MAX` poisoning).
-//! 3. `NativeFutureTask` concurrent execution, cross-thread `Waker`, self-wake, C-ABI
-//!    `baml_rt_spawn_native_future`, and mid-flight cancellation on `OSWorker.scheduler_sp`.
-//! 4. Escaped-child cancellation propagation (grandparent -> finished parent -> grandchild,
-//!    and explicit `CancelToken` -> finished parent -> child).
-//! 5. `IoPollerOps` + `NetWaitOps` + naked `baml_rt_net_wait` + `baml_rt_arm_native_timer`
-//!    end-to-end integration.
-
-// These exercise the native stack-switching scheduler.
 #![cfg(not(stackless))]
 #![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #![allow(
@@ -52,10 +38,6 @@ use bex2_scheduler::{
     task_yield, value_as_future,
 };
 
-// ============================================================================
-// 1. High-Fanout Cancellation & VMA Ceiling Torture Test (20,000+ Parked Tasks)
-// ============================================================================
-
 #[test]
 fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
     const FANOUT: usize = 20_000;
@@ -74,11 +56,9 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         out: *mut Value,
     ) -> *mut OSWorker {
         PARKED_COUNT.fetch_add(1, Ordering::Relaxed);
-        // Sleep 60 seconds; will be cancelled rapidly by parent cascade.
         let w = unsafe { task_sleep_ns(worker, 60_000_000_000, false) };
         if unsafe { (*w).has_exception() } {
             CANCELLED_COUNT.fetch_add(1, Ordering::Relaxed);
-            // Let the Cancelled exception propagate so the child's future settles Cancelled.
         } else if !out.is_null() {
             unsafe { *out = Value::int(1) };
         }
@@ -96,7 +76,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         let mark = unsafe { (*w).root_mark() };
         let r_clo = unsafe { (*w).push_root(child_clo) };
 
-        // Spawn 20,000 children directly via `baml_rt_spawn_closure` (zero Plan alloc, zero stack switch!).
         for _ in 0..FANOUT {
             let clo_now = unsafe { (*w).get_root(r_clo) };
             let (ch, cp) = value_to_parts(clo_now);
@@ -105,13 +84,11 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         }
         unsafe { (*w).pop_roots_to(mark) };
 
-        // Verify this parent's inline `CancelNode` auto-promoted to 8 shards!
         let parent_task = unsafe { (&*w).ext.current_task.cast::<BexTask>() };
         if !parent_task.is_null() && unsafe { (*parent_task).cancel.is_sharded() } {
             PARENT_WAS_SHARDED.store(true, Ordering::Release);
         }
 
-        // Park parent until root cancels us (which must cascade-cancel all 20,000 children!).
         w = unsafe { task_sleep_ns(w, 60_000_000_000, false) };
         if !out.is_null() && !unsafe { (*w).has_exception() } {
             unsafe { *out = Value::int(0) };
@@ -131,11 +108,8 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         let mut parent_fut = Value::NULL;
         unsafe { baml_rt_spawn_closure(w, ph, pp, &raw mut parent_fut) };
 
-        // Store across yields in Runtime global slot 0 (migration-safe & GC-traced!).
         unsafe { (&mut *w).set_global(0, parent_fut) };
 
-        // Wait until all 20,000 children have started and entered sleep (or timeout after 60s
-        // to accommodate `BAML_GC_STRESS=1` + `gc_verifier` running 20,000 STW GCs).
         let wait_start = Instant::now();
         while PARKED_COUNT.load(Ordering::Relaxed) < FANOUT
             && wait_start.elapsed() < Duration::from_secs(60)
@@ -148,7 +122,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
             "all {FANOUT} children should have started and parked"
         );
 
-        // Give the final few children a brief moment to commit TASK_PARKED, then cancel parent!
         w = unsafe { task_sleep_ns(w, 5_000_000, false) };
         let cancel_start = Instant::now();
         let pfut_now = unsafe { (&*w).get_global(0) };
@@ -156,7 +129,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         let transitioned = unsafe { baml_rt_future_cancel(w, fh, fp) };
         assert_eq!(transitioned, 1, "parent future cancel must transition");
 
-        // Await parent future settlement (should settle Cancelled).
         let pfut_now = unsafe { (&*w).get_global(0) };
         let (w2, _res) = unsafe { task_await_future(w, pfut_now, false) };
         w = w2;
@@ -167,7 +139,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
         unsafe { (*w).clear_exception() };
         unsafe { (&mut *w).set_global(0, Value::NULL) };
 
-        // Wait for all 20,000 cancelled children to unwind & free their slabs/stacks!
         let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
         let drain_start = Instant::now();
         while (CANCELLED_COUNT.load(Ordering::Relaxed) < FANOUT || sched.tasks.live_count() > 1)
@@ -187,19 +158,16 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
 
         assert!(PARENT_WAS_SHARDED.load(Ordering::Acquire));
         assert_eq!(CANCELLED_COUNT.load(Ordering::Relaxed), FANOUT);
-        // 20,000 stacks in 256-stack 64 MiB arenas => ~79 arenas (well below 500 VMAs!).
         assert!(
             sched.stacks.arena_count() <= 120,
             "expected <= 120 stack arenas for 20k tasks, got {}",
             sched.stacks.arena_count()
         );
-        // Excess stacks beyond `max(256, 32 * 8) = 256` MUST be scavenged via MADV_FREE/MADV_DONTNEED!
         assert!(
             sched.stacks.scavenged_count() >= FANOUT / 2,
             "expected substantial madvise scavenging, got {}",
             sched.stacks.scavenged_count()
         );
-        // Only the root task (1) should still be live!
         assert_eq!(
             sched.tasks.live_count(),
             1,
@@ -229,10 +197,6 @@ fn torture_high_fanout_20k_cancellation_vma_ceiling_and_zero_leaks() {
     sched.detach();
 }
 
-// ============================================================================
-// 2. Cooperative Preemption & Starvation Torture Test
-// ============================================================================
-
 #[test]
 fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
     const WORKERS: usize = 4;
@@ -252,11 +216,9 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
     ) -> *mut OSWorker {
         let mut acc: u64 = 0;
         while !STOP_LOOPS.load(Ordering::Relaxed) {
-            // Tight compute burst mirroring a BAML loop body.
             for _ in 0..1024 {
                 acc = acc.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             }
-            // Mirrors Cranelift's 2-instruction backedge poll: `(worker.stack_limit as isize) < 0`.
             let limit = unsafe { (&*worker).header.stack_limit.load(Ordering::Relaxed) } as isize;
             if limit < 0 {
                 let saved = unsafe { (*worker).saved_stack_limit() };
@@ -303,7 +265,6 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
         let timer_clo = unsafe { alloc_rust_task_closure(&mut *w, latency_sensitive_timer, &[]) };
         unsafe { (&mut *w).set_global(1, timer_clo) };
 
-        // Saturate ALL `N = 4` OSWorkers with infinite CPU-bound loops!
         for i in 0..WORKERS {
             let clo = unsafe { (&*w).get_global(0) };
             let (ch, cp) = value_to_parts(clo);
@@ -312,7 +273,6 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
             unsafe { (&mut *w).set_global(2 + i, fut) };
         }
 
-        // Now spawn the latency-sensitive 5 ms timer task while all 4 workers are saturated!
         let tclo = unsafe { (&*w).get_global(1) };
         let (th, tp) = value_to_parts(tclo);
         let mut timer_fut = Value::NULL;
@@ -323,7 +283,6 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
         let (w2, _res) = unsafe { task_await_future(w, tfut_now, false) };
         w = w2;
 
-        // Release the infinite CPU loops and join them cleanly.
         STOP_LOOPS.store(true, Ordering::SeqCst);
         for i in 0..WORKERS {
             let hfut = unsafe { (&*w).get_global(2 + i) };
@@ -362,10 +321,6 @@ fn torture_preemption_prevents_starvation_under_n_infinite_cpu_loops() {
     sched.detach();
 }
 
-// ============================================================================
-// 3. NativeFutureTask Concurrent Execution, Self-Wake, C-ABI & Cancellation
-// ============================================================================
-
 #[test]
 fn torture_native_future_task_concurrent_execution_and_cancellation() {
     static COMPLETED: AtomicUsize = AtomicUsize::new(0);
@@ -378,7 +333,6 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
     C_ABI_DONE.store(0, Ordering::SeqCst);
     C_ABI_DROPPED.store(0, Ordering::SeqCst);
 
-    /// Multi-poll future exercising both self-wake during `poll` and external OS-thread `Waker`.
     struct MultiStepNativeFuture {
         step: u32,
         ext_ready: Arc<AtomicBool>,
@@ -391,7 +345,6 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
 
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
             if self.step == 0 {
-                // Step 0: self-wake during poll (tests `NF_RUNNING | NF_NOTIFIED -> NF_SCHEDULED`).
                 self.step = 1;
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -419,7 +372,6 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
         }
     }
 
-    /// Pending-forever future whose `Drop` proves prompt cancellation teardown on `scheduler_sp`.
     struct NeverReadyFuture {
         #[allow(dead_code)]
         waker_slot: Option<Waker>,
@@ -447,21 +399,19 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
         let st = unsafe { &*data.cast::<CAbiState>() };
         match st.polls.fetch_add(1, Ordering::Relaxed) {
             0 => {
-                // Exercise borrowed `wake_by_ref` (0 refcount delta).
                 unsafe { baml_rt_nf_waker_wake_by_ref(waker_data) };
-                1 // Pending
+                1
             }
             1 => {
-                // Exercise `clone` (+1) + `wake` (-1) + `clone` (+1) + `drop` (-1).
                 let cloned1 = unsafe { baml_rt_nf_waker_clone(waker_data) };
                 let cloned2 = unsafe { baml_rt_nf_waker_clone(waker_data) };
                 unsafe { baml_rt_nf_waker_drop(cloned2) };
                 unsafe { baml_rt_nf_waker_wake(cloned1) };
-                1 // Pending
+                1
             }
             _ => {
                 C_ABI_DONE.fetch_add(1, Ordering::Relaxed);
-                0 // Ready
+                0
             }
         }
     }
@@ -482,7 +432,6 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
         let mut w = worker;
         let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
 
-        // 1. Spawn 32 multi-step NativeFutureTasks (self-wake + external thread waker).
         let mut handles = Vec::new();
         for _ in 0..32 {
             handles.push(sched.spawn_native_future_ref(MultiStepNativeFuture {
@@ -493,14 +442,12 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
             }));
         }
 
-        // 2. Spawn 16 never-ready NativeFutureTasks and cancel them mid-flight!
         let mut cancel_handles = Vec::new();
         for _ in 0..16 {
             cancel_handles
                 .push(sched.spawn_native_future_ref(NeverReadyFuture { waker_slot: None }));
         }
 
-        // 3. Spawn 16 C-ABI NativeFutureTasks via `baml_rt_spawn_native_future`!
         let mut c_handles = Vec::new();
         for i in 0..16 {
             let state = Box::into_raw(Box::new(CAbiState {
@@ -510,19 +457,16 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
             let h = unsafe { baml_rt_spawn_native_future(w, state, c_abi_poll, c_abi_drop) };
             assert!(!h.is_null());
             if i % 4 == 0 {
-                // Exercise C-ABI cancel on a subset too.
                 unsafe { baml_rt_cancel_native_future(h) };
             }
             c_handles.push(h);
         }
 
-        // Give cancel_handles a moment to park idle, then cancel all 16!
         w = unsafe { task_sleep_ns(w, 5_000_000, false) };
         for h in &cancel_handles {
             h.cancel();
         }
 
-        // Wait for all tasks to complete/drop.
         let deadline = Instant::now() + Duration::from_secs(5);
         while (COMPLETED.load(Ordering::Relaxed) < 32
             || CANCELLED_DROPS.load(Ordering::Relaxed) < 16
@@ -569,10 +513,6 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
     sched.detach();
 }
 
-// ============================================================================
-// 4. Escaped-Child Cancellation Propagation (Finished Intermediate Parent)
-// ============================================================================
-
 #[test]
 fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token() {
     static GRANDCHILD_CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -610,7 +550,6 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let (ch, cp) = value_to_parts(gc_clo);
         let mut gc_fut = Value::NULL;
         unsafe { baml_rt_spawn_closure(w, ch, cp, &raw mut gc_fut) };
-        // Return `gc_fut` and EXIT CLEANLY while grandchild is still parked!
         if !out.is_null() {
             unsafe { *out = gc_fut };
         }
@@ -628,10 +567,8 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let (mh, mp) = value_to_parts(mp_clo);
         let mut mp_fut = Value::NULL;
         unsafe { baml_rt_spawn_closure(w, mh, mp, &raw mut mp_fut) };
-        // Await middle_parent finishing cleanly (it returns grandchild's future).
         let (w2, _gc_fut) = unsafe { task_await_future(w, mp_fut, false) };
         w = w2;
-        // Now stay parked until root cancels grandparent -> must cascade to escaped grandchild!
         w = unsafe { task_sleep_ns(w, 60_000_000_000, false) };
         if !out.is_null() && !unsafe { (*w).has_exception() } {
             unsafe { *out = Value::int(0) };
@@ -662,7 +599,6 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         out: *mut Value,
     ) -> *mut OSWorker {
         let w = worker;
-        // Attach explicit CancelToken to this parent task directly.
         let tok = SHARED_EXT_TOKEN.lock().unwrap().clone().unwrap();
         let cur_task = unsafe { (&*w).ext.current_task.cast::<BexTask>() };
         let cur_gen = unsafe { (*cur_task).generation(Ordering::Acquire) };
@@ -670,7 +606,6 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         unsafe {
             CancelNode::attach_ext_token(&raw mut (*cur_task).cancel, cur_gen, &tok, &mut wakes);
         }
-        // Spawn child and exit cleanly BEFORE child finishes!
         let c_clo = unsafe { alloc_rust_task_closure(&mut *w, token_child_body, &[]) };
         let (ch, cp) = value_to_parts(c_clo);
         let mut c_fut = Value::NULL;
@@ -705,11 +640,9 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         let mut tp_fut = Value::NULL;
         unsafe { baml_rt_spawn_closure(w, th, tp, &raw mut tp_fut) };
 
-        // Await token_parent finishing cleanly!
         let (w2, _c_fut) = unsafe { task_await_future(w, tp_fut, false) };
         w = w2;
 
-        // Wait until both escaped children are parked.
         let deadline = Instant::now() + Duration::from_secs(5);
         while (!GRANDCHILD_PARKED.load(Ordering::Acquire)
             || !TOKEN_CHILD_PARKED.load(Ordering::Acquire))
@@ -719,16 +652,13 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
         }
         w = unsafe { task_sleep_ns(w, 5_000_000, false) };
 
-        // 1. Cancel grandparent -> MUST cascade through already-exited middle_parent to grandchild!
         let gpfut_now = unsafe { (&*w).get_global(2) };
         let (fh, fp) = value_to_parts(gpfut_now);
         assert_eq!(unsafe { baml_rt_future_cancel(w, fh, fp) }, 1);
 
-        // 2. Fire explicit CancelToken -> MUST cascade through already-exited token_parent to child!
         let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
         assert!(sched.fire_cancel_token(&tok));
 
-        // Wait for both escaped children to observe cancellation.
         let deadline = Instant::now() + Duration::from_secs(5);
         while (!GRANDCHILD_CANCELLED.load(Ordering::Acquire)
             || !TOKEN_CHILD_CANCELLED.load(Ordering::Acquire))
@@ -764,10 +694,6 @@ fn torture_escaped_child_cancellation_across_exited_middle_parent_and_ext_token(
     assert_eq!(res.as_int(), Some(1));
     sched.detach();
 }
-
-// ============================================================================
-// 5. IoPollerOps + NetWaitOps + baml_rt_net_wait + baml_rt_arm_native_timer
-// ============================================================================
 
 #[test]
 fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
@@ -843,12 +769,10 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         _gate_wake: bex2_scheduler::WakeGateWakeFn,
         gate_drop: bex2_scheduler::WakeGateDropFn,
     ) -> i64 {
-        // Release the owned wake_gate reference since this single-scheduler mock
-        // passes null `owner_gate` directly into `wake_cb`.
         unsafe { gate_drop(wake_gate) };
         let p = unsafe { &*poll_desc.cast::<MockPoller>() };
         if p.ready.load(Ordering::Acquire) {
-            return 1; // already ready
+            return 1;
         }
         *p.waiter.lock().unwrap() = Some((task, task_gen));
         p.has_waiters.store(true, Ordering::Release);
@@ -857,7 +781,7 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             p.has_waiters.store(false, Ordering::Release);
             return 1;
         }
-        0 // armed
+        0
     }
 
     unsafe extern "C" fn mock_cancel_wait(
@@ -903,7 +827,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
     ) -> (*mut OSWorker, i64) {
         let status: i64;
         let out_worker: *mut OSWorker;
-        // SAFETY: Invokes naked `baml_rt_net_wait` with pinned `x21 = worker` from task stack.
         unsafe {
             core::arch::asm!(
                 "blr {stub}",
@@ -974,7 +897,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         shielded: bool,
     ) -> (*mut OSWorker, i64) {
         let mut status: i64 = 0;
-        // SAFETY: Invokes naked `bridge_net_wait` with sentinel `AnchorSegment` and pinned `r15 = worker`.
         let out_worker = unsafe {
             bridge_net_wait(
                 worker,
@@ -1011,7 +933,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             let mut w = worker;
             let p_ptr = POLLER_PTR.load(Ordering::Acquire) as *mut c_void;
 
-            // 1. Arm a native timer via `baml_rt_arm_native_timer` (5 ms).
             let rc = unsafe {
                 baml_rt_arm_native_timer(
                     w,
@@ -1022,7 +943,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             };
             assert_eq!(rc, 1);
 
-            // 2. Test `baml_rt_net_wait` timeout when descriptor stays unready!
             let (w1, status_to) = unsafe {
                 call_net_wait_on_worker(w, p_ptr, 0, monotonic_now_ns() + 10_000_000, false)
             };
@@ -1030,7 +950,6 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
             assert_eq!(status_to, NET_WAIT_TIMED_OUT);
             assert!(NATIVE_TIMER_FIRED.load(Ordering::Acquire));
 
-            // 3. Test `baml_rt_net_wait` woken by external I/O readiness via `IoPollerOps`!
             let p_addr = p_ptr as usize;
             let notifier = thread::spawn(move || {
                 thread::sleep(Duration::from_millis(8));
@@ -1067,13 +986,9 @@ fn torture_io_poller_ops_net_wait_and_native_timer_integration() {
         sched.detach();
     }
 
-    // Suppress unused-import warnings on non-aarch64 targets.
     let _ = (value_as_raw_ptr, future_status, value_as_future);
 }
 
-/// `NB-66` + `NB-75`: Panicking `NativeFutureTask` (both in `Future::poll` and in `Future::drop`,
-/// including on cancellation) transitions cleanly to `NF_COMPLETED`, drops safely, releases its
-/// queue ref, and keeps the sole `OSWorker` alive to execute subsequent work!
 #[test]
 fn nb66_nb75_panicking_native_future_completes_without_killing_worker() {
     static SURVIVOR_DONE: AtomicU32 = AtomicU32::new(0);
@@ -1105,21 +1020,15 @@ fn nb66_nb75_panicking_native_future_completes_without_killing_worker() {
         let mut w = worker;
         let sched = BexScheduler::from_worker(unsafe { &*w }).unwrap();
 
-        // 1. Future that panics inside `Future::poll`.
         let h_poll_panic = sched.spawn_native_future_ref(async {
             panic!("intentional NativeFutureTask poll panic");
         });
-        // 2. Future that returns `Poll::Ready` and then panics inside `Drop`.
         let h_ready_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(true));
-        // 3. Future that yields `Poll::Pending` and panics inside `Drop` when cancelled.
         let h_cancel_drop_panic = sched.spawn_native_future_ref(PanicOnDrop(false));
 
-        // Let the first two run and the third park idle, then cancel the third.
         w = unsafe { task_sleep_ns(w, 5_000_000, false) };
         h_cancel_drop_panic.cancel();
 
-        // 4. Spawn healthy follow-up NativeFutureTasks on the exact same 1-worker scheduler
-        //    proving the `OSWorker` survived all 3 panics!
         let mut survivors = Vec::new();
         for _ in 0..8 {
             survivors.push(sched.spawn_native_future_ref(async {
@@ -1161,7 +1070,6 @@ fn nb66_nb75_panicking_native_future_completes_without_killing_worker() {
     }
 
     let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
-    // Single worker (`1`) guarantees all panics & survivors execute on the SAME OSWorker!
     let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 1);
     let mut worker = OSWorker::new(rt);
     let res = unsafe { sched.run_rust_root_task(&mut worker, root_panic_nf_test, ptr::null(), 0) };

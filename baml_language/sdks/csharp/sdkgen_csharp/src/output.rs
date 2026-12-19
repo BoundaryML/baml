@@ -1,8 +1,3 @@
-//! C#-specific output validation.
-//!
-//! Filesystem installation belongs exclusively to
-//! `baml_sdkgen_types::write_generated_output`.
-
 use std::{
     collections::BTreeSet,
     fmt,
@@ -42,7 +37,6 @@ pub(crate) struct GenerationMetadata {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GeneratedTree {
     pub(crate) metadata: GenerationMetadata,
-    /// Exact compiler-produced bytes embedded into generated C# source.
     pub(crate) program_bytes: Vec<u8>,
     pub(crate) files: Vec<GeneratedFile>,
     pub(crate) recursive_aliases: Vec<String>,

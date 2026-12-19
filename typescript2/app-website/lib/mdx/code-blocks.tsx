@@ -29,8 +29,6 @@ interface PreElementProps {
   className?: string;
 }
 
-// A dark code panel, in both themes: the
-// filename row on top, the highlighted code under it with no frame of its own.
 const PANEL =
   'not-prose relative my-7 overflow-hidden rounded-xl border border-white/10 bg-[#0F0F0F] dark:bg-[#17191b] [&_pre]:!m-0 [&_pre]:!rounded-none [&_pre]:!border-0 [&_pre]:!bg-transparent [&_pre]:overflow-x-auto [&_pre]:px-5 [&_pre]:py-5 [&_pre]:font-mono [&_pre]:text-[13px] [&_pre]:leading-[22px]';
 const CHROME =
@@ -38,7 +36,6 @@ const CHROME =
 const COPY =
   'flex shrink-0 items-center gap-1.5 font-mono text-xs text-[#6E756A] transition-colors hover:text-white';
 
-// Helper to extract metadata from code blocks
 function getCodeBlockMetadata(child: React.ReactNode) {
   if (!React.isValidElement(child)) return null;
 
@@ -73,7 +70,6 @@ export function CodeBlocks({ children }: CodeBlocksProps) {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // If there's only one child, render it directly without tabs
   if (childArray.length <= 1) {
     return (
       <div className={PANEL}>

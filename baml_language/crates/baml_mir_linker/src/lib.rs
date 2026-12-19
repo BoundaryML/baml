@@ -1,23 +1,3 @@
-//! Pure, Salsa-free parallel MIR linker and post-link O2 optimizer over
-//! [`baml_bcu::BcuModule`] artifacts.
-//!
-//! # Pipeline
-//!
-//! 1. **Phase 1 (sequential, O(packages + exports))**: validate module
-//!    integrity and `.bmeta` digests, bind each package's dependency
-//!    [`baml_type::wire::Locator`] table to [`PackageIdx`], compute package
-//!    `$init` topological order (permitting cycles among `$init`-less language
-//!    prelude packages), compute global ID prefix sums, and construct read-only
-//!    canonical export maps.
-//! 2. **Phase 2 (100% parallel via `rayon`)**: resolve every package's imports
-//!    against the read-only export maps, relocate all local tables, MIR bodies,
-//!    and `implements` rules into global ID space, and concatenate in
-//!    deterministic `PackageIdx(0..N)` order into [`LinkedMirProgram`].
-//! 3. **Phase 3 (100% parallel via `rayon`)**: [`optimize`] runs Salsa-free
-//!    open-world coherence devirtualization, cross-package inlining (including
-//!    higher-order closure inlining), and post-inline
-//!    CFG cleanup.
-
 mod bind;
 pub mod dynamic;
 mod optimize;
@@ -44,8 +24,6 @@ pub use types::{
     PackageIdx, PackageKind,
 };
 
-/// Link a closed set of compiled [`baml_bcu::BcuModule`] packages into a
-/// global-ID-addressed [`LinkedMirProgram`].
 pub fn link(
     inputs: &[MirPackageInput<'_>],
     root_package: PackageIdx,

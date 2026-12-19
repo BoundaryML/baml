@@ -1,12 +1,3 @@
-// Roundtrip coverage for the primitives suite.
-// Port of type_shapes/customizable/roundtrip_tests/test_primitives.py.
-// return_* functions exercise decode-only; round_trip_* exercise the full
-// encode/decode pair.
-//
-// Deviation from the Python file: round_trip_float_accepts_int has no
-// boundary behavior to pin in C++ -- an integer argument converts to
-// double in the caller, before the wire -- so it just documents the same
-// value outcome.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -83,9 +74,6 @@ BAML_TEST(primitives_round_trip_primitives) {
 }
 
 BAML_TEST(primitives_round_trip_primitives_float_field_accepts_int) {
-  // An integer into the float field converts at construction in C++, so
-  // it reaches the wire as a float already -- same contract as Python's
-  // pydantic coercion.
   const primitives::Primitives p{
       1, 2, "s", true, std::monostate{}, std::vector<uint8_t>{'a', 'b'}};
   BAML_ASSERT_EQ(primitives::round_trip_primitives(p).float_field, 2.0);

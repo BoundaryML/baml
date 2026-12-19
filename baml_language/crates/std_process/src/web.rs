@@ -1,7 +1,3 @@
-//! `baml.sys` processes on wasm. The WebAssembly runtime cannot start
-//! processes: `run`, `shell`, and `subprocess` raise `HostUnavailable`, so no
-//! pipe or subprocess value can exist and their methods are unreachable.
-
 use baml_native_rt::{Array, AsyncCx, AsyncRoot, BigInt, Str};
 
 use crate::bindings::{
@@ -17,7 +13,6 @@ use crate::bindings::{
 pub struct Natives;
 
 pub mod sys {
-    /// Has no values; a process cannot be started on wasm.
     #[derive(Debug)]
     pub(crate) enum Never {}
 

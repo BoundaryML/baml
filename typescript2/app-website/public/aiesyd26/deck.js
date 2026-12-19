@@ -1,30 +1,6 @@
-// The deck engine. Slides live in slides/*.js and call Deck.add({...}).
-//
-// A slide:
-//   id       unique string, used in the URL hash (#id or #id.step)
-//   section  timeline key (see TIMELINE) for the progress bar
-//   kind     extra class on the slide: "title", "statement", "head", ...
-//   html     the slide's markup, on a 1920x1080 canvas
-//   notes    speaker notes: one string, or an array with one entry per reveal step
-//   steps    optional; otherwise counted from the reveal attributes below
-//   onStep   optional (el, step) => void, for custom animation
-//
-// Deck.aside(slide), if set, returns HTML for a panel down the right side of the window ("" for none).
-// The slide shrinks to fit beside it. The workshop kit (arch.js) uses it for the guide's outline.
-//
-// Reveal attributes, all keyed by step number (0 = how the slide opens):
-//   data-at="2"          hidden until step 2
-//   data-until="2"       hidden after step 2
-//   data-on="1:hot 2-3:new"  adds "hot" from step 1 on, and "new" on steps 2 to 3 only
-//   data-zoom='{"0":[0,0,1,1],"1":[.2,.6,.5,.1]}'  on a .shot frame: zoom its <img> to that
-//                        rectangle (x, y, w, h as fractions of the image). Wrap the <img> in
-//                        <div class="cv"> to add <div class="mark" style="left:..%;top:..%;..">
-//                        highlight boxes, in % of the image, that move with the zoom.
 (() => {
   const W = 1920, H = 1080;
 
-  // The afternoon: 1:30 to 5:00, straight through, no scheduled break. Only the start time is shown;
-  // everything else flexes. Widths are rough.
   const TIMELINE = [
     { key: "talk", label: "Talk", start: "1:30", mins: 30 },
     { key: "primer", label: "BAML + setup", start: "", mins: 15 },
@@ -34,8 +10,6 @@
     { key: "qa", label: "Q&A", start: "", mins: 10 },
   ];
 
-  // The question board: a small QR in every slide's top-right corner, with the count of unanswered
-  // questions polled from the board's API every 3 s. The count stays hidden when the API can't be reached (a local preview).
   const ASK = { url: "ba.ml/ask", qr: "../aiesyd26-ask-qr.svg", api: "/api/aiesyd26/questions", every: 3000 };
 
   const slides = [];
@@ -44,7 +18,6 @@
     guide: "/aiesyd26",
     add(s) { slides.push(s); },
 
-    // The thin progress bar, or the big one for the agenda slide.
     timeline(current, { big = false } = {}) {
       const segs = TIMELINE.map((t) => {
         const cls = t.key === current ? "cur" : "";
@@ -54,7 +27,6 @@
       return `<div class="tl ${big ? "big" : ""}">${segs}</div>`;
     },
 
-    // A section title slide: a small label and a big title, nothing else.
     title(id, section, label, title, notes) {
       Deck.add({
         id, section, kind: "title", notes,
@@ -85,22 +57,19 @@
     const img = frame.querySelector("img");
     if (!img || !img.naturalWidth) return;
     const fw = frame.clientWidth, fh = frame.clientHeight;
-    // lay the image out at its natural size and scale it down: scaling a frame-sized copy up blurs it
     const iw = img.naturalWidth, ih = img.naturalHeight;
     const [x, y, w, h] = rect;
     const s = Math.min(fw / (w * iw), fh / (h * ih));
     let tx = fw / 2 - s * (x + w / 2) * iw;
     let ty = fh / 2 - s * (y + h / 2) * ih;
-    // keep the image covering the frame where it can
     tx = Math.min(0, Math.max(fw - s * iw, tx));
     if (s * ih >= fh) ty = Math.min(0, Math.max(fh - s * ih, ty));
-    // a .cv wrapper holds the image plus any .mark boxes, so marks move with the zoom
     const target = frame.querySelector(".cv") || img;
     target.style.width = iw + "px";
     target.style.height = ih + "px";
     img.style.width = iw + "px";
     target.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
-    target.style.setProperty("--s", s); // lets .mark keep a constant border width
+    target.style.setProperty("--s", s);
   }
 
   function apply(el, k, s) {
@@ -127,7 +96,6 @@
     els.forEach((e, i) => e.classList.toggle("active", i === cur));
     apply(els[cur], step, slides[cur]);
     history.replaceState(null, "", `#${slides[cur].id}${step ? "." + step : ""}`);
-    // the thin bar along the bottom: how far through the deck, counting reveal steps
     progEl.querySelector(".bar i").style.width = ((cur + (step + 1) / stepsOf[cur]) / slides.length) * 100 + "%";
     progEl.querySelector(".cnt").textContent = `${cur + 1}/${slides.length}`;
     progEl.querySelectorAll(".seg").forEach((g) => g.classList.toggle("cur", cur >= +g.dataset.a && cur < +g.dataset.b));
@@ -147,8 +115,6 @@
   progEl.className = "prog";
   progEl.innerHTML = `<div class="nav"></div><div class="bar"><i></i><u></u></div><span class="cnt"></span><div class="tip"></div>`;
 
-  // The navigator: hover the bottom edge and the bar opens into the deck's parts (the title slides
-  // start each one). Hover to see a slide's heading, click to jump there.
   function buildNav() {
     const headOf = (el) => {
       const h = el.querySelector("h1,h2");
@@ -192,7 +158,6 @@
     });
   }
 
-  // ---- the side panel (Deck.aside). O hides it; a click on a [data-go] row jumps to that slide. ----
   const asideEl = document.createElement("aside");
   asideEl.className = "outline";
   let asideOn = true;
@@ -210,17 +175,14 @@
     if (i >= 0) go(i, 0);
   });
 
-  // ---- presenter notes ----
   const notesEl = document.createElement("aside");
   notesEl.className = "notes";
   notesEl.innerHTML = `<div class="n-grip" title="Drag to resize"></div><div class="n-body"></div>`;
   const notesBody = notesEl.querySelector(".n-body");
 
-  // Size: drag the top edge to make the panel taller, and the text grows with it.
-  // A− / A+ nudge the text on top of that. Both are remembered in localStorage.
   const NK = "deck-notes-size";
-  let nh = 34, nOff = 0; // panel height in vh, text offset in steps
-  try { ({ nh = 34, nOff = 0 } = JSON.parse(localStorage.getItem(NK)) || {}); } catch { /* first visit */ }
+  let nh = 34, nOff = 0;
+  try { ({ nh = 34, nOff = 0 } = JSON.parse(localStorage.getItem(NK)) || {}); } catch {  }
   function sizeNotes(save = true) {
     nh = Math.max(16, Math.min(92, nh));
     nOff = Math.max(-3, Math.min(10, nOff));
@@ -280,7 +242,6 @@
     renderNotes();
   }
 
-  // ---- the question board corner ----
   const askEl = document.createElement("a");
   askEl.className = "deck-ask";
   askEl.href = "https://" + ASK.url;
@@ -293,13 +254,12 @@
     try {
       const r = await fetch(ASK.api, { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
-      // only the questions not yet marked answered
       const open = ((await r.json()).questions || []).filter((q) => !q.answered).length;
       askN.textContent = `${open} question${open === 1 ? "" : "s"}`;
       askEl.classList.add("has-n");
       if (asked !== null && open > asked) {
         askEl.classList.remove("bump");
-        void askEl.offsetWidth; // restart the animation
+        void askEl.offsetWidth;
         askEl.classList.add("bump");
       }
       asked = open;
@@ -340,10 +300,8 @@
     addEventListener("hashchange", fromHash);
     fit();
     addEventListener("resize", () => { fit(); render(); });
-    // images change the zoom maths once they load
     stage.querySelectorAll(".shot img").forEach((img) => img.addEventListener("load", () => render()));
     fromHash();
-    // animate the slide's resize when the outline comes and goes, but not the first fit
     requestAnimationFrame(() => document.body.classList.add("ready"));
 
     addEventListener("keydown", (e) => {

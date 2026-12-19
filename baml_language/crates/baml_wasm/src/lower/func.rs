@@ -1,6 +1,3 @@
-//! Per-function lowering state, locals, the prologue, statements, and
-//! exception transfer.
-
 use baml_bcu::mir::{
     BlockId as MirBlockId, CellId, IntrinsicOp, Landing, Local, MirFunctionBody, Place, RuntimeTy,
     Rvalue, StatementKind, Terminator as MirTerminator,
@@ -27,8 +24,6 @@ use crate::ir::{
 
 pub(crate) type R<T> = Result<T, UnsupportedMir>;
 
-/// Wasm parameter kinds and results of a compiled BAML function (after the
-/// `fp` parameter): `[closure: i32], type args as values, params...`.
 pub(crate) fn internal_signature(spec: &CompiledFuncSpec) -> (Vec<ParamKind>, Vec<ValType>) {
     let mut p = Vec::new();
     if spec.is_closure() {
@@ -61,7 +56,6 @@ pub(crate) fn abi_results(abi: CallValAbi) -> Vec<ValType> {
     }
 }
 
-/// The result box of a function returning `abi` (see [`ResultBox`]).
 pub(crate) fn abi_result_box(abi: CallValAbi) -> ResultBox {
     match abi {
         CallValAbi::Boxed => ResultBox::Value,
@@ -71,17 +65,14 @@ pub(crate) fn abi_result_box(abi: CallValAbi) -> ResultBox {
     }
 }
 
-/// A lowered value: a boxed `Value` or an unboxed scalar in a local.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Val {
     Boxed(ValueLocal),
     Int(LocalId),
     Float(LocalId),
-    /// An `i32` 0 or 1.
     Bool(LocalId),
 }
 
-/// An unwind handler block and its landing locals.
 #[derive(Clone, Copy)]
 pub(crate) struct Unwind {
     pub(crate) block: MirBlockId,
@@ -96,7 +87,6 @@ pub(crate) fn mem(offset: u32, align_log2: u32) -> MemArg {
     }
 }
 
-/// Lowering state for one function.
 pub(crate) struct FnCx<'m, 'a> {
     pub(crate) m: &'m mut ModCx<'a>,
     pub(crate) spec: &'a CompiledFuncSpec,
@@ -109,20 +99,15 @@ pub(crate) struct FnCx<'m, 'a> {
     pub(crate) closure: Option<LocalId>,
     pub(crate) shielded: Option<LocalId>,
     pub(crate) saved_handling: Option<ValueLocal>,
-    /// The current MIR block's unwind target.
     pub(crate) unwind: Option<Unwind>,
-    /// Scratch bytes in use by the current construct and the high-water mark.
     pub(crate) scratch: u32,
     pub(crate) scratch_hwm: u32,
     exc_blocks: FxHashMap<Option<usize>, BlockId>,
     polls: FxHashSet<(usize, usize)>,
-    /// Whether this function may suspend (from the module-wide analysis).
     pub(crate) suspends: bool,
-    /// Whether the current MIR block is shielded.
     pub(crate) cur_shielded: bool,
 }
 
-/// Offset of the scratch area in the frame (after the 16-byte header).
 pub(crate) const SCRATCH_BASE: u32 = 16;
 
 impl FnCx<'_, '_> {
@@ -137,8 +122,6 @@ impl FnCx<'_, '_> {
             detail: detail.into(),
         }
     }
-
-    // ---- emission primitives ----
 
     pub(crate) fn i(&mut self, ins: I<'static>) {
         self.f.push(self.cur, Inst::Wasm(ins));
@@ -180,8 +163,6 @@ impl FnCx<'_, '_> {
         self.f.new_local(ValType::F64, LocalClass::Scalar)
     }
 
-    /// An `i32` pointer derived from a value's payload; never live across a
-    /// safepoint.
     pub(crate) fn new_derived(&mut self) -> LocalId {
         self.f.new_local(ValType::I32, LocalClass::Derived)
     }
@@ -190,7 +171,6 @@ impl FnCx<'_, '_> {
         self.f.new_value_local()
     }
 
-    /// Pops an `i32` into a fresh scalar local.
     pub(crate) fn pop_i32(&mut self) -> LocalId {
         let l = self.new_i32();
         self.set(l);
@@ -239,14 +219,11 @@ impl FnCx<'_, '_> {
         });
     }
 
-    /// Pops an `i32` condition and branches on it.
     pub(crate) fn br_stack(&mut self, then_block: BlockId, else_block: BlockId) {
         let c = self.pop_i32();
         self.br(c, then_block, else_block);
     }
 
-    /// Reserves `size` bytes of frame scratch for the current construct and
-    /// returns its frame offset.
     pub(crate) fn scratch(&mut self, size: u32) -> u32 {
         let off = self.scratch.next_multiple_of(16);
         self.scratch = off + size;
@@ -254,7 +231,6 @@ impl FnCx<'_, '_> {
         SCRATCH_BASE + off
     }
 
-    /// Releases all construct scratch (at statement boundaries).
     pub(crate) fn release_scratch(&mut self) {
         self.scratch = 0;
     }
@@ -262,8 +238,6 @@ impl FnCx<'_, '_> {
     pub(crate) fn frame_addr(&mut self, off: u32) {
         self.inst(Inst::FrameAddr(off));
     }
-
-    // ---- values ----
 
     pub(crate) fn const_val(&mut self, h: i64, p: i64) -> ValueLocal {
         let v = self.new_val();
@@ -278,7 +252,6 @@ impl FnCx<'_, '_> {
         self.const_val(0, 0)
     }
 
-    /// A value with a constant header and the payload on the stack (`i64`).
     pub(crate) fn val_with_header(&mut self, h: i64) -> ValueLocal {
         let v = self.new_val();
         self.set(v.payload);
@@ -287,7 +260,6 @@ impl FnCx<'_, '_> {
         v
     }
 
-    /// A value with a constant header and an `i32` pointer on the stack.
     pub(crate) fn ptr_val(&mut self, h: u32) -> ValueLocal {
         self.i(I::I64ExtendI32U);
         self.val_with_header(i64::from(h))
@@ -303,19 +275,16 @@ impl FnCx<'_, '_> {
         self.set(dst.payload);
     }
 
-    /// Pushes the payload of `v` as an `i32` pointer.
     pub(crate) fn push_ptr(&mut self, v: ValueLocal) {
         self.get(v.payload);
         self.i(I::I32WrapI64);
     }
 
-    /// The payload of `v` as a derived `i32` pointer local.
     pub(crate) fn derived_ptr(&mut self, v: ValueLocal) -> LocalId {
         self.push_ptr(v);
         self.pop_derived()
     }
 
-    /// Loads a 16-byte value from `[base + off]`; `base` is an `i32` local.
     pub(crate) fn load_val(&mut self, base: LocalId, off: u32) -> ValueLocal {
         let v = self.new_val();
         self.get(base);
@@ -327,7 +296,6 @@ impl FnCx<'_, '_> {
         v
     }
 
-    /// Loads a 16-byte value from the worker at `off`.
     pub(crate) fn load_worker_val(&mut self, off: usize) -> ValueLocal {
         let v = self.new_val();
         self.worker();
@@ -348,7 +316,6 @@ impl FnCx<'_, '_> {
         self.i(I::I64Store(mem(u32_of(off) + 8, 3)));
     }
 
-    /// Loads a 16-byte value from frame scratch.
     pub(crate) fn load_frame_val(&mut self, off: u32) -> ValueLocal {
         let v = self.new_val();
         self.frame_addr(off);
@@ -379,10 +346,8 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Stores `v` to `[base + off]` with the card-marking write barrier.
     pub(crate) fn store_val_barrier(&mut self, base: LocalId, off: u32, v: ValueLocal) {
         self.store_val_plain(base, off, v);
-        // card = card_table_bias + ((base + off) >> CARD_SHIFT); *card = 0.
         self.worker();
         self.i(I::I32Load(mem(
             u32_of(bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET),
@@ -409,7 +374,6 @@ impl FnCx<'_, '_> {
         self.i(I::I64Store(mem(off + 8, 3)));
     }
 
-    /// Boxes a lowered value.
     pub(crate) fn boxed(&mut self, v: Val) -> ValueLocal {
         match v {
             Val::Boxed(b) => b,
@@ -430,7 +394,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Pushes `v` as an `i64` (the payload, or the bits of a float).
     pub(crate) fn push_i64(&mut self, v: Val) {
         match v {
             Val::Boxed(b) => self.get(b.payload),
@@ -456,7 +419,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Pushes `v` as an `i32` bool reading the payload (a known bool).
     pub(crate) fn push_bool_payload(&mut self, v: Val) {
         match v {
             Val::Bool(l) => self.get(l),
@@ -476,8 +438,6 @@ impl FnCx<'_, '_> {
             }
         }
     }
-
-    // ---- MIR locals ----
 
     pub(crate) fn read_local(&mut self, l: Local) -> Val {
         self.locals[l.0]
@@ -509,8 +469,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    // ---- exceptions ----
-
     pub(crate) fn validate_unwind(&self, raw: Option<MirBlockId>) -> R<Option<Unwind>> {
         raw.map(|block| {
             let landing = self.body.blocks[block.0].landing.ok_or_else(|| {
@@ -527,8 +485,6 @@ impl FnCx<'_, '_> {
         .transpose()
     }
 
-    /// The block that transfers a pending exception to `target` (or returns
-    /// it to the caller).
     pub(crate) fn exc_block(&mut self, target: Option<Unwind>) -> BlockId {
         let key = target.map(|u| u.block.0);
         if let Some(&b) = self.exc_blocks.get(&key) {
@@ -543,7 +499,6 @@ impl FnCx<'_, '_> {
         b
     }
 
-    /// Ends the current block with a transfer of the pending exception.
     pub(crate) fn unwind_transfer(&mut self) {
         let b = self.exc_block(self.unwind);
         self.goto(b);
@@ -586,8 +541,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// Branches to the exception block when the status word's exception byte
-    /// is set; continues in a new block otherwise.
     pub(crate) fn exception_check(&mut self) {
         self.worker();
         self.i(I::I32Load8U(mem(u32_of(OS_WORKER_STATUS_OFFSET), 0)));
@@ -613,7 +566,6 @@ impl FnCx<'_, '_> {
         } else {
             RtImport::ShieldExit
         };
-        // Shield calls have no effects: they never fail into this path.
         let _ = self.rt_inline(imp, &[A::W]);
         self.i32c(i32::from(want));
         self.set(s);
@@ -632,18 +584,10 @@ impl FnCx<'_, '_> {
         self.store_worker_val(OS_WORKER_HANDLING_CTX_OFFSET, desired);
     }
 
-    // ---- preemption ----
-
-    /// Whether the MIR edge `from -> to` gets a fuel poll.
     pub(crate) fn is_poll_edge(&self, from: usize, to: usize) -> bool {
         self.polls.contains(&(from, to))
     }
 
-    /// Jumps to MIR block `to`, polling fuel first on a back edge.
-    ///
-    /// Uses [`Self::emit_fuel_poll_to`] so the yield safepoint's continuation
-    /// goes directly to `self.blocks[to]` (the loop header), keeping normal
-    /// loops 100% reducible!
     pub(crate) fn jump_mir(&mut self, from: usize, to: usize) {
         let t = self.blocks[to];
         if self.is_poll_edge(from, to) {
@@ -653,8 +597,6 @@ impl FnCx<'_, '_> {
         }
     }
 
-    /// The IR block to branch to for MIR edge `from -> to`: the target, or a
-    /// new block that polls fuel and then jumps there.
     pub(crate) fn edge_target(&mut self, from: usize, to: usize) -> BlockId {
         if !self.is_poll_edge(from, to) {
             return self.blocks[to];
@@ -667,9 +609,6 @@ impl FnCx<'_, '_> {
         b
     }
 
-    /// `worker.fuel -= 1`; when it goes negative, `baml_rt_safepoint_poll`;
-    /// when that returns nonzero, `baml_rt_yield` (suspendable) with
-    /// `SafepointCall.next = target` directly so loops stay reducible.
     pub(crate) fn emit_fuel_poll_to(&mut self, target: BlockId) {
         let off = u32_of(OS_WORKER_FUEL_OFFSET);
         self.worker();
@@ -706,7 +645,6 @@ impl FnCx<'_, '_> {
         })));
     }
 
-    /// Inline fuel poll (used before recursive tail calls) continuing in a fresh block.
     pub(crate) fn emit_fuel_poll(&mut self) {
         let cont = self.block();
         self.emit_fuel_poll_to(cont);
@@ -714,7 +652,6 @@ impl FnCx<'_, '_> {
     }
 }
 
-/// Lowers one compiled function.
 pub(crate) fn lower_function<'a>(
     m: &mut ModCx<'a>,
     spec: &'a CompiledFuncSpec,
@@ -759,7 +696,6 @@ pub(crate) fn lower_function<'a>(
     Ok(cx.f)
 }
 
-/// Locals that must stay boxed: landing locals, cells, `IsOmitted` roots.
 fn must_box(body: &MirFunctionBody) -> Vec<bool> {
     let mut mb = vec![false; body.locals.len()];
     let mut mark = |l: Local| {
@@ -830,7 +766,6 @@ impl FnCx<'_, '_> {
             self.locals.push(v);
         }
 
-        // Parameters.
         let mut pi = 0usize;
         if self.spec.is_closure() {
             let p = self.f.param(pi)[0];
@@ -866,7 +801,6 @@ impl FnCx<'_, '_> {
                 self.write_local(Local(1 + p_idx), incoming);
             }
         }
-        // Captured parameters live in fresh cells.
         for p_idx in 0..self.spec.arity() {
             let l = 1 + p_idx;
             if l < self.body.locals.len() && self.body.locals[l].is_captured {
@@ -1022,7 +956,6 @@ impl FnCx<'_, '_> {
         Ok(())
     }
 
-    /// `worker.globals_ptr` as a derived `i32`.
     pub(crate) fn globals_ptr(&mut self) -> LocalId {
         self.worker();
         self.i(I::I32Load(mem(
@@ -1032,7 +965,6 @@ impl FnCx<'_, '_> {
         self.pop_derived()
     }
 
-    /// Returns from the function with Local(0).
     pub(crate) fn emit_return(&mut self) {
         self.leave_shield_and_handling();
         let v = self.locals[0];

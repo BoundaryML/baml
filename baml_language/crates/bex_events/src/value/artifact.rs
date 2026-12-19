@@ -1,5 +1,3 @@
-//! Target-neutral value artifact sink abstractions.
-
 use std::{
     fmt::Write as _,
     fs::{self, File, OpenOptions},

@@ -1,6 +1,3 @@
-//! An open `baml.http.SseStream`: the events a background task reads off the
-//! connection, buffered until the program takes them with `next`.
-
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,19 +15,14 @@ use tokio::{
     task::AbortHandle,
 };
 
-/// The events a stream's reader task has parsed and the program has not
-/// taken yet, and how the stream ended.
 pub(crate) struct SseBuffer {
     pub(crate) events: Vec<SseEvent>,
     pub(crate) done: bool,
     pub(crate) error: Option<VmBamlError>,
-    /// The events' footprint, shared with the stream so the heap can read it
-    /// without this buffer's lock.
     pub(crate) retained: Arc<RetainedBytes>,
 }
 
 impl SseBuffer {
-    /// Publish the events' footprint after changing them.
     pub(crate) fn publish_retained(&self) {
         self.retained.set(
             self.events.capacity() * size_of::<SseEvent>()
@@ -43,22 +35,16 @@ impl SseBuffer {
     }
 }
 
-/// An open event stream: its buffer, the task reading the connection into
-/// it, and the traced request it belongs to.
 pub(crate) struct SseStreamState {
     pub(crate) buffer: Arc<TokioMutex<SseBuffer>>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) notify: Arc<Notify>,
     pub(crate) reader: AbortHandle,
     pub(crate) retained: Arc<RetainedBytes>,
-    /// The traced request's response, owned by this stream alone: the
-    /// reading task holds a context clone, which cannot delay its `drop`.
     pub(crate) carrier: Option<NetworkCarrier>,
 }
 
 impl SseStreamState {
-    /// End the stream: stop reading the connection, and wake a `next`
-    /// waiting on it, which then finds the stream done.
     fn shut(&self) {
         self.closed.store(true, Ordering::Release);
         if let Ok(mut buffer) = self.buffer.try_lock() {

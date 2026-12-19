@@ -1,13 +1,3 @@
-//! Compiler-built stdlib surface used only by transient runtime compilation:
-//! the stdlib packages' interface blobs, which a runtime compile serves its
-//! stdlib roots from. The runtime lane links nothing from the stdlib — every
-//! reference is an import the graft binds against the host image.
-//!
-//! Cargo keys `OUT_DIR` and reruns this crate's build script with the exact
-//! compiler dependency graph, so the embedded bytes cannot outlive the build
-//! that produced their `PackageInterface` layout. The small schema key below
-//! catches accidental producer/consumer format drift inside a build.
-
 use std::collections::BTreeMap;
 
 const ARTIFACT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stdlib_interfaces.borsh"));

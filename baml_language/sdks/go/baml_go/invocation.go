@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// InvocationControls is lowered only by the generated SDK's typed facade.
-// Input encoding remains deferred until a runtime-bound allocation exists.
 type InvocationControls struct {
 	Trace   Input
 	Cancel  Input
@@ -48,10 +46,6 @@ func CallWithPreparedOptions(ctx context.Context, target string, arguments map[s
 	return callWithTypeArgs(ctx, target, arguments, prepared.options.typeArgs, prepared.options.controls)
 }
 
-// prepareInvocation states a call's controls. Its control transaction holds
-// what only preparation needs (the trace value's clone, a reservation's
-// owner) and is rolled back after the call; its cancel transaction holds the
-// token's clone the engine takes, to commit once the call is submitted.
 func prepareInvocation(ctx context.Context, id uint64, values []InvocationControls) (*cffi.InvocationOptions, *inputTransaction, *inputTransaction, error) {
 	transaction := &inputTransaction{}
 	cancel := &inputTransaction{}
@@ -89,7 +83,6 @@ func prepareInvocation(ctx context.Context, id uint64, values []InvocationContro
 		if err != nil {
 			return fail(err)
 		}
-		// A trace selection is a reference to the runtime's instance.
 		key := value.GetHandle().GetKey()
 		if key == 0 {
 			return fail(errors.New("trace selection must be a generated trace value"))
@@ -106,8 +99,6 @@ func prepareInvocation(ctx context.Context, id uint64, values []InvocationContro
 			return fail(err)
 		}
 	}
-	// The engine takes the token's clone at submission, so it is committed
-	// then rather than rolled back with the control transaction.
 	if controls.Cancel.value != nil || controls.Cancel.deferred != nil || controls.Cancel.err != nil {
 		value, err := controls.Cancel.encodeValue(cancel)
 		if err == nil {
@@ -121,7 +112,6 @@ func prepareInvocation(ctx context.Context, id uint64, values []InvocationContro
 	return options, transaction, cancel, nil
 }
 
-// CurrentInvocation exposes the dispatch-owned context without retaining a callback ID.
 type Invocation struct {
 	ctx     context.Context
 	carrier *invocationStateCarrier
@@ -157,7 +147,6 @@ func CurrentTraceContext(ctx context.Context) (Value, error) {
 	return Value{value: value, owner: ownOutboundHandles(value)}, nil
 }
 
-// Target is a closed choice of a name or an owning returned BAML callable.
 type Target struct {
 	name     string
 	function *Function

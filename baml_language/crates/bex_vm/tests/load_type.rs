@@ -1,15 +1,3 @@
-//! Unit tests for the `LoadType` instruction and the `type_args` calling convention.
-//!
-//! These tests exercise Phase 3 of the type-reflection implementation:
-//! - `TyTemplate::from(...)` → `LoadType` materialises the concrete `RuntimeTy`
-//! - `TyTemplate::TypeArgRef(0)` → `LoadType` substitutes from `frame.type_args[0]`
-//! - Composite templates (e.g. `Array(TypeArgRef(0))`) substitute correctly
-//! - `Call { ntypeargs }` pops type args from the stack and stores them in the frame
-//!
-//! The tests inject synthetic bytecode functions into a fully-compiled `Program`
-//! (produced by `compile_source`) so that the error/panic class objects required
-//! by `BexVm::new` are always present.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -20,22 +8,12 @@ use bex_vm_types::{
     types::{Function, FunctionKind, FunctionOrigin, Program},
 };
 
-/// Minimal valid BAML source used as the base for all tests.
-/// It provides the error/panic class objects that `BexVm::new` requires.
 const STUB_SOURCE: &str = r#"
 function _stub() -> int {
     42
 }
 "#;
 
-/// Add a synthetic bytecode function to an existing `Program` and return
-/// `(program, function_name, function_object_index)`.
-///
-/// The function has arity 0 and no locals.  Its bytecode is `instructions`
-/// with constant pool `constants`.
-/// The identity of an injected test function named `name`: a free function at
-/// the root namespace (a pooled function's package is its owner, which these
-/// tests never bind).
 fn test_identity(name: &str) -> bex_vm_types::types::FunctionIdentity {
     bex_vm_types::types::FunctionIdentity::Declared(bex_vm_types::types::FnPath::Free(
         bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
@@ -93,9 +71,6 @@ fn inject_function(
     (fn_obj_idx, global_slot)
 }
 
-/// Compile a base program, inject the test function, and run to completion.
-/// Returns both the result `Value` and the VM so tests can inspect
-/// heap-allocated objects (e.g. `Object::Type`) referenced by the result.
 fn run_with_bytecode_keep_vm(
     fn_name: &str,
     instructions: Vec<Instruction>,
@@ -118,10 +93,6 @@ fn run_with_bytecode_keep_vm(
     }
 }
 
-// ─── 3.1 & 3.5 ── LoadType with a fully-concrete template ───────────────────
-
-/// `LoadType(k)` where `k` is a `ConstValue::Type(TyTemplate::from(int))`
-/// should push an `Object::Type` whose `TypeValue` carries `RealizedTy::int()`.
 #[test]
 fn load_type_concrete_int() {
     let template = TyTemplate::from(baml_type::RealizedTy::int());
@@ -146,9 +117,6 @@ fn load_type_concrete_int() {
     }
 }
 
-/// A `TyTemplate::from(string)` produces a `RuntimeTy::string()` payload distinct
-/// from a `TyTemplate::from(int)`, and the resulting heap objects compare
-/// unequal under `==`.
 #[test]
 fn load_type_concrete_string_different_from_int() {
     let (r_int, vm_int) = run_with_bytecode_keep_vm(
@@ -190,13 +158,6 @@ fn load_type_concrete_string_different_from_int() {
     );
 }
 
-// ─── 3.5 ── LoadType with TypeArgRef — type_args set directly on the frame ──
-
-/// Set `frame.type_args = [RuntimeTy::string()]` externally and run
-/// `LoadType(TypeArgRef(0))` — result should be `Object::Type(string)`.
-///
-/// This test verifies the `TypeArgRef` substitution path without going through
-/// the full `Call { ntypeargs }` flow.
 #[test]
 fn load_type_type_arg_ref_substitutes_from_frame() {
     let template = TyTemplate::TypeArgRef(0);
@@ -215,7 +176,6 @@ fn load_type_type_arg_ref_substitutes_from_frame() {
     let function_ptr = vm.heap.compile_time_ptr(function_index);
     vm.set_entry_point(function_ptr, &[]);
 
-    // Directly inject type_args into the entry-point frame (slot 0).
     {
         use bex_vm::Frame;
         let frame = vm.frames.last_mut().expect("entry frame must exist");
@@ -234,7 +194,6 @@ fn load_type_type_arg_ref_substitutes_from_frame() {
         }
     };
 
-    // The result must be an Object::Type wrapping RealizedTy::string()
     let Some(ptr) = result.as_object_ptr() else {
         panic!("expected Object, got {result:?}");
     };
@@ -251,11 +210,6 @@ fn load_type_type_arg_ref_substitutes_from_frame() {
     }
 }
 
-// ─── 3.5 ── Composite template Array(TypeArgRef(0)) ─────────────────────────
-
-/// `TyTemplate::Array(TypeArgRef(0))` with `frame.type_args[0] = RuntimeTy::int()`
-/// should produce an `Object::Type` whose `TypeValue` carries
-/// `RealizedTy::list(int)`.
 #[test]
 fn load_type_array_of_type_arg_ref() {
     let template = TyTemplate::list(TyTemplate::TypeArgRef(0));
@@ -274,7 +228,6 @@ fn load_type_array_of_type_arg_ref() {
     let function_ptr = vm.heap.compile_time_ptr(function_index);
     vm.set_entry_point(function_ptr, &[]);
 
-    // Inject type_args
     {
         use bex_vm::Frame;
         let frame = vm.frames.last_mut().expect("entry frame must exist");
@@ -309,18 +262,6 @@ fn load_type_array_of_type_arg_ref() {
     }
 }
 
-// ─── 3.3 & 3.5 ── Call { ntypeargs } pops type args from stack ──────────────
-
-/// Verify that `Call { callee, ntypeargs: 1 }` pops one `Object::Type` value
-/// from below the regular args and injects it into the callee's `type_args`.
-///
-/// Setup:
-///   - outer function: pushes `Object::Type(string)` via `LoadType`, then
-///     `Call { callee=inner_fn, ntypeargs=1 }`
-///   - inner function: immediately runs `LoadType(TypeArgRef(0))` and returns
-///
-/// The inner function should see `RuntimeTy::string()` in `frame.type_args[0]` and
-/// return `Object::Type(string)`.
 #[test]
 fn call_ntypeargs_threads_type_arg_into_callee() {
     let fn_outer = "user.call_outer";
@@ -328,23 +269,20 @@ fn call_ntypeargs_threads_type_arg_into_callee() {
 
     let mut program = compile_source(STUB_SOURCE);
 
-    // Register inner function first so we know its global slot.
     let (_inner_obj_idx, inner_global_slot) = inject_function(
         &mut program,
         fn_inner,
         vec![
-            // constants[0] = TypeArgRef(0) — resolved from frame.type_args[0]
             Instruction::LoadType(0),
             Instruction::Return,
         ],
         vec![ConstValue::Type(TyTemplate::TypeArgRef(0))],
     );
-    // Outer function: push type arg (string), call inner with ntypeargs=1
     let (outer_idx, _) = inject_function(
         &mut program,
         fn_outer,
         vec![
-            Instruction::LoadType(0), // push Object::Type(string) as type arg
+            Instruction::LoadType(0),
             Instruction::Call {
                 callee: GlobalIndex::from_raw(inner_global_slot),
                 ntypeargs: 1,
@@ -385,10 +323,6 @@ fn call_ntypeargs_threads_type_arg_into_callee() {
     }
 }
 
-// ─── LoadType cache ── one type object per frame binding ────────────────────
-
-/// Run `function_ptr` as the entry point with `type_args` bound in its frame
-/// and return the `Object::Type` it produced.
 fn run_with_frame_type_args(
     vm: &mut BexVm,
     function_ptr: bex_vm_types::HeapPtr,
@@ -412,7 +346,6 @@ fn run_with_frame_type_args(
     result.as_object_ptr().expect("LoadType pushes an object")
 }
 
-/// A collection that freed exactly one object.
 struct Freed(bex_vm_types::HeapPtr);
 
 impl bex_vm_types::Survival for Freed {
@@ -428,11 +361,6 @@ fn type_of(vm: &BexVm, ptr: bex_vm_types::HeapPtr) -> RealizedTy {
     }
 }
 
-/// A template over the frame's type arguments builds one type object per
-/// argument list: running again with equal arguments returns the same object,
-/// running with other arguments returns their own, correctly substituted. The
-/// cache holds its objects weakly: after a collection, a freed object is
-/// rebuilt and a moved one is followed.
 #[test]
 fn load_type_template_reuses_one_object_per_frame_binding() {
     use std::collections::HashMap;
@@ -470,7 +398,6 @@ fn load_type_template_reuses_one_object_per_frame_binding() {
         "each binding keeps its own object"
     );
 
-    // A collection that frees the `int[]` object and moves the `string[]` one.
     let moved = vm.tlab.alloc_type(TypeValue::new(string_list));
     let forwarding = HashMap::from([(strings, moved)]);
     vm.forward_roots(&mut ForwardRoots::new(&forwarding, &Freed(ints)));
@@ -481,8 +408,6 @@ fn load_type_template_reuses_one_object_per_frame_binding() {
         "a moved object is followed"
     );
     let rebuilt = run_with_frame_type_args(&mut vm, function_ptr, vec![RealizedTy::int()]);
-    // The simulated collection frees no memory, so a stale entry would still
-    // read back as `int[]`; only a fresh object proves the entry was dropped.
     assert_ne!(rebuilt, ints, "a freed object is not returned");
     assert_eq!(type_of(&vm, rebuilt), int_list, "a freed object is rebuilt");
     assert_eq!(

@@ -1,15 +1,4 @@
 #!/usr/bin/env tsx
-// Generate the canonical TextMate grammar JSON from the typed sources in src/.
-// The emitted JSON files are the artifacts every consumer reads
-// (app-promptfiddle, pkg-editor) and the source for the app-vscode-ext mirror
-// (see scripts/sync.mjs). Run via `pnpm --filter @b/pkg-grammar build`.
-//
-// Also emits dist/index.js + dist/index.d.ts with the grammar inlined as a JS
-// object literal. Consumers of the published package import that instead of
-// the raw JSON: JSON imports need `with { type: "json" }` under
-// moduleResolution nodenext, and some bundlers (Metro/React Native) don't
-// parse that attribute, so the JS module keeps JSON out of the consumer
-// boundary entirely.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -33,8 +22,6 @@ for (const { grammar, out } of GRAMMARS) {
     continue;
   }
 
-  // Round-trip through JSON.parse/stringify so the inlined literal is exactly
-  // the parsed value of the raw JSON artifact (the drift test relies on this).
   const literal = JSON.stringify(JSON.parse(json), null, 2);
   const distDir = resolve(pkgRoot, "dist");
   mkdirSync(distDir, { recursive: true });

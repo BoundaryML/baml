@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Tests sync.sh against local bare repositories standing in for this
-# repository and the mirrors. Each sync runs from a shallow checkout of one
-# source commit, as the sync workflow does.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +18,6 @@ fail() {
   exit 1
 }
 
-# Upstream source repository: commits A <- B <- C on main, with the real
-# actions and LICENSE, and E on a side branch from C.
 upstream="$work/source.git"
 git init --quiet --bare "$upstream"
 git -C "$upstream" config uploadpack.allowFilter true
@@ -39,7 +34,6 @@ commit() {
   git -C "$dev" rev-parse HEAD
 }
 commit A >/dev/null
-# Ignored by setup-baml's .gitignore, but force-added, so it must be published.
 echo forced >"$dev/packaging/github-actions/setup-baml/debug.log"
 git -C "$dev" add --force packaging/github-actions/setup-baml/debug.log
 B="$(commit B)"
@@ -52,7 +46,6 @@ printf 'runs:\n  using: composite\n  steps:\n    - uses: "./elsewhere"\n' >"$dev
 E="$(commit E)"
 git -C "$dev" push --quiet origin side
 
-# A shallow checkout of one source commit, like actions/checkout.
 checkout() {
   local dir="$work/checkout-$1"
   rm -rf "$dir"
@@ -64,14 +57,12 @@ checkout() {
   echo "$dir"
 }
 
-# run <source-commit> <action> <mirror> [setup-baml-sha]
 run() {
   local source="$1" action="$2" mirror="$3"
   SYNC_SOURCE_REPO="$(checkout "$source")" \
     "$sync" "$action" "file://$work/$mirror.git" v1 "$source" ${4:+"$4"}
 }
 
-# A mirror with one hand-made commit, like the public repos before a sync.
 new_mirror() {
   git init --quiet --bare "$work/$1.git"
   git clone --quiet "$work/$1.git" "$work/seed-$1" 2>/dev/null
@@ -88,7 +79,6 @@ count() { git --git-dir "$work/$1.git" rev-list --count main; }
 new_mirror setup-baml
 new_mirror baml-action
 
-# setup-baml publishes the committed tree and points v1 at it.
 setup_b="$(run "$B" setup-baml setup-baml 2>/dev/null)"
 [[ "$setup_b" =~ ^[0-9a-f]{40}$ ]] || fail "setup-baml sync printed '$setup_b'"
 [[ "$(rev setup-baml main)" == "$setup_b" ]] || fail "setup-baml main is not the printed commit"
@@ -100,16 +90,13 @@ if show setup-baml "$setup_b" untracked.txt >/dev/null 2>&1; then fail "untracke
 if show setup-baml "$setup_b" README.md | grep -qx old; then fail "stale mirror file survived"; fi
 [[ "$(git --git-dir "$work/setup-baml.git" log -1 --format=%s main)" == "Sync from BoundaryML/baml@$B" ]] || fail "unexpected commit message"
 
-# The same source again commits nothing and prints the same commit.
 [[ "$(run "$B" setup-baml setup-baml 2>/dev/null)" == "$setup_b" ]] || fail "unchanged sync moved HEAD"
 [[ "$(count setup-baml)" == 2 ]] || fail "unchanged sync created a commit"
 
-# A v1 left behind (e.g. a failed earlier push) is moved to the matching HEAD.
 git --git-dir "$work/setup-baml.git" tag --force v1 "$setup_b~1" >/dev/null
 run "$B" setup-baml setup-baml >/dev/null 2>&1
 [[ "$(rev setup-baml v1)" == "$setup_b" ]] || fail "stale v1 was not repaired"
 
-# baml-action pins the setup-baml commit that was just published.
 action_b="$(run "$B" baml-action baml-action "$setup_b" 2>/dev/null)"
 [[ "$(rev baml-action v1)" == "$action_b" ]] || fail "baml-action v1 is not the printed commit"
 published="$(show baml-action "$action_b" action.yml)"

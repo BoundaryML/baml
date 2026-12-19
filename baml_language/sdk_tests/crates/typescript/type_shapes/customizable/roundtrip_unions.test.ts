@@ -1,4 +1,3 @@
-// Roundtrip coverage for baml_sdk/unions — ported from test_unions.py.
 import "./baml_sdk/index.js";
 import { describe, it, expect } from "vitest";
 import {

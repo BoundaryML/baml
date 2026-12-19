@@ -1,4 +1,3 @@
-// Anthropic client for version analysis
 client<llm> ClaudeSonnet {
     provider: anthropic,
     retry_policy: StandardRetry,
@@ -10,7 +9,6 @@ client<llm> ClaudeSonnet {
     },
 }
 
-// Retry policy with exponential backoff
 retry_policy StandardRetry {
     max_retries: 3,
     strategy: {

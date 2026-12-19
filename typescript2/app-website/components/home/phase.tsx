@@ -1,10 +1,6 @@
 import type { ReactNode } from 'react';
 import { section } from './analytics';
 
-// The four sections after the video take the rail's phases in turn: Build, Deploy, Observe, and
-// Improve. Each has the phase's name over its heading, drawn like a step on the rail, then usually a
-// short intro, one visual, and sometimes a few points.
-
 export function Phase({
   children,
   heading,
@@ -16,11 +12,8 @@ export function Phase({
   children: ReactNode;
   heading: ReactNode;
   id: string;
-  // A section whose heading and visual say enough leaves it out.
   intro?: ReactNode;
-  // The phase's name over the heading. Left out, only the "Coming soon" badge shows, if there is one.
   name?: string;
-  // Marks a phase whose features haven't shipped yet.
   soon?: boolean;
 }) {
   return (
@@ -64,7 +57,6 @@ export function Phase({
 
 export type Point = { body: ReactNode; command?: string; title: string };
 
-/** A phase's points: an optional command, a short title, and a sentence or two. */
 export function Points({
   columns = 1,
   points,
@@ -95,12 +87,10 @@ export function Points({
   );
 }
 
-/** A command or identifier inside prose. */
 export function Cmd({ children }: { children: ReactNode }) {
   return <code className="font-mono text-[0.88em] text-ink">{children}</code>;
 }
 
-/** A code or terminal panel in the page's dark editor style. */
 export function Panel({
   children,
   className = '',

@@ -1,4 +1,3 @@
-//! Drive the real CLI against a loopback mock of the Boundary publisher.
 mod common;
 
 use std::{path::Path, process::Command};
@@ -16,7 +15,6 @@ mod cloud_protocol;
 const KEY: &str = "bml_cli_test_key";
 const RECORDINGS: &str = ".baml/btel/recordings";
 
-/// Extract one complete Boundary diagnostic, excluding unrelated command progress.
 fn diagnostic(output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<_> = stderr.lines().collect();
@@ -48,7 +46,6 @@ fn diagnostic(output: &std::process::Output) -> String {
     lines[start..=start + end].join("\n")
 }
 
-/// Pin credential recovery text for fail-open CLI warnings and fatal query/artifact errors.
 fn assert_api_key_rejection(output: &std::process::Output, endpoint: &str, query: bool) {
     let actual = diagnostic(output);
     let prefix = if !query && output.status.success() {
@@ -69,8 +66,6 @@ fn assert_api_key_rejection(output: &std::process::Output, endpoint: &str, query
 
   Execution cancelled."#
     };
-    // Saved login storage may be available or unavailable on the host. Every accepted variant
-    // is compared in full; unit tests independently pin each specific saved-login state.
     let expected = [
         "Unset BOUNDARY_API_KEY to use your saved Boundary login.",
         "Unset BOUNDARY_API_KEY, then run `baml cloud auth login`.",
@@ -89,7 +84,6 @@ fn assert_api_key_rejection(output: &std::process::Output, endpoint: &str, query
     );
 }
 
-/// Pin the permission warning and its nonfatal execution outcome.
 fn assert_ingest_forbidden(output: &std::process::Output, endpoint: &str) {
     assert_eq!(
         diagnostic(output),
@@ -235,8 +229,6 @@ fn baml_run_uploads_from_boundary_env() {
             assert!(prepares > 0, "CLI must prepare cloud uploads");
             assert!(!recordings.is_empty(), "CLI must upload a recording");
 
-            // The run registers its build (BEP-088) and uploads the source
-            // the build's hash was taken over.
             let [registration] = builds.as_slice() else {
                 panic!("one build registers: {builds:?}");
             };
@@ -286,9 +278,6 @@ fn baml_run_uploads_from_boundary_env() {
                 )
             );
 
-            // The recording names the program and the build in its header.
-            // BCS gives the build to the spans of the functions whose package
-            // the build produced.
             let unit = hex::decode(build["compilation_unit_hash"].as_str().unwrap()).unwrap();
             let build_id = hex::decode(build["build_id"].as_str().unwrap()).unwrap();
             let mut built_functions = 0;
@@ -339,7 +328,6 @@ fn baml_run_uploads_from_boundary_env() {
             server.reset().await;
             run(temp.path(), &boundary_url, "off", true);
             assert!(server.received_requests().await.unwrap().is_empty());
-            // Invalid cloud configuration cancels execution before any request.
             let output = execute_case(temp.path(), "http://example.invalid/publisher", KEY, &["run", "main"]);
             assert!(!output.status.success(), "{output:?}");
             assert_eq!(diagnostic(&output), r#"error: Boundary configuration is invalid: Boundary API URL must use HTTPS, or HTTP on loopback.
@@ -386,8 +374,6 @@ fn fixture(source: &str) -> tempfile::TempDir {
     temp
 }
 
-/// Runtime recording is opt-out even when the user has logged in. Exercise both
-/// commands against a live loopback server so an upload or heartbeat is observable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn telemetry_off_prevents_cloud_requests_for_run_and_test() {
     use sha2::Digest as _;
@@ -451,7 +437,6 @@ async fn telemetry_off_prevents_cloud_requests_for_run_and_test() {
     }
 }
 
-/// A late initial refusal must preserve a result already printed by the command.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_rejection_warns_even_if_execution_finishes_before_authorization() {
     let temp = fixture("function main() -> int { 7 }\n");
@@ -491,7 +476,6 @@ async fn initial_rejection_warns_even_if_execution_finishes_before_authorization
     }
 }
 
-/// HTTP and transport failures disable recording while preserving stdout and exit status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_connection_failures_warn_without_changing_execution() {
     let temp = fixture("function main() -> int { 7 }\n");
@@ -557,7 +541,6 @@ async fn local_sentinel_records_and_queries_locally_without_boundary_requests() 
     assert!(result["rows"][0][0].as_i64().unwrap() > 0, "{result}");
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    // Local selection precedes endpoint validation and saved-login discovery.
     let output = execute_case(temp.path(), "not-a-boundary-url", "local", &["run", "main"]);
     assert!(output.status.success(), "{output:?}");
     let output = execute_case(
@@ -774,7 +757,6 @@ async fn cloud_query_displays_structured_error_codes_and_optional_messages() {
     }
 }
 
-/// Nonfatal ingestion diagnostics retain the server's public explanation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_telemetry_rejection_preserves_the_public_api_message() {
     let temp = fixture("function main() -> int { 7 }\n");
@@ -843,7 +825,6 @@ fn cloud_configuration_errors_share_diagnostics_without_exposing_invalid_url_cre
     }
 }
 
-/// Initial refusal must leave both running main work and rooted children free to complete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_session_rejection_allows_running_and_rooted_work_to_finish() {
     let temp = fixture(
@@ -914,7 +895,6 @@ async fn authorization_rejection_after_initial_success_does_not_fail_execution()
     }
 }
 
-/// Expression evaluation and test execution use the same fail-open recording policy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_rejection_preserves_expressions_and_test_runs() {
     let temp = fixture(
@@ -1102,7 +1082,6 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
     }
 }
 
-/// Off precedes unused runtime destination validation on cold and cached paths.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn telemetry_off_ignores_unused_boundary_configuration() {
     let server = MockServer::start().await;
@@ -1146,8 +1125,6 @@ async fn telemetry_off_ignores_unused_boundary_configuration() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// A BCS that takes every recording upload, heartbeat and build, and asks
-/// for each build's source at `/build-source`.
 async fn serve_builds(server: &MockServer) {
     let base = server.uri();
     Mock::given(method("POST"))
@@ -1192,8 +1169,6 @@ async fn serve_builds(server: &MockServer) {
         .await;
 }
 
-/// Whether BCS's `POST /v1/builds` takes `body`. BCS's `shared/api` types
-/// deny unknown fields, so a key outside them fails the whole registration.
 fn bcs_takes_registration(body: &serde_json::Value) -> bool {
     fn keys_within(value: &serde_json::Value, allowed: &[&str]) -> bool {
         match value {
@@ -1235,9 +1210,6 @@ fn bcs_takes_registration(body: &serde_json::Value) -> bool {
         && keys_within(&body["source"], &["sha256", "byte_length"])
 }
 
-/// A package compiled at run time is a build of its own (BEP-088), beside
-/// the program's, and `upload_source = false` keeps the text of both from
-/// Boundary while the builds still register.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_source() {
     use sha2::Digest as _;
@@ -1253,7 +1225,6 @@ async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_so
     let base = server.uri();
     serve_builds(&server).await;
 
-    // What the run registered, by origin, and the sources it uploaded.
     let run = || async {
         let before = server.received_requests().await.unwrap().len();
         let output = execute_case(temp.path(), &base, KEY, &["run", "main"]);
@@ -1317,9 +1288,6 @@ async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_so
     assert!(sources.is_empty(), "no source leaves an opted-out project");
 }
 
-/// A span of a package compiled at run time reaches its source: its
-/// function's definition names the package's build, which the recording's
-/// header does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_runtime_compiled_function_names_its_build() {
     use btel_recorder::proto::function_definition::Resolution;
@@ -1418,7 +1386,6 @@ function nested() -> int throws unknown {
             "{fqn}"
         );
     }
-    // The program's own function leaves its build to the header.
     let main = defined("user.main");
     assert_eq!(main.build_id, None);
     assert!(recordings.iter().any(|recording| {
@@ -1429,9 +1396,6 @@ function nested() -> int throws unknown {
     }));
 }
 
-/// A function of a package compiled at run time that no span observes is
-/// still defined before a record names it: the log it emits and the frames
-/// of an error raised through it resolve to its metadata and its build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unobserved_runtime_compiled_function_is_defined_before_its_log_and_error_name_it() {
     use btel_recorder::proto::{function_definition::Resolution, span_event::Event};

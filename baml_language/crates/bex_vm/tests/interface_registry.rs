@@ -1,22 +1,6 @@
-//! White-box checks of the baked interface registry (`Program::packages`).
-//!
-//! These assert properties of the data the runtime resolver consumes for a case
-//! the resolver's only live caller (reflection) can't observe: that an impl
-//! rule's method table is PROVIDED-ONLY — exactly the methods the impl block
-//! declares, never a baked copy of an adopted interface default (the resolver
-//! adopts defaults at dispatch through the interface's `default_fn`), and a
-//! provided method for a defaulted name is the impl's own body.
-
 use baml_test_support::compile_source;
 use bex_vm_types::{Object, TyTemplate, types::Program};
 
-/// The head type name of a for-type pattern (`Dog` for `Dog`, `Wrap` for
-/// `Wrap<T>`). Matching on this — rather than a substring of the rendered
-/// pattern — keeps distinct names like `Dog` and `HotDog` from colliding.
-///
-/// A head in a not-yet-loaded `Program` is a tag with no pointer, so the name
-/// comes from the pooled declaration carrying that tag — the same association
-/// the loader's bind pass makes.
 fn for_ty_head_name<'a>(program: &'a Program, pat: &TyTemplate) -> Option<&'a str> {
     let (TyTemplate::Class(head, ..) | TyTemplate::Enum(head, ..)) = pat else {
         return None;
@@ -28,12 +12,6 @@ fn for_ty_head_name<'a>(program: &'a Program, pat: &TyTemplate) -> Option<&'a st
     })
 }
 
-/// The `(method name, fn FQN)` pairs recorded for `<for_type> implements <iface>`.
-/// `iface` is matched against the interface's (short) name and `for_type` against
-/// the for-type pattern's head name — both exact, so overlapping names don't
-/// alias. The interface and method callees are carried as global object indices
-/// (`Program::packages` is `HeapPtr`-free), so they are resolved here through
-/// `Program::objects`. Panics if no such interface / rule was baked.
 fn impl_methods(program: &Program, iface: &str, for_type: &str) -> Vec<(String, String)> {
     let rule = program
         .packages
@@ -60,11 +38,6 @@ fn impl_methods(program: &Program, iface: &str, for_type: &str) -> Vec<(String, 
 
 #[test]
 fn impl_rule_methods_are_provided_only() {
-    // `Greeter` has a required method (`greet`) and a default method
-    // (`greet_loud`). `Dog` provides only `greet` — the baked table carries
-    // exactly that row. The adopted default is NOT baked: the resolver adopts
-    // it at dispatch through the interface object's `default_fn`, so the rule
-    // stays a pure function of the impl block.
     let program = compile_source(
         r#"
         interface Greeter {
@@ -88,7 +61,6 @@ fn impl_rule_methods_are_provided_only() {
         !methods.iter().any(|(m, _)| m == "greet_loud"),
         "adopted default must not be baked into the rule table: {methods:?}"
     );
-    // The adoption channel: the interface object carries the default body.
     let iface = program
         .objects
         .iter()
@@ -110,9 +82,6 @@ fn impl_rule_methods_are_provided_only() {
 
 #[test]
 fn impl_rule_provided_method_shadows_interface_default() {
-    // `Cat` provides BOTH methods, including the defaulted one. The recorded
-    // `greet_loud` must be Cat's own body (its FQN names `Cat`), not the
-    // interface default — a provided row always wins over adoption.
     let program = compile_source(
         r#"
         interface Greeter {

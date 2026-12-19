@@ -1,8 +1,5 @@
-//! Native BEP-092 implementation for `baml.env`.
-
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
 #[cfg(all(test, not(target_family = "wasm")))]
 extern crate bex2_runtime;
 
@@ -44,7 +41,6 @@ mod os {
     }
 }
 
-/// On wasm the environment is whatever the host exposes (`env_get`).
 #[cfg(any(target_family = "wasm", test))]
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 mod web {

@@ -5,9 +5,6 @@ import { type CSSProperties, useEffect, useRef, useState } from 'react';
 import { section } from '@/components/home/analytics';
 import { PAGE_WRAP } from '@/components/home/page-shell';
 
-// Scroll-driven war hero: the battle stage pins while you scroll. Progress (--p)
-// scrubs the column across the screen and cross-fades backdrops + info panels.
-
 const F = {
   tank: { fh: 56, fw: 96, ms: 440, n: 4, src: '/war-on-slop/tank_roll.png' },
   walk: { fh: 68, fw: 48, ms: 460, n: 4, src: '/war-on-slop/spartan_walk.png' },
@@ -130,10 +127,6 @@ const COLUMN: { kind: Kind; size: number; off: number }[] = [
   { kind: 'walk', off: -139, size: 98 },
 ];
 
-/**
- * Styles for an animated sprite of `kind`, scaled to `height`, with its strip
- * width and frame time as CSS variables.
- */
 function sprite(kind: Kind, height: number): CSSProperties {
   const f = F[kind];
   const w = Math.round((height * f.fw) / f.fh);
@@ -149,11 +142,9 @@ function sprite(kind: Kind, height: number): CSSProperties {
   };
 }
 
-/** `n` held between `lo` and `hi`. */
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, n));
 
-/** The text card and images for one battle scene, shown while it's active. */
 function ScenePanel({
   scene,
   active,
@@ -168,17 +159,10 @@ function ScenePanel({
       aria-hidden={!active}
       className="absolute inset-x-0 top-0 z-20 pt-24 sm:pt-28"
       style={{
-        // Snap to the thresholded active scene (Math.round of scroll progress)
-        // and animate the swap, rather than cross-fading continuously with the
-        // scroll position — that left two cards overlapping at partial opacity
-        // (a fuzzy, unreadable in-between). The backdrops still cross-fade via
-        // --b{index}; only the text card is thresholded.
         opacity: active ? 1 : 0,
         pointerEvents: active ? 'auto' : 'none',
         transform: active ? 'translateY(0)' : 'translateY(14px)',
         transition: 'opacity 280ms ease, transform 280ms ease',
-        // The active card paints on top during the brief crossfade so the
-        // outgoing one never bleeds through its text.
         zIndex: active ? 21 : 20,
       }}
     >
@@ -235,10 +219,6 @@ function ScenePanel({
   );
 }
 
-/**
- * The scroll-driven war hero: a pinned battle stage whose marching column and
- * scenes advance with scroll.
- */
 export default function WarScene() {
   const wrapRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<HTMLDivElement>(null);
@@ -308,7 +288,6 @@ export default function WarScene() {
     };
   }, []);
 
-  // The soldiers march along the stone ground at the foot of each backdrop.
   const ground = Math.round(6 * scale);
 
   return (

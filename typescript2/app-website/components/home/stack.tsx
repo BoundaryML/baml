@@ -22,23 +22,6 @@ import { MARKS } from '@/components/home/marks';
 import { Hyper, Scrubbed, sweep } from '@/components/home/pinned';
 import { ramp } from '@/components/home/scroll';
 
-// The stack, then what it costs to see every function. BAML times every function, which measured
-// 16 KB in all for a million calls, and captures only the AI calls, billed about 20,000 logical bytes
-// each. To see the same functions, OpenTelemetry needs a span on each: 70.4 OTLP bytes empty, 20,099
-// with the prompt. Duplicate content isn't billed: content stored once costs once, however many
-// calls carry it. OpenTelemetry has no such dedupe, so every span is billed in full.
-//
-// The assumptions, each set to err against BAML, checked on a real computer-use agent's recordings
-// (boundary/codeturtle, 2026-11: 424,492 function calls, 308 AI calls, 262 request bodies):
-// - AI_SHARE: measured 1 in 1,378 there, an unusually AI-heavy app. A normal app has fewer, but
-//   more AI calls cost BAML more, so 1 in 2,000 sits between them on the high side.
-// - BAML_AI_BILLED: 20 KB. The text of a call there measured 7.4 KB (1.6 MB with screenshots,
-//   which a typical app doesn't send). Larger calls shrink OpenTelemetry's span overhead, so the
-//   larger figure is the harder case for BAML.
-// - DUPLICATE_SHARE: the share of a call's bytes that repeats content already stored. Measured
-//   68.5% there overall (system prompts 97%, text 63%, screenshots resent by later turns 68%) and
-//   80% for the text alone; 65% is just under the lowest.
-
 const AI_SHARE = 1 / 2000;
 const DUPLICATE_SHARE = 0.65;
 const OTEL_SPAN = 70.4;
@@ -46,7 +29,6 @@ const OTEL_AI_SPAN = 20_099;
 const BAML_AI_BILLED = 20_000;
 const CALLS = 1_000_000_000_000;
 
-/** Noise in [0, 1) for point i, so a figure draws the same way on every render. */
 function noise(i: number) {
   const v = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
   return v - Math.floor(v);
@@ -68,9 +50,6 @@ function data(bytes: number) {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
-// ---------- the stack ----------
-
-// Bottom to top. The first two are lit from the start.
 const LAYERS = [
   'runtime',
   'language',
@@ -89,17 +68,11 @@ const LAMB = 62;
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
-// The figure's drawing space. Every layer, the lamb and each spark is its own full-size layer over the
-// same space, drawn once. Scrolling only moves and fades those layers, which the GPU does without
-// repainting anything, so it stays smooth.
-// The space starts left of the stack, where the tools each layer replaces wait to be kicked off.
 const VB_X = -100;
-// Room above the stack for the logos that stand on its top layer.
 const VB_TOP = -90;
 const VB_W = 600;
 const VB_H = TOP + LAYERS.length * STEP + 150;
 const VIEW_BOX = `${VB_X} ${VB_TOP} ${VB_W} ${VB_H}`;
-/** A distance in drawing units across or down, as a share of the figure, for a CSS translate. */
 const across = (v: number) => `${(v / VB_W) * 100}%`;
 const down = (v: number) => `${(v / VB_H) * 100}%`;
 const LAYER = 'absolute inset-0 h-full w-full overflow-visible';
@@ -147,8 +120,6 @@ const TONES: Record<
   },
 };
 
-/** One layer of the stack drawn in one look. Each layer is drawn three times, dim, lit and hot, and
- *  the animation only fades between them. */
 function SlabArt({
   name,
   row,
@@ -203,7 +174,6 @@ function SlabArt({
   );
 }
 
-/** The ground behind a layer, so the layers above hide the ones below. */
 function SlabBase({ row }: { row: number }) {
   const y = TOP + (LAYERS.length - 1 - row) * STEP;
   const d = 14;
@@ -217,8 +187,6 @@ function SlabBase({ row }: { row: number }) {
   );
 }
 
-// What each layer replaces, sitting beside it until BAML lights it up and kicks them off. Only tools
-// BAML really does the job of: nothing for review, which BAML adds to rather than replaces.
 const KICKED: Record<string, ReactNode[]> = {
   alerts: [
     <MarkTile key="s" mark={MARKS.sentry} size={16} />,
@@ -250,12 +218,10 @@ const KICKED: Record<string, ReactNode[]> = {
   ],
 };
 
-// The burst at the top: small four-point stars flying out from the top layer.
 const BURST = [-170, -140, -110, -80, -50, -20, 10, 40, 200, 230, 260, 300];
 const SPARK =
   'M0,-7C1,-2 2,-1 7,0C2,1 1,2 0,7C-1,2 -2,1 -7,0C-2,-1 -1,-2 0,-7Z';
 const TOP_Y = TOP + 44;
-// Where the lamb stands at the start, on the language layer.
 const LAMB_H = LAMB * (422 / 356);
 const LAMB_Y = TOP + (LAYERS.length - 2) * STEP + 50 - LAMB_H;
 
@@ -283,21 +249,15 @@ function LambArt({ glow }: { glow?: boolean }) {
   );
 }
 
-// The finale: the two logos stand side by side on the top layer, the Boundary mark on the left and
-// the BAML lamb on the right. The lamb slides right to make room, growing to LOGO_H, and the mark
-// rises out of the layer where it stood.
 const LOGO_H = 80;
 const MARK_W = LOGO_H * (GATE_MARK.width / GATE_MARK.height);
 const BIG_LAMB_W = LOGO_H * (356 / 422);
 const LOGO_GAP = 18;
-// The logos' feet, on the top layer's face.
 const LOGO_BASE = TOP + 50;
 const MARK_X = 180 - (MARK_W + LOGO_GAP + BIG_LAMB_W) / 2;
 const BIG_LAMB_X = MARK_X + MARK_W + LOGO_GAP;
-// How far the climbing lamb slides right, and how much it grows, to stand where the logo lamb goes.
 const SLIDE_X = BIG_LAMB_X + BIG_LAMB_W / 2 - 180;
 const GROW = LOGO_H / LAMB_H;
-// The lamb grows from its feet, so it stays standing on the top layer.
 const LAMB_FEET = `${((180 - VB_X) / VB_W) * 100}% ${((LAMB_Y + LAMB_H - VB_TOP) / VB_H) * 100}%`;
 
 function LogoArt({
@@ -334,26 +294,16 @@ function LogoArt({
 function Layers({ p }: { p: number }) {
   const s = sweep(p);
   const climbs = LAYERS.length - FIRST_LIT;
-  // It starts dark. First the runtime and the language pop in, with the first line of the heading
-  // and the lamb landing on top of them.
   const base = ramp(s, 0.04, 0.2) * FIRST_LIT;
-  // Then the rest of the stack, one layer at a time, as the lamb climbs.
   const rest = ramp(s, 0.24, 0.62) * climbs;
-  // Once the lamb is on top, it slides right and the Boundary mark rises out of the top layer where
-  // it stood.
   const slide = ramp(s, 0.66, 0.84);
   const gate = ramp(s, 0.7, 0.88);
-  // Then the finale.
   const done = ramp(s, 0.84, 0.98);
-  // How far along lighting each layer is, from 0 to 1.
   const lit = (row: number) =>
     row < FIRST_LIT ? clamp01(base - row) : clamp01(rest - (row - FIRST_LIT));
-  // A layer pops up and glows while it lights, then settles.
   const pop = (row: number) => Math.sin(Math.PI * lit(row));
-  // Between layers the lamb hops: up in an arc, then down onto the next one.
   const hop = rest < climbs ? Math.sin(Math.PI * (rest % 1)) * 30 : 0;
   const burst = Math.sin(Math.PI * done);
-  // The first line arrives with the language layer; the lamb drops in just after.
   const first = ramp(base, 1, 2);
   const landed = ramp(base, 1.4, 2);
   return (
@@ -368,7 +318,6 @@ function Layers({ p }: { p: number }) {
         >
           BAML, the <Hyper>hyperobservable</Hyper> language.
         </span>
-        {/* Two products, two lines: the second lands with the Boundary mark, a beat later. */}
         <span
           className="mt-5 md:mt-7 block origin-left will-change-[transform,opacity]"
           style={{
@@ -409,11 +358,9 @@ function Layers({ p }: { p: number }) {
             </div>
           );
         })}
-        {/* The tools each layer replaces sit on it while it's dark, and get kicked off as it lights. */}
         {LAYERS.map((name, row) =>
           KICKED[name].map((tool, k, all) => {
             const t = lit(row);
-            // In a row to the left of the layer, level with its name on the right.
             const y = TOP + (LAYERS.length - 1 - row) * STEP + 44;
             const x = -8 - (all.length - 1 - k) * 32;
             const dx = -t * (240 + k * 60);
@@ -435,7 +382,6 @@ function Layers({ p }: { p: number }) {
             );
           }),
         )}
-        {/* The burst, once the lamb reaches the top. */}
         {BURST.map((deg, i) => {
           const a = (deg * Math.PI) / 180;
           const reach = 40 + done * (110 + (i % 3) * 30);
@@ -458,7 +404,6 @@ function Layers({ p }: { p: number }) {
             </div>
           );
         })}
-        {/* The lamb stands on the language, then hops up a layer as each one lights. */}
         <div
           className={MOVING}
           style={{
@@ -472,7 +417,6 @@ function Layers({ p }: { p: number }) {
             <LambArt glow />
           </div>
         </div>
-        {/* The Boundary mark, rising out of the top layer. */}
         <div
           className={MOVING}
           style={{
@@ -486,8 +430,6 @@ function Layers({ p }: { p: number }) {
     </div>
   );
 }
-
-// ---------- what it adds up to ----------
 
 function Meter({
   label,
@@ -522,8 +464,6 @@ function Meter({
 
 const STRIP = 120;
 
-/** One function in every box. Lit boxes are the ones that were recorded. `boxes` is how many to
- *  draw: thirty is one row. */
 function CallStrip({
   boxes = STRIP,
   lit,
@@ -570,12 +510,9 @@ const bamlBytes = (calls: number, rate: number) =>
 
 type Rates = { baml: number; otel: number };
 
-/** A ratio as "5×" or "4.6×". */
 const times = (v: number) =>
   `${v >= 10 ? Math.round(v) : Number(v.toFixed(1))}×`;
 
-/** BAML against OpenTelemetry at the current sampling, in one line that follows the sliders:
- *  how many more functions it records, in how much less storage. */
 function versus(rates: Rates) {
   const functions = rates.baml / rates.otel;
   const storage = bamlBytes(CALLS, rates.baml) / otelBytes(CALLS, rates.otel);
@@ -603,7 +540,6 @@ const LANGUAGES = [
   { Icon: SiGo, name: 'Go' },
 ];
 
-/** OpenTelemetry plus one language at a time, on a line that stays the same length. */
 function OtelName() {
   const [at, setAt] = useState(0);
   useEffect(() => {
@@ -651,7 +587,6 @@ function Side({
   const functions = n * rate;
   const bytes = lit ? bamlBytes(n, rates.baml) : otelBytes(n, rates.otel);
   const most = otelBytes(CALLS, 1);
-  // A column of the box, not a card of its own: BAML's gets the speed chart's clover highlight.
   return (
     <div className={`min-w-0 rounded-lg p-4 ${lit ? 'bg-clover/10' : ''}`}>
       <div className="flex h-[44px] items-center">
@@ -682,7 +617,6 @@ function Side({
                 why would you?
               </p>
             ) : (
-              // What sampling throws away, not what it keeps: that's the part you lose.
               <p
                 className={`font-mono text-[18px] tabular-nums ${rate < 1 ? 'text-[#e5484d]' : lit ? 'text-clover' : 'text-head'}`}
               >
@@ -690,11 +624,8 @@ function Side({
               </p>
             )}
           </div>
-          {/* BAML's starts at 100% ("why would you?"), but it can sample too. */}
           <input
             aria-label={`Share of ${lit ? 'Boundary' : 'OpenTelemetry'} functions kept by sampling`}
-            // On a touch screen the slider is 40px tall to the thumb, pulled back by its margins so
-            // the rows around it don't move.
             className="block h-4 w-full accent-[#caaaf2] pointer-coarse:h-10 pointer-coarse:-my-3"
             max={100}
             min={1}
@@ -702,7 +633,6 @@ function Side({
             type="range"
             value={Math.round(rate * 100)}
           />
-          {/* Readers took the slider for a gauge, so it says it moves. */}
           <p className="mt-1.5 text-[13px] text-white/45">
             Drag to change the sampling
           </p>
@@ -723,8 +653,6 @@ function Side({
   );
 }
 
-/** Both stores on one axis, so the size gap is the first thing you see, not a line you have to
- *  read: OpenTelemetry's bar runs the full width and Boundary's is what's left of it. */
 function Shrink({ n, rates }: { n: number; rates: Rates }) {
   const otel = otelBytes(n, rates.otel);
   const baml = bamlBytes(n, rates.baml);
@@ -768,7 +696,6 @@ function Shrink({ n, rates }: { n: number; rates: Rates }) {
         <p className="mt-2 text-[16px] text-head">
           {smaller ? 'less' : 'more'} storage for agent traces
         </p>
-        {/* Follows the sliders, so it always says what the meters show. */}
         <p className="mt-1 max-w-[18rem] text-[14px] text-white/60 tabular-nums md:ml-auto">
           {versus(rates)}
         </p>
@@ -780,10 +707,8 @@ function Shrink({ n, rates }: { n: number; rates: Rates }) {
 export function Billion({ p }: { p: number }) {
   const [rates, setRates] = useState<Rates>({ baml: 1, otel: 0.2 });
   const n = Math.round(CALLS ** Math.max(0.5, sweep(p)));
-  // One box: the word, the two stores on one axis, then both sides as columns with their sliders.
   return (
     <div className="rounded-xl border border-rule bg-raised p-5 md:p-6">
-      {/* Unmounted: the homepage's Cheap box is the simpler one below. */}
       <h3 className="v4-caption text-clover">Cheap</h3>
       <Shrink n={n} rates={rates} />
       <div className="mt-6 grid md:grid-cols-2 gap-3">
@@ -803,11 +728,6 @@ export function Billion({ p }: { p: number }) {
   );
 }
 
-/** The section's "Cheap" box: one comparison and one slider. The slider sets how much OpenTelemetry
- *  samples, which is the choice its cost forces; Boundary keeps every call. Each side is one row:
- *  its storage on a shared axis, thirty calls with the recorded ones filled in, and the share of
- *  errors that sampling threw away. The headline follows the slider. Billion, above, is the larger
- *  figure this replaced, with a slider and four meters a side. */
 export function Cheap() {
   const [rate, setRate] = useState(0.2);
   const otel = otelBytes(CALLS, rate);
@@ -841,8 +761,6 @@ export function Cheap() {
             </span>
           </span>
           <input
-            // On a touch screen the slider is 40px tall to the thumb, pulled back by its margins so
-            // the rows around it don't move.
             className="mt-2 block h-4 w-full accent-[#caaaf2] pointer-coarse:h-10 pointer-coarse:-my-1"
             max={100}
             min={1}
@@ -850,7 +768,6 @@ export function Cheap() {
             type="range"
             value={Math.round(rate * 100)}
           />
-          {/* Readers took the slider for a gauge, so it says it moves. */}
           <span className="mt-1.5 block text-[13px] text-white/45">
             Drag to change the sampling
           </span>
@@ -858,9 +775,6 @@ export function Cheap() {
       </div>
 
       <div className="mt-6 grid gap-y-6 border-t border-rule pt-5 lg:gap-y-4">
-        {/* The columns' names, once, where the rows sit side by side. They are hidden from screen
-            readers, which get each row's own labels instead: those stay in the page at every
-            width, and are only visually hidden here. */}
         <div
           aria-hidden
           className={`hidden lg:grid lg:grid-cols-[9.5rem_minmax(0,1fr)_minmax(0,1fr)_9.5rem] lg:gap-x-8 ${label}`}
@@ -922,9 +836,6 @@ export function Cheap() {
   );
 }
 
-// ---------- media: two systems, then one ----------
-
-// The Multimodal figure: split storage (traces plus a blob store) against one storage engine.
 const COPY = {
   bottom: 'Blob store',
   title: 'We made observability multimodal.',
@@ -933,9 +844,6 @@ const COPY = {
 
 const WAVE = [14, 34, 22, 48, 30, 56, 26, 44, 18, 52, 28, 38, 16, 30];
 
-/** The photo tile's picture. Its gradient id is per instance: the tile renders several times on a
- *  page (desktop and phone copies), and a shared id would point every copy at the first, which may
- *  sit in a hidden subtree. */
 function Landscape() {
   const sky = useId();
   return (
@@ -1031,9 +939,6 @@ const TILE_H = 82;
 const TILE_TOP = 52;
 const GAP_H = 76;
 
-// Which stack is showing. A dot runs along the toggle's bottom, across and back, and whichever side
-// it is over lights up, so a switch is always visible before it happens. Picking a side goes there
-// and stays.
 export function Toggle({
   after,
   pick,
@@ -1043,8 +948,6 @@ export function Toggle({
   pick: (end: 0 | 1) => void;
   wait: number | null;
 }) {
-  // The side the reader clicked, lit at once while the figure catches up. It lets go once the loop
-  // carries on again.
   const [chosen, setChosen] = useState<0 | 1 | null>(null);
   const held = useRef(false);
   useEffect(() => {
@@ -1057,7 +960,6 @@ export function Toggle({
   return (
     <div className="relative inline-grid grid-cols-2 rounded-full border border-rule bg-black/40 p-1">
       {(['Traditional stack', 'Boundary'] as const).map((name, i) => {
-        // A click lights its side at once; otherwise the side the dot is over is lit.
         const right =
           chosen !== null
             ? chosen === 1
@@ -1081,8 +983,6 @@ export function Toggle({
           </button>
         );
       })}
-      {/* A small dot along the bottom inside the toggle, across and back. It's always over the
-                lit side, so it's dark against the purple. */}
       <span
         aria-hidden
         className="pointer-events-none absolute bottom-[7px] left-6 right-6 z-10 h-0 transition-opacity duration-300"
@@ -1101,26 +1001,17 @@ export function Toggle({
   );
 }
 
-// The Unified engine version. Two traces send the same photo, so the traditional blob store holds two
-// copies; on the Boundary side the second copy folds into the first. Only opacity and transform move.
 const SAME = 1;
-// Each trace's bar, as a share of its column.
 const bar = (i: number) => (88 - i * 11) / 100;
-// The photo's two traces point from the middles of their bars. In the overlay over both columns
-// (width w = 2c + 12, c a column), a point at a·c + b sits at a/2 of w, less 6a, plus b pixels.
 const at = (a: number, b: number) => `calc(${a * 50}% + ${b - 6 * a}px)`;
 const LEG = [bar(0) / 2, 1 + bar(SAME) / 2];
 const MID = (LEG[0] + LEG[1]) / 2;
 const FORK = {
-  // The fork's 2px sides are centered on the legs.
   left: at(LEG[0], -1),
   mid: at(MID, 6),
-  // From the right edge, the leg's distance is w less the point.
   right: `calc(${100 - LEG[1] * 50}% + ${6 * LEG[1] - 12 - 1}px)`,
 };
-// How far each copy of the photo moves to meet under the fork, as a share of a column and pixels.
 const MEET = [`(${(MID - 0.5) * 100}% + 6px)`, `(${(MID - 1.5) * 100}% - 6px)`];
-// How far the files sit under their traces in the engine, to leave room for the pointers.
 const DROP = 40;
 const PHOTO = TILES[0];
 const U_TILES = [
@@ -1130,9 +1021,7 @@ const U_TILES = [
   TILES[3],
   TILES[4],
 ];
-// A column apart, so the tags fit side by side on a phone.
 const U_BREAKS: Record<number, string> = { 2: 'link expired', 4: 'file moved' };
-// The BAML lamb, in the size and color of the other features' icons.
 function Lamb({ className }: { className?: string }) {
   return (
     <svg
@@ -1148,7 +1037,6 @@ function Lamb({ className }: { className?: string }) {
   );
 }
 
-// What the storage engine does, shown where the blob store was.
 const FEATURES: {
   body: string;
   icon: (props: { className?: string }) => ReactNode;
@@ -1177,17 +1065,12 @@ const FEATURES: {
   },
 ];
 const BLOB_TOP = 30 + TRACE_H + GAP_H;
-// Where the engine's features start: under the files.
 const SPEC_TOP = 30 + TILE_TOP + DROP + TILE_H + 12;
-// The blob store's name sits in the box, over its files.
 const BLOB_HEAD = 26;
 const BLOB_H = BLOB_HEAD + TILE_H + 24;
 const ENGINE_H = TRACE_H + GAP_H + BLOB_H;
-// The strip under the features, the full width of the engine.
 const STRIP_H = 40;
-// Phones list the features one per line, so the engine grows by `--more` there.
 const MORE = 'var(--more)';
-// Animated pieces get their own layer, and only opacity and transform change.
 const GPU = 'will-change-[opacity,transform]';
 
 export function Media({
@@ -1198,15 +1081,12 @@ export function Media({
 }: {
   p: number;
   pick: (end: 0 | 1) => void;
-  // On phones each side is drawn once, one under the other, with its name in place of the toggle.
   still?: 'first' | 'second';
   wait: number | null;
 }) {
   const move = ramp(sweep(p), 0.2, 0.8);
   const old = ramp(move, 0, 0.3);
   const engine = ramp(move, 0.3, 0.65);
-  // The two copies of the photo meet in the middle, under both traces, and the second dissolves into
-  // the first. Then both traces draw a line to it: two pointers, one file.
   const fold = ramp(move, 0.5, 0.74);
   const gone = ramp(move, 0.66, 0.78);
   const beat = Math.sin(Math.PI * ramp(move, 0.72, 0.88)) * 0.035;
@@ -1258,7 +1138,6 @@ export function Media({
           >
             {COPY.top[1]}
           </p>
-          {/* Two systems: traces, and a blob store holding the files. */}
           <div
             className={`absolute inset-x-0 rounded-md border border-white/20 bg-white/5 ${GPU}`}
             style={{ height: TRACE_H, opacity: 1 - old, top: 30 }}
@@ -1273,7 +1152,6 @@ export function Media({
           >
             {COPY.bottom}
           </p>
-          {/* One storage engine over the whole figure. */}
           <div
             className={`absolute inset-x-0 rounded-md border border-clover/60 bg-[linear-gradient(180deg,rgb(from_var(--color-clover)_r_g_b/0.06),rgb(from_var(--color-clover)_r_g_b/0.02))] shadow-[0_0_24px_-14px_var(--color-clover)] ${GPU}`}
             style={{
@@ -1282,7 +1160,6 @@ export function Media({
               top: 30,
             }}
           />
-          {/* Under the files, what the engine does with them. */}
           <div
             className={`absolute inset-x-0 border-t border-clover/25 ${GPU}`}
             style={{ opacity: note, top: SPEC_TOP }}
@@ -1322,7 +1199,6 @@ export function Media({
               );
             })}
           </ul>
-          {/* Under all of them: where the engine runs. */}
           <p
             className={`absolute inset-x-0 flex items-center gap-2 border-t border-clover/15 px-4 text-[13px] text-white/80 md:text-[14px] ${GPU}`}
             style={{
@@ -1338,7 +1214,6 @@ export function Media({
             {U_TILES.map((t, i) => {
               const up = ramp(move, 0.12 + i * 0.03, 0.55 + i * 0.03);
               const same = i === SAME;
-              // The photo both traces use.
               const shared = i <= SAME;
               return (
                 <div
@@ -1361,7 +1236,6 @@ export function Media({
                       </p>
                     </div>
                   </div>
-                  {/* The pointer down into the blob store, and where it breaks. */}
                   <div
                     className={`absolute inset-x-0 top-0 flex flex-col items-center ${GPU}`}
                     style={{ height: TRACE_H + GAP_H, opacity: 1 - old }}
@@ -1390,7 +1264,6 @@ export function Media({
                       </span>
                     )}
                   </div>
-                  {/* Its trace's pointer to the file. The photo's two pointers are the fork. */}
                   {!shared && (
                     <>
                       <span
@@ -1446,7 +1319,6 @@ export function Media({
               );
             })}
           </div>
-          {/* Both traces point at the one photo between them. */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute left-3"
@@ -1456,7 +1328,6 @@ export function Media({
               width: 'calc((100% - 72px) * 0.4 + 12px)',
             }}
           >
-            {/* A fork: down from each trace, joined, and one line into the photo. */}
             <span
               className={`absolute top-[38px] h-[16px] origin-top rounded-b-[6px] border-x-2 border-b-2 border-clover ${GPU}`}
               style={{
@@ -1505,11 +1376,6 @@ const slower = (ns: number) => {
   return times >= 10 ? Math.round(times) : Number(times.toFixed(1));
 };
 
-// Four columns from md: the name, its bar, the time, and how much slower. A phone has no room for
-// all four on one line (the name ran under the time), so there a row is two lines: the name and the
-// time, then the bar and how much slower. The time is the narrower of the two figures, so it is the
-// one that shares a line with the name, which fits down to a 320px screen. The `max-md:order-*`
-// classes below put the four in that order.
 const ROW =
   'grid grid-cols-[minmax(0,1fr)_auto] md:grid-cols-[minmax(0,210px)_minmax(0,1fr)_84px_130px] items-center gap-x-3 md:gap-x-4 gap-y-2 py-3 md:py-0 md:min-h-[52px]';
 
@@ -1525,7 +1391,6 @@ function CostRow({
   on: number;
 }) {
   return (
-    // The row is in from the start; only its bar fills in, with `on`.
     <div
       className={`${ROW} ${lit ? 'rounded-lg bg-clover/10 -mx-3 px-3' : ''}`}
     >
@@ -1540,7 +1405,6 @@ function CostRow({
             width: `${Math.min(1, ns / FULL_BAR_NS) * 100 * on}%`,
           }}
         />
-        {/* A break in the bar: this one runs far past the end of the scale. */}
         {ns > FULL_BAR_NS &&
           [88, 92].map((left) => (
             <span
@@ -1621,9 +1485,6 @@ export function Speed({ p }: { p: number }) {
   );
 }
 
-// ---------- the section ----------
-
-// What vertical integration took: each part, and what it is for.
 const PARTS: [what: string, why: string][] = [
   ['A virtual machine', 'that runs anywhere.'],
   ['A profiler', 'on every function, at barely any cost.'],
@@ -1631,10 +1492,6 @@ const PARTS: [what: string, why: string][] = [
   ['A data lake', 'for profiles, spans, logs, traces, and blobs.'],
 ];
 
-/** Why BAML is a language: the costs in the section above only work when the runtime does the
- *  recording, so the page says so and then draws the stack that follows from it, layer by layer. The
- *  Cheap box above is mounted by ./practical.tsx. The larger speed, storage and storage-engine
- *  figures (Speed, Billion, Media) are exported and unmounted; that section carries their numbers. */
 export default function Stack() {
   return (
     <section

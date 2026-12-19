@@ -108,7 +108,6 @@ function document(path: string) -> baml.toml.Table {
     parse_document(path, text)
 }
 
-// Parses the TOML text of the file at `path`. A syntax error names the file.
 function parse_document(
     path: string,
     text: string,
@@ -136,7 +135,6 @@ function string_at(table: baml.toml.Table, key: string, origin: string) -> strin
 
 function canonical_directory(path: string) -> string {
     let resolved = baml.fs.canonicalize(path);
-    // The parent walker uses ordinary separators; Windows verbatim paths do not.
     if (windows() && resolved.starts_with("\\\\?\\UNC\\")) {
         return `//${resolved.slice(8, resolved.length()).replace_all("\\", "/")}`;
     }
@@ -146,8 +144,6 @@ function canonical_directory(path: string) -> string {
     resolved.replace_all("\\", "/")
 }
 
-// The files that can set this project's toolchain, the one that counts first:
-// the closest baml.toml, then the baml.workspace.toml its workspace starts at.
 function project_manifests(start: string? = null) -> string[] {
     let dir = canonical_directory(start ?? baml.sys.current_dir());
     let boundary = match (home()) {
@@ -166,7 +162,6 @@ function project_manifests(start: string? = null) -> string[] {
         if (found.length() == 0 && baml.fs.exists(package)) {
             found.push(package);
         }
-        // A package above a workspace is not part of it.
         let workspace = `${dir}/baml.workspace.toml`;
         if (baml.fs.exists(workspace)) {
             found.push(workspace);

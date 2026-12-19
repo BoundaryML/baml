@@ -1,19 +1,8 @@
-// Keyless SSE replay — port of python_pydantic2's `replay_harness.py`.
-//
-// The replay server is itself BAML (replay fixture): we call the
-// generated `replay_serve_detached`, which binds 127.0.0.1:0, spawns
-// the serving loop engine-side, and returns the address immediately —
-// no host thread or addr-file dance needed (Python predates the
-// detached variant). The StreamStub client resolves
-// BAML_REPLAY_BASE_URL / BAML_REPLAY_API_KEY at call time, so setenv
-// in-process redirects it; no real LLM key is ever required.
 import Foundation
 import Baml
 
 enum ReplayHarness {
     static func recordingPath(_ name: String) -> String {
-        // …/crates/swift/llm_functions/generated/Tests/BamlTests/<file>
-        //   → up to sdk_tests, then fixtures/llm_functions/recordings.
         var url = URL(fileURLWithPath: #filePath)
         while url.lastPathComponent != "sdk_tests" && url.pathComponents.count > 1 {
             url.deleteLastPathComponent()
@@ -23,7 +12,6 @@ enum ReplayHarness {
             .path
     }
 
-    /// Run `body` with a live replay server; always shuts it down.
     static func with<T>(recording: String, _ body: () throws -> T) throws -> T {
         let addr = try Baml.replay.replay_serve_detached_sync(
             recording_path: recordingPath(recording)

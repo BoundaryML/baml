@@ -1,6 +1,3 @@
-//! Unified read-only symbol lookup trait (`BcuLookup`) implemented by both
-//! [`crate::ModuleInterner`] and [`crate::BcuResolver`].
-
 use baml_base::{SourceFile, SourceRoot, Span};
 use baml_bcu::{BcuFileId, BcuSpan, FuncId, GlobalId, TypeDefId, mir as bcu_mir};
 use baml_compiler2_hir::{
@@ -15,7 +12,6 @@ use baml_compiler2_hir_ty::{
 };
 use baml_type::DeclName;
 
-/// Resolved target of a [`FuncId`] in a [`baml_bcu::BcuModule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedFunc<'db> {
     Function(FunctionRef<'db>),
@@ -24,9 +20,6 @@ pub enum ResolvedFunc<'db> {
     TestInit(SourceRoot),
 }
 
-/// Read-only symbol resolution over a package's [`baml_bcu::BcuModule`] tables
-/// (either in-progress inside [`crate::ModuleInterner`] or finalized inside
-/// [`crate::BcuResolver`]).
 pub trait BcuLookup<'db> {
     fn db(&self) -> &'db dyn crate::Db;
     fn root(&self) -> SourceRoot;
@@ -65,7 +58,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// The declaration `id` names; panics when it is unresolved.
     fn resolve_head(&self, id: &TypeDefId) -> DeclName {
         self.resolve_type_def(*id)
             .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
@@ -79,7 +71,6 @@ pub trait BcuLookup<'db> {
         ty.map_heads(&mut |id| self.resolve_head(id))
     }
 
-    /// Canonical display name of a [`FuncId`].
     fn func_display_name(&self, id: FuncId) -> String {
         let db = self.db();
         match self.resolve_func(id) {
@@ -99,7 +90,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// Canonical display name of an [`bcu_mir::InlineCallee`].
     fn inline_callee_display_name(&self, callee: &bcu_mir::InlineCallee) -> String {
         match callee {
             bcu_mir::InlineCallee::Func(id) => self.func_display_name(*id),
@@ -109,7 +99,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// Short name of an [`bcu_mir::InlineCallee`].
     fn inline_callee_short_name(&self, callee: &bcu_mir::InlineCallee) -> String {
         let db = self.db();
         match callee {
@@ -144,9 +133,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// Short name used when `callee` is the enclosing owner of a synthetic
-    /// child (for a global initializer parent, uses the global's short name
-    /// rather than `$init_let.<fqn>`).
     fn inline_callee_owner_short_name(&self, callee: &bcu_mir::InlineCallee) -> String {
         let db = self.db();
         match callee {
@@ -171,7 +157,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// Source file containing `callee`, if any (`None` for `$init`).
     fn inline_callee_file(&self, callee: &bcu_mir::InlineCallee) -> Option<SourceFile> {
         let db = self.db();
         match self.resolve_func(callee.root_func())? {
@@ -181,8 +166,6 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    /// The declared `FunctionLoc` that `callee` is or was lowered inside.
-    /// `None` for global initializers, their lambdas, `$init`, and externs.
     fn enclosing_function(&self, callee: &bcu_mir::InlineCallee) -> Option<FunctionLoc<'db>> {
         match self.resolve_func(callee.root_func())? {
             ResolvedFunc::Function(DeclRef::Source(func)) => Some(func),

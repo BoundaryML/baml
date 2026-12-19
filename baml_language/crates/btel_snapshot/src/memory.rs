@@ -6,14 +6,6 @@ use num_bigint::BigInt;
 use crate::{OwnedType, Snapshot, TypeIdentity, pool::Storage, walk::bigint_limb_bytes};
 
 impl Snapshot {
-    /// Allocation bytes this snapshot retains, including its owner, arena
-    /// capacities, and heap-backed leaves. Shared backing is charged in full
-    /// for every reference. The shared pool infrastructure and idle storage,
-    /// allocator metadata, and transient encoding buffers are excluded.
-    ///
-    /// Conservative except for bigints, as values or as type literals:
-    /// `num_bigint::BigInt` hides its spare capacity, so one is charged its
-    /// limbs. Saturates on overflow.
     pub fn retained_bytes(&self) -> usize {
         let storage: &Storage = &self.0;
         let graph = &storage.graph;
@@ -24,7 +16,6 @@ impl Snapshot {
             .map(string_bytes)
             .chain(graph.fields.iter().map(|entry| string_bytes(&entry.key)))
             .chain(graph.bigints.iter().map(|bigint| {
-                // The shared allocation: its two counts and the bigint.
                 (2 * size_of::<usize>() + size_of::<BigInt>())
                     .saturating_add(bigint_limb_bytes(&bigint.value))
             }))
@@ -36,8 +27,6 @@ impl Snapshot {
             )
             .chain(graph.types.iter().map(|ty| type_bytes(&ty.ty)))
             .chain(graph.definitions.iter().map(|group| {
-                // The shared allocation: its two counts, the blob and its
-                // bytes and child list.
                 (2 * size_of::<usize>() + size_of::<btel_types::DefinitionBlob>())
                     .saturating_add(group.bytes().len())
                     .saturating_add(array_bytes::<usize>(group.children().len()))
@@ -50,8 +39,6 @@ impl Snapshot {
 }
 
 impl Snapshot {
-    /// Bytes the capture's items occupy in its arenas, without spare capacity
-    /// or the leaves' own backing.
     pub fn live_arena_bytes(&self) -> usize {
         let graph = &self.0.graph;
         let shape = &self.0.shape;
@@ -70,7 +57,6 @@ impl Snapshot {
     }
 }
 
-/// A string's backing, which reports `None` only when its size overflows.
 fn string_bytes(text: &bex_str::BexStr) -> usize {
     text.retained_heap_bytes().unwrap_or(usize::MAX)
 }
@@ -80,9 +66,6 @@ fn array_bytes<T>(capacity: usize) -> usize {
 }
 
 fn name_bytes(name: &Name) -> usize {
-    // SmolStr 0.3 stores heap names in a tight Arc<str>. Allow its two
-    // reference counts and trailing alignment padding; inline/static names
-    // can safely be charged the same amount.
     name.len()
         .saturating_add(2 * size_of::<usize>())
         .saturating_add(std::mem::align_of::<usize>() - 1)
@@ -248,7 +231,6 @@ mod tests {
     fn a_bigint_is_charged_its_limbs_as_a_value_and_as_a_type_literal() {
         let pool = SnapshotPool::unbounded(Limits::default());
         let before = scalar(&pool).retained_bytes();
-        // 200 bits: four limbs of eight bytes.
         let big = num_bigint::BigInt::from(1) << 199_u32;
         let mut snapshot = scalar(&pool);
         let Storage { graph, meter, .. } = &mut *snapshot.0;

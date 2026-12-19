@@ -1,24 +1,13 @@
-//! Site table encoder: per-site frame size, resume thunk, and GC reference map.
-//!
-//! Matches `bex2_heap_types::site_table` byte for byte, using `FxHashMap` for
-//! `O(S)` slot-list deduplication and optional `FuncId` tracking so relocatable
-//! `.o` output attaches `R_WASM_TABLE_INDEX_I32` directly to each site's
-//! `thunk_table_index` word.
-
 use rustc_hash::FxHashMap;
 
 use crate::{ir::FuncId, util::to_u32};
 
-/// Kind of a reference slot in a frame.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum RefKind {
-    /// A 16-byte `Value` (`header`, `payload`).
     Value,
-    /// An 8-byte word whose low 4 bytes hold a heap pointer (or 0).
     RawPtr,
 }
 
-/// A frame slot that holds a heap reference at a safepoint site.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RefSlot {
     pub offset: u32,
@@ -45,27 +34,18 @@ impl RefSlot {
     }
 }
 
-/// Metadata for one safepoint site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SiteEntry {
     pub frame_size: u32,
-    /// Absolute table index (dynamic `.wasm` mode), or `0` if non-suspendable
-    /// or waiting for an `R_WASM_TABLE_INDEX_I32` relocation in `.o` mode.
     pub thunk_table_index: u32,
-    /// The resume thunk's `FuncId` (used by relocatable `.o` encoding to emit
-    /// an `R_WASM_TABLE_INDEX_I32` relocation on the `thunk_table_index` word).
     pub thunk_func: Option<FuncId>,
     pub refs: Vec<RefSlot>,
 }
 
-/// Version word written by [`encode_site_table`].
 pub const SITE_TABLE_VERSION: u32 = 1;
 const HEADER_WORDS: usize = 3;
 const ENTRY_WORDS: usize = 3;
 
-/// Encodes a site table as `u32` words with `O(S)` hash-map deduplication of
-/// identical slot lists, plus `(byte_offset, thunk_func)` pairs for relocatable
-/// `.o` emission.
 pub fn encode_site_table_with_relocs(entries: &[SiteEntry]) -> (Vec<u8>, Vec<(u32, FuncId)>) {
     let lists_start = HEADER_WORDS + entries.len() * ENTRY_WORDS;
     let mut lists: Vec<u32> = Vec::new();
@@ -98,7 +78,6 @@ pub fn encode_site_table_with_relocs(entries: &[SiteEntry]) -> (Vec<u8>, Vec<(u3
     (bytes, relocs)
 }
 
-/// Encodes a site table as `u32` words.
 pub fn encode_site_table_words(entries: &[SiteEntry]) -> Vec<u32> {
     let (bytes, _) = encode_site_table_with_relocs(entries);
     bytes
@@ -109,7 +88,6 @@ pub fn encode_site_table_words(entries: &[SiteEntry]) -> Vec<u32> {
         .collect()
 }
 
-/// Encodes a site table as little-endian bytes.
 pub fn encode_site_table(entries: &[SiteEntry]) -> Vec<u8> {
     encode_site_table_with_relocs(entries).0
 }
@@ -122,7 +100,6 @@ pub enum SiteTableError {
     Version(u32),
 }
 
-/// Decodes a table written by [`encode_site_table`] into its entries.
 pub fn decode_site_table(bytes: &[u8]) -> Result<Vec<SiteEntry>, SiteTableError> {
     let word = |i: usize| -> Result<u32, SiteTableError> {
         let b = bytes

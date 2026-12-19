@@ -1,11 +1,3 @@
-# Swift sdk-test crate. One `swift test` per fixture over the SwiftPM package
-# generated at `<fixture>/generated/` (Package.swift + Sources/Baml/ +
-# Tests/BamlTests/).
-#
-# Both the codegen and the XCFramework build come from `setup.sh`, which
-# nextest fires on macOS via .config/nextest.toml — nothing is generated during
-# an ordinary build. `sdk_test_harness_runner` supplies the `test_suite!` macro
-# that declares the tests.
 [package]
 name = "sdk_test_swift"
 version = "0.1.0"

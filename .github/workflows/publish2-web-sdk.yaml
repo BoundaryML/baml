@@ -1,13 +1,5 @@
 name: BAML SDK Release - Publish Web npm
 
-# Publishes the platform-independent Web/Workers package built by
-# build2-web-sdk.reusable.yaml. The calling release workflow owns the build and
-# publish gates and passes the same frozen release plan to both jobs.
-#
-# npm trusted publishing matches the calling workflow identity, so the npm
-# trusted publisher for @boundaryml/baml-bridge-web must name
-# release-baml-language.yml with no GitHub Actions environment.
-
 on:
   workflow_call:
     inputs:
@@ -48,9 +40,6 @@ jobs:
           path: baml_language/sdks/typescript/bridge_typescript_web/dist
 
       - name: Setup Node.js
-        # This publisher only uses npm. Enabling the repository composite's pnpm
-        # cache without installing dependencies makes its post-job cache save fail
-        # after a successful publish.
         uses: actions/setup-node@v7
         with:
           node-version: "26.13.0"

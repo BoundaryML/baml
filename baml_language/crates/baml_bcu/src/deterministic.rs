@@ -1,85 +1,3 @@
-//! The deterministic form of a `.bcu` module.
-//!
-//! # Why
-//!
-//! A module's bytes are shared: a build cache stores them under a key made of
-//! the build's inputs, and anyone may be handed them in place of building.
-//! That is sound only if every build of the same inputs produces the same
-//! bytes. Lowering alone does not: it numbers a module's dependencies and
-//! imports as it first meets them, which is not a property of the package.
-//!
-//! The deterministic form is the one arrangement a stored module is given. Two sets
-//! of [`BcuModuleTables`] that name the same things, however they were
-//! numbered, [`finish`](BcuModuleTables::finish) to equal [`BcuModule`]s with
-//! equal bytes.
-//!
-//! # What it is not
-//!
-//! The form is **a** deterministic arrangement of a stored module, so that
-//! equal content gives equal bytes. It is a property of the artifact and of
-//! nothing else. It is deliberately not called canonical.
-//!
-//! It is **not** the type system's normal form, and it carries no meaning:
-//!
-//! - **It never touches a type.** A union's members stay in the order the
-//!   compiler wrote them: the order the program declared them in, or, for a
-//!   union the checker normalized, the order of the package being compiled
-//!   (`written_package_order` in `baml_compiler2_hir`). The declared order
-//!   has meaning: schema-aligned parsing reads it, and reflection and
-//!   telemetry show it. Renumbering changes the ids a type holds and
-//!   nothing else about it.
-//! - **Ids and slots are names, not ranks.** That one import's id is below
-//!   another's says nothing about the two.
-//!
-//! Two types are equal when the type system says so, never because their
-//! stored forms are.
-//!
-//! # What it is
-//!
-//! A module is in deterministic form when all of these hold:
-//!
-//! 1. **Dependencies** are the breadth-first numbering of their own edge
-//!    lists ([`Dependencies::arrangement_fault`]): the language's packages,
-//!    then every other package in the order a walk from this one meets it,
-//!    following each slot's edges by name. Each slot's edges are sorted by
-//!    name. A [`DepSlot`] is a position in this table. The order uses only
-//!    how a package is reached, never its interface digest, so two packages
-//!    with one interface still have one order.
-//! 2. **Imported types** and **imported globals** are each in the order of
-//!    their wire names: dependency slot, then namespace, then name.
-//! 3. **Imported functions** are in the order of their [`FuncKey`]s' Borsh
-//!    encoding, taken once the types a key names hold their final ids.
-//!
-//! Each rule depends on the ones before it, which is the order
-//! [`finish`](BcuModuleTables::finish) works in.
-//!
-//! # What it leaves alone
-//!
-//! The deterministic form reorders only what lowering numbers by encounter. The rest
-//! of a module must already be a function of the package, and is not checked
-//! here:
-//!
-//! - **Local types, globals and functions** keep their positions. Their order
-//!   is the package's own: its files in path order, and each file's items in
-//!   source order.
-//! - **The file table**, impl rules and the global initializer order keep the
-//!   order lowering gave them.
-//! - **Every type** keeps its shape, and a union its members' order.
-//!
-//! So the form is necessary for a module's bytes to be deterministic,
-//! and it is not the whole of it: the compiler's inputs have to be ordered
-//! too, as `ProjectDatabase` orders a root's files and edges.
-//!
-//! # Where it is enforced
-//!
-//! [`BcuModuleTables::finish`] is the only way to make a [`BcuModule`] from
-//! tables, and decoding a [`BcuModule`] refuses bytes that break a rule
-//! above. A new field that holds a
-//! [`DepSlot`], an id or a type has to be visited by `finish`, or it keeps
-//! its old numbering; `MirVisitorMut` reaches everything inside a definition.
-//!
-//! [`Dependencies::arrangement_fault`]: baml_type::wire::Dependencies::arrangement_fault
-
 use baml_type::wire::DepSlot;
 use borsh::BorshSerialize;
 
@@ -90,31 +8,12 @@ use crate::{
 };
 
 impl BcuModuleTables {
-    /// The module of these tables: the same dependencies, imports and code,
-    /// in [deterministic form](crate::deterministic).
-    ///
-    /// Renumbers every dependency slot, type id, global id and function id
-    /// that an import's move changes. It changes what things are called,
-    /// never what the module means, and no type's shape.
-    ///
-    /// # Errors
-    ///
-    /// When the tables have no deterministic form: the dependency table has
-    /// an entry no edge leads to, or an edge that leads to no package. A
-    /// module that its own decoder would refuse is never made.
-    ///
-    /// # Panics
-    ///
-    /// Panics if a slot or id is out of bounds. Tables from an untrusted
-    /// source are checked with [`Self::validate`] first.
     pub fn finish(mut self) -> Result<BcuModule, NotDeterministic> {
         self.arrange();
         BcuModule::from_arranged(self)
     }
 
     fn arrange(&mut self) {
-        // Dependencies first: a wire name holds a slot, so the imports'
-        // order depends on the slots'.
         let slots = SlotMap(self.dependencies.arrange());
         let slot = |slot: &DepSlot| slots.remap(*slot);
         let types = reorder_imports(&mut self.type_defs, |import| {
@@ -140,8 +39,6 @@ impl BcuModuleTables {
             *type_def = types[type_def.as_usize()];
         }
 
-        // Functions last: an imported function's key holds type and global
-        // ids, which are final only now.
         let funcs = reorder_imports(&mut self.funcs, |import| encoded(import));
         self.visit_all(&mut RenumberFuncs(&funcs));
         for (func, _) in &mut self.global_init_order {
@@ -152,8 +49,6 @@ impl BcuModuleTables {
         }
     }
 
-    /// Which rule of the [deterministic form](crate::deterministic) these tables
-    /// break, or `None` when they are in that form.
     pub(crate) fn arrangement_fault(&self) -> Option<&'static str> {
         if let Some(fault) = self.dependencies.arrangement_fault() {
             return Some(fault);
@@ -172,7 +67,6 @@ impl BcuModuleTables {
             .then_some("its imported functions are not in key order")
     }
 
-    /// Walks everything in the module that holds an id or a type.
     fn visit_all(&mut self, visitor: &mut impl MirVisitorMut) {
         for type_def in self.type_defs.locals_mut() {
             visitor.visit_local_type_def(type_def);
@@ -193,14 +87,6 @@ impl BcuModuleTables {
 }
 
 impl BcuMeta {
-    /// This interface with its dependency table in rule 1's order, and every
-    /// row's slots renumbered to match.
-    ///
-    /// An exporter issues a slot the first time a row names a package. That
-    /// follows the order the rows are walked in, and a set of types is walked
-    /// in the session's order. This is the same arrangement a module gets,
-    /// so the table is a function of what the rows name and how it is
-    /// reached.
     #[must_use]
     pub fn in_deterministic_form(mut self) -> BcuMeta {
         let slots = SlotMap(self.dependencies.arrange());
@@ -214,7 +100,6 @@ impl BcuMeta {
     }
 }
 
-/// Where each dependency slot went. `SELF` stays where it is.
 struct SlotMap(Vec<usize>);
 
 impl SlotMap {
@@ -224,15 +109,10 @@ impl SlotMap {
     }
 }
 
-/// The Borsh bytes of `value`: a total order for a wire type that declares
-/// none, and one that depends on nothing but the value.
 fn encoded<T: BorshSerialize>(value: &T) -> Vec<u8> {
     borsh::to_vec(value).expect("writing to memory does not fail")
 }
 
-/// Rewrites each import of `table` with `rewrite`, orders the imports by the
-/// key it answers, and returns the new id of every id of the table. A local
-/// keeps its id.
 fn reorder_imports<K, Local, Import, Key: Ord>(
     table: &mut SymbolTable<K, Local, Import>,
     mut rewrite: impl FnMut(&mut Import) -> Key,
@@ -255,7 +135,6 @@ fn reorder_imports<K, Local, Import, Key: Ord>(
     new_ids
 }
 
-/// Moves every slot, type id and global id to its final number.
 struct Renumber<'a> {
     slots: &'a SlotMap,
     types: &'a [TypeDefId],
@@ -297,7 +176,6 @@ impl MirVisitorMut for Renumber<'_> {
     }
 }
 
-/// Moves every function id to its final number.
 struct RenumberFuncs<'a>(&'a [FuncId]);
 
 impl MirVisitorMut for RenumberFuncs<'_> {
@@ -316,8 +194,6 @@ mod tests {
 
     use crate::{BcuModule, BcuModuleTables, FuncKey, TypeDefRef, ids::SymbolTable};
 
-    /// A table whose entries are each reached by one edge of the artifact's
-    /// own package, in the order given.
     fn direct(edges: &[(&str, [u8; 32])]) -> Dependencies {
         let mut table = Dependencies::default();
         for (edge, digest) in edges {
@@ -334,9 +210,6 @@ mod tests {
         )
     }
 
-    /// Two dependencies and what a lowering imported from them, in the order
-    /// it happened to meet them: the later edge first, and names unsorted.
-    /// The two have one interface digest, so only their edges tell them apart.
     fn tables() -> BcuModuleTables {
         BcuModuleTables {
             meta_digest: [7; 32],
@@ -377,8 +250,6 @@ mod tests {
             module.dependencies,
             direct(&[("alpha", [9; 32]), ("zeta", [9; 32])])
         );
-        // The dependency that was slot 1 is slot 0 now, and each import moved
-        // with it.
         let types: Vec<&WireName> = module
             .type_defs
             .imports()
@@ -396,7 +267,6 @@ mod tests {
                 FuncKey::Free(import(1, "run"))
             ]
         );
-        // A module's tables are in deterministic form already.
         assert_eq!(module.clone().into_tables().finish().unwrap(), module);
     }
 
@@ -429,9 +299,6 @@ mod tests {
         assert_eq!(other.finish().unwrap(), tables().finish().unwrap());
     }
 
-    /// `app` reaches `net` through `http` and through `auth`, and `http`
-    /// through its own edge: a transitive entry listed before what it is
-    /// reached through, with a language package last.
     fn diamond() -> BcuModuleTables {
         let mut dependencies = Dependencies::default();
         let net = dependencies.add_package([1; 32]);
@@ -455,8 +322,6 @@ mod tests {
         expected.add_language(baml_base::LangPackage::Baml);
         let auth = expected.add_direct(Name::new("auth"), [3; 32]);
         let http = expected.add_direct(Name::new("http"), [2; 32]);
-        // Its least path is `auth.sockets`; both edges are kept, each on the
-        // slot its start moved to.
         let net = expected.add_via(auth, Name::new("sockets"), [1; 32]);
         expected.link(http, Name::new("net"), net);
         assert_eq!(module.dependencies, expected);
@@ -466,19 +331,15 @@ mod tests {
     fn a_table_that_is_not_its_own_breadth_first_numbering_is_refused() {
         let arranged = diamond().finish().unwrap().dependencies.clone();
         assert_eq!(arranged.arrangement_fault(), None);
-        // The same packages and edges with two entries exchanged.
         let mut exchanged = arranged.clone();
         exchanged.entries.swap(1, 2);
         for edge in &mut exchanged.own {
             edge.to = DepSlot(5 - edge.to.0);
         }
-        // An entry no edge leads to.
         let mut unreached = arranged.clone();
         unreached.add_package([8; 32]);
-        // A slot's edges out of name order.
         let mut unsorted = arranged.clone();
         unsorted.own.reverse();
-        // A language package after a package.
         let mut late = arranged;
         late.entries.rotate_left(1);
         for table in [exchanged, unreached, unsorted, late] {
@@ -486,8 +347,6 @@ mod tests {
         }
     }
 
-    /// An interface whose one throw set names a type of each of `diamond`'s
-    /// packages, by the slots `diamond` issued them.
     fn interface() -> crate::BcuMeta {
         let thrown = |slot: u32, name: &str| {
             baml_type::Ty::Class(
@@ -515,7 +374,6 @@ mod tests {
             arranged.dependencies,
             diamond().finish().unwrap().dependencies
         );
-        // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
         let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
             .iter()
             .map(|ty| match ty {
@@ -524,7 +382,6 @@ mod tests {
             })
             .collect();
         assert_eq!(thrown, ["2.Denied", "4.Refused"]);
-        // Arranged already: nothing moves again.
         assert_eq!(arranged.clone().in_deterministic_form(), arranged);
     }
 

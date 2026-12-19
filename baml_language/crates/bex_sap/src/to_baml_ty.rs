@@ -1,27 +1,8 @@
-//! Conversion from SAP model types back to [`ParseTy`].
-//!
-//! A parsed value's metadata carries SAP model types; the VM, which builds the
-//! value on the heap, turns them into the element, key, and value types of the
-//! lists and maps it allocates. Those must be exactly the types the target
-//! declares, as a container is never covariant: a `Speaker[]` that parsed
-//! empty is still a `Speaker[]`, never a `never[]` or an `unknown[]`.
-
 use crate::sap_model::{
     ArrayTy, ClassTy, EnumTy, EnumVariantTy, MapTy, NamedTy, ParseTy, ShapedTy, StreamStateTy,
     TupleTy, Ty, TyResolvedRef, UnionTy,
 };
 
-// ============================================================================
-// Type conversion: SAP types → ParseTy
-// ============================================================================
-
-/// Convert a SAP type back to the `ParseTy` it models.
-///
-/// The result is the same type as the one converted into the model (they hold
-/// the same values), though possibly spelled otherwise: the model holds the
-/// target as [`baml_type::simplify_sap`] rewrote it (a union flat, `5 | int` as
-/// `int`, a non-recursive alias inlined). Every named type, interfaces
-/// included, converts back through its [`NamedTy`], exactly.
 pub trait ToBamlTy {
     fn to_baml_ty(&self) -> ParseTy;
 }
@@ -35,7 +16,6 @@ impl ToBamlTy for TyResolvedRef<'_, NamedTy> {
             TyResolvedRef::String(_) => ParseTy::String,
             TyResolvedRef::Bool(_) => ParseTy::Bool,
             TyResolvedRef::Null(_) => ParseTy::Null,
-            // A media target is refused: no parse builds a value of it.
             TyResolvedRef::Media(_) => ParseTy::Never,
             TyResolvedRef::LiteralInt(v) => {
                 ParseTy::Literal(baml_type::Literal::Int(v.0), baml_type::Freshness::Regular)
@@ -69,9 +49,6 @@ impl ToBamlTy for Ty<'_, NamedTy> {
         match self {
             Ty::Resolved(resolved) => resolved.as_ref().to_baml_ty(),
             Ty::ResolvedRef(resolved_ref) => resolved_ref.to_baml_ty(),
-            // A named type converts back by name, never through its entry: an
-            // alias such as `json` stays nominal, and an interface's entry is
-            // `never`, which is not the interface.
             Ty::Unresolved(name) => name.to_ty(),
         }
     }
@@ -111,14 +88,12 @@ impl ToBamlTy for EnumTy<'_, NamedTy> {
 }
 
 impl ToBamlTy for ShapedTy<'_, NamedTy> {
-    /// The declared type, not its shape: the value built is the declared type.
     fn to_baml_ty(&self) -> ParseTy {
         self.name.to_ty()
     }
 }
 
 impl ToBamlTy for EnumVariantTy<'_, NamedTy> {
-    /// The variant's own type, `Color.Red`: a narrower type than its enum.
     fn to_baml_ty(&self) -> ParseTy {
         ParseTy::EnumVariant(
             self.name
@@ -137,7 +112,6 @@ impl ToBamlTy for UnionTy<'_, NamedTy> {
 }
 
 impl ToBamlTy for StreamStateTy<'_, NamedTy> {
-    /// `StreamState` is a value-level concept; at the type level we return the inner type.
     fn to_baml_ty(&self) -> ParseTy {
         self.value.to_baml_ty()
     }

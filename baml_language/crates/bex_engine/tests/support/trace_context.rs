@@ -9,8 +9,6 @@ use btel_recorder::proto;
 pub(super) const SOURCE: &str =
     include_str!("../../../baml_tests/baml_src/trace_context/recording.baml");
 
-/// Compile through the shared manifest/claim path so identity hashes also cover
-/// the version, as they do for real CLI and generated SDK programs.
 pub(super) fn program_with_version(source: &str, version: &str) -> bex_vm_types::Program {
     let mut db = baml_test_support::setup_test_db(source);
     let root = db.workspace_root().unwrap();
@@ -20,7 +18,6 @@ pub(super) fn program_with_version(source: &str, version: &str) -> bex_vm_types:
     db.get_bytecode(root).unwrap()
 }
 
-/// The entries of a context map, which must have been captured whole.
 fn whole_map(snapshot: &DecodedBlob, id: btel_core::cas::NodeId) -> BTreeMap<&str, &DecodedValue> {
     let DecodedObject::Map {
         entries,
@@ -52,8 +49,6 @@ fn whole_map(snapshot: &DecodedBlob, id: btel_core::cas::NodeId) -> BTreeMap<&st
         .collect()
 }
 
-/// Decode an entire context snapshot into its identity and scalar metadata,
-/// rejecting truncated maps so propagation assertions cannot silently pass.
 pub(super) fn metadata(snapshot: &DecodedBlob) -> (Option<&str>, BTreeMap<&str, &DecodedValue>) {
     let DecodedRoot::Value(DecodedValue::Object(root)) = snapshot.root else {
         panic!("context root must be a map");
@@ -70,8 +65,6 @@ pub(super) fn metadata(snapshot: &DecodedBlob) -> (Option<&str>, BTreeMap<&str, 
     (identity, whole_map(snapshot, *metadata))
 }
 
-/// Verify that the standard `baml.ctx.*` environment metadata keys are present
-/// and match the host environment.
 pub(super) fn assert_environment_metadata(values: &BTreeMap<&str, &DecodedValue>) {
     assert_eq!(
         values["baml.ctx.os"],
@@ -105,7 +98,6 @@ pub(super) fn assert_environment_metadata(values: &BTreeMap<&str, &DecodedValue>
     );
 }
 
-/// Inspect uploaded/persisted bytes, not the producer's in-memory context.
 pub(super) fn assert_leaf_contexts(
     files: &[proto::RecordingFile],
     snapshots: &BTreeMap<[u8; 16], DecodedBlob>,

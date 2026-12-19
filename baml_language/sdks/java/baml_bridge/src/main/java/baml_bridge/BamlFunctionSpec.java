@@ -2,14 +2,6 @@ package baml_bridge;
 
 import java.util.concurrent.CompletableFuture;
 
-/**
- * Opaque, engine-owned {@code ai.FunctionSpec<TOut>} capability.
- *
- * <p>The generated {@code Fn_spec(...)} factory obtains this value through the
- * Spec operation on the authored function. All other behavior is expressed as
- * ordinary methods on the capability; no synthetic {@code $parse},
- * {@code $render_prompt}, or {@code $build_request} function is involved.
- */
 public final class BamlFunctionSpec<TOut> {
     private static final String[] SELF_NAMES = {"self"};
 
@@ -19,12 +11,10 @@ public final class BamlFunctionSpec<TOut> {
         this.handle = handle;
     }
 
-    /** Internal wire-decoder entry point. */
     public static BamlFunctionSpec<?> fromHandle(BamlHandle handle) {
         return new BamlFunctionSpec<>(handle);
     }
 
-    /** Internal wire-encoder entry point. */
     public BamlHandle bamlHandle() {
         return handle;
     }

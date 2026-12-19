@@ -1,4 +1,3 @@
-//! Exercise real VM → chunks → processor → encoded files, through the sole local-file sink.
 #![cfg(not(target_arch = "wasm32"))]
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -13,7 +12,6 @@ fn context() -> bex_engine::FunctionCallContext {
     FunctionCallContextBuilder::new(sys_types::CallId::next()).build()
 }
 
-// BAML cannot inspect recording protobufs or CAS files after engine shutdown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trace_capture_reaches_cas_with_exact_values() {
     let program = baml_test_support::compile_source(include_str!(
@@ -137,7 +135,6 @@ async fn trace_capture_reaches_cas_with_exact_values() {
             let outcome = done.completion_flags & 3;
             let captured = match outcome {
                 1 => read_string_capture(root.path(), value, false),
-                // A failure captures the context a handler would bind.
                 2 => read_error_capture(root.path(), value),
                 other => panic!("unexpected completion outcome {other}"),
             };
@@ -157,7 +154,6 @@ async fn trace_capture_reaches_cas_with_exact_values() {
     assert!(announcements.is_empty());
 }
 
-/// The `error` of a captured `baml.errors.Context`, which must be a string.
 fn read_error_capture(root: &std::path::Path, id: proto::CasId) -> String {
     use btel_core::cas::{DecodeLimits, DecodedObject, DecodedRoot, DecodedValue, decode_blob};
 
@@ -215,8 +211,6 @@ fn read_string_capture(root: &std::path::Path, id: proto::CasId, args: bool) -> 
     value.to_string()
 }
 
-/// Every entry of a recording directory with its bytes, sorted by name:
-/// completed files, and any unfinished `.part` file a writer left behind.
 fn recording_bytes(directory: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
     let mut entries: Vec<_> = std::fs::read_dir(directory)
         .unwrap()
@@ -240,8 +234,6 @@ async fn execution_reaches_encoded_files_and_shutdown_drains_once() {
         }
     "#,
     );
-    // Exercise the existing AI full-capture defaults without network I/O or
-    // exposing a policy setter solely for this test. Executable code is unchanged.
     for object in &mut program.objects.0 {
         if let bex_vm_types::Object::Function(function) = object {
             if function.name().rsplit('.').next() == Some("leaf") {
@@ -286,10 +278,8 @@ async fn execution_reaches_encoded_files_and_shutdown_drains_once() {
     assert_eq!(engine.telemetry_result(), Some(Ok(())));
     let directory = engine.telemetry_recording_directory().unwrap();
     let read = btel_core::recording::read_directory(directory).unwrap();
-    // No gap, unfinished file, invalid file or file after the end.
     assert!(read.issues.is_empty(), "{:?}", read.issues);
     let written = recording_bytes(directory);
-    // A later shutdown writes, replays and rewrites nothing, end included.
     engine.shutdown().await;
     assert_eq!(engine.telemetry_result(), Some(Ok(())));
     assert_eq!(
@@ -300,9 +290,6 @@ async fn execution_reaches_encoded_files_and_shutdown_drains_once() {
     let files = read.files;
     let count = files.len();
     assert!(count > 0);
-    // Both threads finished before shutdown, so the run settled: the
-    // concurrent shutdowns end the recording once, in its last file, whose
-    // sequence declares how many files there are.
     let ends: Vec<u64> = files
         .iter()
         .filter(|file| file.end.is_some())
@@ -314,7 +301,6 @@ async fn execution_reaches_encoded_files_and_shutdown_drains_once() {
         "exactly one end marker, on the final file"
     );
     assert!(read.has_recording_end);
-    // The end is only written once every recorded clock is final.
     let defined: std::collections::BTreeSet<u64> = files
         .iter()
         .flat_map(|file| &file.definitions.as_ref().unwrap().clock_epochs)
@@ -472,7 +458,6 @@ fn telemetry_environment_modes() {
     });
 }
 
-// A child process keeps environment overrides isolated from concurrent tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_recordings_honor_baml_home() {
     const CHILD: &str = "BAML_USER_RECORDING_TEST_CHILD";

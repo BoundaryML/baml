@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Build the native static runtime (`libbex2_runtime.a`) and all 20 per-capability
-# stdlib archives (`libstd_*.a`) in one unified Cargo invocation before nextest
-# runs the `pack_native_e2e` cases in separate processes. Mirrors `build-pack-host.sh`.
-# Always enables `bex2_runtime/entry,bex2_runtime/checks` to match `cranelift_e2e`
-# so both suites share identical artifacts in `target/<profile>`.
 
 set -euo pipefail
 
@@ -69,9 +64,6 @@ if [[ -x "$target_dir/fasttest/baml-cli" ]]; then
 fi
 
 if [[ "$built" -eq 0 ]]; then
-  # Cross-target (`target/<triple>/<profile>/baml-cli`) or custom profile:
-  # leave `BAML_RUNTIME_LIB_PREBUILT` unset so the test's locked fallback builds
-  # for the exact `CARGO_BIN_EXE_baml-cli` directory.
   echo "==> no standard-profile baml-cli found under $target_dir; deferring to test fallback"
   exit 0
 fi

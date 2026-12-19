@@ -1,14 +1,3 @@
-/**
- * ExecutionPanel — the right-side panel for running BAML functions.
- *
- * Displays available functions, accepts JSON arguments, executes them via
- * the WASM runtime, and shows fetch logs + results. Communicates with the
- * runtime through a transport-agnostic RuntimePort.
- *
- * Extracted from SplitPreview.tsx so it can be used standalone (e.g. in a
- * VS Code webview without an embedded Monaco editor).
- */
-
 /** biome-ignore-all lint/style/useFilenamingConvention: preserve the public component filename */
 import type { BamlJsValue } from '@b/pkg-proto';
 import {
@@ -106,24 +95,16 @@ registerBuiltinResultRenderers();
 const LOGS_PANEL_DEFAULT_HEIGHT = 180;
 const LOGS_PANEL_MIN_HEIGHT = 40;
 const LOGS_PANEL_MAX_HEIGHT = 620;
-/** Space the run tab keeps for the args block and a usable graph. */
 const LOGS_PANEL_RESERVED_HEIGHT = 260;
 
 const IS_MAC =
   typeof navigator !== 'undefined' && /Mac|iP/.test(navigator.platform);
-/** Shown on the Run button; the actual binding is the panel-scoped keydown
- *  handler on the Tabs root. */
 const RUN_SHORTCUT_HINT = IS_MAC ? '⌘↵' : 'Ctrl+↵';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function tryFormatJson(str: string): string {
   try {
     return JSON.stringify(JSON.parse(str), null, 2);
   } catch {
-    /* not valid JSON */
     return str;
   }
 }
@@ -262,51 +243,21 @@ function formatBuildTime(epochSecs: number): {
   return { absolute, relative };
 }
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
-
 export interface ExecutionPanelProps {
-  /** Transport-agnostic port for communicating with the BAML runtime. */
   port: RuntimePort;
-  /** Dev-only: connection version so we can verify the port changed on restart. */
   connectionVersion?: number;
-  /**
-   * Optional custom result renderers: BAML type string -> React component.
-   * E.g. { 'baml.http.Request': MyCurlComponent }.
-   * Built-in renderers (e.g. curl for baml.http.Request) are always available.
-   */
   resultRenderers?: Record<string, FC<ResultRendererProps>>;
-  /** Called when user clicks the WASM panic banner to reload the worker. */
   onReload?: () => void;
-  /** Called when user clicks an event with source location to jump to that line. */
   onNavigateToSource?: (source: SourceNavigationTarget) => void;
-  /** Called whenever the selected project changes. */
   onSelectedProjectChange?: (project: string | null) => void;
-  /** Tab shown on mount (default 'run'). Embedded views often want 'graph'. */
   initialTab?: 'run' | 'graph' | 'telemetry' | 'prompt' | 'curl';
-  /** Auto-select this function once the project reports it (applied once). */
   initialFunctionName?: string;
-  /** Auto-run this test once the test tree reports it (applied once). */
   initialTestName?: string;
-  /** Auto-run tests under this testset once the test tree reports it (applied once). */
   initialTestsetName?: string;
-  /** Seed for the args JSON editor (default '{}'). */
   initialArgsJson?: string;
-  /** Per-function seeds for the args editor, keyed by bare or fully-qualified
-      function name. Applied when a function is selected; args the user typed
-      for a function this session take precedence over its seed. */
   argsByFunction?: Record<string, string>;
-  /** Whether the function/tests sidebar starts open (default true). */
   initialSidebarOpen?: boolean;
 }
-
-// ---------------------------------------------------------------------------
-// RequestUrlLabel — for requests routed through the playground proxy, show the
-// original upstream URL (carried in the baml-original-url header) and note the
-// proxy it went through, e.g. "https://api.anthropic.com/v1/messages
-// (via https://proxy.promptfiddle.com)".
-// ---------------------------------------------------------------------------
 
 const ORIGINAL_URL_HEADER = 'baml-original-url';
 
@@ -329,14 +280,12 @@ const RequestUrlLabel: FC<{
   const original = findHeaderValue(requestHeaders, ORIGINAL_URL_HEADER);
   let display = url;
   let via: string | null = null;
-  // Only de-proxy when the original URL came through unredacted.
   if (original && original !== '<redacted>') {
     try {
       const parsed = new URL(url);
       display = `${original.replace(/\/+$/, '')}${parsed.pathname}${parsed.search}`;
       via = parsed.origin;
     } catch {
-      /* malformed URL — fall back to showing it verbatim */
     }
   }
   return (
@@ -346,11 +295,6 @@ const RequestUrlLabel: FC<{
     </span>
   );
 };
-
-// ---------------------------------------------------------------------------
-// CollectionDebugView — renders project/test discovery diagnostics without
-// modeling discovery as a playground execution run.
-// ---------------------------------------------------------------------------
 
 interface CollectionDebugState {
   id: number;
@@ -374,7 +318,6 @@ const CollectionDebugView: FC<CollectionDebugViewProps> = ({
   const errorMessage = state.error || 'Unknown expansion error';
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      {/* Header */}
       <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-vsc-surface border-b border-vsc-border shrink-0">
         <span
           className={cn(
@@ -393,7 +336,6 @@ const CollectionDebugView: FC<CollectionDebugViewProps> = ({
           {state.fetchLogs.length !== 1 ? 's' : ''}
         </span>
       </div>
-      {/* Error message */}
       {hasError && (
         <div className="px-2.5 py-2 bg-vsc-surface border-b border-vsc-border">
           <div className="text-[10px] font-semibold text-red-500 mb-1 uppercase tracking-wide">
@@ -404,7 +346,6 @@ const CollectionDebugView: FC<CollectionDebugViewProps> = ({
           </pre>
         </div>
       )}
-      {/* Fetch logs */}
       <div className="flex-1 overflow-auto font-vsc-mono text-xs bg-vsc-bg">
         {state.fetchLogs.length === 0 && !hasError && (
           <div className="p-5 text-center text-vsc-text-faint text-[11px]">
@@ -486,10 +427,6 @@ const CollectionDebugView: FC<CollectionDebugViewProps> = ({
   );
 };
 
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
 export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   port,
   connectionVersion,
@@ -546,8 +483,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     }
 
     return () => {
-      // React StrictMode runs effect cleanup+setup once after mount in dev.
-      // Defer disposal so the remount can keep the same render-created store.
       const timer = setTimeout(() => {
         pendingExecutionStoreDisposalsRef.current.delete(executionStore);
         executionStore.dispose();
@@ -557,12 +492,7 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   }, [executionStore]);
 
   const [projectRoots, setProjectRoots] = useState<string[]>([]);
-  // Declared package names, keyed by root path. Absent for a project that
-  // names no name, which is most of them; the label falls back to the
-  // directory. See `projectLabels`.
   const [projectNames, setProjectNames] = useState<Record<string, string>>({});
-  // Short, mutually distinct labels for the project tabs; the tab's tooltip
-  // carries the full path.
   const projectTabLabels = useMemo(
     () =>
       projectLabels(
@@ -573,10 +503,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const [projectUpdates, setProjectUpdates] = useState<
     Record<string, ProjectUpdate>
   >({});
-  // Projects whose last run/preview was refused with `projectNotReady`. The
-  // fail-closed server rejects runs while a rebuild is pending; the UI
-  // renders that as the transient "Preparing current build…" state and clears
-  // it when the next current ProjectUpdate arrives.
   const [notReadyProjects, setNotReadyProjects] = useState<NotReadyProjects>(
     NO_NOT_READY_PROJECTS,
   );
@@ -589,9 +515,7 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const [failedExpands, setFailedExpands] = useState<Set<string>>(new Set());
   const [collectionDebug, setCollectionDebug] =
     useState<CollectionDebugState | null>(null);
-  // When true, the main content area shows the collection run's fetch logs
   const [viewingCollection, setViewingCollection] = useState(false);
-  // When true, the main content area shows the test run history panel
   const [viewingTestRun, setViewingTestRun] = useState(false);
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [pendingTestTarget, setPendingTestTarget] =
@@ -604,12 +528,7 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     useState<BoundaryId | null>(null);
   const [showInternalFunctions, setShowInternalFunctions] = useState(false);
   const [argsJson, setArgsJson] = useState(initialArgsJson ?? '{}');
-  // Args editor mode. 'form' renders the schema-driven ArgsForm when the
-  // selected function carries a param schema; 'raw' is the JSON input. With
-  // no schema (`FunctionInfo.params === undefined`) raw is the only mode.
   const [argsMode, setArgsMode] = useState<'form' | 'raw'>('form');
-  // Args the user typed for each function this session — restored (over the
-  // `argsByFunction` seed) when they switch back to that function.
   const typedArgsByFnRef = useRef<Record<string, string>>({});
 
   const displayRuns = useMemo(
@@ -655,8 +574,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
 
   const [controlFlowGraph, setControlFlowGraph] =
     useState<ControlFlowGraph | null>(null);
-  // CFGs for EVERY function in the project (prefetched) — powers the
-  // workflow-root heuristic when a function is picked from the list.
   const workflowCfgCacheRef = useRef<Map<string, ControlFlowGraph>>(new Map());
   const workflowCfgResponsesRef = useRef<Map<string, ControlFlowGraph | null>>(
     new Map(),
@@ -672,8 +589,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   );
   const [cursorOffset, setCursorOffset] = useState<number | null>(null);
 
-  // Workflow context: when a function belongs to multiple workflows,
-  // this tracks which workflow is being viewed and the alternatives.
   const [workflowContext, setWorkflowContext] = useState<{
     functionName: string;
     workflows: string[];
@@ -693,8 +608,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const [logsPanelHeight, setLogsPanelHeight] = useState(
     LOGS_PANEL_DEFAULT_HEIGHT,
   );
-  // The element the logs strip is positioned inside. Its height, not the
-  // window's, is what bounds how far the strip may grow.
   const panelRef = useRef<HTMLDivElement | null>(null);
   const resizingRef = useRef(false);
   const [resultModes, setResultModes] = useState<
@@ -727,12 +640,10 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     importShellEnvVars,
     revertToShell,
   } = useEnvVars(port);
-  // In-flight worker requests waiting for a value. Ref because it doesn't drive renders.
   const pendingEnvRequestsRef = useRef<Map<number, PendingEnvDialogRequest>>(
     new Map(),
   );
 
-  // Ref mirror of envVars so the message handler closure always sees current values.
   const envVarsRef = useRef(envVars);
   useEffect(() => {
     envVarsRef.current = envVars;
@@ -757,14 +668,9 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     onSelectedProjectChange?.(selectedProject);
   }, [onSelectedProjectChange, selectedProject]);
 
-  // Ref mirrors for cursor context handler (avoids stale closures in port.onMessage).
-  // workflowRouteFor is defined further down (it needs the function list);
-  // the cursor handler only runs on messages, after the mirror is set.
   const workflowRouteForRef = useRef<
     (fn: string) => { roots: string[]; firstHop: Map<string, string> }
   >(() => ({ firstHop: new Map(), roots: [] }));
-  // Highlight to apply once the promoted workflow's graph arrives (the
-  // selection-change effect clears highlights, so apply after, not before).
   const pendingHighlightRef = useRef<{ fn: string; nodeId: number } | null>(
     null,
   );
@@ -798,14 +704,8 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     expiresAt: number;
   } | null>(null);
 
-  // Buffer fetch logs by callId so logs that arrive before testCollectionResult are not lost.
   const pendingLogsRef = useRef<Map<number, FetchLogEntry[]>>(new Map());
 
-  // ── Cursor context navigation ────────────────────────────────────────
-
-  /** Build a lookup from sourceExpr → nodeId for the cached CFG.
-   *  When multiple nodes share a sourceExpr, prefer semantic types
-   *  (call/loop/branch/header) over structural ones (branchArm). */
   function graphNodeOwnerFunction(
     node: ControlFlowGraph['nodes'][string],
   ): string | null {
@@ -859,11 +759,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     return { any, owner };
   }
 
-  /** Try each candidate expression ID (most-specific first) against the
-   *  graph, returning the first node that matches. This gives "closest
-   *  ancestor" highlighting — e.g. cursor on a local variable inside a
-   *  call highlights the call; cursor on `if` keyword highlights the
-   *  branch group; cursor inside a branch arm body highlights the arm. */
   function resolveCandidatesToNodeId(
     graph: ControlFlowGraph | null,
     candidates: number[],
@@ -920,10 +815,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     return nodeLabelMatchesFunctionName(node.label, functionName);
   }
 
-  /** Find a graph node for `funcName` — used when candidate matching fails
-   *  because the cursor is on a callee Path expression but the graph stores
-   *  the full Call expression. Prefer runtime-provided callee metadata, with
-   *  label matching only as a compatibility fallback for older graph payloads. */
   function resolveNodeByFunctionName(
     graph: ControlFlowGraph | null,
     funcName: string,
@@ -955,7 +846,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   }
 
   function handleCursorContext(ctx: CursorContext) {
-    // Update cursor offset for event highlighting (cursor ↔ event matching)
     setCursorOffset(ctx.cursorOffset ?? null);
 
     const graphNavigation = graphNavigationRef.current;
@@ -993,20 +883,16 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         : null);
     const isCallSite = sourceExprFunctionName !== ctx.functionName;
 
-    // Rule 1: cursor is on a node in the currently-displayed workflow
     if (nodeId != null && sourceExprFunctionName === currentFn) {
       setHighlightedNodeId(nodeId);
       return;
     }
 
-    // Rule 2: cursor is on a call site inside the current workflow
     if (nodeId != null && ctx.workflowMemberships.includes(currentFn ?? '')) {
       setHighlightedNodeId(nodeId);
       return;
     }
 
-    // Rule 3: cursor is on a call expression. Keep/show the function body
-    // that owns the call so the top-level workflow remains the primary view.
     if (isCallSite) {
       if (sourceExprFunctionName !== currentFn) {
         setSelectedFn(sourceExprFunctionName);
@@ -1018,22 +904,12 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       return;
     }
 
-    // Rule 4: navigate to the function the cursor is on — always promoted to
-    // a workflow that contains it. LineTotal inside Main→Review→ValidateInvoice
-    // shows Main's graph, not LineTotal's, with the call-site node on the path
-    // highlighted. When the helper belongs to several workflows, stay on the
-    // current one if it's among them (else pick the first) and offer a
-    // switcher above the graph. Whole-call-graph roots are preferred; the
-    // worker's direct-caller membership info is the fallback.
     const route = workflowRouteForRef.current(ctx.functionName);
     const workflows =
       route.roots.length > 0 ? route.roots : ctx.workflowMemberships;
     const root =
       currentFn && workflows.includes(currentFn) ? currentFn : workflows[0];
     if (root) {
-      // Prefer the node that calls the function under the cursor (its call
-      // site survives in the expanded graph, e.g. relabeled by a //# header
-      // above the function); fall back to the first hop from the root.
       const hop = route.firstHop.get(root) ?? ctx.functionName;
       const target =
         findCallSiteNode(root, ctx.functionName) ?? findCallSiteNode(root, hop);
@@ -1054,7 +930,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       );
       return;
     }
-    // Not part of any workflow — show the function's own graph.
     if (ctx.functionName !== currentFn) {
       setSelectedFn(ctx.functionName);
       setViewingCollection(false);
@@ -1063,8 +938,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     }
     setWorkflowContext(null);
   }
-
-  // ── Port message handler ─────────────────────────────────────────────
 
   function handleControlFlowGraphResult(
     targetName: string,
@@ -1128,8 +1001,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
             }
             case 'updateProject':
               setProjectUpdates((prev) => ({ ...prev, [n.project]: n.update }));
-              // A current build re-enables run controls automatically after a
-              // fail-closed `projectNotReady` rejection.
               setNotReadyProjects((prev) =>
                 applyProjectUpdateToGating(prev, n.project, n.update),
               );
@@ -1141,7 +1012,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                 );
                 const tree = parseSerializedTestTreeJson(jsonStr);
 
-                // Track failed expansions from the server-provided error field
                 if (n.expandError) {
                   setFailedExpands((prev) => {
                     const next = new Set(prev);
@@ -1155,8 +1025,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                 setGeneration(n.generation);
                 setTestStartErrors(new Map());
 
-                // Create/replace collection debug state, hydrating any fetch
-                // logs that arrived before this notification.
                 const buffered = pendingLogsRef.current.get(n.callId) ?? [];
                 pendingLogsRef.current.delete(n.callId);
                 const hasError = !!n.expandError;
@@ -1219,20 +1087,16 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         case 'runSnapshot':
         case 'valueBody':
         case 'runCursorExpired':
-          // RunStoreClient consumes these during the staged migration. The
-          // legacy reducer keeps ignoring them until the UI cutover.
           break;
 
         case 'fetchLogNew': {
           const logEntry = data.entry;
-          // Always buffer by callId so logs that arrive before testCollectionResult are not lost.
           const existing = pendingLogsRef.current.get(data.callId);
           if (existing) {
             existing.push(logEntry);
           } else {
             pendingLogsRef.current.set(data.callId, [logEntry]);
           }
-          // Route to collection run if callId matches
           setCollectionDebug((prev) => {
             if (prev && data.callId === prev.id) {
               return { ...prev, fetchLogs: [...prev.fetchLogs, logEntry] };
@@ -1243,7 +1107,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         }
 
         case 'fetchLogUpdate':
-          // Also update collection run logs
           setCollectionDebug((prev) => {
             if (!prev) return prev;
             const updated = prev.fetchLogs.map((e) =>
@@ -1273,7 +1136,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         }
 
         case 'envVarRequest': {
-          // Always track as a known required key (proactive indicator)
           addRequiredKey(data.variable);
           const cached = envVarsRef.current[data.variable];
           const runScoped = findPendingEnvRequest(
@@ -1301,7 +1163,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
               });
             }
           } else {
-            // Park the request — it will be resolved when the dialog closes
             pendingEnvRequestsRef.current.set(data.id, {
               runScoped,
               variable: data.variable,
@@ -1315,13 +1176,10 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         }
 
         case 'inputRequest': {
-          // Migrated run/test views render input prompts from RunStore payloads.
-          // Legacy input frames are ignored here during the transport cutover.
           break;
         }
 
         case 'inputResolved': {
-          // RunStore inputResolved payloads remove prompts from snapshots.
           break;
         }
 
@@ -1355,13 +1213,11 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
 
         case 'logDecorations':
         case 'clearLogDecorations':
-          // These are handled by MonacoEditor, ignore here
           break;
 
         case 'executionList':
         case 'executionTelemetry':
         case 'telemetryMedia':
-          // Resolved by the run store client's pending-request table.
           break;
 
         default:
@@ -1369,17 +1225,11 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       }
     });
 
-    // Ask the worker to re-send functionNames/diagnostics/engineStale.
-    // These are sent once during init but may arrive before this listener
-    // is attached (race between worker 'ready' and dynamic imports).
     port.postMessage({ type: 'requestState' });
 
     return unsubscribe;
   }, [port]);
 
-  // Request a control flow graph when the selected function/test changes OR code is edited.
-  // On target/project switch: clear the graph (shows loading state).
-  // On code edit (projectUpdateVersion): keep old graph visible, swap when new one arrives.
   const prevGraphTargetRef = useRef(graphTargetName);
   const prevGraphProjectRef = useRef(selectedProject);
   const projectUpdateVersion = selectedProject
@@ -1423,7 +1273,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     projectUpdateVersion,
   ]);
 
-  // Clear preview results when selected function changes
   useEffect(() => {
     setPromptPreviewResult(null);
     setCurlPreviewResult(null);
@@ -1432,12 +1281,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     setPreviewLoading(false);
   }, [selectedFn]);
 
-  // The authoritative args string for a function at any moment: args the
-  // user typed for it this session win, then its `argsByFunction` seed
-  // (exact or bare-name key, since selection may be namespaced), then the
-  // panel seed. The swap effect writes this into argsJson on selection
-  // change; effects that must not read the (one-commit-stale on selection
-  // change) argsJson state read this instead.
   const baseArgsFor = useCallback(
     (fn: string) =>
       typedArgsByFnRef.current[fn] ??
@@ -1448,7 +1291,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     [argsByFunction, initialArgsJson],
   );
 
-  // Swap the args editor when the selected function changes.
   const prevArgsFnRef = useRef(selectedFn);
   useEffect(() => {
     if (prevArgsFnRef.current === selectedFn) return;
@@ -1457,10 +1299,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     setArgsJson(baseArgsFor(selectedFn));
   }, [selectedFn, baseArgsFor]);
 
-  // Whether the fail-closed server is (re)building the selected project's
-  // runtime: either the latest ProjectUpdate is stale (isBexCurrent false) or
-  // a run/preview was refused with `projectNotReady`. Derived here — above
-  // the run/preview callbacks that must consult it.
   const runtimePreparing = isRunGated(
     notReadyProjects,
     selectedProject,
@@ -1471,7 +1309,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     setNotReadyProjects((prev) => markProjectNotReady(prev, project));
   }, []);
 
-  // Auto-refresh prompt/curl preview when args change while tab is active
   useEffect(() => {
     if (activeTab !== 'prompt' && activeTab !== 'curl') return;
     if (!selectedFn || !selectedProject) return;
@@ -1482,10 +1319,8 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     const setError =
       activeTab === 'prompt' ? setPromptPreviewError : setCurlPreviewError;
 
-    // Clear previous error while loading (keep last result visible)
     setError(null);
 
-    // Don't attempt if args are empty or not valid JSON
     if (!argsJson.trim()) {
       setPreviewLoading(false);
       return;
@@ -1510,9 +1345,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       return;
     }
 
-    // While the server prepares the current build, previews would only be
-    // refused with `projectNotReady`. Skip issuing them; this effect re-runs
-    // when the next ProjectUpdate flips `runtimePreparing` back off.
     if (runtimePreparing) {
       setPreviewLoading(false);
       return;
@@ -1589,16 +1421,12 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       } catch (e) {
         if (cancelled) return;
         if (isProjectNotReadyError(e)) {
-          // Transient fail-closed rejection — surface it as the "Preparing
-          // current build…" state (not a raw error) and keep the last valid
-          // preview visible. Cleared by the next current ProjectUpdate.
           markSelectedProjectNotReady(selectedProject);
           setError(null);
           setPreviewLoading(false);
           return;
         }
         const errMsg = e instanceof Error ? e.message : String(e);
-        // Don't clear result — keep last valid prompt visible with error banner above
         setError(errMsg);
         setPreviewLoading(false);
       }
@@ -1623,9 +1451,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     markSelectedProjectNotReady,
   ]);
 
-  // Single write path for args edits (form and raw): the prompt/cURL preview
-  // and run-history snapshots read `argsJson`, and per-function memory reads
-  // `typedArgsByFnRef` — an edit that misses either silently desyncs them.
   const updateArgsJson = useCallback(
     (next: string) => {
       setArgsJson(next);
@@ -1643,8 +1468,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     (next: Record<string, unknown>) => updateArgsJson(JSON.stringify(next)),
     [updateArgsJson],
   );
-
-  // ── Run function ───────────────────────────────────────────────────────
 
   const isRunning = functionRuns[0]?.status === 'running';
 
@@ -1698,10 +1521,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     [sidebarWidth],
   );
 
-  // Clamping only while dragging is not enough: a height that was fine can
-  // become too tall when the panel itself shrinks -- the editor splitter
-  // moves, or the window gets shorter -- and the strip then covers the graph
-  // without anyone having touched it.
   useEffect(() => {
     const element = panelRef.current;
     if (!element) return;
@@ -1728,10 +1547,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
 
       const onMouseMove = (moveE: MouseEvent) => {
         const delta = startY - moveE.clientY;
-        // Leave room for the args block and a usable graph. Without this the
-        // strip could grow past the panel: the graph keeps its own minimum
-        // height, overflows the space left for it, and disappears behind the
-        // absolutely positioned strip.
         const available = panelRef.current?.clientHeight ?? window.innerHeight;
         const maxHeight = Math.max(
           LOGS_PANEL_MIN_HEIGHT,
@@ -1826,7 +1641,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const handleRunTest = useCallback(
     async (name: string) => {
       if (!selectedProject) return;
-      // Switch to the test run view so the runs panel is visible even when no function is selected.
       setViewingTestRun(true);
       setViewingCollection(false);
       setTestStartErrors((prev) => {
@@ -1844,9 +1658,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         await waitForTerminalRun(boundaryId);
       } catch (e) {
         if (isProjectNotReadyError(e)) {
-          // Fail-closed rebuild window: show the transient preparing state
-          // instead of a per-test error; controls re-enable on the next
-          // current ProjectUpdate.
           markSelectedProjectNotReady(selectedProject);
           return;
         }
@@ -1906,19 +1717,14 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     })();
   }, [pendingTestTarget, selectedProject, testTree, handleRunTest]);
 
-  // Track which testsets we've already requested expansion for (per generation)
   const pendingExpandsRef = useRef<{
     project: string | null;
     generation: number;
     names: Set<string>;
   }>({ generation: -1, names: new Set(), project: null });
 
-  // Auto-expand lazy testsets after receiving a new testTree
   useEffect(() => {
     if (!testTree || !selectedProject) return;
-    // Reset pending set and failed state when generation or project changes.
-    // Generation is per-project on the server, so different projects can share
-    // the same generation number — we must track both to avoid leaking state.
     if (
       pendingExpandsRef.current.generation !== generation ||
       pendingExpandsRef.current.project !== selectedProject
@@ -1946,7 +1752,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
             type: 'expandTestSet',
           });
         } else if (isExpandedTestSet(item)) {
-          // Recurse into expanded testsets to find nested lazy items
           expandLazy(item.items);
         }
       }
@@ -1954,19 +1759,15 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     expandLazy(testTree);
   }, [testTree, selectedProject, generation, port]);
 
-  // Retry expansion for a failed (or already expanded) testset
   const handleRetryExpand = useCallback(
     (testsetName: string) => {
       if (!selectedProject) return;
-      // Remove from failed set so it shows spinner again
       setFailedExpands((prev) => {
         const next = new Set(prev);
         next.delete(testsetName);
         return next;
       });
-      // Remove from pending so auto-expand doesn't skip it
       pendingExpandsRef.current.names.delete(testsetName);
-      // Re-send expansion request
       pendingExpandsRef.current.names.add(testsetName);
       port.postMessage({
         generation,
@@ -1977,8 +1778,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     },
     [selectedProject, generation, port],
   );
-
-  // ── Derived state ──────────────────────────────────────────────────────
 
   const currentUpdate = selectedProject
     ? projectUpdates[selectedProject]
@@ -2028,8 +1827,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     [onNavigateToSource],
   );
 
-  // ── Args form wiring ─────────────────────────────────────────────────────
-  // `undefined` = no schema shipped (old engine / extraction miss) → raw-only.
   const paramSchemas = selectedFnInfo?.params;
   const projectTypes = currentUpdate?.types;
   const typeLookup = useMemo(
@@ -2040,9 +1837,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     paramSchemas ?? null,
     projectTypes ?? null,
   ]);
-  // The form can only render args that parse to a plain JSON object; anything
-  // else (mid-edit raw JSON, array) falls back to the raw input with a notice
-  // instead of destroying the user's text.
   const parsedArgs = useMemo<Record<string, unknown> | null>(() => {
     try {
       const parsed: unknown = JSON.parse(argsJson);
@@ -2050,7 +1844,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         return parsed;
       }
     } catch {
-      // fall through
     }
     return null;
   }, [argsJson]);
@@ -2063,9 +1856,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const argsFormUnavailable =
     argsMode === 'form' && paramSchemas !== undefined && parsedArgs === null;
 
-  // Reconcile once for each project/function/schema combination while form
-  // mode is active. This replaces the old function-only seed and normalize
-  // guards, which never re-ran when a same-name function changed type.
   const argsSchemaScope = selectedFn
     ? JSON.stringify([selectedProject ?? null, selectedFn, argsSchemaKey])
     : null;
@@ -2088,7 +1878,7 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     try {
       args = JSON.parse(baseArgsFor(selectedFn));
     } catch {
-      return; // not form-renderable; the raw fallback shows it as-is
+      return;
     }
     if (!isPlainObject(args)) return;
     const reconciled = reconcileArgs(args, paramSchemas, typeLookup);
@@ -2108,8 +1898,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const onRunFunction = useCallback(async () => {
     if (!selectedFn || !selectedProject || isRunning) return;
 
-    // Don't force the 'run' tab — running keeps the user on whatever tab
-    // they're viewing (graph, trace, prompt, etc.).
     setExpandedLogId(null);
     setRunValidationError(null);
 
@@ -2124,9 +1912,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           'Arguments must be a JSON object, e.g. {"arr": [3,1,2]}',
         );
       }
-      // Effects normally keep form state canonical, but Run must also close
-      // the same-commit race after a project/schema update. Raw mode remains
-      // an exact escape hatch and is intentionally not reconciled here.
       const runArgs =
         argsMode === 'form' && paramSchemas !== undefined
           ? reconcileArgs(parsed, paramSchemas, typeLookup)
@@ -2147,9 +1932,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
       }));
     } catch (e) {
       if (isProjectNotReadyError(e)) {
-        // Fail-closed rebuild window: render the transient "Preparing current
-        // build…" state instead of a raw error. Run re-enables automatically
-        // when the next ProjectUpdate reports a current build.
         markSelectedProjectNotReady(selectedProject);
         return;
       }
@@ -2168,18 +1950,10 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     updateArgsJson,
     markSelectedProjectNotReady,
   ]);
-  // Names of LLM functions — only these have a meaningful raw (un-parsed LLM
-  // output) vs parsed distinction, so the Parsed/Raw toggle is shown only for
-  // them. expr functions just return a structured value (raw == parsed).
-  // A fresh Set on every render invalidates the telemetry evidence memo
-  // that takes it as an input, so the whole projection is rebuilt each time
-  // anything in this panel re-renders.
   const llmFunctionNames = useMemo(
     () => new Set(functions.filter((f) => f.kind === 'llm').map((f) => f.name)),
     [functions],
   );
-  // Signatures for the Telemetry inspectors: reviewers asked to see what a
-  // function takes and returns while reading its trace.
   const functionSignatures = useMemo(() => {
     const map = new Map<string, string>();
     for (const info of functions) {
@@ -2188,11 +1962,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     return map;
   }, [functions]);
 
-  // Telemetry reads the profile store, so it refreshes when a run completes,
-  // and polls while one is in flight, rather than following the in-memory
-  // run patches. A run's end arrives as a patch that sets its status but not
-  // `completedAtMs`, so the status is what says it ended. The list shows one
-  // project's store, so a run in another project cannot change it.
   const telemetryRuns = executionSnapshot.runs.filter(
     (run) => run.request.projectId === selectedProject,
   );
@@ -2213,8 +1982,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     },
     [onNavigateToSource],
   );
-  // Media bytes are fetched per value, on demand: a captured image is
-  // megabytes, and the panel must open without waiting for any of them.
   const handleLoadTelemetryMedia = useCallback(
     (cid: string) => {
       if (!selectedProject) {
@@ -2262,8 +2029,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     },
     [currentUpdate?.generation, functionNames],
   );
-  // The run-history/logs strip is lifted out of the sidebar+content row so it
-  // spans the panel's full width; the row gets bottom padding to make room.
   const runLogsVisible =
     activeTab === 'run' &&
     !!selectedFn &&
@@ -2276,9 +2041,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     );
   }, [functionNames]);
 
-  // Prefetch every visible function's CFG once per project build so the
-  // workflow-root heuristic can see the whole call graph. The responses
-  // land in workflowCfgCacheRef (display is guarded by selectedFn).
   const prefetchedCfgRef = useRef<{ version: unknown; names: Set<string> }>({
     names: new Set(),
     version: undefined,
@@ -2323,9 +2085,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     );
   }, [functionNames, projectUpdateVersion, workflowCacheVersion]);
 
-  // Reverse call map over the cached CFGs: callee -> the functions that
-  // call it. calleeName may be bare while function names are qualified
-  // (`main.illustrate`), so resolve by exact match or trailing segment.
   const workflowCallers = useMemo(() => {
     void workflowCacheVersion;
     const resolve = (callee: string): string | null =>
@@ -2336,8 +2095,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     const callers = new Map<string, Set<string>>();
     for (const [fn, g] of workflowCfgCacheRef.current) {
       for (const node of Object.values(g.nodes)) {
-        // calleeNames covers calls nested inside conditions/arguments;
-        // calleeName alone only covers nodes that ARE a call.
         const names =
           node.calleeNames && node.calleeNames.length > 0
             ? node.calleeNames
@@ -2359,13 +2116,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     return callers;
   }, [workflowCacheVersion, functionNames]);
 
-  // The topmost workflows containing fn: walk the caller chain upward to
-  // functions nobody else calls. Tests never appear — they are not in the
-  // function list, so their call sites are not in the cache. The input may
-  // be a bare name (cursor context) while the map keys are the qualified
-  // list names, so canonicalize first. Alongside the roots, report each
-  // root's "first hop" — the function the root calls on the path down to
-  // fn — so the call-site node can be highlighted after promotion.
   const workflowRouteFor = useCallback(
     (rawFn: string): { roots: string[]; firstHop: Map<string, string> } => {
       const fn =
@@ -2399,8 +2149,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     workflowRouteForRef.current = workflowRouteFor;
   }, [workflowRouteFor]);
 
-  // The node in rootFn's CFG whose expression calls hopFn — what to
-  // highlight after promoting to the workflow root.
   const findCallSiteNode = useCallback(
     (rootFn: string, hopFn: string): number | null => {
       const g = workflowCfgCacheRef.current.get(rootFn);
@@ -2424,10 +2172,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     [],
   );
 
-  // Apply the caller's initial function selection once, as soon as the
-  // project reports a matching function. Function names may arrive
-  // namespace-qualified (e.g. `main.illustrate`), so match by exact name
-  // or trailing segment. Never overrides a user choice.
   const appliedInitialFnRef = useRef(false);
   useEffect(() => {
     if (appliedInitialFnRef.current || !initialFunctionName) return;
@@ -2507,7 +2251,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     workflowCacheVersion,
   ]);
 
-  // Reset active tab if current tab is no longer available for the selected function
   useEffect(() => {
     if (activeTab === 'prompt' && !canPreviewPrompt) setActiveTab('run');
     if (activeTab === 'curl' && !canPreviewCurl) setActiveTab('run');
@@ -2516,17 +2259,10 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
   const errors = diags.filter((d) => d.severity === 'error');
   const warnings = diags.filter((d) => d.severity === 'warning');
   const hasErrors = errors.length > 0;
-  // The fail-closed server refuses runs/previews over compile errors and
-  // while a rebuild is pending; keep runtime-derived controls disabled for
-  // both so users see one consistent gate instead of raw rejections.
   const runtimeControlsDisabled = hasErrors || runtimePreparing;
 
-  // Whether any known-required keys are missing — proactive, not just reactive to pending requests
   const hasMissingKeys = [...knownRequiredKeys].some((k) => !envVars[k]);
 
-  // Workflow switcher bar — shown above the graph when the function under
-  // the cursor belongs to more than one workflow. The graph always shows a
-  // containing workflow; this bar switches between them.
   const workflowSwitcherBar = workflowContext && (
     <div className="flex items-center gap-1.5 px-2.5 py-1 text-[10px] bg-vsc-bg-secondary border-b border-vsc-border shrink-0">
       <span className="text-vsc-text-faint">Workflow:</span>
@@ -2555,8 +2291,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
     </div>
   );
 
-  // ── Render ─────────────────────────────────────────────────────────────
-
   return (
     <>
       {buildTime != null && (
@@ -2568,29 +2302,14 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
         className="relative flex h-full min-h-0 w-full flex-1 flex-col gap-0 overflow-hidden"
         onKeyDown={(e) => {
           if (!((e.metaKey || e.ctrlKey) && e.key === 'Enter')) return;
-          // Same gates as the Run buttons: no runs from the collection or
-          // test-run views (where the run tab, history, and error strip are
-          // all hidden — a run started here would be invisible), and never
-          // over build errors. (onRunFunction can't check these itself —
-          // hasErrors is derived after its declaration.) Don't swallow the
-          // keystroke when nothing will run.
           if (viewingCollection || viewingTestRun) return;
           e.preventDefault();
           if (!runtimeControlsDisabled) void onRunFunction();
         }}
         onValueChange={(v) => setActiveTab(v as typeof activeTab)}
         ref={panelRef}
-        // Panel-scoped run shortcut: fires for focus anywhere inside the
-        // playground (form fields, raw input, graph) without stealing
-        // Cmd/Ctrl+Enter from the host's code editor.
         value={activeTab}
       >
-        {/* ──── Project tabs ────
-            Only when the window holds more than one project: a row of one
-            says nothing, and a single project's path is already in the API
-            keys tooltip. Each tab is labelled by the package's own name when
-            it declares one and by its directory otherwise, with the full path
-            on hover. */}
         {projectRoots.length > 1 && (
           <div className="flex items-center gap-1.5 px-2 py-1 shrink-0 overflow-x-auto border-b border-vsc-border bg-vsc-surface">
             <ToggleGroup
@@ -2614,7 +2333,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           </div>
         )}
 
-        {/* ──── Combined top bar ──── */}
         <div className="flex items-center gap-1.5 px-2 py-1 shrink-0 border-b border-vsc-border bg-vsc-surface">
           <TooltipProvider>
             <Tooltip>
@@ -2683,9 +2401,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
 
           <div className="flex-1" />
 
-          {/* The primary Run button lives next to the args editor inside the
-              Run tab; other tabs keep a compact icon so re-running while
-              watching the graph/trace stays one click away. */}
           {selectedFn &&
             !viewingCollection &&
             !viewingTestRun &&
@@ -2755,7 +2470,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
             </Tooltip>
           </TooltipProvider>
 
-          {/* Settings (gear) menu */}
           <div className="relative shrink-0">
             <TooltipProvider>
               <Tooltip>
@@ -2801,7 +2515,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           </div>
         </div>
 
-        {/* WASM Panic banner */}
         {wasmPanic && (
           <button
             className="w-full flex items-center gap-2 px-2.5 py-2 border-none border-b border-vsc-border shrink-0 bg-[#5c1a1a] hover:bg-[#6e1f1f] transition-colors cursor-pointer text-left"
@@ -2827,9 +2540,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           </button>
         )}
 
-        {/* Preparing banner. The sidebar keeps showing the previous
-            function/test catalog, but runtime-derived controls stay disabled
-            until the fail-closed server reports a current build. */}
         {selectedProject && runtimePreparing && !hasErrors && (
           <output className="flex shrink-0 items-center gap-2 border-b border-vsc-border bg-vsc-surface px-2.5 py-1.5">
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-vsc-accent" />
@@ -2839,7 +2549,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           </output>
         )}
 
-        {/* Diagnostics banner */}
         {hasErrors && (
           <div className="border-b border-vsc-border shrink-0 bg-[#3e1a1a]">
             {diags.length > 0 ? (
@@ -2896,16 +2605,12 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           </div>
         )}
 
-        {/* Main layout: sidebar + content. When the run-history strip is
-            visible it is absolutely positioned across the panel's full
-            width, so the row ends above it. */}
         <div
           className="flex flex-1 min-h-0"
           style={{
             paddingBottom: runLogsVisible ? logsPanelHeight + 6 : 0,
           }}
         >
-          {/* Sidebar */}
           {sidebarOpen && (
             <>
               <div
@@ -2953,7 +2658,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
             </>
           )}
 
-          {/* Content area */}
           <div className="flex-1 flex flex-col min-h-0 min-w-0">
             {viewingCollection && collectionDebug ? (
               <CollectionDebugView
@@ -3195,7 +2899,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
               </div>
             ) : graphTargetName ? (
               <>
-                {/* Graph view */}
                 <TabsContent
                   className="flex-1 min-h-0 mt-0 flex flex-col"
                   style={{ minHeight: 300 }}
@@ -3222,7 +2925,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                   )}
                 </TabsContent>
 
-                {/* Telemetry: executions, and one execution's evidence */}
                 <TabsContent
                   className="flex-1 min-h-0 mt-0 flex flex-col"
                   style={{ minHeight: 300 }}
@@ -3243,7 +2945,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                   />
                 </TabsContent>
 
-                {/* Prompt preview */}
                 {canPreviewPrompt && (
                   <TabsContent
                     className="flex-1 flex flex-col overflow-hidden mt-0"
@@ -3283,7 +2984,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                   </TabsContent>
                 )}
 
-                {/* cURL preview */}
                 {canPreviewCurl && (
                   <TabsContent
                     className="flex-1 overflow-auto font-vsc-mono text-xs bg-vsc-bg p-2.5 mt-0"
@@ -3308,14 +3008,10 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                   </TabsContent>
                 )}
 
-                {/* Execution area */}
                 <TabsContent
                   className="flex-1 flex flex-col min-h-0 mt-0"
                   value="run"
                 >
-                  {/* Args */}
-                  {/* `nokey`: keep React Flow's global key capture (Space,
-                      Backspace, ...) out of the args inputs */}
                   <div className="nokey flex flex-col border-b border-vsc-border shrink-0">
                     <div className="flex items-center min-h-7">
                       <span className="px-2 py-1 text-[10px] text-vsc-text-faint font-vsc-mono bg-vsc-surface border-r border-vsc-border self-stretch flex items-center">
@@ -3377,8 +3073,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                     </div>
                     {showArgsForm && paramSchemas && reconciledFormArgs && (
                       <div className="max-h-56 overflow-y-auto px-2 py-1.5 border-t border-vsc-border">
-                        {/* Remount on function or schema changes so local widget
-                            drafts cannot outlive the schema they represent. */}
                         <ArgsForm
                           key={`${selectedProject ?? ''}:${selectedFn ?? ''}:${argsSchemaKey}`}
                           onChange={onArgsFormChange}
@@ -3390,7 +3084,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                     )}
                   </div>
 
-                  {/* Live graph */}
                   <div
                     className="flex-1 min-h-0 flex flex-col bg-vsc-bg border-b border-vsc-border"
                     style={{ minHeight: 180 }}
@@ -3418,8 +3111,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                     )}
                   </div>
 
-                  {/* Logs resize handle — spans the full panel width, pinned
-                      just above the run-history strip. */}
                   <div
                     className="absolute left-0 right-0 z-10 h-1.5 cursor-row-resize bg-vsc-surface hover:bg-vsc-accent/30 transition-colors border-y border-vsc-border"
                     onMouseDown={onLogsResizeStart}
@@ -3427,8 +3118,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                     title="Resize logs"
                   />
 
-                  {/* Run history (scrollable) — full panel width, below the
-                      sidebar+content row. */}
                   <div
                     className="absolute left-0 right-0 bottom-0 z-10 overflow-auto font-vsc-mono text-xs bg-vsc-bg"
                     ref={outputRef}
@@ -3473,7 +3162,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                           }
                           key={run.id}
                         >
-                          {/* Run header */}
                           <div className="flex items-center bg-vsc-surface border-b border-vsc-border-subtle">
                             <button
                               aria-label={`View ${run.functionName} run in graph`}
@@ -3544,7 +3232,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                             </div>
                           )}
 
-                          {/* Fetch logs for this run */}
                           {run.fetchLogs.map((log) => {
                             const isExp = expandedLogId === log.id;
                             const statusColorCls =
@@ -3630,7 +3317,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                             );
                           })}
 
-                          {/* Inline io.input() prompts for this run */}
                           {run.inputRequests.map((req) => (
                             <div
                               className="flex items-center gap-2 px-[22px] py-1.5 border-b border-vsc-border bg-vsc-surface"
@@ -3656,9 +3342,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                             </div>
                           ))}
 
-                          {/* baml.io stream output, rendered as a terminal so
-                              the program's own ANSI colors and cursor control
-                              land the way they would in a shell. */}
                           {run.outputChunks.length > 0 && (
                             <div className="py-1.5 pr-2.5 pl-[22px] border-b border-vsc-border-subtle">
                               <div className="text-[10px] font-semibold text-vsc-text-muted mb-0.5 uppercase tracking-wide">
@@ -3671,7 +3354,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                             </div>
                           )}
 
-                          {/* Result / Error / Cancelled for this run */}
                           {run.status === 'cancelled' && (
                             <div className="py-1.5 pr-2.5 pl-[22px]">
                               <div className="text-[11px] text-vsc-text-faint italic">
@@ -3714,9 +3396,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
                                   <div className="text-[10px] font-semibold text-vsc-green uppercase tracking-wide">
                                     Result
                                   </div>
-                                  {/* Parsed/Raw only applies to LLM functions,
-                                      where Raw is the un-parsed model output.
-                                      expr functions return a structured value. */}
                                   {isLlmFunctionRun && (
                                     <ToggleGroup
                                       onValueChange={(v) =>
@@ -3779,8 +3458,6 @@ export const ExecutionPanel: FC<ExecutionPanelProps> = ({
           setShowApiKeysDialog(open);
           showApiKeysDialogRef.current = open;
           if (!open) {
-            // Dialog closed — resolve ALL pending env requests in one batch.
-            // If user provided a value, envVarsRef has it. If not, value is undefined → worker errors the call.
             for (const [id, pending] of pendingEnvRequestsRef.current) {
               const value = envVarsRef.current[pending.variable];
               if (pending.runScoped) {

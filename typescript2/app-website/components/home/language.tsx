@@ -10,12 +10,6 @@ import { JEV_MODE } from './jev-mode';
 import { STARS } from './nav';
 import { LINKS } from './ui';
 
-// Section 4, Build: what BAML takes from the languages it's designed like, and the language itself in
-// a tab per idea, each example checked with baml check.
-
-// The language, one tab per idea. Each example compiles on its own (baml check, in an empty project)
-// and is laid out as baml fmt writes it. Each tab highlights its `focus` lines, the ones it is there
-// to show, and each of those carries a note.
 export const EXAMPLES = [
   {
     focus: [
@@ -234,8 +228,6 @@ export const EXAMPLES = [
   },
 ];
 
-// What BAML takes from each language, as "<Language>-like <trait>": the line people share, so it
-// is the section's headline, set big. Python's line is the joke.
 const LINEAGE = [
   { color: '#4b8fe0', name: 'TypeScript', trait: 'syntax' },
   { color: '#f0703a', name: 'Rust', trait: 'correctness' },
@@ -244,7 +236,6 @@ const LINEAGE = [
 ];
 const PYTHON = '#e3b53c';
 
-/** The lineage list, one language per line. */
 function Lineage() {
   const line =
     'py-2 whitespace-nowrap font-display text-[clamp(20px,2.1vw,28px)] font-medium leading-tight tracking-[-0.02em] text-head';
@@ -267,8 +258,6 @@ function Lineage() {
   );
 }
 
-/** Section 4, Build: the heading and the facts, then the lineage list beside the code, which is
- *  there for whoever wants to read it: quiet, and cut short until asked for. */
 export default function Language() {
   return (
     <section
@@ -280,7 +269,6 @@ export default function Language() {
         <h2 className="v4-h2 text-head max-w-[22em]" id="build">
           <span className="text-clover">BAML</span> is designed like the
           languages you already trust.
-          {/* The lamb leaping off the sentence, at the heading's height. */}
           <Image
             alt=""
             className="ml-3 inline-block h-[1.1em] w-auto -mt-[0.2em] align-middle"
@@ -289,7 +277,6 @@ export default function Language() {
             width={27}
           />
         </h2>
-        {/* Counts from GitHub, rounded; update them by hand as they grow. */}
         <ul className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2 font-mono text-[14px] text-white/70">
           <li>
             <a
@@ -317,8 +304,6 @@ export default function Language() {
   );
 }
 
-// What each highlighted line does, shown when it's hovered or focused. Keyed by the line itself, so
-// a note can't drift onto the wrong line when an example changes.
 const NOTES: Record<string, string> = {
   '        ai.errors.Failure | baml.errors.Timeout => "retry-queue",':
     'A failed or timed-out model call is a typed error too, so the worth-retrying ones get their own route.',
@@ -350,7 +335,6 @@ const NOTES: Record<string, string> = {
     'A blanket implementation: every type S gets Vibes, so .feels() works on strings, numbers, classes, anything.',
 };
 
-/** The notes for an example's highlighted lines, by line number. */
 function focusNotes(lines: string[], focus: string[]): Record<number, string> {
   return Object.fromEntries(
     focus
@@ -359,9 +343,6 @@ function focusNotes(lines: string[], focus: string[]): Record<number, string> {
   );
 }
 
-/** The code panel, with a tab per example. Every example is drawn in the same cell, and only the chosen
- *  one is visible, so the panel keeps the height of the longest and doesn't jump between tabs. */
-/** The marks for an example's focus lines. */
 function focusMarks(
   lines: string[],
   focus: string[],
@@ -376,11 +357,8 @@ export function Examples({
   onIndex,
   quiet,
 }: {
-  /** The tab shown, when the caller controls it. */
   index?: number;
   onIndex?: (i: number) => void;
-  /** A quieter panel for when the code is there for the curious, not the headline: smaller tabs,
-   *  dimmer code, and only the first lines until the reader asks for the rest. */
   quiet?: boolean;
 } = {}) {
   const [own, setOwn] = useState(0);
@@ -395,16 +373,12 @@ export function Examples({
     <figure
       className={`rounded-xl overflow-hidden border bg-raised ${quiet ? 'border-rule/70' : 'border-rule'}`}
     >
-      {/* On a phone the tabs wrap onto a second row, so every example shows instead of hiding off
-          the edge of a scrolling strip. */}
       <figcaption
         className={`flex items-center gap-1 px-2 py-1.5 border-b border-rule bg-raised ${quiet ? 'flex-nowrap overflow-x-auto [scrollbar-width:none]' : 'flex-wrap md:flex-nowrap md:overflow-x-auto'}`}
       >
         {EXAMPLES.map((e, i) => (
           <button
             aria-pressed={i === shown}
-            // On a touch screen the tabs are taller. Real height, not the .tap overlay: the strip scrolls
-            // sideways, and an overlay taller than it would make it scroll up and down too.
             className={`focus-ring shrink-0 rounded-md transition-colors pointer-coarse:py-2.5 ${quiet ? 'px-2 py-1 text-[13px]' : 'v4-caption px-2.5 py-1.5'} ${i === shown ? 'bg-rule text-head' : 'text-muted hover:text-ink-2'}`}
             key={e.name}
             onClick={() => setShown(i)}
@@ -424,7 +398,6 @@ export function Examples({
               aria-label={`${e.name} example`}
               className={`absolute inset-0 overflow-y-auto py-4 focus-ring ${i === shown ? '' : 'invisible'}`}
               key={e.name}
-              // A scrolling region takes focus so the keyboard can scroll it.
               tabIndex={i === shown ? 0 : -1}
             >
               <Code

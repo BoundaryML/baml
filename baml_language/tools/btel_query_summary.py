@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""Summarize tools/btel_query_bench.py output as Markdown tables.
-
-Each cell is `median [min-max]` over repeats. Usage: btel_query_summary.py DIR
-"""
 from collections import defaultdict
 import json
 from pathlib import Path

@@ -1,18 +1,8 @@
-//! Item ↔ scope queries.
-//!
-//! The builder opens an item's scope in the same step that allocates the item, so
-//! the link is recorded directly ([`Scope::owner`](crate::scope::Scope::owner)).
-//! Before that, consumers recovered it by scanning for a scope whose `range`
-//! equalled the item's `span` — which made item spans load-bearing *semantic
-//! identity* rather than diagnostic metadata, and blocked moving them into the
-//! source map. These queries replace that scan.
-
 use crate::{
     loc::{ClassLoc, EnumLoc, FunctionLoc, ImplLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
     scope::{ItemScopeOwner, ScopeId},
 };
 
-/// The item a scope was opened for, as a `Loc`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, salsa::SalsaValue)]
 pub enum ScopeOwner<'db> {
     Function(FunctionLoc<'db>),
@@ -24,8 +14,6 @@ pub enum ScopeOwner<'db> {
     Impl(ImplLoc<'db>),
 }
 
-/// The item `scope` was opened for, or `None` for structural and expression
-/// scopes (Project/Package/Namespace/File, Block/Lambda/MatchArm/…).
 #[salsa::tracked(returns(clone))]
 pub fn scope_owner<'db>(db: &'db dyn crate::Db, scope: ScopeId<'db>) -> Option<ScopeOwner<'db>> {
     let file = scope.file(db);
@@ -43,7 +31,6 @@ pub fn scope_owner<'db>(db: &'db dyn crate::Db, scope: ScopeId<'db>) -> Option<S
     })
 }
 
-/// Declare the inverse: `<item>_scope(loc) -> Option<ScopeId>`.
 macro_rules! item_scope {
     ($(#[$meta:meta])* $name:ident, $loc:ident, $owner:ident) => {
         $(#[$meta])*
@@ -58,38 +45,31 @@ macro_rules! item_scope {
 }
 
 item_scope!(
-    /// The scope opened for `function`'s body.
     function_scope,
     FunctionLoc,
     Function
 );
 item_scope!(
-    /// The scope opened for `class`'s members.
     class_scope,
     ClassLoc,
     Class
 );
 item_scope!(
-    /// The scope opened for `interface`'s members.
     interface_scope,
     InterfaceLoc,
     Interface
 );
 item_scope!(
-    /// The scope opened for `alias`'s right-hand side.
     type_alias_scope,
     TypeAliasLoc,
     TypeAlias
 );
 item_scope!(
-    /// The scope owning `binding`'s initializer.
     let_scope,
     LetLoc,
     Let
 );
 item_scope!(
-    /// The scope opened for an out-of-body `implement I for T` block's generic
-    /// parameters. `None` for blocks without generics — they open no scope.
     impl_scope,
     ImplLoc,
     Impl

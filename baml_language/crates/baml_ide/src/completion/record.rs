@@ -1,9 +1,3 @@
-//! Field slots in an object literal: `Foo { <here> }`.
-//!
-//! The literal's class is the one INFERENCE recorded for it, so a
-//! constructor still being typed resolves exactly as the compiler resolved
-//! it, and fields already written are offered once.
-
 use super::completions::Completions;
 use crate::resolve::ObjectLiteralPosition;
 

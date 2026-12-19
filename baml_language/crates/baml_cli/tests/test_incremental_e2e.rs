@@ -1,6 +1,3 @@
-//! `baml test`, which runs only the tests the changes since `--since`
-//! (default `HEAD`) can affect, against a real git repository.
-
 mod common;
 use std::{path::Path, process::Command};
 
@@ -49,7 +46,6 @@ test "alone" {
 }
 "#;
 
-/// A project with two source files, outside git.
 fn write_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
@@ -63,7 +59,6 @@ fn write_project(dir: &Path) {
     std::fs::write(src.join("state.baml"), STATE).unwrap();
 }
 
-/// A committed project with two source files.
 fn create_project(dir: &Path) {
     write_project(dir);
     git(dir, &["init", "--quiet", "--initial-branch=main"]);
@@ -75,7 +70,6 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
     run_env(dir, args, &[])
 }
 
-/// [`run`], with `env` set on top of the isolated environment.
 fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -93,7 +87,6 @@ fn run_env(dir: &Path, args: &[&str], env: &[(&str, &Path)]) -> std::process::Ou
         .unwrap()
 }
 
-/// The test IDs `baml test --list --since HEAD --incremental` prints.
 fn listed(dir: &Path) -> Vec<String> {
     let output = run(dir, &["test", "--list", "--since", "HEAD", "--incremental"]);
     assert!(
@@ -137,8 +130,6 @@ fn no_change_selects_no_tests() {
     assert_eq!(listed(tmp.path()), Vec::<String>::new());
 }
 
-/// A git hook for another repository exports `GIT_DIR` and `GIT_INDEX_FILE`;
-/// the comparison still reads the project's own repository.
 #[test]
 fn another_repositorys_git_environment_is_ignored() {
     let tmp = tempfile::tempdir().unwrap();
@@ -278,10 +269,8 @@ fn a_comment_selects_no_tests() {
 fn committed_staged_and_untracked_changes_all_count() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
-    // Committed after the base.
     edit(tmp.path(), "math.baml", "a * b", "b * a");
     git(tmp.path(), &["commit", "--quiet", "-am", "mul"]);
-    // Staged.
     edit(
         tmp.path(),
         "state.baml",
@@ -289,7 +278,6 @@ fn committed_staged_and_untracked_changes_all_count() {
         "assert.equal(2, 2)",
     );
     git(tmp.path(), &["add", "."]);
-    // Untracked.
     std::fs::write(
         tmp.path().join("baml_src/extra.baml"),
         "test \"extra\" {\n    assert.equal(3, 3)\n}\n",
@@ -344,8 +332,6 @@ fn the_selected_tests_run_and_the_others_do_not() {
 fn the_cli_state_directory_is_not_a_change() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
-    // The project doesn't gitignore CLI state. Seed it independently of
-    // whether telemetry is enabled for the test process.
     let state = tmp.path().join(".baml/btel");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("query.sqlite"), []).unwrap();
@@ -442,8 +428,6 @@ test "environment" {
     assert_eq!(names(&listed(tmp.path())), ["environment"]);
 }
 
-/// `create_project` with `[test.incremental]` set to `facts` and a test that
-/// reads an environment variable, committed.
 fn create_project_vouching(dir: &Path, facts: &str) {
     create_project(dir);
     std::fs::write(
@@ -576,8 +560,6 @@ fn an_unreadable_index_runs_the_full_registry() {
     }
 }
 
-/// The test names a `baml test --list` with `args` prints, and its standard
-/// error.
 fn list_with(dir: &Path, args: &[&str]) -> (Vec<String>, String) {
     let output = run(dir, &[&["test", "--list"], args].concat());
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -612,7 +594,6 @@ fn a_bare_run_narrows_to_the_changes_since_head() {
         stderr.contains("Selected 1 of 5 test declarations") && stderr.contains("--all"),
         "stderr:\n{stderr}"
     );
-    // `--incremental` is still accepted, and is the default.
     assert_eq!(list_with(tmp.path(), &["--incremental"]).0, ["multiplies"]);
 }
 
@@ -644,7 +625,6 @@ fn outside_git_every_test_runs() {
 fn all_fails_fast_only_when_asked() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
-    // `adds` registers first; one at a time, a fail-fast run skips the rest.
     edit(tmp.path(), "math.baml", "add(1, 2), 3", "add(1, 2), 4");
     let output = |args: &[&str]| {
         let output = run(
@@ -686,8 +666,6 @@ fn many_tests_selected_for_their_effects_warn() {
     assert!(!stderr.contains("selected only because"), "{stderr}");
 }
 
-/// The test IDs `baml test --list --since HEAD --incremental` prints, and its
-/// standard error.
 fn listed_with_reason(dir: &Path) -> (Vec<String>, String) {
     let output = run(dir, &["test", "--list", "--since", "HEAD", "--incremental"]);
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -708,8 +686,6 @@ const EVERY_TEST: [&str; 5] = ["adds", "alone", "multiplies", "reads", "writes"]
 
 #[test]
 fn a_skip_worktree_source_is_compared_on_disk() {
-    // Git does not report edits to a file marked skip-worktree; the loaded
-    // bytes are compared with the revision's instead.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     git(
@@ -722,7 +698,6 @@ fn a_skip_worktree_source_is_compared_on_disk() {
 
 #[test]
 fn an_assume_unchanged_file_runs_every_test() {
-    // Git hides edits to it, and it is not a source the analysis can compare.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(tmp.path().join("fixture.json"), "{}\n").unwrap();
@@ -740,8 +715,6 @@ fn an_assume_unchanged_file_runs_every_test() {
 
 #[test]
 fn an_assume_unchanged_baml_file_the_project_does_not_load_runs_every_test() {
-    // A `.baml` fixture outside `baml_src/` is not a source, so nothing
-    // compares its bytes, and a test can read it.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(tmp.path().join("fixture.baml"), "// v1\n").unwrap();
@@ -772,7 +745,6 @@ fn deleting_a_baml_file_the_project_does_not_load_runs_every_test() {
 
 #[test]
 fn deleting_a_file_of_a_package_inside_the_project_runs_every_test() {
-    // Not a source of the project around it, but a test can read it.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     let inner = tmp.path().join("baml_src/inner");
@@ -789,7 +761,6 @@ fn deleting_a_file_of_a_package_inside_the_project_runs_every_test() {
 
 #[test]
 fn a_folder_that_becomes_a_package_runs_every_test() {
-    // The project stops loading the folder's files, which did not change.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::create_dir(tmp.path().join("baml_src/inner")).unwrap();
@@ -810,8 +781,6 @@ fn a_folder_that_becomes_a_package_runs_every_test() {
 
 #[test]
 fn a_file_with_a_content_filter_runs_every_test() {
-    // `ident` and `filter` make git compare converted content, so an edit
-    // can go unreported.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(tmp.path().join("notes.txt"), "$Id$\n").unwrap();
@@ -825,7 +794,6 @@ fn a_file_with_a_content_filter_runs_every_test() {
 
 #[test]
 fn a_new_source_directory_runs_every_test() {
-    // At the revision the project had nothing to load.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     for file in ["math.baml", "state.baml"] {
@@ -869,8 +837,6 @@ fn a_deleted_source_that_others_used_selects_them() {
     .unwrap();
     git(tmp.path(), &["add", "."]);
     git(tmp.path(), &["commit", "--quiet", "-m", "helper"]);
-    // Delete `helper2.baml` and move a changed `helper2` into `helper.baml`;
-    // `uses.baml` is untouched, so only the deleted source explains it.
     std::fs::remove_file(tmp.path().join("baml_src/helper2.baml")).unwrap();
     std::fs::write(
         tmp.path().join("baml_src/helper.baml"),
@@ -882,9 +848,6 @@ fn a_deleted_source_that_others_used_selects_them() {
 
 #[test]
 fn a_source_git_ignores_but_the_loader_reads_runs_every_test() {
-    // `.ignore` re-includes a file `.gitignore` excludes: the loader reads
-    // it, git does not report it, so git cannot say what it was at the
-    // revision.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
@@ -932,7 +895,6 @@ fn a_source_reached_through_a_symlink_to_an_ignored_directory_runs_every_test() 
 
 #[test]
 fn a_submodule_runs_every_test() {
-    // Git does not report untracked files inside a submodule.
     let tmp = tempfile::tempdir().unwrap();
     let library = tempfile::tempdir().unwrap();
     std::fs::write(library.path().join("README.md"), "library\n").unwrap();

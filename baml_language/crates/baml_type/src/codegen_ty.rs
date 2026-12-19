@@ -1,16 +1,8 @@
-//! Generator-independent normalization for [`CodegenTy`].
-
 use std::fmt;
 
 use crate::{CodegenFunctionParamTy, CodegenTy, Freshness, Ty};
 
 impl CodegenTy {
-    /// Normalize a compiler type at the code-generation boundary.
-    ///
-    /// The codegen family deliberately preserves nominal aliases and generic
-    /// type variables and SAP/streaming attributes. This pass canonicalizes
-    /// structure recursively, including inside generic arguments, interfaces,
-    /// functions, futures, lists, and maps.
     #[must_use]
     pub fn canonicalize(self) -> Self {
         match self {
@@ -77,12 +69,6 @@ impl CodegenTy {
 }
 
 impl<N: Clone> CodegenTy<N> {
-    /// True if this is the unit type — the type with exactly one value, which
-    /// source spells `null` or `void`. A generator keys on this where the host
-    /// language has a dedicated "returns nothing" form (`void`, a lone `error`,
-    /// `Runnable`): a unit result carries no information, so a function or
-    /// callback returning it takes that form. A type that merely *admits* the
-    /// unit value (`int?`) is not unit.
     pub fn is_unit(&self) -> bool {
         matches!(self, Self::Null)
     }
@@ -122,9 +108,6 @@ fn push_canonical_member(canonical: &mut Vec<CodegenTy>, member: CodegenTy) {
     }
 }
 
-/// `ty` with each media leaf as what it names in the compiler's members,
-/// none of which carry media: a kind as its `baml.media` class, and media of
-/// any kind as the interface those classes implement.
 fn without_media(ty: &CodegenTy) -> CodegenTy {
     match ty {
         CodegenTy::Media(kind) => match kind.concrete() {
@@ -142,9 +125,6 @@ fn without_media(ty: &CodegenTy) -> CodegenTy {
     }
 }
 
-/// `ty` read as another member. Every member writes the master's
-/// discriminants and payloads, so a codegen type with no media leaf reads
-/// back as the same type of any wider member.
 fn reinterpret<T: borsh::BorshDeserialize>(ty: &CodegenTy) -> T {
     let bytes = borsh::to_vec(&without_media(ty)).expect("a type serializes");
     T::try_from_slice(&bytes).expect("a codegen type without media is a type of every wider member")

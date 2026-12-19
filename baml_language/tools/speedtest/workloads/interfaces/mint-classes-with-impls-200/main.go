@@ -8,21 +8,14 @@ import (
 	"strings"
 )
 
-// Go cannot create a named type with methods at run time, so a minted class is
-// a small dynamic-object model: a Class value built per iteration (name, field
-// types, interface witnesses) and Objects that point at their Class.
-
 type Labeled interface {
 	Label() string
 }
 
-// shout is Labeled's default method.
 func shout(l Labeled) string {
 	return l.Label() + "!"
 }
 
-// Witness says how a minted class satisfies an interface: which of its fields
-// backs each interface field.
 type Witness struct {
 	fields map[string]string
 }
@@ -44,8 +37,6 @@ type Object struct {
 
 var errDecode = errors.New("decode error")
 
-// decode builds an Object of this class from JSON text, checking every
-// declared field against its type.
 func (c *Class) decode(text string) (*Object, error) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
@@ -70,7 +61,6 @@ func (c *Class) decode(text string) (*Object, error) {
 	return &Object{class: c, values: values}, nil
 }
 
-// labeledObject is an Object seen through its class's Labeled witness.
 type labeledObject struct {
 	object  *Object
 	witness *Witness
@@ -80,7 +70,6 @@ func (l *labeledObject) Label() string {
 	return l.object.values[l.witness.fields["label"]].(string)
 }
 
-// asLabeled is the run-time interface test for a dynamic object.
 func asLabeled(value any) (Labeled, bool) {
 	switch v := value.(type) {
 	case Labeled:

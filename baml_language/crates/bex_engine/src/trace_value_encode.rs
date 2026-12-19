@@ -1,5 +1,3 @@
-//! Artifact-safe encoding for trace-owned value snapshots.
-
 use baml_type::{FunctionParamMode, Literal, MediaKind, RuntimeTy};
 use num_bigint::BigInt;
 use prost::{Enumeration, Message};
@@ -113,7 +111,6 @@ struct BamlValueMedia {
     media: i32,
     #[prost(string, optional, tag = "2")]
     mime_type: Option<String>,
-    // Tag 5 once named a file and is reserved.
     #[prost(oneof = "BamlValueMediaValue", tags = "3, 4, 6")]
     value: Option<BamlValueMediaValue>,
 }
@@ -144,12 +141,10 @@ enum MediaTypeEnum {
     Audio = 2,
     Pdf = 3,
     Video = 4,
-    // 5 is reserved: no media value has a generic kind.
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct BamlTy {
-    // Tags 16 and 20 are reserved; 21 is unused.
     #[prost(
         oneof = "BamlTyVariant",
         tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 22, 23, 24, 25"
@@ -610,7 +605,6 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
         RuntimeTy::Null => primitive(BamlTyPrimitiveKind::Null),
         RuntimeTy::Uint8Array => primitive(BamlTyPrimitiveKind::Bytes),
         RuntimeTy::Bigint => primitive(BamlTyPrimitiveKind::Bigint),
-        // A `baml.media` class is recorded as the media type, as it always was.
         RuntimeTy::Class(name, _)
             if baml_type::ConcreteMediaKind::from_wrapper_class_name(
                 &name.render_dotted(false),
@@ -705,7 +699,6 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
             ..
         } => BamlTyVariant::AssociatedTypeProjection(BamlTyAssociatedTypeProjection {
             base: Some(Box::new(runtime_ty_to_proto_ty(base))),
-            // Always present on the Rust side; the wire field stays optional.
             interface: Some(Box::new(interface_to_proto_ty(
                 &interface.name,
                 &interface.generics,
@@ -764,13 +757,6 @@ fn bigint_to_hex(value: &str) -> String {
         .unwrap_or_else(|_| value.to_string())
 }
 
-/// Render a captured trace value for a human-facing log consumer.
-///
-/// The trace artifact itself remains an encoded [`BamlOutboundValue`]. This
-/// renderer is only used at the display boundary (for example, `baml test
-/// --log`) and mirrors BAML's default structural `to_string()` shape:
-/// top-level strings are bare, nested strings are quoted, and containers and
-/// class instances recurse without exposing protobuf or Rust wrapper types.
 pub(crate) fn render_encoded_trace_value(body: &[u8]) -> Result<String, String> {
     let value = BamlOutboundValue::decode(body)
         .map_err(|err| format!("failed to decode captured BAML log body: {err}"))?;
@@ -791,8 +777,6 @@ fn render_trace_value(value: &BamlOutboundValue, nested: bool) -> String {
         Some(BamlValueVariant::FloatValue(value)) => bex_vm_types::format_float(*value),
         Some(BamlValueVariant::BoolValue(value)) => value.to_string(),
         Some(BamlValueVariant::BigintValue(value)) => {
-            // Bigints use base-16 on the bridge wire, while BAML's string
-            // representation is decimal.
             BigInt::parse_bytes(value.as_bytes(), 16)
                 .map_or_else(|| value.clone(), |value| value.to_string())
         }

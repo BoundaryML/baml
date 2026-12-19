@@ -1,4 +1,3 @@
-"""Roundtrip coverage for `baml_sdk.lists` — list Ty variants."""
 
 import baml_sdk  # noqa: F401  — initializes the BAML runtime
 from baml_sdk.lists import (
@@ -15,9 +14,6 @@ def test_lists_round_trip_ints():
 
 
 def test_lists_round_trip_empty_list():
-    # Regression for Bug A (35b), fixed by `SetInParent()` on the
-    # `list_value` oneof arm in proto.py: an empty list used to encode as
-    # an unset oneof, which the engine read as null and returned as `None`.
     assert round_trip_ints_sync(xs=[]) == []
 
 

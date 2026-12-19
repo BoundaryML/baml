@@ -1,5 +1,3 @@
-//! Target-neutral `.bamlvalue` encoding helpers.
-
 use prost::Message;
 
 use crate::{

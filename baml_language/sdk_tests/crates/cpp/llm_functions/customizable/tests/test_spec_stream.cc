@@ -1,5 +1,3 @@
-// LLM API shape: authored call, bound spec, and the flat sync/async stream
-// shortcuts.
 #include <baml_sdk.h>
 #include <baml_test.h>
 
@@ -54,9 +52,8 @@ using doc_stream = decltype(baml_sdk::lorem::stream_e2e_extract_doc_stream(
 static_assert(std::is_same<doc_stream, baml::stream<doc>>::value,
               "a class-typed stream streams the class itself");
 
-}  // namespace
+}
 
-// SDK_PARITY_LINT(skip): C++-only exact flat-stream companion dispatch check.
 BAML_TEST(flat_stream_calls_exact_companion_fqn) {
   std::ifstream input("baml_sdk/src/bindings.cc");
   const std::string bindings((std::istreambuf_iterator<char>(input)),
@@ -73,9 +70,6 @@ BAML_TEST(flat_stream_calls_exact_companion_fqn) {
   BAML_ASSERT(bindings.find("$parse") == std::string::npos);
 }
 
-// A prompt_ast_value implies its own type, so the engine refuses one that
-// states a value_type; `text()` and `messages()` pass the prompt as `self`.
-// SDK_PARITY_LINT(skip): pins that a C++ prompt crosses back as an argument.
 BAML_TEST(function_spec_prompt_is_accepted_as_an_argument) {
   const baml::prompt prompt =
       baml_sdk::lorem::ExtractResume_spec("Ada Lovelace").prompt();

@@ -2,13 +2,8 @@ import { type ReactNode, type SVGProps, useId } from 'react';
 import { ALT_LOGO, ALT_MARK } from '@/components/home/boundary-alt';
 import { BAML_LOGO } from '@/components/home/lamb';
 
-// Logo ideas for Boundary, BAML and the two together, drawn for the /logo-ideas review page. Every
-// mark sits in a 120 by 120 box. `mono` draws it flat in currentColor; otherwise it uses the lane
-// gradients below.
-
 export type MarkProps = SVGProps<SVGSVGElement> & { mono?: boolean };
 
-// Pasture for Boundary, Clover for BAML, each from a light step to a mid step of its scale.
 const GREEN = ['#E1F3DC', '#82B571', '#4A7A39'];
 const PURPLE = ['#F1E9FF', '#CAAAF2', '#9A5BDA'];
 
@@ -25,7 +20,6 @@ function Svg({
   );
 }
 
-// A top-left to bottom-right gradient in the mark's own coordinates.
 function Ramp({
   colors,
   id,
@@ -57,9 +51,6 @@ function Ramp({
   );
 }
 
-/* ---------------------------------- Boundary ---------------------------------- */
-
-// A disc cut into three slanted bands that fade from top to bottom.
 export function Slant({ mono, ...rest }: MarkProps) {
   const id = useId();
   const ink = mono ? 'currentColor' : `url(#${id}g)`;
@@ -82,7 +73,6 @@ export function Slant({ mono, ...rest }: MarkProps) {
   );
 }
 
-// A geometric lowercase b: a round-ended post and a ring that share one edge.
 export function RingB({ mono, ...rest }: MarkProps) {
   const id = useId();
   const ink = mono ? 'currentColor' : `url(#${id})`;
@@ -99,7 +89,6 @@ export function RingB({ mono, ...rest }: MarkProps) {
   );
 }
 
-// A disc whose lower half thins out into rows, like a field running to the horizon.
 export function Field({ mono, ...rest }: MarkProps) {
   const id = useId();
   const ink = mono ? 'currentColor' : `url(#${id}g)`;
@@ -122,7 +111,6 @@ export function Field({ mono, ...rest }: MarkProps) {
   );
 }
 
-// The alt mark, lit: each bar gets its own gradient so the mark reads as a folded ribbon.
 export function LitAlt({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -171,9 +159,6 @@ export function LitAlt({ mono, ...rest }: MarkProps) {
   );
 }
 
-/* ------------------------------------ BAML ------------------------------------ */
-
-// A lowercase b whose bowl winds inward like a ram's horn.
 export function Horn({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -192,7 +177,6 @@ export function Horn({ mono, ...rest }: MarkProps) {
   );
 }
 
-// A lamb's head from circles and arcs: three circles of wool, two ears, a rounded face.
 export function LambHead({ mono, ...rest }: MarkProps) {
   const id = useId();
   const wool = (
@@ -238,7 +222,6 @@ export function LambHead({ mono, ...rest }: MarkProps) {
   );
 }
 
-// Four overlapping translucent discs: a four-leaf clover, after BAML's color.
 export function Clover({ mono, ...rest }: MarkProps) {
   const id = useId();
   const ink = mono ? 'currentColor' : `url(#${id})`;
@@ -257,7 +240,6 @@ export function Clover({ mono, ...rest }: MarkProps) {
   );
 }
 
-// A solid lowercase b with a prompt chevron cut out as its counter.
 export function PromptB({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -284,9 +266,6 @@ export function PromptB({ mono, ...rest }: MarkProps) {
   );
 }
 
-/* ---------------------------------- Combined ---------------------------------- */
-
-// An arc over a post, with a dot at its head: the lamb's leap over the boundary, abstracted.
 export function Leap({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -341,7 +320,6 @@ export function Leap({ mono, ...rest }: MarkProps) {
   );
 }
 
-// Two lowercase b's linked through each other: one for Boundary, one for BAML.
 export function DoubleB({ mono, ...rest }: MarkProps) {
   const id = useId();
   const green = mono ? 'currentColor' : `url(#${id}g)`;
@@ -368,7 +346,6 @@ export function DoubleB({ mono, ...rest }: MarkProps) {
   );
 }
 
-// The Horn b in two colors: Boundary's post and BAML's horn.
 export function PostAndHorn({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -389,7 +366,6 @@ export function PostAndHorn({ mono, ...rest }: MarkProps) {
   );
 }
 
-// A disc split by one slanted cut: Boundary's half above, BAML's half below.
 export function Split({ mono, ...rest }: MarkProps) {
   const id = useId();
   return (
@@ -424,16 +400,11 @@ export function Split({ mono, ...rest }: MarkProps) {
   );
 }
 
-/* ----------------------------------- Lockups ----------------------------------- */
-
-// The alt wordmark's letters without its mark. They span x 116.7 to 610 and y 29.3 to 137.5.
 const BOUNDARY_LETTERS = ALT_LOGO.paths.slice(ALT_MARK.paths.length);
-// The BAML wordmark's letters without its lamb. They span x 0 to 386 and y 94.45 to 223.93.
 const BAML_LETTERS = BAML_LOGO.paths.slice(0, 3);
 
 type MarkComponent = (props: MarkProps) => ReactNode;
 
-// A mark with a wordmark beside it, the wordmark in currentColor.
 export function Lockup({
   className,
   Mark,
@@ -445,7 +416,6 @@ export function Lockup({
   mono?: boolean;
   word: 'boundary' | 'baml';
 }) {
-  // Both wordmarks sit on a baseline at y 100 with letters about 70 tall.
   const k = word === 'boundary' ? 0.85 : 0.54;
   const baseline = word === 'boundary' ? 111.7 : 223.93;
   const left = word === 'boundary' ? 116.7 : 0;

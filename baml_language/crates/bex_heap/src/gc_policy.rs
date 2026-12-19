@@ -1,19 +1,3 @@
-//! Allocation spending requests a full collection at the next VM safe point.
-//!
-//! This is headroom between collections, not a hard heap or RSS limit. Spending
-//! is the heap's net growth since the last full collection: reserved object
-//! slots (including unused TLAB capacity) plus the memory objects keep alive
-//! outside their slots, as reported by [`Object::measure`](bex_vm_types::Object::measure).
-//! Each allocator keeps a local balance and settles it here in quanta, so a
-//! running VM can hold a bounded amount of unsettled spending. Storage shared
-//! between objects is charged by every object that references it, so spending
-//! overestimates sharing; the census taken by a full collection does not.
-//!
-//! How much growth a collection allows is set by [`GcSettings`]: the next
-//! full collection is due once spending reaches `growth` times the bytes the
-//! last one found live, but never less than `min_growth`. Both are read only
-//! when the budget is set (at construction and after each full collection);
-//! settling spending never consults them.
 use std::{
     fmt,
     sync::{
@@ -25,39 +9,17 @@ use std::{
 use crate::BexHeap;
 
 const MIB: u64 = 1024 * 1024;
-/// Number of existing VM control-flow checks between pressure/park polls.
 pub const POLL_INTERVAL: u64 = 4096;
 
-/// How much a heap may grow between full collections.
-///
-/// After each full collection the next one is due once the heap has grown by
-/// `growth` times the data that survived, and by at least `min_growth` bytes;
-/// `min_growth` also sets when the first collection happens. Memory in use is
-/// then roughly the live data plus the allowed growth, and a collection needs
-/// extra room while it copies. Lower values use less memory and more collector
-/// time: collector work per allocated byte is about `1 / growth`.
-///
-/// Every value of this type is valid: [`Growth`] and [`GcSettings::new`]
-/// enforce the ranges, so no setting can make the heap collect forever.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GcSettings {
     growth: Growth,
-    /// Bytes; at least [`GcSettings::MIN_GROWTH_FLOOR`].
     min_growth: usize,
 }
 
 impl GcSettings {
-    /// The default `min_growth`: 8 MiB. Measured against 32 MiB (the first
-    /// value) on 31 workloads, it costs at most about 2% CPU while cutting
-    /// peak memory by a fifth on allocating programs and by a third to a
-    /// half on small ones, with three to four times shorter pauses.
     pub const DEFAULT_MIN_GROWTH: usize = 8 * 1024 * 1024;
-    /// The smallest `min_growth`: 1 MiB. Allocators settle spending in
-    /// quanta of up to 64 KiB of payload (and object-slot reservations of a
-    /// similar size), so a smaller allowance would make almost every
-    /// settlement request a collection.
     pub const MIN_GROWTH_FLOOR: usize = 1024 * 1024;
-    /// The largest `min_growth` the budget counter can represent.
     pub const MIN_GROWTH_CEILING: usize = isize::MAX.unsigned_abs();
 
     pub fn new(growth: Growth, min_growth: usize) -> Result<Self, GcSettingError> {
@@ -76,12 +38,10 @@ impl GcSettings {
         self.growth
     }
 
-    /// Bytes.
     pub fn min_growth(self) -> usize {
         self.min_growth
     }
 
-    /// The allowance after a full collection that found `live_bytes` live.
     fn budget_after(self, live_bytes: usize) -> usize {
         let scaled = live_bytes as u128 * u128::from(self.growth.hundredths) / 100;
         usize::try_from(scaled)
@@ -99,19 +59,14 @@ impl Default for GcSettings {
     }
 }
 
-/// Allowed growth between full collections as a multiple of the data that
-/// survived the last one, in steps of 0.01, from 0.25 to 1000.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Growth {
     hundredths: u32,
 }
 
 impl Growth {
-    /// Today's growth: 4.
     pub const DEFAULT: Self = Self { hundredths: 400 };
-    /// 0.25: collections cost about four times the allocation they free.
     pub const MIN: Self = Self { hundredths: 25 };
-    /// 1000: a guard against typos, not a technical limit.
     pub const MAX: Self = Self {
         hundredths: 100_000,
     };
@@ -129,7 +84,6 @@ impl Growth {
         self.hundredths
     }
 
-    /// A decimal number with at most two decimal places: `4`, `2.5`, `0.25`.
     pub fn parse(text: &str) -> Result<Self, GcSettingError> {
         let invalid = || GcSettingError::InvalidGrowth {
             text: text.to_owned(),
@@ -140,7 +94,6 @@ impl Growth {
         if whole.is_empty() || !digits(whole) || !digits(fraction) || text.ends_with('.') {
             return Err(invalid());
         }
-        // Trailing zeros keep the value exact: `2.500` is `2.5`.
         let (fraction, rest) = fraction.split_at(fraction.len().min(2));
         if rest.bytes().any(|byte| byte != b'0') {
             return Err(GcSettingError::GrowthTooPrecise {
@@ -160,8 +113,6 @@ impl Growth {
         Self::from_hundredths(hundredths)
     }
 
-    /// A number from a typed source (a TOML float). It must be a multiple of
-    /// 0.01, within the precision of a double.
     pub fn from_f64(value: f64) -> Result<Self, GcSettingError> {
         let text = value.to_string();
         if !value.is_finite() || value < 0.0 {
@@ -175,7 +126,6 @@ impl Growth {
         if rounded > f64::from(Self::MAX.hundredths) {
             return Err(GcSettingError::GrowthTooLarge { text });
         }
-        // In range and integral: the cast is exact.
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -197,10 +147,6 @@ impl fmt::Display for Growth {
     }
 }
 
-/// Parse a `min_growth` size: a whole number of bytes, optionally followed by
-/// a binary unit `B`, `KiB`, `MiB` or `GiB` (case-insensitive, optional space
-/// before it): `"32MiB"`, `"512 KiB"`, `"33554432"`. Decimal units (`MB`) are
-/// rejected rather than guessed.
 pub fn parse_min_growth(text: &str) -> Result<usize, GcSettingError> {
     let trimmed = text.trim();
     let split = trimmed
@@ -246,8 +192,6 @@ fn decimal_unit(text: &str, suggestion: &'static str) -> GcSettingError {
     }
 }
 
-/// A GC setting that cannot work. Messages name the value, not where it came
-/// from; callers prefix the variable or `baml.toml` key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GcSettingError {
     #[error(
@@ -284,12 +228,8 @@ pub enum GcSettingError {
     SizeTooLarge { text: String },
 }
 
-/// Diagnostic snapshot. Concurrent allocation may advance spending while read.
 #[derive(Debug, Clone, Copy)]
 pub struct GcBudgetSnapshot {
-    /// Net bytes the heap grew since the last full GC: slots reserved plus
-    /// payload allocated, minus payload released. Excludes each allocator's
-    /// unsettled balance. Negative when more was released than allocated.
     pub bytes_since_full_gc: isize,
     pub full_budget_bytes: usize,
     pub full_collections: usize,
@@ -300,7 +240,6 @@ pub(crate) struct AllocationBudget {
     budget: AtomicUsize,
     full_collections: AtomicUsize,
     pressure: Arc<AtomicBool>,
-    /// Fixed for the heap's lifetime; read only where the budget is set.
     settings: GcSettings,
 }
 
@@ -315,9 +254,6 @@ impl AllocationBudget {
         }
     }
 
-    /// Settle `delta` bytes of net growth. Returns whether this settlement
-    /// took spending from below the budget to at or above it, so the caller
-    /// that caused the crossing can reach a safe point promptly.
     pub(crate) fn adjust(&self, delta: isize) -> bool {
         if delta == 0 {
             return false;
@@ -330,10 +266,6 @@ impl AllocationBudget {
             .unwrap_or_else(|_| unreachable!("the update never declines"));
         let new = old.saturating_add(delta);
         let budget = Self::budget_as_isize(self.budget.load(Ordering::Relaxed));
-        // No collection here: allocation and mutation can hold unpublished
-        // pointers or container locks. The VM cooperates at a safe point.
-        // A release can also take spending back below the budget; the flag
-        // follows it so no VM yields for a collection that is no longer due.
         self.pressure.store(new >= budget, Ordering::Relaxed);
         old < budget && new >= budget
     }
@@ -347,10 +279,6 @@ impl AllocationBudget {
         isize::try_from(budget).unwrap_or(isize::MAX)
     }
 
-    /// Called with all mutators parked, after full collection has moved
-    /// survivors. `live_bytes` is what the survivors occupy: their slots and
-    /// what they keep alive outside them. Collector moves are not allocation
-    /// spending.
     pub(crate) fn after_full(&self, live_bytes: usize) {
         self.spent.store(0, Ordering::Relaxed);
         self.budget
@@ -361,7 +289,6 @@ impl AllocationBudget {
 }
 
 impl BexHeap {
-    /// The collection policy this heap was built with.
     pub fn gc_settings(&self) -> GcSettings {
         self.gc_policy.settings
     }
@@ -402,8 +329,6 @@ mod tests {
         assert_eq!(defaults.min_growth(), 8 * MIB);
     }
 
-    /// Growth scales the allowance with the survivors, `min_growth` floors it
-    /// and sets the first one; fractions of growth are exact.
     #[test]
     fn non_default_settings_shape_the_budget() {
         let p = AllocationBudget::new(settings("0.25", 2 * MIB));
@@ -427,8 +352,6 @@ mod tests {
         assert_eq!(p.budget.load(Ordering::Relaxed), usize::MAX, "saturates");
     }
 
-    /// The default policy is `max(4 × live, 8 MiB)`, at the edges too: the
-    /// floor gives way to growth at 2 MiB live.
     #[test]
     fn default_budget_is_four_times_live_with_an_8_mib_floor() {
         let old = |live: usize| live.saturating_mul(4).max(8 * MIB);
@@ -599,15 +522,12 @@ mod tests {
         assert!(!p.due());
     }
 
-    /// A full collection settles what was spent: the budget restarts from
-    /// zero, the collection is counted, and nothing is due any more.
     #[test]
     fn a_full_collection_resets_spending() {
         let heap = BexHeap::new(vec![]);
         heap.gc_policy.adjust(BUDGET);
         assert!(heap.should_gc());
         assert!(heap.gc_pressure().load(Ordering::Relaxed));
-        // SAFETY: standalone heap, no concurrent users or retained pointers.
         unsafe {
             heap.collect_garbage(&[]);
         }
@@ -616,16 +536,12 @@ mod tests {
         assert!(!heap.should_gc());
     }
 
-    /// A full collection makes every outstanding balance stale: what it
-    /// counted is in the census now, so invalidating the allocator discards
-    /// it rather than settling it a second time.
     #[test]
     fn invalidation_discards_the_balance_after_a_full_collection() {
         let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap.clone());
         tlab.alloc_uint8array(vec![0; 1000]);
         assert_eq!(tlab.alloc_debt().balance(), 1000);
-        // SAFETY: single-threaded heap with no surviving roots.
         unsafe {
             heap.collect_garbage(&[]);
         }
@@ -665,7 +581,6 @@ mod tests {
             tlab.alloc_string("inline");
         }
         assert_eq!(tlab.remaining(), 63 * OBJECT_CELL_WORDS);
-        // SAFETY: single-threaded heap with no surviving roots.
         unsafe {
             heap.collect_garbage(&[]);
         }
@@ -678,10 +593,6 @@ mod tests {
         );
     }
 
-    /// Payload spends the budget as soon as it is allocated: one buffer the
-    /// size of the whole allowance is due on its own, and every handle to a
-    /// shared buffer is charged in full (an overestimate), while a slice
-    /// charges only what it views.
     #[test]
     fn backing_storage_spends_the_budget() {
         let heap = BexHeap::new(vec![]);
@@ -698,8 +609,6 @@ mod tests {
         let mut tlab = Tlab::new_empty(heap.clone());
         let text = bex_str::BexStr::from("x".repeat(1 << 20));
         let whole = text.unshared_heap_bytes() as isize;
-        // Handles to half the budget's worth of 1 MiB text, each charged in
-        // full, plus a slice of each: not yet due.
         let copies = (MIN_FULL_BUDGET >> 20) / 2;
         for _ in 0..copies {
             tlab.alloc_string(text.clone());
@@ -713,9 +622,6 @@ mod tests {
         assert!(!heap.should_gc());
     }
 
-    /// A payload too small to settle on its own is settled when the TLAB
-    /// refills, when its owner asks, and when the TLAB is dropped. The TLAB
-    /// starts with a chunk, so the first allocation does not refill.
     #[test]
     fn small_payloads_settle_at_refill_on_request_and_on_drop() {
         let heap = BexHeap::new(vec![]);
@@ -732,7 +638,6 @@ mod tests {
         for _ in 0..32 {
             tlab.alloc_uint8array(vec![0; 10]);
         }
-        // The 33rd allocation refills, settling the 320 bytes with the slots.
         assert_eq!(
             heap.gc_budget().bytes_since_full_gc,
             slots + 1000 + (32 * size_of::<Object>()) as isize + 320
@@ -746,14 +651,11 @@ mod tests {
         );
     }
 
-    /// The budget after a full collection covers the survivors' payload, not
-    /// just their slots.
     #[test]
     fn the_budget_after_a_full_collection_includes_live_payload() {
         let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new_empty(heap.clone());
         let live = tlab.alloc_uint8array(vec![0; 16 * MIN_FULL_BUDGET]);
-        // SAFETY: single-threaded heap; `live` is the only root.
         unsafe {
             heap.collect_garbage(&[live]);
         }

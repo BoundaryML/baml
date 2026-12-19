@@ -11,22 +11,13 @@ import { SIGNUP } from '@/components/home/links';
 import { LANGS, SAMPLES } from './code';
 import { Start } from './start';
 
-// The /adopt page expands on the homepage's adoption paths. How BAML works is
-// its own page, /how-baml-works, linked from the contents.
-// The language picked anywhere on the page is the language everywhere on it.
-
-// ---------- one BAML function, called from every language ----------
-
-// The language picked anywhere on the page is the language everywhere on the page.
 const Lang = createContext<{ at: number; setAt: (i: number) => void }>({
   at: 0,
   setAt: () => {},
 });
 
-// Highlighted HTML for every sample, keyed by its source, made on the server by the page.
 const Html = createContext<Record<string, string>>({});
 
-/** The BAML lamb, at the size of the language logos, for the BAML file. */
 function Lamb() {
   return (
     <svg
@@ -42,7 +33,6 @@ function Lamb() {
   );
 }
 
-/** One file in the figure: its name, then its code. The figure draws the frame around both. */
 function Pane({
   children,
   file,
@@ -50,7 +40,6 @@ function Pane({
 }: {
   children: string;
   file: string;
-  // The language the file is in, for its logo; a BAML file gets the lamb.
   lang?: string;
 }) {
   const html = useContext(Html)[children];
@@ -80,8 +69,6 @@ const Sample = createContext<{ at: number; setAt: (i: number) => void }>({
   setAt: () => {},
 });
 
-/** The incremental route as one framed picture: what to try and your language along the top, the
- *  BAML function and the code that calls it side by side, and the one command along the bottom. */
 function Incremental() {
   const { at, setAt } = useContext(Lang);
   const picked = useContext(Sample);
@@ -130,11 +117,8 @@ function Incremental() {
   );
 }
 
-// ---------- the guide, with the recommended route first ----------
-
 type Step = { body: ReactNode; code?: string };
 
-/** Boundary Cloud early access brings hyperobservability to production. */
 function EarlyAccess({ children }: { children: ReactNode }) {
   return (
     <a
@@ -148,8 +132,6 @@ function EarlyAccess({ children }: { children: ReactNode }) {
   );
 }
 
-/** What BAML costs and where its recordings go, as three plain rows: the same for every route that
- *  runs BAML. */
 function Facts() {
   const rows: [string, ReactNode][] = [
     ['Open source', 'Apache 2.0'],
@@ -173,14 +155,11 @@ function Facts() {
 
 const ROUTES: {
   id: string;
-  // A route can show one picture in place of steps.
   figure?: ReactNode;
-  // Shows the open source, local and production rows under the route's text.
   facts?: boolean;
   steps: Step[];
   title: string;
   recommended?: boolean;
-  // Why we'd hold off, or what to know first, under its own label.
   warning?: { label: string; text: ReactNode };
   when: string;
 }[] = [
@@ -281,7 +260,6 @@ function Route({ r }: { r: (typeof ROUTES)[number] }) {
   );
 }
 
-/** The adoption paths and their server-highlighted code samples. */
 export function AdoptGuide({ html }: { html: Record<string, string> }) {
   const [at, setAt] = usePinnedLang();
   const [sample, setSample] = useState(0);
@@ -315,7 +293,6 @@ export function AdoptGuide({ html }: { html: Record<string, string> }) {
                         {String(i + 1).padStart(2, '0')}
                       </span>
                       <span className="flex-1">{item.label}</span>
-                      {/* A section below gets ↓; the separate How BAML works page gets →. */}
                       <span
                         aria-hidden
                         className={`text-muted transition-[translate] ${item.href.startsWith('/') ? 'group-hover:translate-x-0.5' : 'group-hover:translate-y-0.5'}`}

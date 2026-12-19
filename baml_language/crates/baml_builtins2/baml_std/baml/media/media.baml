@@ -1,34 +1,10 @@
-/// Content a model can see or hear: an image, audio clip, video clip, PDF, or
-/// any class of yours that holds the same fields.
-///
-/// A value holds any non-empty subset of a URL, raw bytes and base64 text. A
-/// form it lacks is built from one it has the first time it is asked for, and
-/// kept: `bytes()` and `base64()` each compute at most once. The MIME type tells
-/// the modality (`image/...`, `audio/...`, `video/...`, `application/pdf`).
-///
-/// Implement it in the class body; the class declares the five fields.
 interface Media requires reflect.AnyClass {
-    /// The URL the content lives at, if it has one.
     _url: string?,
-    /// The raw content, once known.
     _bytes: uint8array?,
-    /// The content as base64 text, once known.
     _base64: string?,
-    /// The MIME type, if known.
     _mime_type: string?,
-    /// The base name of the file the content was read from, if any.
     _name: string?,
 
-    /// Returns the raw content: the held bytes, else the base64 text decoded,
-    /// else the content fetched from the URL. The content is kept, and each
-    /// call returns its own copy.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the URL cannot be fetched or answers with an error status.
-    /// - `Timeout` if fetching the URL takes longer than 30 seconds.
-    /// - `InvalidArgument` if the base64 text is invalid, or the value holds
-    ///   no content at all.
     function bytes(self) -> uint8array
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
@@ -49,16 +25,9 @@ interface Media requires reflect.AnyClass {
                 made
             },
         );
-        // The kept array stays the value's own.
         kept.slice(0, kept.length())
     }
 
-    /// Returns the content as base64 text: the held text, else `bytes()`
-    /// encoded. The result is kept.
-    ///
-    /// # Throws
-    ///
-    /// As `bytes()`.
     function base64(self) -> string
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
@@ -75,14 +44,6 @@ interface Media requires reflect.AnyClass {
         )
     }
 
-    /// Fetches the content from the URL again, keeps it as the bytes, and drops
-    /// the base64 text built from the old content.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the URL cannot be fetched or answers with an error status.
-    /// - `Timeout` if fetching takes longer than 30 seconds.
-    /// - `InvalidArgument` if the value has no URL.
     function refresh(self) -> void
         throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
     {
@@ -93,32 +54,23 @@ interface Media requires reflect.AnyClass {
         })
     }
 
-    /// Returns the URL, or `null` if the value was not built from one.
     function url(self) -> string? throws never {
         self._url
     }
 
-    /// Returns the MIME type, or `null` if not set.
     function mime_type(self) -> string? throws never {
         self._mime_type
     }
 
-    /// Returns the name, or `null` if it has none. A value built from a file is
-    /// named by the file's base name.
     function name(self) -> string? throws never {
         self._name
     }
 
-    /// Returns the MIME type the content has: the one set, else the one its URL
-    /// or name implies by its extension, else `application/octet-stream`. The
-    /// media classes fall back to their own default (`image/png` for an image).
     function effective_mime_type(self) -> string throws never {
         self._mime_type ?? mime_for(self._url ?? self._name ?? "", "application/octet-stream")
     }
 }
 
-/// The content at `url`. A `data:` URL is decoded in place; any other URL is
-/// fetched with a 30 second deadline.
 function _fetch(url: string?) -> uint8array
     throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 {
@@ -143,13 +95,6 @@ function _fetch(url: string?) -> uint8array
     response.bytes()
 }
 
-/// The MIME type that `source`, a file name or URL, implies by its extension,
-/// or `fallback` when the extension says nothing. A URL's query and fragment
-/// are not part of its extension. Containers that hold audio or video (webm,
-/// mp4, mkv) go by `fallback`: audio when it is an `audio/` type.
-///
-/// Host media constructors run without the engine and keep a copy of this
-/// table, `mime_for` in `crates/bex_vm_types/src/media.rs`; change both.
 function mime_for(source: string, fallback: string) -> string throws never {
     let path = source;
     if (source.includes("://")) {
@@ -187,7 +132,6 @@ function mime_for(source: string, fallback: string) -> string throws never {
             }
         },
         "mov" => "video/quicktime",
-        // Bedrock expects audio/mp4 for m4a-style input.
         "mp4" => {
             if (audio) {
                 "audio/mp4"
@@ -208,7 +152,6 @@ function mime_for(source: string, fallback: string) -> string throws never {
     }
 }
 
-/// The last segment of `path`, or `null` when it has none.
 function _file_name(path: string) -> string? throws never {
     let trimmed = path;
     while (trimmed.length() > 1 && trimmed.ends_with("/")) {
@@ -225,9 +168,6 @@ function _file_name(path: string) -> string? throws never {
     base
 }
 
-/// The MIME types are equal, and either both have a URL and the URLs are
-/// equal, or neither has a URL and the content is equal. Nothing is fetched;
-/// the name is not compared.
 function _same(a: Media, b: Media) -> bool throws never {
     if (a._mime_type != b._mime_type) {
         return false;
@@ -243,13 +183,11 @@ function _same(a: Media, b: Media) -> bool throws never {
     }
     let a_bytes = _held_bytes(a);
     if (a_bytes == null && _held_bytes(b) == null) {
-        // Neither decodes: base64 text that is not valid is compared as text.
         return a._base64 == b._base64;
     }
     a_bytes == _held_bytes(b)
 }
 
-/// Hashes what `_same` compares: the URL if there is one, else the content.
 function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
     if let url: string = m._url {
         state.write(url.to_utf8());
@@ -262,8 +200,6 @@ function _hash(m: Media, state: root.hash.Hasher) -> void throws never {
     }
 }
 
-/// The content without fetching: the held bytes, else the base64 text decoded.
-/// `null` when neither is held or the text is not valid base64.
 function _held_bytes(m: Media) -> uint8array? throws never {
     if let held: uint8array = m._bytes {
         return held;
@@ -276,10 +212,6 @@ function _held_bytes(m: Media) -> uint8array? throws never {
     null
 }
 
-/// The JSON form of `m`, a media value of `kind` (`image`, `audio`, `video` or
-/// `pdf`): `{"kind", "source", "value", "mime"}`, and `"name"` when it has one.
-/// `source` is `url` when it has a URL, whose text is `value`; else `base64`,
-/// with the content as base64 text (empty when it holds none).
 function _to_json(m: Media, kind: string) -> root.json.json throws never {
     let out: map<string, root.json.json> = map {};
     out["kind"] = kind;
@@ -303,8 +235,6 @@ function _to_json(m: Media, kind: string) -> root.json.json throws never {
     out
 }
 
-/// What a JSON media object of `kind` holds. `name` is kept only for base64
-/// content: a URL is not a file.
 class _Envelope {
     url: string?,
     base64: string?,
@@ -312,10 +242,6 @@ class _Envelope {
     name: string?,
 }
 
-/// Reads the JSON form `_to_json` writes, for a value of `kind`. `inline` is
-/// another spelling of the `base64` source; a `file` source is refused, since
-/// reading a path out of data would let any JSON name a file to read. A key
-/// that is not a string reads as absent.
 function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.json.DecodeError {
     let object = match (j) {
         let object: map<string, root.json.json> => object,
@@ -382,10 +308,6 @@ function _from_json(j: root.json.json, kind: string) -> _Envelope throws root.js
     }
 }
 
-/// A PDF document value.
-///
-/// Backed by a URL or by base64-encoded content. A file is read when the
-/// value is built from it: the value holds its content, never its path.
 class Pdf {
     _url: string?,
     _bytes: uint8array?,
@@ -430,8 +352,6 @@ class Pdf {
         }
     }
 
-    /// Creates a `Pdf` value that refers to `url`; nothing is fetched until
-    /// the content is asked for. The MIME type defaults to `application/pdf`.
     function from_url(url: string, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: url,
@@ -442,8 +362,6 @@ class Pdf {
         }
     }
 
-    /// Creates a `Pdf` value from base64-encoded content. The text is not
-    /// checked until the bytes are asked for.
     function from_base64(base64: string, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: null,
@@ -454,7 +372,6 @@ class Pdf {
         }
     }
 
-    /// Creates a `Pdf` value from raw content.
     function from_bytes(bytes: uint8array, mime_type: string?) -> pdf throws never {
         Pdf {
             _url: null,
@@ -465,15 +382,6 @@ class Pdf {
         }
     }
 
-    /// Creates a `Pdf` value from the content of a local file, which is
-    /// read now. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the file cannot be opened or read.
-    /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
-    ///   cannot be opened is `Io`.
     function from_file(file: string, mime_type: string?) -> pdf
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -489,9 +397,6 @@ class Pdf {
         }
     }
 
-    /// Creates a `Pdf` value from base64-encoded content that was read
-    /// from `file`. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
     function from_file_content(file: string, base64: string, mime_type: string?) -> pdf
         throws never
     {
@@ -505,18 +410,11 @@ class Pdf {
         }
     }
 
-    /// Returns the MIME type that `source`, a file name or URL, implies for
-    /// a PDF: by its extension, or `application/pdf` when the extension says
-    /// nothing. A URL's query and fragment are not part of its extension.
     function infer_mime_type(source: string) -> string throws never {
         mime_for(source, "application/pdf")
     }
 }
 
-/// An audio clip value.
-///
-/// Backed by a URL or by base64-encoded content. A file is read when the
-/// value is built from it: the value holds its content, never its path.
 class Audio {
     _url: string?,
     _bytes: uint8array?,
@@ -561,8 +459,6 @@ class Audio {
         }
     }
 
-    /// Creates an `Audio` value that refers to `url`; nothing is fetched until
-    /// the content is asked for.
     function from_url(url: string, mime_type: string?) -> audio throws never {
         Audio {
             _url: url,
@@ -573,8 +469,6 @@ class Audio {
         }
     }
 
-    /// Creates an `Audio` value from base64-encoded content. The text is not
-    /// checked until the bytes are asked for.
     function from_base64(base64: string, mime_type: string?) -> audio throws never {
         Audio {
             _url: null,
@@ -585,7 +479,6 @@ class Audio {
         }
     }
 
-    /// Creates an `Audio` value from raw content.
     function from_bytes(bytes: uint8array, mime_type: string?) -> audio throws never {
         Audio {
             _url: null,
@@ -596,15 +489,6 @@ class Audio {
         }
     }
 
-    /// Creates an `Audio` value from the content of a local file, which is
-    /// read now. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the file cannot be opened or read.
-    /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
-    ///   cannot be opened is `Io`.
     function from_file(file: string, mime_type: string?) -> audio
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -620,9 +504,6 @@ class Audio {
         }
     }
 
-    /// Creates an `Audio` value from base64-encoded content that was read
-    /// from `file`. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
     function from_file_content(file: string, base64: string, mime_type: string?) -> audio
         throws never
     {
@@ -636,18 +517,11 @@ class Audio {
         }
     }
 
-    /// Returns the MIME type that `source`, a file name or URL, implies for
-    /// an audio clip: by its extension, or `audio/mpeg` when the extension says
-    /// nothing. A URL's query and fragment are not part of its extension.
     function infer_mime_type(source: string) -> string throws never {
         mime_for(source, "audio/mpeg")
     }
 }
 
-/// A video clip value.
-///
-/// Backed by a URL or by base64-encoded content. A file is read when the
-/// value is built from it: the value holds its content, never its path.
 class Video {
     _url: string?,
     _bytes: uint8array?,
@@ -692,8 +566,6 @@ class Video {
         }
     }
 
-    /// Creates a `Video` value that refers to `url`; nothing is fetched until
-    /// the content is asked for.
     function from_url(url: string, mime_type: string?) -> video throws never {
         Video {
             _url: url,
@@ -704,8 +576,6 @@ class Video {
         }
     }
 
-    /// Creates a `Video` value from base64-encoded content. The text is not
-    /// checked until the bytes are asked for.
     function from_base64(base64: string, mime_type: string?) -> video throws never {
         Video {
             _url: null,
@@ -716,7 +586,6 @@ class Video {
         }
     }
 
-    /// Creates a `Video` value from raw content.
     function from_bytes(bytes: uint8array, mime_type: string?) -> video throws never {
         Video {
             _url: null,
@@ -727,15 +596,6 @@ class Video {
         }
     }
 
-    /// Creates a `Video` value from the content of a local file, which is
-    /// read now. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the file cannot be opened or read.
-    /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
-    ///   cannot be opened is `Io`.
     function from_file(file: string, mime_type: string?) -> video
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -751,9 +611,6 @@ class Video {
         }
     }
 
-    /// Creates a `Video` value from base64-encoded content that was read
-    /// from `file`. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
     function from_file_content(file: string, base64: string, mime_type: string?) -> video
         throws never
     {
@@ -767,18 +624,11 @@ class Video {
         }
     }
 
-    /// Returns the MIME type that `source`, a file name or URL, implies for
-    /// a video clip: by its extension, or `video/mp4` when the extension says
-    /// nothing. A URL's query and fragment are not part of its extension.
     function infer_mime_type(source: string) -> string throws never {
         mime_for(source, "video/mp4")
     }
 }
 
-/// An image value.
-///
-/// Backed by a URL or by base64-encoded content. A file is read when the
-/// value is built from it: the value holds its content, never its path.
 class Image {
     _url: string?,
     _bytes: uint8array?,
@@ -823,8 +673,6 @@ class Image {
         }
     }
 
-    /// Creates an `Image` value that refers to `url`; nothing is fetched until
-    /// the content is asked for.
     function from_url(url: string, mime_type: string?) -> image throws never {
         Image {
             _url: url,
@@ -835,8 +683,6 @@ class Image {
         }
     }
 
-    /// Creates an `Image` value from base64-encoded content. The text is not
-    /// checked until the bytes are asked for.
     function from_base64(base64: string, mime_type: string?) -> image throws never {
         Image {
             _url: null,
@@ -847,7 +693,6 @@ class Image {
         }
     }
 
-    /// Creates an `Image` value from raw content.
     function from_bytes(bytes: uint8array, mime_type: string?) -> image throws never {
         Image {
             _url: null,
@@ -858,15 +703,6 @@ class Image {
         }
     }
 
-    /// Creates an `Image` value from the content of a local file, which is
-    /// read now. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
-    ///
-    /// # Throws
-    ///
-    /// - `Io` if the file cannot be opened or read.
-    /// - `InvalidArgument` only as `baml.fs.open` declares it: a path that
-    ///   cannot be opened is `Io`.
     function from_file(file: string, mime_type: string?) -> image
         throws root.errors.Io | root.errors.InvalidArgument
     {
@@ -882,9 +718,6 @@ class Image {
         }
     }
 
-    /// Creates an `Image` value from base64-encoded content that was read
-    /// from `file`. The value is named by the file's base name. Optionally
-    /// specify `mime_type`; otherwise it is inferred from the file's name.
     function from_file_content(file: string, base64: string, mime_type: string?) -> image
         throws never
     {
@@ -898,9 +731,6 @@ class Image {
         }
     }
 
-    /// Returns the MIME type that `source`, a file name or URL, implies for
-    /// an image: by its extension, or `image/png` when the extension says
-    /// nothing. A URL's query and fragment are not part of its extension.
     function infer_mime_type(source: string) -> string throws never {
         mime_for(source, "image/png")
     }

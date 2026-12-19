@@ -1,5 +1,3 @@
-//! FunctionResult - wraps the result of a BAML function call.
-
 use pyo3::{
     Py, PyResult, Python,
     prelude::pymethods,
@@ -8,9 +6,6 @@ use pyo3::{
 };
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
-/// Result of a BAML function call.
-///
-/// Contains the parsed Python object returned by the function.
 #[gen_stub_pyclass]
 #[pyclass]
 pub struct FunctionResult {
@@ -26,13 +21,11 @@ impl FunctionResult {
 #[gen_stub_pymethods]
 #[pymethods]
 impl FunctionResult {
-    /// Construct a FunctionResult from a Python value.
     #[new]
     pub fn py_new(value: Py<PyAny>) -> Self {
         Self { value }
     }
 
-    /// Get the result value.
     fn result(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(self.value.clone_ref(py))
     }

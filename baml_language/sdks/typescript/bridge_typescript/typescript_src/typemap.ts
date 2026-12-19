@@ -1,17 +1,6 @@
-// typemap.ts — runtime BamlTypeMap, the Node analog of
-// sdks/python/src/baml_bridge/typemap.py.
-//
-// Codegen emits `_typemap.ts` with `BamlTypeMap.fromLazyEntries({ classes,
-// enums, typeAliases })` where each entry is a resolver thunk over a statically
-// imported generated namespace, e.g. `() => __leaf_0.Resume`. Resolution happens
-// in the SDK's module scope (the runtime package can't resolve a
-// `baml_sdk/...` path). The root `index.ts` calls `setTypeMap(_TYPE_MAP)` at
-// import time; resolution is lazy and memoized on first lookup.
-
 import { BamlError } from './errors.js';
 import { registerProgramDescriptor } from './native.js';
 
-/** A deferred resolver for a generated class / enum / type alias. */
 export type LazyEntry = () => unknown;
 
 export class BamlTypeMap {
@@ -21,17 +10,7 @@ export class BamlTypeMap {
     private classCache = new Map<string, unknown>();
     private enumCache = new Map<string, unknown>();
     private aliasCache = new Map<string, unknown>();
-    // Reverse map (constructor or enum-object identity → FQN) for the encode path. Lazily
-    // built from the class/enum thunks on first `jsTypeToBamlType` call. The
-    // five stdlib media/stream wrappers encode via `instanceof` in proto.ts,
-    // so they don't need to be seeded here.
     private reverse: Map<unknown, string> | null = null;
-    // The embedded program descriptor (the program's declared surface, as the
-    // generator encoded it), or null for a typemap that declares no types.
-    // TypeScript never reads it: the bridge decodes it natively and encodes
-    // arguments against the types it declares. A typemap without one (bridge
-    // tests, call-by-name without a generated SDK) declares no types, and the
-    // bridge then takes each argument as the type its JavaScript value has.
     private _descriptor: string | null = null;
 
     static fromLazyEntries(args: {
@@ -48,7 +27,6 @@ export class BamlTypeMap {
         return m;
     }
 
-    /** The embedded program descriptor, or null when this typemap declares no types. */
     get descriptor(): string | null {
         return this._descriptor;
     }
@@ -87,11 +65,6 @@ export class BamlTypeMap {
         return this._resolve(fqn, this.aliasLazy, this.aliasCache, 'type alias');
     }
 
-    /**
-     * Reverse lookup for the encode path: given a value's constructor, return
-     * its BAML FQN, or "" if it is not a codegen-emitted class. Builds the
-     * reverse map lazily by resolving every class/enum thunk once.
-     */
     private ensureReverse(): void {
         if (this.reverse === null) {
             this.reverse = new Map();
@@ -99,20 +72,17 @@ export class BamlTypeMap {
                 try {
                     this.reverse.set(thunk(), fqn);
                 } catch {
-                    /* unresolvable entry — skip */
                 }
             }
             for (const [fqn, thunk] of this.enumLazy) {
                 try {
                     this.reverse.set(thunk(), fqn);
                 } catch {
-                    /* unresolvable entry — skip */
                 }
             }
         }
     }
 
-    /** Identity-only lookup for capture; never inspects application prototypes. */
     captureType(ctor: unknown): string {
         this.ensureReverse();
         return this.reverse!.get(ctor) ?? '';
@@ -137,8 +107,6 @@ export class BamlTypeMap {
 }
 
 let _TYPE_MAP = new BamlTypeMap();
-/** Install `m` as the runtime typemap and hand its program descriptor to the
- * bridge, which encodes every argument against the types it declares. */
 export function setTypeMap(m: BamlTypeMap): void {
     _TYPE_MAP = m;
     registerProgramDescriptor(m.descriptor);

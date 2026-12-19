@@ -1,4 +1,3 @@
-"""Real bridge executions; run with the generated function_calls SDK on PYTHONPATH."""
 
 import asyncio
 

@@ -1,29 +1,5 @@
-// The symbol layer: every addressable BAML stdlib symbol, flattened.
-//
-// The matrix used to be organized by container pair, which forced every
-// question into "what does this container's residue look like". Alignment is
-// really a question about *symbols* — does this BAML symbol have a TypeScript
-// counterpart — so symbols are the unit here, and grouping is something the
-// passes choose rather than something the data imposes.
-//
-// A symbol's `path` is structural (package, owner, member) while `display` is
-// how it is written in source. They differ wherever the stdlib backs a
-// primitive with a companion class: `["baml", "Uint8Array", "slice"]` is where
-// the method lives, `uint8array.slice` is what a user types.
-
-/// One step of a symbol path. Most steps are a plain name; a step that needs
-/// more structure than a name can carry — an impl's receiver-plus-interface,
-/// and later generic instantiations — is a node instead.
 type PathStep = string | ImplStep;
 
-/// The receiver side of an impl method: `implements baml.ops.Add for string`
-/// reaches `add` on `string` *through* `baml.ops.Add`, and neither half alone
-/// identifies it.
-/// The field is `iface` in BAML and `interface` on the wire. A struct literal
-/// naming a field `interface` does not parse, so a producer cannot build one —
-/// and `@alias` is excluded from JSON interchange by BEP-038. The conversion
-/// overrides below spell the key the format wants without the parser ever
-/// seeing it in literal position.
 class ImplStep {
     base: string,
     iface: string[],
@@ -56,11 +32,6 @@ class SignatureArg {
     ty: string,
 }
 
-/// A resolved signature. `args` are positional; `kwargs` are the
-/// default-valued parameters, which BAML makes named-only. `errors` is the
-/// effective throws contract — declared when written, inferred otherwise.
-/// Panics are deliberately absent: they are not part of the signature and are
-/// only sporadically documented.
 class SymbolSignature {
     display: string,
     generic_params: string[],
@@ -70,54 +41,22 @@ class SymbolSignature {
     errors: string,
 }
 
-/// How a symbol is reached. `free` is a namespace-level function, `method` and
-/// `static_method` are declared on a type, `impl_method` arrives through an
-/// interface impl, and `type`/`field`/`variant`/`assoc_type` are the
-/// non-callable surface.
-///
-/// `kind` is what the symbol *is*, as declared — `class`, `enum`, `interface`,
-/// `type`, `associated type`, `function`, `field`, `variant`. The two differ
-/// because reach and declaration are different questions: a `static_method` and
-/// a `method` are both `function`s.
-///
-/// A type alias and an associated type share the `type` keyword and nothing
-/// else. An alias names a type: `type json = …` says the name *is* that type,
-/// always. An associated type declares a slot each implementor fills, and the
-/// interface may offer a default for one — which is a fallback, not a
-/// definition. They are separate kinds carrying separate fields so that no
-/// reader has to know which meaning a shared field held.
 class BamlSymbol {
-    /// The export's own id for this declaration: stable across runs, unique
-    /// across the document, and what a judgement is recorded against.
     id: string,
-    /// The declaration an impl entry re-lists, when it has an id of its own.
-    /// Entries sharing one are the same code reached through different
-    /// receivers.
     declared_by: string?,
     symbol: PathStep[],
     display: string,
     kind: string,
     origin: string,
-    /// Declared type parameters, rendered as written (`T`, `T: baml.Comparable`).
     generics: string[],
-    /// The type a field is declared to hold, written `name: T`. Null for every
-    /// other kind.
     ty: string?,
-    /// What a type alias names, fully resolved. Null for every other kind.
     resolved: string?,
-    /// What an associated type falls back to when an implementor does not bind
-    /// it. Null for every other kind, and for the associated types — most of
-    /// them — that require a binding.
     default: string?,
     signature: SymbolSignature?,
     doc: string?,
-    /// The ids of the symbols this declaration names — see references.baml.
-    /// Filled after extraction, once the whole set is known.
     references: string[],
 }
 
-/// Containers are invariant, so a `string[]` is not a `PathStep[]` even though
-/// every element would be valid — the steps are built element-wise.
 function path_steps(qualified: string) -> PathStep[] {
     let steps: PathStep[] = [];
     for (let segment in qualified.split(".")) {
@@ -132,7 +71,6 @@ function member_steps(qualified: string, member: string) -> PathStep[] {
     steps
 }
 
-/// Type parameters as written, with their bounds when they have any.
 function declared_generics(generics: ExportGeneric[]?) -> string[] {
     let out: string[] = [];
     let declared: ExportGeneric[] = generics ?? [];
@@ -146,9 +84,6 @@ function declared_generics(generics: ExportGeneric[]?) -> string[] {
     out
 }
 
-/// A type reference that may be absent, normalized when it is not. The three
-/// places a declaration mentions a type — a field's annotation, an alias's
-/// target, an associated type's default — are each optional in the export.
 function normalize_optional_ty(ty: TyRef?) -> string? {
     let out: string? = null;
     if let present: TyRef = ty {
@@ -157,7 +92,6 @@ function normalize_optional_ty(ty: TyRef?) -> string? {
     out
 }
 
-/// `(self: T, …)` marks an instance method; anything else on a type is static.
 function origin_of_method(signature: ExportSignature?) -> string {
     if (is_static_member(signature)) {
         "static_method"
@@ -216,8 +150,6 @@ function symbol_signature(signature: ExportSignature?) -> SymbolSignature? {
         }
         let errors = normalize_ty_display(sig.throws_spec?.display ?? "never");
         let returns = normalize_ty_display(sig.returns?.display ?? "null");
-        // Rebuilt from the normalized parts rather than reusing the export's
-        // rendering, so the display and the structured fields cannot disagree.
         out
             = SymbolSignature {
                 display: render_symbol_signature(generics, args, kwargs, returns, errors),
@@ -231,10 +163,6 @@ function symbol_signature(signature: ExportSignature?) -> SymbolSignature? {
     out
 }
 
-/// Flattens a package export into its symbols: the types themselves, their
-/// members, namespace-level functions, and the methods impls contribute.
-/// Compiler-synthesized `$` names are dropped outright; everything else a user
-/// can reach is listed, since BAML has no visibility modifiers.
 function extract_symbols(doc: PackageExportDoc) -> BamlSymbol[] {
     let symbols: BamlSymbol[] = [];
     for (let item in doc.items) {
@@ -272,7 +200,6 @@ function extract_symbols(doc: PackageExportDoc) -> BamlSymbol[] {
                 declared_by: null,
                 symbol: owner_path,
                 display: owner_display,
-                // `type_alias` is spelled `type` in source.
                 kind: if (item.kind == "type_alias") {
                     "type"
                 } else {
@@ -281,7 +208,6 @@ function extract_symbols(doc: PackageExportDoc) -> BamlSymbol[] {
                 origin: "type",
                 generics: declared_generics(item.generics),
                 ty: null,
-                // Only an alias names a type; the other kinds declare one.
                 resolved: normalize_optional_ty(item.resolved),
                 default: null,
                 signature: null,
@@ -335,9 +261,6 @@ function extract_symbols(doc: PackageExportDoc) -> BamlSymbol[] {
             );
         }
 
-        // An interface's associated types are members of it: `Sortable` is a
-        // name plus a `SortError`, and hiding the second leaves the interface
-        // looking like it has only the methods.
         let assoc_types: ExportAssocType[] = item.assoc_types ?? [];
         for (let assoc in assoc_types) {
             symbols.push(
@@ -418,7 +341,6 @@ function extract_symbols(doc: PackageExportDoc) -> BamlSymbol[] {
     symbols
 }
 
-/// Dump the symbol layer for inspection.
 function dump_symbols(
     baml_surface_file: string = "tools/stdlib-matrix/data/baml_surface.json",
 ) -> BamlSymbol[] {

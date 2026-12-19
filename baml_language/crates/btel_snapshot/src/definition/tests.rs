@@ -65,7 +65,6 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// `Left { right: Right? }` and `Right { left: Left? }`, in the given order.
 fn left_right(left_first: bool) -> Vec<Declaration<Template<'static>>> {
     let (left, right) = if left_first { (0, 1) } else { (1, 0) };
     let mut members = vec![
@@ -89,8 +88,6 @@ fn a_group_hashes_the_same_in_any_order_it_is_found() {
     let found_left_first = group(&left_right(true));
     let found_right_first = group(&left_right(false));
     assert_eq!(id(&found_left_first), id(&found_right_first));
-    // Each class keeps its place: Left was first in one input, second in
-    // the other.
     assert_eq!(found_left_first[0].member, found_right_first[1].member);
     assert_eq!(found_left_first[1].member, found_right_first[0].member);
     assert_ne!(found_left_first[0].member, found_left_first[1].member);
@@ -141,12 +138,8 @@ fn different_definitions_hash_differently() {
     }
 }
 
-/// Members that only their references tell apart: every start has the
-/// same digest, and the smallest whole encoding decides.
 #[test]
 fn indistinguishable_members_hash_the_same_whichever_starts() {
-    // A cycle of three `Node { next: Node }`, the node at cycle position `k`
-    // handed over at `order[k]`.
     let ring = |order: [u32; 3]| {
         let mut members = vec![None, None, None];
         for k in 0..3 {
@@ -169,7 +162,6 @@ fn indistinguishable_members_hash_the_same_whichever_starts() {
         .map(|order| id(&group(&ring(order))))
         .collect();
     assert!(ids.windows(2).all(|pair| pair[0] == pair[1]), "{ids:?}");
-    // A different shape among equal members is a different group.
     let pair = vec![
         class(anonymous("Node"), vec![field("next", member(1))]),
         class(anonymous("Node"), vec![field("next", member(0))]),
@@ -313,11 +305,6 @@ fn a_definition_round_trips_with_its_metadata() {
     }
 }
 
-/// The ID depends on the definition alone: the same in every run and
-/// process, on every machine, and under every blob format version, which
-/// the ID does not cover. Changing these values changes every recorded
-/// definition's ID: that takes a new definition version
-/// (`hash::DEFINITION_PREFIX`), never only a new blob version.
 #[test]
 fn definition_ids_are_pinned() {
     let made = group(&left_right(true));
@@ -334,7 +321,6 @@ fn definition_ids_are_pinned() {
 const PINNED_LEFT_RIGHT: &str = "c6278ef0511ff9c8f84f9bd7eaad0f92";
 const PINNED_PERSON: &str = "2e6311ca9df8865f07a2f92fdc13b1b7";
 
-/// Metadata as a reader decodes it.
 fn read_meta(meta: &Meta) -> read::Meta {
     read::Meta {
         description: meta.description.clone(),
@@ -344,7 +330,6 @@ fn read_meta(meta: &Meta) -> read::Meta {
     }
 }
 
-/// A field type of a group of one, as its blob holds it.
 fn field_bytes(ty: &Template<'_>) -> Box<[u8]> {
     let mut out = Vec::new();
     btel_core::cas::encode::infallible(btel_core::cas::encode::encode_type(
@@ -357,8 +342,6 @@ fn field_bytes(ty: &Template<'_>) -> Box<[u8]> {
     out.into_boxed_slice()
 }
 
-/// A definition blob with no children whose content is `content`, with
-/// the ID it hashes to.
 fn sealed(content: &[u8]) -> Vec<u8> {
     let mut h = Hasher::new(HashDomain::Definitions);
     h.byte(RootTag::Definitions as u8);
@@ -386,14 +369,10 @@ fn a_tampered_definition_is_rejected() {
         Err(BlobError::IdMismatch { .. })
     ));
 
-    // `Lonely { me: Lonely }`, resealed with a member position past the
-    // group: invalid, though its ID matches.
     let lonely = group(&[class(anonymous("Lonely"), vec![field("me", member(0))])]);
     let header = 8 + 4 + 16 + 4 + 4 + 1;
     let content = &lonely[0].group.bytes()[header..];
     assert_eq!(sealed(content), lonely[0].group.bytes());
-    // After the position: the head's empty arguments, the field's
-    // metadata (three absent strings, no attributes) and its three flags.
     let at = content.len() - (4 + 4 + (3 + 4) + 3);
     let mut forged = content.to_vec();
     forged[at..at + 4].copy_from_slice(&7_u32.to_le_bytes());
@@ -403,9 +382,6 @@ fn a_tampered_definition_is_rejected() {
     ));
 }
 
-/// A capture naming `person` as a declaration and a type head, with
-/// `carried` saying which groups its stream carried already, or naming a
-/// class by its runtime tag when `person` is `None`.
 fn person_capture(
     pool: &SnapshotPool,
     tag: i64,
@@ -459,9 +435,6 @@ fn root_bytes(snapshot: &crate::Snapshot) -> Vec<u8> {
     bytes
 }
 
-/// The first capture of a stream to name a group carries it, before the
-/// capture's own blob; later ones name it by ID alone, and their blobs are
-/// the same. A stream's carried set is its own.
 #[test]
 fn a_stream_carries_a_group_once_and_names_it_after() {
     let _carrying = carrying();
@@ -507,8 +480,6 @@ fn a_stream_carries_a_group_once_and_names_it_after() {
     );
 }
 
-/// Tests that count what a stream carries hold this, because a possible loss
-/// makes every stream in the process carry again.
 fn carrying() -> std::sync::MutexGuard<'static, ()> {
     static CARRYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     CARRYING
@@ -516,9 +487,6 @@ fn carrying() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// After a writer may have lost a capture, a stream carries a group it
-/// carried before again, with its next capture that names it, and then names
-/// it by ID alone.
 #[test]
 fn a_possible_loss_makes_streams_carry_again() {
     let _carrying = carrying();
@@ -540,8 +508,6 @@ fn a_possible_loss_makes_streams_carry_again() {
     assert_eq!(blobs(), 1, "named by ID again");
 }
 
-/// A loss noticed in the middle of a capture waits for the stream's next
-/// capture: a capture never carries a group twice.
 #[test]
 fn a_possible_loss_waits_for_the_next_capture() {
     let _carrying = carrying();
@@ -570,9 +536,6 @@ fn a_possible_loss_waits_for_the_next_capture() {
     assert_eq!(next.blobs().len(), 2, "the next capture carries it again");
 }
 
-/// A capture holds a group once even when it carries it twice, here two
-/// classes with one definition through two carried sets: an upload must
-/// not repeat an ID.
 #[test]
 fn a_capture_holds_each_group_once() {
     let pool = SnapshotPool::unbounded(Limits::default());
@@ -596,9 +559,6 @@ fn a_capture_holds_each_group_once() {
     assert_ne!(ids[0], ids[1]);
 }
 
-/// A carried definition group is schema, not captured content: its blob
-/// counts no logical bytes, and the capture that names it counts what it
-/// would naming the class by tag.
 #[test]
 fn definition_groups_count_no_logical_bytes() {
     let _carrying = carrying();
@@ -618,8 +578,6 @@ fn definition_groups_count_no_logical_bytes() {
     );
 }
 
-/// A group carried for the first time brings the groups it names that the
-/// stream has not carried, each before the groups that name it.
 #[test]
 fn carrying_a_group_carries_what_it_names_first() {
     let _carrying = carrying();
@@ -665,8 +623,6 @@ fn carrying_a_group_carries_what_it_names_first() {
     assert_eq!(ids.len(), 2);
 }
 
-/// Classes that differ only in their runtime tags capture identically
-/// once they are named by their definitions, and not before.
 #[test]
 fn identical_runtime_classes_capture_identically() {
     let pool = SnapshotPool::unbounded(Limits::default());
@@ -685,12 +641,8 @@ fn identical_runtime_classes_capture_identically() {
     );
 }
 
-/// Members a group cannot tell apart get the same position, whichever was
-/// handed over first, so a definition that names one of them is the same
-/// in every process.
 #[test]
 fn indistinguishable_members_get_one_position_in_any_order() {
-    // `Node { next: Node }` twice, pointing at each other: either can start.
     let pair = || {
         vec![
             class(anonymous("Node"), vec![field("next", member(1))]),
@@ -699,9 +651,6 @@ fn indistinguishable_members_get_one_position_in_any_order() {
     };
     let made = group(&pair());
     assert_eq!((made[0].member, made[1].member), (0, 0));
-    // A ring of three identical nodes, handed over in each of the six
-    // orders: every member is at position 0, so a class that names any of
-    // them is the same definition.
     let ring = |order: [u32; 3]| {
         let mut members = vec![None, None, None];
         for k in 0..3 {
@@ -738,12 +687,10 @@ fn indistinguishable_members_get_one_position_in_any_order() {
         holders.windows(2).all(|pair| pair[0] == pair[1]),
         "{holders:?}"
     );
-    // Members that can be told apart keep distinct positions.
     let made = group(&left_right(true));
     assert_ne!(made[0].member, made[1].member);
 }
 
-/// A type leaf's hash input, piece by piece as the encoder gives it.
 struct Streaming<'h>(&'h mut Hasher, usize);
 impl btel_core::cas::encode::Sink for Streaming<'_> {
     type Error = std::convert::Infallible;
@@ -754,8 +701,6 @@ impl btel_core::cas::encode::Sink for Streaming<'_> {
     }
 }
 
-/// A leaf hashed in one call has the digest of hashing it piece by piece,
-/// which is how a reader checks it.
 #[test]
 fn type_leaves_hash_as_a_reader_checks_them() {
     let definition = group(&[class(anonymous("Person"), vec![])]).remove(0);
@@ -786,7 +731,6 @@ fn type_leaves_hash_as_a_reader_checks_them() {
             &mut sink,
         ));
         let len = sink.1;
-        // Twice: a type without parts is made once and remembered.
         for _ in 0..2 {
             let leaf = crate::hash::ty(&ty);
             assert_eq!(leaf.digest, streamed.finish(), "{ty:?}");

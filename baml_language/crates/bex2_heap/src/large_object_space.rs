@@ -1,13 +1,3 @@
-//! Non-moving, page-granular Large Object Space (LOS) for allocations strictly
-//! larger than [`LARGE_OBJECT_THRESHOLD`] (8 KiB).
-//!
-//! Large `ArrayStorageObject`, `MapEntriesObject`, `MapIndexObject`, and
-//! `BigIntObject` allocations live directly in OS-page-aligned extents inside
-//! `[large_object_base, large_object_end)` of [`crate::va_arena::HeapVaLayout`] and are NEVER
-//! copied by Minor or Major GC. Because LOS lives inside the same contiguous VA
-//! reservation as Nursery and Old-Gen, mutations into a 10 MiB LOS array use
-//! the exact same 512B card-table write barrier and scan only dirty 512B slices.
-
 use std::collections::BTreeMap;
 
 use crate::{
@@ -18,11 +8,8 @@ use crate::{
     va_arena::{HeapVaLayout, LosBacking},
 };
 
-/// Objects strictly larger than 8 KiB (1/4 of a 32 KiB Immix block) allocate
-/// directly in the non-moving Large Object Space.
 pub const LARGE_OBJECT_THRESHOLD: usize = 8 * 1024;
 
-/// Metadata for a single live Large Object Space allocation.
 #[derive(Clone, Copy, Debug)]
 pub struct LargeObjectEntry {
     pub start: usize,
@@ -32,16 +19,11 @@ pub struct LargeObjectEntry {
     pub is_noscan: bool,
 }
 
-/// Non-moving Large Object Space backed by a target-specific [`LosBacking`].
 pub struct LargeObjectSpace {
     backing: LosBacking,
-    /// Coalesced free VA extents (`start -> len`, all page-aligned, physical pages released).
     free_extents: BTreeMap<usize, usize>,
-    /// Live LOS objects keyed by object start address (`start -> LargeObjectEntry`).
     pub objects: BTreeMap<usize, LargeObjectEntry>,
-    /// Total `obj_size` bytes allocated in LOS since the last Major GC.
     pub bytes_allocated_since_major: usize,
-    /// Total live `obj_size` bytes in LOS after the last Major GC.
     pub live_bytes_after_major: usize,
 }
 
@@ -63,24 +45,16 @@ impl LargeObjectSpace {
         })
     }
 
-    /// Total byte size of currently live LOS objects.
     #[inline]
     pub fn total_live_bytes(&self) -> usize {
         self.objects.values().map(|e| e.obj_size).sum()
     }
 
-    /// Total mapped OS bytes currently owned by live LOS objects.
     #[inline]
     pub fn total_mapped_bytes(&self) -> usize {
         self.objects.values().map(|e| e.mapped_len).sum()
     }
 
-    /// Attempts to allocate a zero-initialized `size`-byte object (16B-aligned,
-    /// `> LARGE_OBJECT_THRESHOLD`) inside `[base, end)`, committing OS pages and clean
-    /// (`0xFF`) card-table entries.
-    ///
-    /// Returns `None` on size overflow or LOS virtual address exhaustion so
-    /// callers can run a Major GC and retry before failing.
     pub fn try_alloc(
         &mut self,
         size: usize,
@@ -94,7 +68,6 @@ impl LargeObjectSpace {
             return None;
         }
 
-        // First-fit search in coalesced `free_extents`.
         let found = self
             .free_extents
             .iter()
@@ -116,8 +89,6 @@ impl LargeObjectSpace {
         };
 
         cards.commit_for_heap_range(start, mapped_len, CARD_CLEAN);
-        // Ensure every byte of the newly allocated LOS object is zero-initialized
-        // (reused extents on macOS `MADV_FREE_REUSABLE` may retain stale non-zero bytes!).
         unsafe {
             std::ptr::write_bytes(start as *mut u8, 0, size);
         }
@@ -132,15 +103,11 @@ impl LargeObjectSpace {
                 is_noscan,
             },
         );
-        // Charge `mapped_len` (page-rounded footprint) rather than logical `size`
-        // so 64 KiB wasm pages do not undercount real linear-memory pressure by 4-8x.
         self.bytes_allocated_since_major =
             self.bytes_allocated_since_major.saturating_add(mapped_len);
         Some(start as *mut u8)
     }
 
-    /// Allocates a zero-initialized `size`-byte object (16B-aligned, `> LARGE_OBJECT_THRESHOLD`)
-    /// inside `[base, end)`, panicking if LOS virtual address space is exhausted.
     pub fn alloc(
         &mut self,
         size: usize,
@@ -154,7 +121,6 @@ impl LargeObjectSpace {
             })
     }
 
-    /// Returns the live [`LargeObjectEntry`] containing `addr`, if any.
     #[inline]
     pub fn entry_for_addr(&self, addr: usize) -> Option<&LargeObjectEntry> {
         let (_, entry) = self.objects.range(..=addr).next_back()?;
@@ -165,8 +131,6 @@ impl LargeObjectSpace {
         }
     }
 
-    /// Marks the LOS object starting at `start` during Major GC.
-    /// Returns `Some(is_noscan)` if newly marked, or `None` if already marked or absent.
     #[inline]
     pub fn mark_object(&mut self, _stw: &StwGuard<'_>, start: usize) -> Option<bool> {
         let entry = self.objects.get_mut(&start)?;
@@ -177,22 +141,18 @@ impl LargeObjectSpace {
         Some(entry.is_noscan)
     }
 
-    /// Clears all `marked` flags at the start of Major GC.
     pub fn clear_marks(&mut self, _stw: &StwGuard<'_>) {
         for entry in self.objects.values_mut() {
             entry.marked = false;
         }
     }
 
-    /// Releases a freed `(start, mapped_len)` extent back to `free_extents`
-    /// with coalescing and advises physical pages back to the OS.
     pub fn release_extent(&mut self, start: usize, mapped_len: usize, va: &HeapVaLayout) {
         va.va.release_physical_pages(start, mapped_len);
 
         let mut merged_start = start;
         let mut merged_len = mapped_len;
 
-        // Merge with immediate predecessor if contiguous.
         if let Some((&prev_start, &prev_len)) = self.free_extents.range(..start).next_back()
             && prev_start + prev_len == merged_start
         {
@@ -201,7 +161,6 @@ impl LargeObjectSpace {
             merged_len += prev_len;
         }
 
-        // Merge with immediate successor if contiguous.
         let merged_end = merged_start + merged_len;
         if let Some(&next_len) = self.free_extents.get(&merged_end) {
             self.free_extents.remove(&merged_end);
@@ -211,8 +170,6 @@ impl LargeObjectSpace {
         self.free_extents.insert(merged_start, merged_len);
     }
 
-    /// Sweeps all unmarked LOS objects during Major GC,
-    /// returning `(reclaimed_count, live_bytes)`.
     pub fn sweep_unmarked(
         &mut self,
         stw: &StwGuard<'_>,

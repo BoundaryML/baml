@@ -112,7 +112,6 @@ Job Title: "Senior Software Engineer`;
                 </motion.div>
               ) : (
                 <div className="absolute left-0 top-0 flex flex-col gap-3">
-                  {/* First response - Chain of thought */}
                   <motion.div
                     animate={{
                       opacity: 1,
@@ -137,7 +136,6 @@ Job Title: "Senior Software Engineer`;
                     />
                   </motion.div>
 
-                  {/* Second response - Returned object */}
                   <motion.div
                     animate={{
                       opacity: 1,

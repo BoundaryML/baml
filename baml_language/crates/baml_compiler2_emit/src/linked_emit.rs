@@ -1,12 +1,3 @@
-//! Salsa-free whole-program bytecode emission directly from
-//! [`baml_mir_linker::LinkedMirProgram`].
-//!
-//! Zero Salsa `db`, zero `baml_compiler2_hir*`, and zero `baml_linker` touch
-//! this module. 100% of bytecode instruction selection, stackification,
-//! superinstruction fusion, switch lowering, exception/shield tables, debug
-//! metadata, and MIR/emit invariant verification are shared with `emit_package`
-//! via [`crate::emit::EmitTarget`] and [`crate::emit::compile_mir_function_with`].
-
 use std::collections::{HashSet, VecDeque};
 
 use baml_base::{FileId, LangPackage, Name, Span};
@@ -46,15 +37,6 @@ use crate::{
     emit::{EmitBuffers, EmitTarget, InlineFrameInfo, compile_mir_function_with},
 };
 
-/// Emit a runnable [`bex_vm_types::Program`] directly from a linked (and
-/// optionally optimized) [`LinkedMirProgram`], with zero Salsa database,
-/// zero HIR/TIR queries, and zero `baml_linker` involvement.
-///
-/// # Errors
-///
-/// Returns [`LoweringError::Internal`] if a package's `.bmeta` interface blob
-/// fails artifact encoding, and [`LoweringError::RustNeedsNative`] if a package
-/// has Rust functions of its own.
 pub fn emit_linked_program(
     linked: &LinkedMirProgram,
     opt: OptLevel,
@@ -75,10 +57,6 @@ pub fn emit_linked_program(
     let layout = LinkedEmitLayout::build(linked, opt);
     let num_types = linked.type_defs.len();
 
-    // Phase 1: 100% lock-free parallel compilation of EVERY function across ALL
-    // packages using `rayon`. Provisional type operands live in `[0..num_types)`
-    // and fragment-local minted objects start at `objects_base = num_types`, so
-    // the two index spaces are disjoint by construction.
     let mut compiled_funcs: Vec<Option<CompiledLinkedFunc>> = linked
         .funcs
         .par_iter()
@@ -89,10 +67,6 @@ pub fn emit_linked_program(
         })
         .collect();
 
-    // Phase 2: Deterministic package-by-package assembly in `PackageIdx(0..P)`
-    // order. Each package's objects form one contiguous `Range<u32>` in
-    // `program.objects`: its type declarations first, then its compiled
-    // functions and their fragments.
     let mut program = Program::new();
     program.globals = vec![ConstValue::Null; layout.total_slots];
 
@@ -125,7 +99,6 @@ pub fn emit_linked_program(
 
         let pkg_start = u32::try_from(program.objects.len()).expect("object pool fits u32");
 
-        // 2a. Place this package's nominal type definitions.
         for td_raw in pkg.type_def_range.clone() {
             let td_idx = td_raw as usize;
             let (_, local_td) = &linked.type_defs[td_idx];
@@ -163,8 +136,6 @@ pub fn emit_linked_program(
             program.objects.push(object);
         }
 
-        // 2b. Place this package's compiled functions and their fragments,
-        // deduplicating `Object::GenericFunction` globally across the program.
         for fid_raw in pkg.func_range.clone() {
             let fid_idx = fid_raw as usize;
             let Some(CompiledLinkedFunc { function, fragment }) = compiled_funcs[fid_idx].take()
@@ -211,8 +182,6 @@ pub fn emit_linked_program(
         packages.push(program_pkg);
     }
 
-    // Phase 3: Rewrite provisional `ObjectIndex` operands and solve `SwitchTable`s
-    // in every compiled function and its fragment objects (including nested lambdas).
     for reloc in &func_relocations {
         let remap_object = |index: &mut ObjectIndex| {
             let raw = index.raw();
@@ -243,8 +212,6 @@ pub fn emit_linked_program(
         }
     }
 
-    // Phase 4: Rewrite ALL provisional `TypeHead`s in ALL objects in parallel
-    // to final `TypeHead::unresolved(TypeTag::of_static_index(abs))`.
     program.objects.0.par_iter_mut().for_each(|object| {
         let mut remap_head = |head: &mut TypeHead| {
             let td = head.operand().raw();
@@ -253,8 +220,6 @@ pub fn emit_linked_program(
         visit_object_heads_mut(object, &mut remap_head);
     });
 
-    // Phase 5: Backfill `Class::methods` + `cleanup` and `Interface::methods[].default`
-    // + `structural_default` using final `ObjectIndex`es.
     for (td_idx, (_, local_td)) in linked.type_defs.iter().enumerate() {
         match &local_td.decl {
             LocalTypeDecl::Class(cls) => {
@@ -318,8 +283,6 @@ pub fn emit_linked_program(
         }
     }
 
-    // Phase 6: Populate each package's `impl_rules` with final heads & object indices,
-    // then canonicalize.
     let final_head = |id: &TypeDefId| {
         TypeHead::unresolved(TypeTag::of_static_index(type_obj_map[id.as_usize()].raw()))
     };
@@ -382,13 +345,6 @@ pub fn emit_linked_program(
         package.canonicalize_impl_rules();
     }
 
-    // Phase 7: Populate `interface_blob` and BEP-085 `metadata` per package.
-    //
-    // `compilation_unit_hash` is derived strictly from this package's own
-    // interface digest (which already commits to its claimed identity, compiler
-    // version, and direct dependency interfaces), its claimed version and its own O0 `.bcu` module
-    // payload digest (+ `opt`) — preserving BEP-085 per-package isolation with
-    // zero whole-pool cloning.
     for (pkg, program_pkg) in linked.packages.iter().zip(packages.iter_mut()) {
         program_pkg.interface_blob = match pkg.kind {
             PackageKind::Language(_) => Vec::new(),
@@ -437,10 +393,6 @@ pub fn emit_linked_program(
 
     Ok(program)
 }
-
-// ============================================================================
-// Layout & Symbol Precomputation
-// ============================================================================
 
 struct LinkedEmitLayout {
     total_slots: usize,
@@ -508,9 +460,6 @@ impl EscapeOracle for LinkedEscapeOracle<'_> {
 
 impl LinkedEmitLayout {
     fn build(linked: &LinkedMirProgram, opt: OptLevel) -> Self {
-        // Precompute the P × P shortest edge-spelling matrix once (one BFS per
-        // source package) and precompute every function's identity & display
-        // name in parallel so no call site ever re-runs BFS or bound sorting.
         let edge_spellings = EdgeSpellingMatrix::build(linked);
         let (func_identities, func_display_names): (Vec<FunctionIdentity>, Vec<String>) = linked
             .funcs
@@ -534,7 +483,6 @@ impl LinkedEmitLayout {
             pkg_slot_bases.push(GlobalIndex::from_raw(slot_base));
             let mut globals_map: IndexMap<DeclPath, u32> = IndexMap::new();
 
-            // 1. Declared functions & interface bodies.
             for fid_raw in pkg.func_range.clone() {
                 let fid_idx = fid_raw as usize;
                 let (_, lf) = &linked.funcs[fid_idx];
@@ -551,7 +499,6 @@ impl LinkedEmitLayout {
                 globals_map.insert(decl_path, ordinal);
             }
 
-            // 2. Top-level `let`/`const` globals.
             for gid_raw in pkg.global_range.clone() {
                 let gid_idx = gid_raw as usize;
                 let (_, local_global) = &linked.globals[gid_idx];
@@ -566,7 +513,6 @@ impl LinkedEmitLayout {
                 globals_map.insert(path, ordinal);
             }
 
-            // 3. Tail slots: global initializer helpers, `$init`, and optional `test_init`.
             for &(init_fn_id, _) in &pkg.global_init_order {
                 let slot = total_slots;
                 total_slots += 1;
@@ -586,7 +532,6 @@ impl LinkedEmitLayout {
             pkg_globals.push(globals_map);
         }
 
-        // Locate well-known `baml` prelude functions once.
         let mut equals_driver = None;
         let mut deep_copy_func = None;
         if let Some(baml_pkg) = linked
@@ -608,8 +553,6 @@ impl LinkedEmitLayout {
             }
         }
 
-        // Precompute Salsa-free interprocedural escape summaries once when
-        // optimization is enabled (`opt != OptLevel::Zero`).
         let (builtin_effects, escape_summaries) = if opt == OptLevel::Zero {
             (Vec::new(), Vec::new())
         } else {
@@ -673,10 +616,6 @@ struct FuncRelocation {
     placed_frag_indices: Vec<usize>,
     frag_index_map: Vec<usize>,
 }
-
-// ============================================================================
-// Per-Function Parallel Compilation
-// ============================================================================
 
 fn compile_linked_func(
     linked: &LinkedMirProgram,
@@ -843,10 +782,6 @@ fn compile_linked_lambdas(
     }
     result
 }
-
-// ============================================================================
-// Salsa-Free `EmitTarget` Implementation
-// ============================================================================
 
 struct LinkedEmitTarget<'a> {
     linked: &'a LinkedMirProgram,
@@ -1109,10 +1044,6 @@ impl EmitTarget for LinkedEmitTarget<'_> {
     }
 }
 
-// ============================================================================
-// Provisional & Final Head Anchoring + Declaration Builders
-// ============================================================================
-
 fn provisional_head(id: TypeDefId) -> TypeHead {
     TypeHead::unresolved_operand(ObjectIndex::from_raw(id.as_usize()))
 }
@@ -1351,13 +1282,6 @@ fn attach_linked_function_metadata(mir: &MirFunction, is_stdlib: bool, compiled_
     });
 }
 
-// ============================================================================
-// Identities, DeclPaths, Edge Paths, and Display Renderers (100% Salsa-Free)
-// ============================================================================
-
-/// Precomputed `P × P` matrix of shortest edge paths between packages in
-/// `linked.packages`, breaking ties by edge name — mirrors
-/// `baml_compiler2_hir::package::edge_spelling` via one BFS per source package.
 struct EdgeSpellingMatrix {
     num_packages: usize,
     paths: Vec<Option<EdgePath>>,
@@ -1367,7 +1291,6 @@ impl EdgeSpellingMatrix {
     fn build(linked: &LinkedMirProgram) -> Self {
         let n = linked.packages.len();
         let mut paths = vec![None; n * n];
-        // Pre-sort each package's outgoing edges once.
         let sorted_edges: Vec<Vec<(Name, PackageIdx)>> = linked
             .packages
             .iter()

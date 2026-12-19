@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Summarize paired results and export collection timelines for trace viewers."""
 import argparse
 import collections
 import json
@@ -31,9 +30,6 @@ def main():
         timeline = []
         for cycle in profiled:
             profile = cycle['profile']
-            # End timestamps are sampled by the caller immediately after the
-            # collection returns. Reconstruct relative spans; do not pretend
-            # these are scheduler events or exact cross-thread timestamps.
             start_ms = cycle['at_seconds'] * 1000 - profile['total_ms']
             for phase in phases + ['park_wait', 'root_scan', 'holder_fixup', 'post_gc', 'pause', 'total']:
                 sums[phase + '_ms'] += profile[phase + '_ms']
@@ -42,9 +38,6 @@ def main():
             pos = start_ms
             durations = [(phase, profile[phase + '_ms'])
                          for phase in ['park_wait', 'root_scan'] + phases]
-            # The end snapshot and small instrumentation gaps are included in
-            # heap_total but excluded from the disjoint phase laps. Preserve
-            # that gap so later reconstructed spans are not shifted earlier.
             durations.append(('heap_unattributed', max(0, profile['heap_total_ms'] -
                                                        sum(profile[p + '_ms'] for p in phases))))
             durations += [(phase, profile[phase + '_ms']) for phase in ['holder_fixup', 'post_gc']]

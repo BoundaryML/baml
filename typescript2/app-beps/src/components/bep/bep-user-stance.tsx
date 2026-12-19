@@ -120,7 +120,6 @@ export function BepUserStance({
 
   return (
     <div className="flex items-center gap-2">
-      {/* Summary display */}
       {stanceSummary && stanceSummary.total > 0 && (
         <div className="flex items-center gap-1 text-sm text-muted-foreground">
           <Users className="h-3.5 w-3.5" />
@@ -134,7 +133,6 @@ export function BepUserStance({
         </div>
       )}
 
-      {/* Set stance button */}
       {!readOnly && userId && (
         <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
           <PopoverTrigger asChild>
@@ -208,7 +206,6 @@ export function BepUserStance({
         </Popover>
       )}
 
-      {/* History button */}
       {historicalStances && historicalStances.length > 0 && (
         <Button
           variant="ghost"
@@ -221,7 +218,6 @@ export function BepUserStance({
         </Button>
       )}
 
-      {/* History dialog */}
       <Dialog open={showHistoryDialog} onOpenChange={setShowHistoryDialog}>
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-hidden flex flex-col">
           <DialogHeader>
@@ -232,7 +228,6 @@ export function BepUserStance({
           </DialogHeader>
 
           <div className="flex-1 overflow-y-auto space-y-4 mt-4">
-            {/* Chart-like visualization */}
             {historicalStances && historicalStances.length > 0 && (
               <div className="space-y-3">
                 {historicalStances.map((version: {
@@ -294,7 +289,6 @@ export function BepUserStance({
               </div>
             )}
 
-            {/* Current version stances */}
             {versionStances && versionStances.length > 0 && (
               <div className="border-t pt-4 mt-4">
                 <h4 className="font-medium mb-3">

@@ -24,7 +24,6 @@ where
         map_ty: &'t Self,
         value: &'v crate::jsonish::Value<'s>,
     ) -> Option<ValueWithFlags<'s, 'v, 't, Self::Value, N>> {
-        // Only handle object values
         let crate::jsonish::Value::Object(obj, completion_state) = value else {
             return None;
         };
@@ -38,7 +37,6 @@ where
 
         flags.add_flag(Flag::ObjectToMap(Cow::Borrowed(value)));
 
-        // For empty objects, we can return immediately
         if obj.is_empty() {
             return Some(ValueWithFlags::new(
                 BamlMap {
@@ -54,11 +52,9 @@ where
         let value_ty = ctx.db.resolve(&map_ty.value).ok()?;
         let key_ty = ctx.db.resolve(&map_ty.key).ok()?;
 
-        // Try to cast all keys and values
         let items: IndexMap<Cow<'s, str>, BamlValueWithFlags<'s, 'v, 't, N>> = obj
             .iter()
             .map(|(key, value)| {
-                // Validate key against key type
                 let key_as_jsonish = crate::jsonish::Value::String(
                     key.clone().into_owned().into(),
                     crate::jsonish::CompletionState::Complete,
@@ -97,17 +93,10 @@ where
             .resolve(&target.value)
             .map_err(|ident| ctx.error_type_resolution(ident))?;
 
-        // TODO: Do we actually need to check the key type here in the coercion
-        // logic? Can the user pass a "type" here at runtime? Can we pass the wrong
-        // type from our own code or is this guaranteed to be a valid map key type?
-        // If we can determine that the type is always valid then we can get rid of
-        // this logic and skip the loops & allocs in the the union branch.
         match key_type {
-            // String, enum or just one literal string, OK.
             TyResolvedRef::String(_) | TyResolvedRef::Enum(_) | TyResolvedRef::LiteralString(_) => {
             }
 
-            // For unions we need to check if all the items are literal strings.
             TyResolvedRef::Union(sub_union) => {
                 let mut queue = VecDeque::from_iter(&sub_union.variants);
                 while let Some(item) = queue.pop_front() {
@@ -125,7 +114,6 @@ where
                 }
             }
 
-            // Key type not allowed.
             other => return Err(ctx.error_map_must_have_supported_key(&other)),
         }
 
@@ -143,25 +131,14 @@ where
                     ) {
                         Ok(Some(v)) => v,
                         Ok(None) => {
-                            // The value is incomplete and has no partial parse yet.
                             continue;
                         }
                         Err(e) => {
                             flags.add_flag(Flag::MapValueParseError(key.clone(), e));
-                            // Could not coerce value, nothing else to do here.
                             continue;
                         }
                     };
 
-                    // Keys are just strings but since we suport enums and literals
-                    // we have to check that the key we are reading is actually a
-                    // valid enum member or expected literal value. The coercion
-                    // logic already does that so we'll just coerce the key.
-                    //
-                    // TODO: Is it necessary to check that values match here? This
-                    // is also checked at `coerce_arg` in
-                    // baml-lib/baml-core/src/ir/ir_helpers/to_baml_arg.rs
-                    // TODO: Is it Ok that we assume keys are complete?
                     let key_as_jsonish = jsonish::Value::String(
                         key.clone().into_owned().into(),
                         CompletionState::Complete,
@@ -171,13 +148,8 @@ where
                             unreachable!("key_as_jsonish is defined to be complete");
                         }
                         Ok(Some(_)) => {
-                            // Both the value and the key were successfully
-                            // coerced, add the key to the map.
                             items.insert(key.clone(), coerced_value);
                         }
-                        // Couldn't coerce key, this is either not a valid enum
-                        // variant or it doesn't match any of the literal values
-                        // expected.
                         Err(e) => flags.add_flag(Flag::MapKeyParseError(idx, e)),
                     }
                 }
@@ -186,7 +158,6 @@ where
                 }
                 BamlMap { value: items }
             }
-            // TODO: first map in an array that matches
             _ => return Err(ctx.error_unexpected_type(target, value)),
         };
 

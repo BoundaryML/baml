@@ -2,13 +2,8 @@
 
 import { Beam, Card, Frame, Lamb, useBox } from './kit';
 
-// Version 1, "Languages and BAML", drawn with the parts from /diagram-styles so it can be shown in each
-// of that board's styles. The switcher picks the style; every color, border, radius, and font comes from
-// the .ds-theme-* class around it. Everything is drawn at once, and the only motion is the beam on the
-// line back to build.
 export const DIAGRAM_STYLES = [
   { id: 'midnight', name: 'Midnight' },
-  // Defined in app/(home)/styles/v3.css rather than on the /diagram-styles board: no frame, cards, or cells.
   { id: 'bare', name: 'No boxes' },
   { id: 'clover', name: 'Clover' },
   { id: 'terminal', name: 'Terminal' },
@@ -72,10 +67,8 @@ export function Commands({
   );
 }
 
-/** The line from Monitor back to Build, under the BAML row, with a beam running along it. */
 function Return() {
   const [ref, { h, w }] = useBox<HTMLDivElement>();
-  // Each station is the middle of its column; the corners are rounded to match the cards.
   const from = w * 0.875;
   const to = w * 0.125;
   const y = h / 2;

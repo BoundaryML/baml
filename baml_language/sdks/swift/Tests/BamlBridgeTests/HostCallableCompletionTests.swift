@@ -3,12 +3,7 @@ import XCTest
 
 @testable import BamlBridge
 
-/// How a host callable's call ends: which outcome each fault sends (ABI.md,
-/// "A callback has one completion channel"). Each case runs one invocation
-/// of a `BamlHostCallable` on a hand-built `BamlToHostCall`, as the engine
-/// would dispatch it, and reads the outcome it would complete with.
 final class HostCallableCompletionTests: XCTestCase {
-    /// `(int) -> string`, open throws.
     private let intToString = BamlTypeDescriptor.function(
         params: [BamlFunctionParamDescriptor(type: .int)],
         returns: .string,
@@ -46,7 +41,6 @@ final class HostCallableCompletionTests: XCTestCase {
         return raw
     }
 
-    /// `(int) -> string` whose body is `body`, given its decoded argument.
     private func callable(
         thrown: [BamlThrownSlot] = [],
         _ body: @escaping @Sendable (Int) async throws -> String
@@ -76,9 +70,6 @@ final class HostCallableCompletionTests: XCTestCase {
         XCTAssertEqual(value.stringValue, "got 5")
     }
 
-    /// Arguments that are not the ones the callable declares are the
-    /// bridge's fault, never the callable's: one positional argument too
-    /// many or too few, or an optional one it does not have.
     func testArgumentsOutsideTheSignatureAreABridgeFailure() async throws {
         let echo = callable { "\($0)" }
         assertBridgeFailure(
@@ -116,8 +107,6 @@ final class HostCallableCompletionTests: XCTestCase {
         assertBridgeFailure(await task.value, "cancelled before it ran")
     }
 
-    /// A handle the bridge cannot clone for the result is its own failure,
-    /// not a trap.
     func testAHandleThatCannotBeClonedIsABridgeFailure() async throws {
         let stale = BamlHandle(key: 0xDEAD_0001, handleType: .untaggedBexHeap)
         let callable = BamlHostCallable(
@@ -134,10 +123,6 @@ final class HostCallableCompletionTests: XCTestCase {
         assertBridgeFailure(await callable.invoke(try call(positional: [int(1)])), "handle_clone failed")
     }
 
-    /// A result nested deeper than the wire carries below the completion is
-    /// the bridge's failure; one level shallower crosses. A list of `Nest`
-    /// costs two messages a level and its innermost statement two more, so 48
-    /// levels nest 99 messages under the completion and 49 nest 101.
     func testAResultTooDeepForTheWireIsABridgeFailure() async throws {
         func returning(_ depth: Int) -> BamlHostCallable {
             BamlHostCallable(
@@ -159,17 +144,12 @@ final class HostCallableCompletionTests: XCTestCase {
             await returning(49).invoke(try call(positional: [int(1)])),
             "101 wire messages deep"
         )
-        // Past the encoder's own bound too: refused before it descends.
         assertBridgeFailure(
             await returning(60).invoke(try call(positional: [int(1)])),
             "more than 50 deep"
         )
     }
 
-    /// A thrown value is encoded against the declared throws type, not its
-    /// own Swift type: a `Box<String>` thrown under `throws Box<"a">` states
-    /// `Box<"a">`, which it inhabits; `Box<string>` would not fit (classes
-    /// are invariant).
     func testAThrownValueIsEncodedAgainstTheDeclaredThrowsType() async throws {
         let declared = BamlSlot<Box<String>>._classType("user.Box", BamlSlot<String>.literal("a"))
         let outcome = await callable(thrown: [BamlThrownSlot(declared)]) { _ in
@@ -182,7 +162,6 @@ final class HostCallableCompletionTests: XCTestCase {
         XCTAssertEqual(cls.typeArgs, [BamlTypeDescriptor.literal("a").raw])
     }
 
-    /// Under an open throws type the value states its own type.
     func testAThrownValueUnderAnOpenThrowsTypeStatesItsOwnType() async throws {
         let outcome = await callable { _ in throw BamlThrownValue(Box(value: "a")) }
             .invoke(try call(positional: [int(1)]))
@@ -192,9 +171,6 @@ final class HostCallableCompletionTests: XCTestCase {
         XCTAssertEqual(cls.typeArgs, [BamlTypeDescriptor.string.raw])
     }
 
-    /// A `BamlError` or `BamlPanic` from a nested BAML call goes back as the
-    /// value it carried, restated: a panic stays a panic whatever the
-    /// callable declares, which the engine decides from the value.
     func testAForwardedBamlErrorOrPanicIsThrownAsItsValue() async throws {
         var field = BamlBridge_Cffi_V1_BamlOutboundMapEntry()
         field.key = "message"
@@ -219,8 +195,6 @@ final class HostCallableCompletionTests: XCTestCase {
         }
     }
 
-    /// Restating keeps every container's exact type and drops the union
-    /// selection around a value.
     func testAForwardedValueIsRestatedWithTheTypesTheEngineGaveIt() throws {
         var items = BamlBridge_Cffi_V1_BamlValueList()
         items.itemType = BamlTypeDescriptor.literal("a").raw
@@ -247,8 +221,6 @@ final class HostCallableCompletionTests: XCTestCase {
         XCTAssertThrowsError(try restate(refused))
     }
 
-    /// A wrapper built host-side carries no BAML value: it is the callable's
-    /// own exception, like any other Swift error.
     func testAnErrorWithoutABamlValueIsRaised() async throws {
         struct Mine: Error {}
         for raised: any Error in [Mine(), BamlError(message: "host-built")] {
@@ -261,8 +233,6 @@ final class HostCallableCompletionTests: XCTestCase {
         }
     }
 
-    /// Swift spells a cancelled BAML call `CancellationError`; one let escape
-    /// a callable goes back as the `baml.panics.Cancelled` it stands for.
     func testACancellationErrorIsThrownAsTheCancelledPanic() async throws {
         let outcome = await callable { _ in throw CancellationError() }.invoke(try call(positional: [int(1)]))
         guard case .thrown(let value) = outcome, case .classTy(let type)? = value.valueType.ty else {
@@ -271,8 +241,6 @@ final class HostCallableCompletionTests: XCTestCase {
         XCTAssertEqual(type.name, "baml.panics.Cancelled")
     }
 
-    /// Engine handles and host values are numbered independently: equal
-    /// numbers in different key spaces are different handles.
     func testHandleIdentityIncludesItsKeySpace() {
         let host = BamlHandle(key: 0xDEAD_0002, handleType: .hostValueOpaque)
         let engine = BamlHandle(key: 0xDEAD_0002, handleType: .untaggedBexHeap)
@@ -282,9 +250,6 @@ final class HostCallableCompletionTests: XCTestCase {
     }
 }
 
-/// `"a"[] | "b"[]` and `Box<"a"> | Box<"b">` are two cases of one Swift type
-/// each; only the declared arm the engine selected says which case a value
-/// is, so a union decodes through its declared slot.
 final class LiteralUnionDecodeTests: XCTestCase {
     private func selecting(
         _ index: UInt32,
@@ -318,7 +283,6 @@ final class LiteralUnionDecodeTests: XCTestCase {
             as: slot
         )
         XCTAssertEqual(decoded, .t1(["b"]))
-        // Decoded, it re-encodes under the arm it came from.
         XCTAssertEqual(try decoded._bamlEncode(as: slot).raw.valueType, BamlTypeDescriptor.list(.literal("b")).raw)
     }
 
@@ -345,8 +309,6 @@ final class LiteralUnionDecodeTests: XCTestCase {
         XCTAssertEqual(decoded, .t0(Box(value: "a")))
     }
 
-    /// A merged leaf case (`"a" | "b"`, one `String` case) is selected by any
-    /// of its members.
     func testAMergedLeafCaseIsSelectedByEachOfItsMembers() throws {
         let slot = BamlSlots.union(
             BamlSlot<String>.oneOf(.literal("a"), .literal("b")),
@@ -362,14 +324,7 @@ final class LiteralUnionDecodeTests: XCTestCase {
     }
 }
 
-/// Lists, maps and classes nest at most `BamlValueNesting.maxDepth` deep in
-/// the encoder; whether a value within that crosses is the wire's exact
-/// measure, taken once it is built.
 final class ArgumentWireDepthTests: XCTestCase {
-    /// A `Nest` list costs two messages a level and its innermost statement
-    /// two more; an argument sits two messages below the request. So 48
-    /// levels nest 100 messages and cross, and 49 nest 102 and are refused as
-    /// the engine refuses an argument it cannot read.
     func testAnArgumentIsMeasuredExactly() throws {
         _ = try encodeCallArgs(
             [BamlArgument("value", Nest.nested(48), as: .own)],
@@ -389,16 +344,9 @@ final class ArgumentWireDepthTests: XCTestCase {
         }
     }
 
-    /// The measure is the engine's: a statement's own nesting counts, and a
-    /// scalar costs nothing.
     func testTheMeasureCountsStatementsAndPayloads() throws {
         XCTAssertEqual(BamlWireDepth.inbound(try 1._bamlEncode().raw), 0)
-        // `BamlTy` → `BamlTyList` → `BamlTy` → `BamlTyPrimitive` = 4, deeper
-        // than the empty list's 1.
         XCTAssertEqual(BamlWireDepth.inbound(try [Int]()._bamlEncode().raw), 4)
-        // `InboundMapValue` → `InboundMapEntry` → `InboundValue` (3) above a
-        // stated `int[]` (4), deeper than the `map<string, int[]>`
-        // statement (6).
         XCTAssertEqual(BamlWireDepth.inbound(try ["k": [1]]._bamlEncode().raw), 7)
     }
 }
@@ -420,7 +368,6 @@ private final class Flag: @unchecked Sendable {
     }
 }
 
-/// Hand-written stand-in for a generated generic class.
 private struct Box<T: BamlCodableValue>: BamlTyped, BamlDecodable, Equatable, Sendable {
     var value: T
 
@@ -441,14 +388,12 @@ private struct Box<T: BamlCodableValue>: BamlTyped, BamlDecodable, Equatable, Se
     }
 }
 
-/// A recursive alias of lists, shaped as sdkgen_swift emits one.
 private indirect enum Nest: BamlTyped, BamlLeafEncodable {
     case leaf
     case list([Nest])
 
     static var _bamlSlot: BamlSlot<Self> { ._leaf(.typeAlias("user.Nest")) }
 
-    /// Lists nested `depth` deep around a leaf.
     static func nested(_ depth: Int) -> Nest {
         (0..<depth).reduce(Nest.leaf) { inner, _ in .list([inner]) }
     }
@@ -461,8 +406,6 @@ private indirect enum Nest: BamlTyped, BamlLeafEncodable {
     }
 }
 
-/// Every send of a host key takes one reference to it; the engine's release,
-/// or the rollback of a send that never reached it, gives exactly those back.
 final class HostKeyReferenceTests: XCTestCase {
     private let registry = HostCallableRegistry.shared
 
@@ -475,8 +418,6 @@ final class HostKeyReferenceTests: XCTestCase {
         BamlArgument("value", handle, as: BamlSlots.optional(BamlSlot<BamlHandle>._leaf(.hostValue)))
     }
 
-    /// A key sent again takes one more reference, and stays registered until
-    /// the engine gives back every one; sent once it is gone, it is refused.
     func testAReceivedKeySentAgainStaysAliveAndBalanced() throws {
         let key = registerError()
         let received = BamlHandle(key: key, handleType: .hostValueOpaque)
@@ -489,12 +430,10 @@ final class HostKeyReferenceTests: XCTestCase {
         XCTAssertNil(registry.lookup(key))
         XCTAssertThrowsError(try received._bamlEncode(as: ._leaf(.hostValue)))
         XCTAssertEqual(registry.references(to: key), 0)
-        // A release of a key no longer registered is ignored.
         registry.release(key, count: 1)
         XCTAssertNil(registry.lookup(key))
     }
 
-    /// The engine gives back references by the count.
     func testAReleaseGivesBackItsCount() throws {
         let key = registerError()
         try registry.sendAgain(key)
@@ -505,9 +444,6 @@ final class HostKeyReferenceTests: XCTestCase {
         XCTAssertNil(registry.lookup(key))
     }
 
-    /// A release racing a send again either comes after the send's reference,
-    /// leaving the key registered, or refuses the send: never a send of a key
-    /// that is gone.
     func testAReleaseRacingASendAgainNeverLosesTheKey() {
         let registry = HostCallableRegistry.shared
         for _ in 0..<500 {
@@ -525,9 +461,6 @@ final class HostKeyReferenceTests: XCTestCase {
         }
     }
 
-    /// A call whose arguments are refused gives back exactly the references
-    /// its arguments took: a callable registered for it is gone, a key sent
-    /// again keeps the references held elsewhere.
     func testARolledBackCallGivesBackOnlyItsReferences() {
         let key = registerError()
         let held = BamlHandle(key: key, handleType: .hostValueOpaque)
@@ -550,9 +483,6 @@ final class HostKeyReferenceTests: XCTestCase {
         registry.release(key, count: 1)
     }
 
-    /// The engine rows an outbound value holds: each engine handle's, each
-    /// host value's pin (none when 0), each type value's live head. Only the
-    /// pins and live heads have no Swift owner.
     func testAnOutboundValueHoldsItsHostValuesPins() {
         func handle(_ key: UInt64, _ type: BamlBridge_Cffi_V1_BamlHandleType, pin: UInt64 = 0) -> BamlBridge_Cffi_V1_BamlOutboundValue {
             var value = BamlBridge_Cffi_V1_BamlOutboundValue()
@@ -583,7 +513,6 @@ final class HostKeyReferenceTests: XCTestCase {
         XCTAssertEqual(rows, ["pin 10", "handle 2", "pin 30", "type 40"])
     }
 
-    /// A pin is never a value.
     func testAPinDoesNotDecodeAsAHandle() {
         var value = BamlBridge_Cffi_V1_BamlOutboundValue()
         value.handleValue.key = 5

@@ -24,8 +24,6 @@ func marshalHostDispatch(t *testing.T, args ...*cffi.BamlToHostArg) []byte {
 	return payload
 }
 
-// cleanupCompletedHostError releases the registration a raised exception
-// carries, as the engine does when it drops the baml.errors.HostCallable.
 func cleanupCompletedHostError(payload []byte) {
 	var completion cffi.HostCallCompletion
 	if proto.Unmarshal(payload, &completion) != nil {
@@ -92,7 +90,6 @@ func TestHostCallableTransactionRollbackAndRuntimeReleaseAreExact(t *testing.T) 
 	if _, ok := lookupHostCallable(handle.Key); ok {
 		t.Fatal("runtime release did not remove callback")
 	}
-	// A release of a key no longer registered is ignored.
 	releaseHostValue(handle.Key, 1)
 }
 
@@ -200,9 +197,6 @@ func decodeCompletion(t *testing.T, payload []byte) *cffi.HostCallCompletion {
 	return &completion
 }
 
-// A dispatch the bridge could not carry out (an unknown key, arguments it
-// cannot decode) is the bridge's own failure, never an exception of the
-// callable's.
 func assertBridgeFailure(t *testing.T, payload []byte) {
 	t.Helper()
 	completion := decodeCompletion(t, payload)
@@ -218,8 +212,6 @@ func TestHostCallablePanicAndReturnedErrorCompleteOnce(t *testing.T) {
 	completed := make(chan bool, 3)
 	completeNativeHostCall = func(_ uint32, payload []byte) {
 		cleanupCompletedHostError(payload)
-		// Decoded here rather than through the test's helper: the hook runs
-		// on the callable's goroutine, which may not fail the test.
 		var completion cffi.HostCallCompletion
 		completed <- proto.Unmarshal(payload, &completion) == nil && completion.GetRaised() != nil
 	}
@@ -313,9 +305,6 @@ func TestRejectedHostDispatchReleasesEveryNativeHandleExactlyOnce(t *testing.T) 
 	}
 }
 
-// An error envelope owns the pins of the host values it carries, not their
-// keys: the keys stay registered until the engine gives them back, and a host
-// value the error carries stays the value that was sent.
 func TestFailureResultOwnsPinsNotHostKeys(t *testing.T) {
 	released := installOutboundReleaseRecorder(t)
 	baseline := registeredHostValueCount()

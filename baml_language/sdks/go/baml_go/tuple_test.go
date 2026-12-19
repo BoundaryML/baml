@@ -157,7 +157,7 @@ func outboundFloat(value float64) *cffi.BamlOutboundValue {
 
 func TestDynamicTuplesFindTheirRegisteredStructByCarriedType(t *testing.T) {
 	RegisterTuple[testFloatString]()
-	RegisterTuple[testFloatString]() // a second registration keeps the first
+	RegisterTuple[testFloatString]()
 	value := carriedTuple(floatStringTuple(), outboundFloat(1.5), outboundString("x"))
 	got, err := DecodeAs[any](value)
 	if err != nil || got != (testFloatString{Item0: 1.5, Item1: "x"}) {

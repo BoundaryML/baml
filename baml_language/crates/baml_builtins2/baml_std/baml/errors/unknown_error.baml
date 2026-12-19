@@ -1,10 +1,7 @@
-/// Universal wrapper for errors that do not implement a known capability channel.
 class UnknownError {
     data: unknown,
     message: string[],
 
-    /// Preserve a known `T`, recover a wrapped `T`, pass an existing
-    /// `UnknownError` through, or wrap an otherwise unknown value.
     function from<T>(data: unknown) -> T | UnknownError throws never {
         match (data) {
             let value: T => {
@@ -30,8 +27,6 @@ class UnknownError {
         }
     }
 
-    /// As with `from`, but append a breadcrumb while the value remains
-    /// unknown.
     function with_message<T>(data: unknown, message: string) -> T | UnknownError throws never {
         match (data) {
             let value: T => {

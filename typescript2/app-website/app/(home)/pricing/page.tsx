@@ -1,4 +1,3 @@
-// CONTENT PARITY: keep substantive copy in sync with content/pricing.md.
 import { SiAmazonwebservices, SiGooglecloud } from 'react-icons/si';
 import { VscAzure } from 'react-icons/vsc';
 import { section } from '@/components/home/analytics';

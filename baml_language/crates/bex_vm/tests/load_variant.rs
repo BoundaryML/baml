@@ -1,7 +1,3 @@
-//! `Status.X` compiles to one `LoadVariant` instead of a `LoadConst` of the
-//! variant index followed by `AllocVariant`, and evaluates to the enum's
-//! shared variant object, as `AllocVariant` did.
-
 use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
@@ -31,7 +27,6 @@ fn ops(function: &Function) -> Vec<OpCode> {
     result
 }
 
-/// Run `main` with the fast path on and off; both must agree.
 fn run(source: &str) -> i64 {
     let results = [true, false].map(|fast_path| {
         let program = compile_source(source);
@@ -98,7 +93,6 @@ fn variant_constants_load_in_one_instruction() {
 
 #[test]
 fn loaded_variants_compare_and_match_like_allocated_ones() {
-    // 2, 3, 1, 2, 3, 1, 2 in base 4.
     let expected = [2, 3, 1, 2, 3, 1, 2]
         .into_iter()
         .fold(0, |total, code| total * 4 + code);

@@ -1,4 +1,3 @@
-"""Stored dataclass fields and optional HTTP summaries for host capture."""
 
 import dataclasses
 import types
@@ -48,7 +47,6 @@ def _url(value):
     if len(value) > 65536:
         return {"$truncated": "bytes"}
     parts = urlsplit(value)
-    # HTTP summaries omit credentials, query parameters and fragments.
     return urlunsplit(
         (parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", "")
     )

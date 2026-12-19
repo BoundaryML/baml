@@ -1,5 +1,3 @@
-//! Target-neutral `.bamlvalue` parsing helpers.
-
 use std::io;
 
 use prost::Message;

@@ -1,6 +1,5 @@
 package main
 
-// Iterator is the pull protocol: Next returns the next item, or false when done.
 type Iterator[T any] interface {
 	Next() (T, bool)
 }
@@ -71,7 +70,6 @@ func reduce[T, A any](it Iterator[T], f func(A, T) A, init A) A {
 	}
 }
 
-// Window implements the iterator protocol itself.
 type Window struct {
 	values []int
 	pos    int

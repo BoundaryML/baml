@@ -1,7 +1,5 @@
 "use client";
 
-// The forms on a proposal's decisions and issues pages. Each submits to a server action in
-// actions.ts and, when refused, shows why and keeps what was typed.
 import { useActionState, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,7 +18,6 @@ function Refused({ state }: { state: FormState }) {
   );
 }
 
-/** The comment thread a decision or issue is being made from, quoted. */
 function Source({ id, quote }: { id?: string; quote?: string }) {
   if (!id) return null;
   return (
@@ -118,7 +115,6 @@ export function IssueForm({
   );
 }
 
-/** Resolving (with a resolution), reopening, or reassigning one issue. */
 export function IssueActions({
   action,
   issueId,
@@ -132,8 +128,6 @@ export function IssueActions({
 }) {
   const [state, submit, pending] = useActionState(action, {});
   const [mode, setMode] = useState<"none" | "resolve" | "assign">("none");
-  // Back to the buttons once a change is saved, so the issue's new state shows its actions; a
-  // refused change keeps its form open with what was typed.
   useEffect(() => {
     if (state.attempt && !state.error) setMode("none");
   }, [state.attempt, state.error]);
@@ -208,7 +202,6 @@ export function IssueActions({
   );
 }
 
-/** Deleting a decision or issue recorded by mistake, after confirming. */
 export function RemoveButton({ action, name, id, what }: { action: Action; name: string; id: string; what: string }) {
   const [state, submit, pending] = useActionState(action, {});
   return (

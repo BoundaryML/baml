@@ -1,4 +1,3 @@
-"""Host proxies for engine-held nominal BAML values."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ from .baml_py import BamlPyHandle
 
 
 class BamlRuntimeValue:
-    """Identity-preserving live value with explicit data projection."""
 
     __slots__ = ("_handle",)
 
@@ -69,20 +67,7 @@ class BamlRuntimeValue:
 
 
 class BamlOpaque:
-    """An instance of a standard-library class the runtime keeps to itself,
-    such as a compiled `reflect.Package`: a reference to the engine's
-    instance, with no fields to read and no public constructor.
 
-    Pass it back to BAML as you received it. Two references are equal when
-    they hold the same engine handle.
-
-    An instance of a generic class also holds the class's type arguments, in
-    the class's parameter order: what the engine says the instance is, which
-    an instance method binds the class's parameters from.
-    """
-
-    # sdkgen_python_pydantic2's `opaque_wrapper_member` escapes a generated
-    # method named like any of these members.
     __slots__ = ("_handle", "_key", "_type_args")
 
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
@@ -95,8 +80,6 @@ class BamlOpaque:
     def _from_wire(
         cls, handle: BamlPyHandle, key: int, type_args: Tuple[Any, ...] = ()
     ) -> Any:
-        """Wrap `handle`, the engine reference keyed `key` on the wire, an
-        instance at the class type arguments `type_args` (`BamlType`s)."""
         instance = object.__new__(cls)
         instance._handle = handle
         instance._key = key

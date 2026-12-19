@@ -7,8 +7,6 @@ description = "Native stdio host for the BAML language server: transport, admiss
 [lints]
 workspace = true
 
-# The playground engine runs in-process, so the host picks the TLS/crypto
-# provider for the runtime's HTTP stack (same shape as baml_cli's features).
 [features]
 default = [ "aws-crypto" ]
 aws-crypto = [
@@ -30,9 +28,6 @@ ring-crypto = [
   "sys_native/ring-crypto",
 ]
 native-tls = [ "reqwest/native-tls", "sys_native/native-tls" ]
-# Logs parking_lot deadlocks, for debugging a hung LSP. Off by default: Cargo
-# unifies features per build, so `deadlock_detection` would add its bookkeeping
-# to every parking_lot lock in baml-cli, not just the LSP's.
 deadlock-watchdog = [ "parking_lot/deadlock_detection" ]
 
 [dependencies]

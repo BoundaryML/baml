@@ -4,38 +4,26 @@ import { Pause, Play, RotateCcw } from 'lucide-react';
 import { type ComponentType, useEffect, useRef, useState } from 'react';
 import { useReducedMotion, useVisible } from '@/components/home/pinned';
 
-// A set of short animated scenes, as tabs, with the controls readers asked for on the pricing page:
-// each scene plays a step at a time while it's on screen, holds when done, then moves to the next
-// (a bar fills on the way) until the reader takes over. A click on the scene pauses or plays it;
-// the bar underneath has play/pause/replay, a dot per step to jump to, and the next scene's name
-// once the scene is done. Scenes draw themselves from `step`, so each one sets its own look.
-
 export type SceneDef = {
-  /** How many steps the scene plays. */
   steps: number;
   title: string;
   View: ComponentType<{ step: number }>;
 };
 
 const STEP_MS = 1300;
-// The pause before the next scene: one more bar, at half the steps' pace.
 const HOLD_MS = STEP_MS * 2;
 
-/** The scenes as tabs: they play in turn while on screen, and a click jumps to one. */
 export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const visible = useVisible(ref);
   const reduce = useReducedMotion();
   const [scene, setScene] = useState(0);
   const [step, setStep] = useState(0);
-  // Plays a scene once, then stops on it so it can be read; a click pauses or plays it.
   const [playing, setPlaying] = useState(true);
-  // Until the reader takes over (a pause, a step, a tab), a finished scene holds, then moves on.
   const [auto, setAuto] = useState(true);
   const current = SCENES[scene] ?? SCENES[0];
   const last = current.steps;
   const done = step >= last;
-  // A single scene is a plain animation: no tabs, no next, and it stops when done.
   const single = SCENES.length === 1;
 
   useEffect(() => {
@@ -65,7 +53,6 @@ export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
     setStep(reduce ? SCENES[i].steps : 0);
     setPlaying(true);
   };
-  // After the last scene, next is the first.
   const nextIndex = (scene + 1) % SCENES.length;
   const next = SCENES[nextIndex];
 
@@ -93,7 +80,6 @@ export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
           </button>
         ))}
       </div>
-      {/* A click anywhere on the scene pauses it, or plays it again. */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: the controls below do the same from the keyboard */}
       <div
         className="cursor-pointer"
@@ -124,7 +110,6 @@ export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
             <Play className="size-3.5" />
           )}
         </button>
-        {/* One dot a step: click one to jump there and stop. */}
         <div className="flex flex-1 items-center gap-1.5">
           {Array.from({ length: last }, (_, i) => (
             <button
@@ -144,7 +129,6 @@ export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
               type="button"
             />
           ))}
-          {/* One more bar, twice a step's length, that fills on the way to the next scene. */}
           {auto && !single && (
             <span className="relative h-1.5 flex-[2] overflow-hidden rounded-full bg-white/10">
               {done && playing && visible && (
@@ -162,7 +146,6 @@ export function ScenePlayer({ scenes: SCENES }: { scenes: SceneDef[] }) {
             </span>
           )}
         </div>
-        {/* Shown only once the scene is done, with the last bar; it keeps its room so nothing moves. */}
         <button
           aria-hidden={!done}
           className={`cursor-pointer whitespace-nowrap text-ink-2 transition-[opacity,color] duration-300 hover:text-head ${done ? '' : 'invisible opacity-0'} ${single ? 'hidden' : ''}`}

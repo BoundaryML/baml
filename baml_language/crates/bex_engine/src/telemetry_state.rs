@@ -1,4 +1,3 @@
-//! Resources exist only when engine telemetry is enabled.
 use std::sync::Arc;
 
 use bex_vm::{
@@ -9,8 +8,6 @@ use bex_vm::{
 pub(crate) struct EngineTelemetry {
     pub(super) clock: btel_clock::ClockRuntime,
     pub(super) policies: Arc<TelemetryPolicies>,
-    /// Serialized heap-free native recording, with a VM-safe fallback queue.
-    /// Raw header/body values are sanitized and permission-filtered on record.
     pub(super) network: Arc<sys_types::network::NetworkQueue>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) runtime: Arc<btel_processor::TelemetryRuntime>,
@@ -18,19 +15,14 @@ pub(crate) struct EngineTelemetry {
     pub(super) recording_id: Option<btel_recorder::RecordingId>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) delivery: Option<super::telemetry::RecordingDelivery>,
-    /// Where the host records how the process ends; `None` without a recording.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) process_exit: Option<Arc<btel_types::ProcessExitSlot>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) gc_function: std::sync::OnceLock<Option<btel_types::FunctionMetadata>>,
-    /// Where shutdown appends this engine's diagnostics row, when the host
-    /// asked for one at construction.
     #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
     pub(super) diagnostics_file: Option<std::path::PathBuf>,
 }
 
-/// No producer or snapshot is acquired while the heap is parked. Keeping the
-/// clock attached lets us publish the original pause timestamps afterwards.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct GcTelemetry(Option<TelemetryState>);
 
@@ -55,7 +47,6 @@ impl GcTelemetry {
         let (Some(state), Some(telemetry)) = (&mut self.0, telemetry) else {
             return;
         };
-        // Capture the end before metadata allocation, snapshots or publication.
         let completed_at = state.clock().read();
         telemetry.clock.validate(state.clock(), true);
         let Some(metadata) = telemetry
@@ -90,17 +81,12 @@ impl GcTelemetry {
         };
 
         let mut patch = ContextPatch::default();
-        // Every collection is a full one, which promotes each survivor
-        // straight to the survivor space. The level and promotion keys stay,
-        // with what a full collection always reports, so recorded telemetry
-        // keeps one schema.
         for (key, value) in [
             ("collection_level", ContextValue::String("major".into())),
             ("trigger", ContextValue::String(reason.into())),
         ] {
             patch.metadata.insert(key.into(), Some(value));
         }
-        // These are slots, including unused TLAB reservations, not object deaths.
         for (key, count) in [
             ("live_slots", stats.live_count),
             ("reclaimed_slots", stats.collected_count),
@@ -130,8 +116,6 @@ impl Drop for GcTelemetry {
 }
 impl EngineTelemetry {
     #[cfg(not(target_arch = "wasm32"))]
-    /// A heap-free recording producer makes native EOF/error visible even
-    /// while every BAML VM is idle. The queue serializes calls to this writer.
     pub(super) fn start_network_recording(&self) {
         use std::sync::Mutex;
 
@@ -158,7 +142,6 @@ impl EngineTelemetry {
                         state.complete_network_io(span, at, error.as_ref());
                     }
                     NetworkEventKind::Cancelled => {
-                        // SAFETY: owned cancellation contains no VM values.
                         unsafe {
                             state.close_network_span(
                                 span,
@@ -172,7 +155,6 @@ impl EngineTelemetry {
                     kind => {
                         state.network_event(span, at, kind);
                         if *kind == NetworkEventKind::Drop {
-                            // SAFETY: owned network metadata contains no VM values.
                             unsafe {
                                 state.close_network_span(
                                     span,

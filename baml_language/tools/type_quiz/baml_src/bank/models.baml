@@ -1,12 +1,3 @@
-// The naive models: intuitions a learner might arrive with, each a sparse
-// list of the rules where it disagrees with the spec. A case is a trap for a
-// model when replaying its derivation under the model flips the verdict.
-//
-// A model is trapped only in the directions it is wrong in. One that accepts
-// less than the spec (`spelling`) is trapped by compiling cases alone, one
-// that accepts more (`typescript`) by rejected cases alone, and one that
-// gets a variance backwards (`covariant`) by both.
-
 function is_numeric(ty: root.algebra.Ty) -> bool throws never {
     match (ty) {
         let p: root.algebra.Prim => match (p.kind) {
@@ -53,8 +44,6 @@ function positional_arity(ty: root.algebra.Ty) -> int? throws never {
     }
 }
 
-// ─── constant beliefs ────────────────────────────────────────────────────────
-
 function unrelated(left: root.algebra.Ty, right: root.algebra.Ty) -> root.algebra.Relation?
     throws never
 {
@@ -79,13 +68,6 @@ function equivalent(left: root.algebra.Ty, right: root.algebra.Ty) -> root.algeb
     root.algebra.Relation.Equiv
 }
 
-// ─── models ──────────────────────────────────────────────────────────────────
-
-/// Different spelling, different type, with the subtyping rules otherwise
-/// intact: a union of literals fits its concrete type but is not it, a
-/// union that lists a type beside extra members is strictly bigger than
-/// that type, and a reordering, a re-bracketing, an alias, or an unfolding
-/// of a recursive alias spells a different type.
 function spelling() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "spelling",
@@ -107,10 +89,6 @@ function spelling() -> root.algebra.Model throws never {
     }
 }
 
-/// Numbers are one type, containers and generics are covariant, parameters
-/// are bivariant, a function may take fewer positional parameters than
-/// expected, and optional parameters may be present or absent on either
-/// side.
 function typescript() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "typescript",
@@ -143,9 +121,6 @@ function typescript() -> root.algebra.Model throws never {
     }
 }
 
-/// Every constructor preserves subtyping, as arrays do in Java and as many
-/// people first assume of functions: a parameter position is covariant too,
-/// so contravariance never enters the picture.
 function covariant_everywhere() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "covariant",
@@ -158,8 +133,6 @@ function covariant_everywhere() -> root.algebra.Model throws never {
     }
 }
 
-/// An interface bound read as a type annotation: `S extends Base` is taken to
-/// mean `S` IS `Base`, so values pass in both directions.
 function bounds_are_types() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "bounds",
@@ -169,8 +142,6 @@ function bounds_are_types() -> root.algebra.Model throws never {
     }
 }
 
-/// Implementation read as a shape rather than a declaration: whatever fits
-/// the contract implements it, declared or not.
 function structural_implements() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "structural",
@@ -180,14 +151,6 @@ function structural_implements() -> root.algebra.Model throws never {
     }
 }
 
-/// A near miss read as the equivalence it resembles: the shape is taken for
-/// the answer and the members are never checked.
-///
-/// This is what the near misses are in the bank to catch. Without a model
-/// that falls for them they trap nobody, which the sampler reads as a case
-/// of no interest and serves less often than the equivalence beside it — and
-/// a shape that is mostly served in its compiling form is a shape that gives
-/// the answer away again.
 function shape_is_answer() -> root.algebra.Model throws never {
     root.algebra.Model {
         id: "shape",
@@ -197,8 +160,6 @@ function shape_is_answer() -> root.algebra.Model throws never {
     }
 }
 
-/// Either direction of a relation is accepted, as TypeScript's method
-/// parameters are.
 function bivariant(k: root.algebra.Knowledge) -> root.algebra.Knowledge throws never {
     match (k) {
         root.algebra.Relation.Sub => root.algebra.Relation.Equiv,

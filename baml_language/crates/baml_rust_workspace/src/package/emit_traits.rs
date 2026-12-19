@@ -1,5 +1,3 @@
-//! Writes the traits that people implement, and the starter code for them.
-
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
@@ -10,22 +8,14 @@ use super::{
 };
 use crate::ident::rust_ident;
 
-/// The module of the generated crate that has the traits.
 pub(super) const TRAITS_MODULE: &str = "impls";
 
-/// Writes the signatures of one trait.
 struct Signatures<'a> {
     syntax: &'a Syntax<'a>,
-    /// The Rust classes that the trait has a `type` line for.
     classes: Vec<(Ident, &'a ItemPath)>,
-    /// The Rust class that `Self` is.
     this: Option<&'a ItemPath>,
 }
 
-/// Each Rust class that a trait has to name, with the name of its `type` line.
-///
-/// `Package` has a line for a class in every trait that mentions it, and
-/// `link!` checks that they agree.
 pub(super) fn associated_types<'t>(
     path: &'t ItemPath,
     item: &'t Trait,
@@ -55,7 +45,6 @@ pub(super) fn associated_types<'t>(
     named
 }
 
-/// The Rust classes whose struct a signature with `ty` names.
 fn mentioned_classes<'t>(ty: &'t RustTy, out: &mut Vec<&'t ItemPath>) {
     match ty {
         RustTy::RustClass {
@@ -68,7 +57,6 @@ fn mentioned_classes<'t>(ty: &'t RustTy, out: &mut Vec<&'t ItemPath>) {
     }
 }
 
-/// `crate::impls::root::User`, where `krate` is the generated crate.
 pub(super) fn trait_path(krate: &TokenStream, path: &ItemPath) -> TokenStream {
     let root = rust_ident(TRAITS_MODULE);
     let modules = path.modules.iter().map(|module| rust_ident(module));
@@ -100,7 +88,6 @@ pub(super) fn emit_trait(
     let impls = rust_ident(TRAITS_MODULE);
     let types = classes.iter().map(|(name, class)| {
         let doc = format!(" The struct behind the Rust class `{}`.", class.dotted());
-        // A class without methods has no trait of its own.
         let methods = traits.contains_key(*class).then(|| {
             let methods = trait_path(&quote!(crate), class);
             quote!(+ #methods)
@@ -152,7 +139,6 @@ pub(super) fn emit_trait(
 }
 
 impl Signatures<'_> {
-    /// The signature in the trait, which accepts every way to return a value.
     fn declared(&self, function: &Function) -> TokenStream {
         let ret = self.result(function, |ty| {
             if ty.has_objects() || matches!(ty, RustTy::Tuple(_)) {
@@ -176,12 +162,10 @@ impl Signatures<'_> {
         quote!(#head -> #ret)
     }
 
-    /// The same as people write it, with one way to return the value.
     fn written(&self, function: &Function) -> TokenStream {
         let form = match function.mode {
             _ if function.ret.is_held_by_rust(self.syntax.types) => Form::Owned,
             Mode::Plain if function.takes_objects() => Form::Read("a"),
-            // There is no argument that the result could point into.
             Mode::Plain => Form::Read("static"),
             Mode::Writes | Mode::Async => Form::Held("s"),
         };
@@ -200,7 +184,6 @@ impl Signatures<'_> {
         quote!(#head -> #ret)
     }
 
-    /// The return type of a function that is not async.
     fn result(&self, function: &Function, ret: impl Fn(&RustTy) -> TokenStream) -> TokenStream {
         let ret = ret(&function.ret);
         if function.throws == RustTy::Never || function.mode == Mode::Async {
@@ -211,8 +194,6 @@ impl Signatures<'_> {
         quote!(#result<#ret, #throws>)
     }
 
-    /// Everything before the `->`. `returns_ref` names the lifetime of the
-    /// arguments, so that the result can refer to them.
     fn head(&self, function: &Function, keyword: &TokenStream, returns_ref: bool) -> TokenStream {
         let name = rust_ident(&function.name);
         let has_baml = function.mode != Mode::Plain;
@@ -259,7 +240,6 @@ impl Signatures<'_> {
         quote!(#keyword #name #lifetime(#this #baml #(#types)* #(#params)*))
     }
 
-    /// A type in a signature, where the package's own Rust classes have a name.
     fn plain(&self, ty: &RustTy, form: Form<'_>) -> TokenStream {
         match ty {
             RustTy::RustClass {
@@ -312,7 +292,6 @@ impl Signatures<'_> {
     }
 }
 
-/// One `impl` block with a `baml_todo!` in each function, for people to fill in.
 pub(super) fn starter_impl(
     syntax: &Syntax<'_>,
     path: &ItemPath,

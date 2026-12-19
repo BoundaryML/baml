@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Manage the BAML wrapper package version."""
 
 from __future__ import annotations
 

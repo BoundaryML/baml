@@ -48,26 +48,17 @@ import {
 } from './saves';
 import { type Chosen, Setup } from './setup';
 
-/** A sitting in progress: what the page keeps, and what follows from it. */
 interface Live {
   slot: number;
   session: number;
   full: boolean;
   knobs: Knobs;
   history: Taken[];
-  /**
-   * Always what `replay(knobs, history)` gives. It is carried rather than
-   * worked out again on every answer, and every change to `history` below
-   * carries the profile the engine returned with it; loading a save is the
-   * one place it is worked out from scratch.
-   */
   profile: Profile;
 }
 
-/** One program of a question: its files, laid out by the formatter. */
 type Shown = { name: string; source: string }[];
 
-/** The programs a prompt shows, in the order it shows them. */
 function shownOf(prompt: Prompt): Shown[] {
   const programs = [prompt.program];
   if (prompt.against != null) {
@@ -81,17 +72,12 @@ function shownOf(prompt: Prompt): Shown[] {
   );
 }
 
-/**
- * What each program is called when there are two to tell apart. A lone
- * program needs no name: nothing has to be said to refer to it.
- */
 const LABELS = ['First', 'Second'];
 
 function labelOf(at: number, count: number): string | null {
   return count > 1 ? (LABELS[at] ?? `Program ${at + 1}`) : null;
 }
 
-/** Where the page has got to. */
 type Phase =
   | { kind: 'home' }
   | { kind: 'setup'; slot: number }
@@ -118,16 +104,6 @@ type Phase =
 
 type Posed = Extract<Phase, { kind: 'asking' | 'why' | 'revealed' }>;
 
-/**
- * Whether an answer is one with anything to explain.
- *
- * A program the compiler accepts breaks no rule, and the rules it does not
- * break are not a reason: asking why it compiles gets the learner restating
- * the program. What has a reason is a rejection — one rule, named, that the
- * program runs into — so that is what is asked for, on the one program that
- * was rejected and on the one of two the learner says fails. Holding back has
- * nothing to explain by definition.
- */
 function asksWhy(said: Said, programs: number): boolean {
   if (said === 'unsure') {
     return false;
@@ -135,18 +111,12 @@ function asksWhy(said: Said, programs: number): boolean {
   return programs > 1 || said === 'rejected';
 }
 
-/** The program the learner's answer says the compiler rejects. */
 function failingOne(said: Said): string {
   return said === 'first' ? 'second' : 'first';
 }
 
 const storage = storageOf();
 
-/**
- * The session a new sitting is drawn from. `?session=N` fixes it, so a
- * sitting can be asked for again exactly: the same session and the same
- * answers ask the same questions in the same order.
- */
 function newSession(): number {
   const asked = new URLSearchParams(window.location.search).get('session');
   const given = asked === null ? Number.NaN : Number(asked);
@@ -158,8 +128,6 @@ function newSession(): number {
 function savedAnswer(kept: Taken): SavedAnswer {
   const { said } = kept.given;
   if (!isSaid(said)) {
-    // Every answer the page keeps was built from a `Said`, so this cannot
-    // happen; it is checked rather than cast.
     throw new Error(`an answer the page never offered: ${said}`);
   }
   return {
@@ -183,7 +151,6 @@ function saveOf(live: Live): Save {
   };
 }
 
-/** What a save holds, as the engine takes it. */
 function heldBy(save: Save): { knobs: Knobs; history: Taken[] } {
   return {
     history: save.answers.map((a) =>
@@ -209,7 +176,6 @@ function fromSave(slot: number, save: Save): Live {
   };
 }
 
-/** The phase a sitting is in given its answers so far: the next case, or the end. */
 function advance(live: Live): Phase {
   const standing = standingOf(live.profile, live.knobs);
   if (standing.why !== Why.Continue) {
@@ -238,17 +204,6 @@ function download(name: string, json: string): void {
   URL.revokeObjectURL(url);
 }
 
-/**
- * Where a case's reasoning stands with its marker.
- *
- * The judge is the marker whenever there is one to ask, so `asking` is where
- * a case with a key and a reason begins; `by hand` is what is left when there
- * is no judge, and `nothing` is a case with no reasoning to mark at all. A
- * learner who has set a key is never asked to mark their own reasoning:
- * marking is the thing they set it to have done. Holding the grade inside the
- * judged state rather than beside it keeps a mark without a judgement, or a
- * judgement still in flight, unrepresentable.
- */
 type Judging =
   | { kind: 'asking' }
   | { kind: 'judged'; grade: Grade; mark: string }
@@ -256,14 +211,6 @@ type Judging =
   | { kind: 'by hand' }
   | { kind: 'nothing' };
 
-/**
- * Where a reveal starts: who is to mark this case, if anyone.
- *
- * A reason is the whole condition. Only a sitting that asks why can produce
- * one, so there is nothing to check about the sitting here: a case with a
- * reason has one to mark, and a case without has nothing to mark whatever
- * mode it was answered in.
- */
 function marker(judge: JudgeSettings, reasoning: string): Judging {
   if (reasoning.trim() === '') {
     return { kind: 'nothing' };
@@ -284,16 +231,11 @@ function Reveal({
   onKeep: (mark: string, markedBy?: string) => void;
   onLeave: () => void;
 }) {
-  // The shared claims only, and only when there is more than one program to
-  // share them: with one, they were shown under it.
   const shared = revealed.programs.length > 1 ? revealed.shared : [];
   const [judge] = useState(loadJudge);
   const [judging, setJudging] = useState<Judging>(() =>
     marker(judge, reasoning),
   );
-  // Asked from an effect rather than during the render that reaches
-  // `asking`, so a second render — which is every render in development —
-  // cannot spend the key twice on one case.
   const asked = useRef(false);
   useEffect(() => {
     if (judging.kind !== 'asking' || asked.current) {
@@ -303,7 +245,6 @@ function Reveal({
     const ask = async () => {
       try {
         const judged = await judgeReasoning(judge, revealed, said, reasoning);
-        // Only if the learner has not moved on in the meantime.
         setJudging((was) => {
           if (was.kind !== 'asking') {
             return was;
@@ -398,11 +339,6 @@ function Reveal({
   );
 }
 
-/**
- * A program's verdict as the reveal shows it. With one program there is
- * nothing to hold apart, so everything it turns on sits under it; with two,
- * what they share is shown once, below both.
- */
 function verdictedAt(
   revealed: Revealed | null,
   at: number,
@@ -415,11 +351,6 @@ function verdictedAt(
   return programs > 1 ? shown : { ...shown, claims: revealed.shared };
 }
 
-/**
- * How the answer was marked, and what it was worth. Above the programs
- * rather than below them: it is the answer to what was just clicked, and
- * everything under each program is the working.
- */
 function Mark({ answered }: { answered: Answered }) {
   const judged = answered.exchange.judgement.verdict_correct;
   const [word, tone] =
@@ -436,7 +367,6 @@ function Mark({ answered }: { answered: Answered }) {
   );
 }
 
-/** What the compiler did, in a sentence, however many programs were shown. */
 function outcome(revealed: Revealed): string {
   const compiles = revealed.programs.findIndex((program) => program.compiles);
   if (revealed.programs.length < 2) {
@@ -465,16 +395,9 @@ function Question({
   const { live, next, shown } = phase;
   const answered = phase.kind === 'revealed';
   const asked = answered ? live.history.length : live.history.length + 1;
-  // In practice the count is known; in a mastery sitting the end is the
-  // model's to call, and no meter is shown along the way, since a visible
-  // one gets played to.
   const progress = live.knobs.practice
     ? `Case ${asked} of ${live.knobs.budget}`
     : `Case ${asked}`;
-  // The two answers swap places from case to case, keyed by the case, so the
-  // same button cannot be pressed without reading. For two programs the
-  // words name the programs, whose own order is already drawn, so they stay
-  // in the order the programs are in.
   const words = wordsFor(shown.length);
   const ordered =
     shown.length === 1 && next.prompt.seed % 2n === 1n
@@ -587,10 +510,6 @@ export default function App() {
 
   const store = useCallback((live: Live) => {
     writeSlot(storage, live.slot, saveOf(live));
-    // A write the browser refuses does not end the sitting: the store carries
-    // on in memory and says it is no longer keeping anything, which is worth
-    // telling the learner once, because the sitting they are in the middle of
-    // will not be there next time.
     if (!storage.persisting) {
       setNotice(
         'This browser is not keeping sittings, so this one will not be here next time. It is safe to carry on, and the download at the end still works.',
@@ -599,7 +518,6 @@ export default function App() {
     setSlots(readSlots(storage));
   }, []);
 
-  /** Move to the phase `act` works out, or say why that could not be done. */
   const move = useCallback((doing: string, act: () => Phase) => {
     try {
       setPhase(act());
@@ -636,9 +554,6 @@ export default function App() {
     [move],
   );
 
-  // The answer is kept, unmarked, the moment it is given: a learner who
-  // leaves at the reveal has still answered, and coming back must not show
-  // them the same case now that they have seen its answer.
   const answer = useCallback(
     (said: Said, why: string) => {
       if (phase.kind !== 'asking' && phase.kind !== 'why') {
@@ -677,13 +592,6 @@ export default function App() {
     [phase, move, store],
   );
 
-  // The reason, once the phase holding the answer it explains is the one on
-  // screen. The answer travels in the phase rather than beside it, so a
-  // reason can never be filed against a different one.
-  // The text as it is typed, on the phase that asked for it. A page-wide
-  // box would still be holding what was typed after a learner chose not to
-  // give it, and the answer, the judge and the transcript would each have to
-  // remember to ignore it.
   const writing = useCallback((text: string) => {
     setPhase((was) => (was.kind === 'why' ? { ...was, why: text } : was));
   }, []);
@@ -698,9 +606,6 @@ export default function App() {
     [phase, answer],
   );
 
-  // What the learner says first is the verdict. A reason is asked for after
-  // it and only where there is one to give, so the question they answer is
-  // never the question they are about to be asked to explain.
   const say = useCallback(
     (said: Said) => {
       if (phase.kind !== 'asking') {
@@ -716,9 +621,6 @@ export default function App() {
     [phase, answer],
   );
 
-  // In full mode the learner marks their own reasoning against the
-  // derivation they have just been shown. The mark is kept for the
-  // transcript and is not evidence: the profile already moved on the verdict.
   const keep = useCallback(
     (mark: string, markedBy = '') => {
       if (phase.kind !== 'revealed') {
