@@ -384,68 +384,12 @@ fn embedded_host_main_unavailable_but_spawn_and_pin_work() {
     assert_eq!(p.with(|c| c.get()), Ok(7));
 }
 
-/// 7. Compile-time `!Send` safety: verify `baml_native_rt::api::Ref<'_, Str>` cannot be
-///    passed into `OsThread::run` or `Pinned::with` (fails to compile with E0277).
+/// 7. Compile-time trait-bound check: `OsThread` and `Pinned<!Send>` are `Send + Sync + 'static`.
+///    (Negative `!Send` checks for `Ref<'_, Str>` live as `compile_fail` doctests on
+///    `OsThread::run` and `Pinned::with`.)
 #[test]
-fn ref_is_not_send_compile_fail_check() {
+fn os_thread_and_pinned_are_send_sync_static() {
     fn assert_send_sync_static<T: Send + Sync + 'static>() {}
     assert_send_sync_static::<OsThread>();
     assert_send_sync_static::<Pinned<Rc<Cell<usize>>>>();
-
-    // Run `cargo check` on a tiny throwaway crate that attempts to pass `Ref<'_, Str>`
-    // into `OsThread::run` and `Pinned::with` — works regardless of Cargo build-dir layout.
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "baml_os_thread_compile_fail_{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(tmp_dir.join("src")).unwrap();
-    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    std::fs::write(
-        tmp_dir.join("Cargo.toml"),
-        format!(
-            "[package]\nname = \"compile_fail_check\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nbaml_native_rt = {{ path = {:?} }}\n",
-            manifest_dir
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        tmp_dir.join("src/lib.rs"),
-        r#"
-use baml_native_rt::api::{OsThread, Pinned, Ref, Str};
-
-pub fn must_not_compile_run<'a>(t: &OsThread, r: Ref<'a, Str>) {
-    let _ = t.run(move || { std::hint::black_box(r); });
-}
-
-pub fn must_not_compile_with<'a>(p: &Pinned<i32>, r: Ref<'a, Str>) {
-    let _ = p.with(move |_| { std::hint::black_box(r); });
-}
-"#,
-    )
-    .unwrap();
-
-    let output = std::process::Command::new("cargo")
-        .arg("check")
-        .arg("--offline")
-        .arg("--manifest-path")
-        .arg(tmp_dir.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(tmp_dir.join("target"))
-        .output()
-        .unwrap();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
-    assert!(
-        !output.status.success(),
-        "passing `Ref<'_, Str>` into `OsThread::run` / `Pinned::with` MUST fail to compile"
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("cannot be sent between threads safely")
-            || stderr.contains("E0277")
-            || stderr.contains("not implemented for `baml_native_rt::api::Ref"),
-        "expected !Send compile error in cargo stderr, got:\n{stderr}"
-    );
 }

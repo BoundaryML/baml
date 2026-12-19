@@ -1995,6 +1995,17 @@ mod crash_handler_tests {
     }
 }
 
+struct MainCliPayload {
+    export_table: *const ExportTable,
+    pack_dispatch: *const PackDispatch,
+    stack_maps: *const usize,
+    unwind_table: *const UnwindTable,
+    init_fn: Option<ProgramInitFn>,
+    global_count: usize,
+}
+// SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
+unsafe impl Send for MainCliPayload {}
+
 /// C-ABI entrypoint invoked by linked packed executables (`main` -> `baml_rt_main`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_main(
@@ -2037,17 +2048,6 @@ pub unsafe extern "C" fn baml_rt_main(
     // and run `run_packed_cli` + `BexScheduler` Worker 0 on a background OS thread
     // so all `N` CPU cores remain available to BAML tasks.
     let main_thread = bex2_scheduler::os_thread::init_main_thread();
-
-    struct MainCliPayload {
-        export_table: *const ExportTable,
-        pack_dispatch: *const PackDispatch,
-        stack_maps: *const usize,
-        unwind_table: *const UnwindTable,
-        init_fn: Option<ProgramInitFn>,
-        global_count: usize,
-    }
-    // SAFETY: Program metadata tables emitted by Cranelift are immutable `'static` globals.
-    unsafe impl Send for MainCliPayload {}
 
     let payload = MainCliPayload {
         export_table,

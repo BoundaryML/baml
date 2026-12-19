@@ -447,7 +447,7 @@ impl fmt::Debug for LoopComplete {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoopComplete")
             .field("finished", &self.finished.load(Ordering::Acquire))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -473,7 +473,7 @@ impl fmt::Debug for LoopContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LoopContext")
             .field("complete", &self.complete)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -505,12 +505,14 @@ pub struct OsThreadBuilder {
 
 impl OsThreadBuilder {
     /// Sets the OS thread name.
+    #[must_use]
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
     /// Sets the OS thread stack size in bytes (e.g. `8 * 1024 * 1024` for `boa_engine`).
+    #[must_use]
     pub fn stack_size(mut self, bytes: usize) -> Self {
         self.stack_size = Some(bytes);
         self
@@ -703,6 +705,17 @@ impl OsThread {
     /// Runs `f` synchronously on this `OsThread` and blocks the caller until it returns.
     ///
     /// Fast path: if `self.is_current()`, executes `f` inline with zero channel hop.
+    ///
+    /// Passing a `!Send` BAML GC handle such as [`crate::api::Ref`] into `run` is
+    /// rejected at compile time:
+    ///
+    /// ```compile_fail,E0277
+    /// use baml_native_rt::api::{OsThread, Ref, Str};
+    ///
+    /// fn reject_ref<'a>(t: &OsThread, r: Ref<'a, Str>) {
+    ///     let _ = t.run(move || { std::hint::black_box(r); });
+    /// }
+    /// ```
     pub fn run<R: Send + 'static>(
         &self,
         f: impl FnOnce() -> R + Send + 'static,
@@ -1086,6 +1099,17 @@ impl<T: 'static> Pinned<T> {
     /// Borrows `&mut T` exclusively on its owning [`OsThread`] (sync).
     ///
     /// Fast path: if `self.thread.is_current()`, borrows inline with zero thread hop.
+    ///
+    /// Passing a `!Send` BAML GC handle such as [`crate::api::Ref`] into `with` is
+    /// rejected at compile time:
+    ///
+    /// ```compile_fail,E0277
+    /// use baml_native_rt::api::{Pinned, Ref, Str};
+    ///
+    /// fn reject_ref<'a>(p: &Pinned<i32>, r: Ref<'a, Str>) {
+    ///     let _ = p.with(move |_| { std::hint::black_box(r); });
+    /// }
+    /// ```
     pub fn with<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut T) -> R + Send + 'static,

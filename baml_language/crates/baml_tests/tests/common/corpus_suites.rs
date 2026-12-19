@@ -690,10 +690,12 @@ macro_rules! for_each_corpus_suite {
             e2e_baml_suite_ns_spawn:
                 root = "native_baml_src",
                 suite = "spawn",
-                files = ["spawn/task_id.baml"],
+                files = ["spawn/task_id.baml", "spawn/os_thread.baml"],
                 excludes = [],
                 cranelift_excludes = [],
-                wasm_excludes = [],
+                wasm_excludes = [
+                    "spawn with OsThread preserves thread affinity across sleep and does not inherit into child spawn",
+                ],
                 cranelift_envs = [];
 
             e2e_baml_suite_ns_rust_functions:

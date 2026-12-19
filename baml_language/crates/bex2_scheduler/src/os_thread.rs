@@ -171,6 +171,7 @@ mod win32_pump {
 
         /// Lazily creates the hidden `HWND_MESSAGE` window on Thread 0.
         pub fn ensure_created(&self, inner: &OsThreadInner) {
+            debug_assert!(inner.is_main);
             if self.hwnd.load(Ordering::Acquire) != 0 {
                 return;
             }
@@ -592,11 +593,11 @@ impl OsThreadInner {
             let Some(item) = item else {
                 break;
             };
-            self.execute_item(item);
+            Self::execute_item(item);
         }
     }
 
-    fn execute_item(&self, item: MailboxItem) {
+    fn execute_item(item: MailboxItem) {
         match item {
             MailboxItem::Callback { run, data, .. } => {
                 let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
@@ -635,7 +636,7 @@ impl OsThreadInner {
                 }
             };
             match next {
-                Some(item) => self.execute_item(item),
+                Some(item) => Self::execute_item(item),
                 None => break,
             }
         }

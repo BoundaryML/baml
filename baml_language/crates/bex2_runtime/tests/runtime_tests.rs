@@ -2950,9 +2950,13 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         .expect("read bex2_runtime/src/native_abi.rs");
     let native_rt_rs = std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/lib.rs"))
         .expect("read baml_native_rt/src/lib.rs");
+    let native_rt_os_thread_rs =
+        std::fs::read_to_string(manifest_dir.join("../baml_native_rt/src/api/os_thread.rs"))
+            .expect("read baml_native_rt/src/api/os_thread.rs");
 
     let exported = extract_fn_names(&native_abi_rs, "pub unsafe extern \"C\" fn ");
     let mut expected = extract_fn_names(&native_rt_rs, "fn ");
+    expected.extend(extract_fn_names(&native_rt_os_thread_rs, "fn "));
     // Cranelift's BEP-092 async poll loop calls these two hooks directly.
     expected.insert("baml_native_rt_async_poll".to_owned());
     expected.insert("baml_native_rt_async_drop".to_owned());
