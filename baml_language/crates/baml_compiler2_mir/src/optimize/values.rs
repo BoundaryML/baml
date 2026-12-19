@@ -321,7 +321,6 @@ fn simplify_boolean_diamonds(body: &mut MirFunctionBody) {
 /// Backwards liveness removes individual overwritten definitions, rather than
 /// requiring the entire local to be unused. Potentially failing RHSs stay put.
 pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, opt: OptLevel) {
-    let effects = super::effects::Analysis::new(body);
     let n = body.locals.len();
     let mut live_in = vec![vec![false; n]; body.blocks.len()];
     let order = backward_order(body);
@@ -342,29 +341,62 @@ pub(super) fn eliminate_dead_stores(body: &mut MirFunctionBody, arity: usize, op
             break;
         }
     }
+    // Compute `effects::Analysis` lazily only when a dead store has an RHS that
+    // is not unconditionally discardable; keep `body` unmodified until after
+    // the sweep so a lazy `Analysis::new(body)` sees the exact original IR.
+    let mut effects: Option<super::effects::Analysis> = None;
+    let mut pending_nops: Vec<(usize, usize)> = Vec::new();
     for index in 0..body.blocks.len() {
         let (mut live, exceptional) = live_out(body, &body.blocks[index], &live_in);
-        let statements = &mut body.blocks[index].statements;
-        for (statement_index, statement) in statements.iter_mut().enumerate().rev() {
-            if let StatementKind::Assign {
+        let statements = &body.blocks[index].statements;
+        for (statement_index, statement) in statements.iter().enumerate().rev() {
+            let kill = if let StatementKind::Assign {
                 destination: Place::Local(local),
-                ..
+                value,
             } = &statement.kind
                 && local.0 > arity
                 // Debugger-visible stores must survive at O0, even if overwritten.
                 && (opt != OptLevel::Zero || body.locals[local.0].name.is_none())
                 && !live[local.0]
-                && effects.discardable[index][statement_index]
             {
-                debug_assert!(
-                    !body.locals[local.0].is_captured,
-                    "bare store to captured {local}"
-                );
-                statement.kind = StatementKind::Nop;
+                if value.can_discard_with(|_| false) {
+                    true
+                } else if !super::effects::might_prove_discardable(value) {
+                    false
+                } else {
+                    let analysis =
+                        effects.get_or_insert_with(|| super::effects::Analysis::new(body));
+                    analysis.discardable[index][statement_index]
+                }
+            } else {
+                false
+            };
+            if kill {
+                if let StatementKind::Assign {
+                    destination: Place::Local(local),
+                    ..
+                } = &statement.kind
+                {
+                    debug_assert!(
+                        !body.locals[local.0].is_captured,
+                        "bare store to captured {local}"
+                    );
+                }
+                pending_nops.push((index, statement_index));
+            } else {
+                transfer(statement, &mut live, &exceptional);
             }
-            transfer(statement, &mut live, &exceptional);
         }
-        statements.retain(|statement| !matches!(statement.kind, StatementKind::Nop));
+    }
+    if !pending_nops.is_empty() {
+        for (block_index, statement_index) in pending_nops {
+            body.blocks[block_index].statements[statement_index].kind = StatementKind::Nop;
+        }
+        for block in &mut body.blocks {
+            block
+                .statements
+                .retain(|statement| !matches!(statement.kind, StatementKind::Nop));
+        }
     }
 }
 
