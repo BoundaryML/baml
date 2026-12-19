@@ -174,6 +174,8 @@ pub(crate) struct Cx<'a> {
     pub async_fns: std::cell::OnceCell<HashMap<FunDeclId, FunDeclId>>,
     /// The types that could be held as [`crate::conventions::Convention::StaticRef`].
     pub only_static: RefCell<Option<BTreeSet<TypeDeclId>>>,
+    /// See `Cx::holds_arguments`.
+    lent: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
     /// The structs that are their one field in BAML (see
     /// [`crate::newtypes::scalars`]).
     pub scalars: BTreeSet<TypeDeclId>,
@@ -591,6 +593,7 @@ impl<'a> Cx<'a> {
             in_out: RefCell::default(),
             conventions: Conventions::default(),
             only_static: RefCell::new(None),
+            lent: std::cell::OnceCell::new(),
             scalars: BTreeSet::new(),
             copies: BTreeMap::new(),
             drop_fns: RefCell::default(),
@@ -1213,6 +1216,30 @@ impl<'a> Cx<'a> {
 
     pub(crate) fn is_arguments(&self, r: &TypeDeclRef) -> bool {
         matches!(self.adt(r), Adt::Foreign(k) if k == "core::fmt::Arguments")
+    }
+
+    /// Whether `id` is a struct with a field that is a `fmt::Arguments`, as
+    /// `log::Record` is. What those borrow lives for one statement, so such
+    /// a struct crosses only as a parameter: BAML has the text, and the
+    /// binding builds the struct in its body, for the call.
+    pub(crate) fn holds_arguments(&self, id: TypeDeclId) -> bool {
+        let lent = self.lent.get_or_init(|| {
+            let holds = |d: &&charon_lib::ast::TypeDecl| {
+                let TypeDeclKind::Struct(fields) = &d.kind else {
+                    return false;
+                };
+                fields
+                    .iter()
+                    .any(|f| matches!(f.ty.kind(), TyKind::Adt(r) if self.is_arguments(r)))
+            };
+            self.k
+                .type_decls
+                .iter()
+                .filter(holds)
+                .map(|d| d.def_id)
+                .collect()
+        });
+        lent.contains(&id)
     }
 
     /// The Rust path of `r` when it is an OS string or path, which BAML

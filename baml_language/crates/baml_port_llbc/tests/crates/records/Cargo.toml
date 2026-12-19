@@ -1,0 +1,12 @@
+[package]
+name = "records"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+log = "0.4"
+sink = { path = "sink" }
+
+[workspace]
+members = ["sink"]

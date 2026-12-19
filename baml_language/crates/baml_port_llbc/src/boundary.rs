@@ -2483,6 +2483,13 @@ impl Sig<'_, '_> {
             TyKind::Adt(r) if self.cx.conventions.static_refs.contains(&r.id) => {
                 Err(format!("{} by value", self.cx.item_key(r.id)))
             }
+            TyKind::Adt(r) if self.cx.holds_arguments(r.id) => {
+                if pos == Position::Param && !self.in_result && self.plain.contains(&r.id) {
+                    Ok(())
+                } else {
+                    Err(format!("{} holds `fmt::Arguments`", self.cx.item_key(r.id)))
+                }
+            }
             TyKind::Ref(_, inner, RefKind::Shared) if pos == Position::Param => {
                 match inner.kind() {
                     TyKind::Slice(e, _) | TyKind::Array(e, ..) => self.crosses(e, Position::Nested),
@@ -2518,7 +2525,9 @@ impl Sig<'_, '_> {
             TyKind::Ref(_, inner, RefKind::Mut) if pos == Position::Param => match inner.kind() {
                 TyKind::Adt(r) if self.handle(r)? => Ok(()),
                 TyKind::Adt(r)
-                    if matches!(self.cx.adt(r), Adt::Struct(_)) && self.plain.contains(&r.id) =>
+                    if matches!(self.cx.adt(r), Adt::Struct(_))
+                        && self.plain.contains(&r.id)
+                        && !self.cx.holds_arguments(r.id) =>
                 {
                     Ok(())
                 }
@@ -2658,7 +2667,8 @@ pub(crate) fn borrows(t: &Ty) -> bool {
 /// built only from numbers, strings, containers of them and other such
 /// types. Each crosses as the class, enum or union its declaration ports to,
 /// and the shim converts it field by field: what it borrows crosses as a
-/// copy. The type must have no type parameters and no `Drop` (the shim moves
+/// copy, and a `fmt::Arguments` a struct has for a field as its text (see
+/// [`Cx::holds_arguments`]). The type must have no type parameters and no `Drop` (the shim moves
 /// its fields out), and be `open`. Nothing may point to one, as `ptr::eq`
 /// does, for a copy is somewhere else: `pointed_to` has those.
 fn plain_types(
@@ -2693,7 +2703,12 @@ fn plain_types(
         let keep: BTreeSet<TypeDeclId> = set
             .iter()
             .copied()
-            .filter(|&id| field_types(cx, id).iter().all(|t| plain_field(cx, t, &set)))
+            .filter(|&id| {
+                let lent = cx.holds_arguments(id);
+                let text = |t: &Ty| matches!(t.kind(), TyKind::Adt(r) if cx.is_arguments(r));
+                let plain = |t: &Ty| plain_field(cx, t, &set) || (lent && text(t));
+                field_types(cx, id).iter().all(plain)
+            })
             .collect();
         if keep.len() == set.len() {
             return keep;
@@ -2755,7 +2770,7 @@ fn plain_field(cx: &Cx, t: &Ty, set: &BTreeSet<TypeDeclId>) -> bool {
                     }
                 }
                 Adt::Struct(_) | Adt::UnitEnum(_) | Adt::DataEnum(_) => {
-                    r.generics.types.is_empty() && set.contains(&r.id)
+                    r.generics.types.is_empty() && set.contains(&r.id) && !cx.holds_arguments(r.id)
                 }
                 _ => {
                     cx.os_text(r).is_some()

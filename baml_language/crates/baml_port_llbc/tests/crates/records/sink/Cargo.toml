@@ -1,0 +1,8 @@
+[package]
+name = "sink"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+log = "0.4"

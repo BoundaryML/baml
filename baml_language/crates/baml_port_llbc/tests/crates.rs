@@ -711,3 +711,20 @@ fn builders() {
         &["args::PossibleValue"],
     );
 }
+
+/// A `log::Record` holds a `fmt::Arguments`, which borrows for one statement:
+/// it crosses as a parameter, built in the binding for the call, so what logs
+/// runs as BAML and no statement of it stays in Rust, where `module_path!`
+/// would name another module.
+#[test]
+fn records() {
+    let boundary = port_with(
+        "records",
+        &["--leaf", "sink"],
+        &["records::main", "records::total", "records::checked"],
+        &[],
+        &["log::Record"],
+    );
+    let none = "\n# outlined: statements stay in Rust (0)\n";
+    assert!(boundary.contains(none), "{boundary}");
+}

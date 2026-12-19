@@ -1011,6 +1011,16 @@ impl Gen<'_, '_> {
 
     /// An expression of type `t` built from the binding parameter `v`.
     fn param(&self, b: &mut Body, t: &Ty, v: &str) -> Result<String, String> {
+        let (lent, borrow) = match t.kind() {
+            TyKind::Ref(_, inner, RefKind::Shared) => (inner, "&"),
+            _ => (t, ""),
+        };
+        if let TyKind::Adt(r) = lent.kind()
+            && self.cx.holds_arguments(r.id)
+        {
+            let built = self.lent(r, v)?;
+            return Ok(format!("{borrow}{}", b.temp(&built)));
+        }
         match t.kind() {
             _ if self.cx.static_ref(t).is_some() => Ok(b.temp(&Self::static_ref(v))),
             TyKind::Ref(region, inner, kind) => {
@@ -1078,6 +1088,19 @@ impl Gen<'_, '_> {
         }
     }
 
+    /// The struct `r` (see [`Cx::holds_arguments`]) built of the binding
+    /// class `v`, as the value of a `let`: what `format_args!` borrows lives
+    /// as long as that binding does, and would not outlive a function.
+    fn lent(&self, r: &TypeDeclRef, v: &str) -> Result<String, String> {
+        let TypeDeclKind::Struct(fs) = &self.cx.k.type_decls[r.id].kind else {
+            return Err(format!("type {}", self.cx.item_key(r.id)));
+        };
+        let s = self.fresh();
+        let (lets, fields) = self.fields_to_rust(r.id, fs, &s)?;
+        let rust = self.item_path(r.id)?;
+        Ok(format!("{{ let {s} = {v}; {lets} {rust} {{ {fields} }} }}"))
+    }
+
     /// Whether `t` is a `&str`, or a shared borrow of one through others.
     fn borrows_text(&self, t: &Ty) -> bool {
         match t.kind() {
@@ -1139,6 +1162,10 @@ impl Gen<'_, '_> {
                     "<{}>::try_from({v}).expect(\"integer out of range\")",
                     int(*i)
                 )
+            }
+            // The text is kept for the call, and borrowed from where it is.
+            TyKind::Adt(r) if self.cx.is_arguments(r) => {
+                format!("::core::format_args!(\"{{}}\", *__arena.keep({v}))")
             }
             TyKind::Adt(r) => {
                 if self.handle(r).is_some() {
@@ -1754,6 +1781,12 @@ impl Gen<'_, '_> {
 
     /// The Rust value of the by-value type `r` built from its binding `v`.
     fn to_rust(&self, r: &TypeDeclRef, v: &str) -> Result<String, String> {
+        if self.cx.holds_arguments(r.id) {
+            return Err(format!(
+                "{} holds `fmt::Arguments`, and is not a parameter",
+                self.cx.item_key(r.id)
+            ));
+        }
         self.conversion("to_rust", r.id, v, || {
             let rust = self.item_path(r.id)?;
             let s = "v";
