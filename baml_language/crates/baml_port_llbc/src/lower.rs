@@ -87,7 +87,7 @@ pub(crate) struct Lower<'a, 'b> {
     /// The places dropped only when they still hold a value.
     pub owned: Vec<crate::drops::Owned>,
     /// The drops with nothing left to do: of iterators whose `for` loop took
-    /// all they had, and those that outlines do.
+    /// all they had, those that outlines do, and those nothing reaches.
     pub emptied: BTreeSet<charon_lib::ast::llbc_ast::StatementId>,
     /// What each closure the function makes has for its captures.
     pub captured_by: BTreeMap<TypeDeclId, Vec<Expr>>,

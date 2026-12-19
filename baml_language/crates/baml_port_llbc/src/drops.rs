@@ -453,11 +453,7 @@ fn within(p: &Place, of: &Place) -> bool {
 
 /// Finds, right after a `for` loop that only ends when its iterator does, the
 /// drop of that iterator.
-fn after_loops(
-    body: &llbc::ExprBody,
-    b: &llbc::Block,
-    emptied: &mut BTreeSet<charon_lib::ast::llbc_ast::StatementId>,
-) {
+fn after_loops(body: &llbc::ExprBody, b: &llbc::Block, emptied: &mut BTreeSet<llbc::StatementId>) {
     for (i, s) in b.statements.iter().enumerate() {
         let StatementKind::Loop(inner) = &s.kind else {
             continue;
@@ -481,7 +477,59 @@ fn after_loops(
     }
 }
 
-/// Counts the ways out of the loop `depth` levels around `b`.
+/// Whether nothing reaches what follows `s` in its block: it leaves the
+/// block, or calls what never returns, as `process::exit` is. Charon keeps
+/// what rustc has after such a call.
+fn ends(s: &llbc::Statement) -> bool {
+    match &s.kind {
+        StatementKind::Call { dest, .. } => matches!(dest.ty.kind(), TyKind::Never),
+        StatementKind::Return
+        | StatementKind::Break(_)
+        | StatementKind::Continue(_)
+        | StatementKind::Panic { .. }
+        | StatementKind::UndefinedBehavior
+        | StatementKind::UnwindTerminate(..) => true,
+        StatementKind::Switch { branches, .. } => {
+            branches.iter().all(|b| b.statements.iter().any(ends))
+        }
+        StatementKind::Loop(inner) => !breaks_to(inner, 0),
+        _ => false,
+    }
+}
+
+/// Whether a `break` that can be reached leaves the loop `depth` levels
+/// around `b`.
+fn breaks_to(b: &llbc::Block, depth: usize) -> bool {
+    for s in &b.statements {
+        let found = match &s.kind {
+            StatementKind::Break(n) => *n == depth,
+            StatementKind::Loop(inner) => breaks_to(inner, depth + 1),
+            StatementKind::Switch { branches, .. } => branches.iter().any(|b| breaks_to(b, depth)),
+            _ => false,
+        };
+        if found || ends(s) {
+            return found;
+        }
+    }
+    false
+}
+
+/// Finds the drops that nothing reaches.
+fn unreached(b: &llbc::Block, drops: &mut BTreeSet<llbc::StatementId>) {
+    let Some(at) = b.statements.iter().position(ends) else {
+        return;
+    };
+    for s in &b.statements[at + 1..] {
+        s.dyn_visit_in_body(|s: &llbc::Statement| {
+            if matches!(s.kind, StatementKind::Drop { .. }) {
+                drops.insert(s.id);
+            }
+        });
+    }
+}
+
+/// Counts the ways out of the loop `depth` levels around `b` that can be
+/// taken.
 fn count_exits(b: &llbc::Block, depth: usize, exits: &mut usize) {
     for s in &b.statements {
         match &s.kind {
@@ -495,6 +543,9 @@ fn count_exits(b: &llbc::Block, depth: usize, exits: &mut usize) {
             }
             _ => {}
         }
+        if ends(s) {
+            break;
+        }
     }
 }
 
@@ -502,8 +553,10 @@ impl Lower<'_, '_> {
     /// Makes a flag for each place of `body` whose drop depends on the path
     /// taken there, as rustc does, whose own flags Charon removes.
     pub(crate) fn flag_owned(&mut self, body: &llbc::ExprBody, out: &mut Block) {
-        body.body
-            .dyn_visit_in_body(|b: &llbc::Block| after_loops(body, b, &mut self.emptied));
+        body.body.dyn_visit_in_body(|b: &llbc::Block| {
+            after_loops(body, b, &mut self.emptied);
+            unreached(b, &mut self.emptied);
+        });
         let mut places: Vec<Place> = vec![];
         body.body.dyn_visit_in_body(|s: &StatementKind| {
             if let StatementKind::Drop {

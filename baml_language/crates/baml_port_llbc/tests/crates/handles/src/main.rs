@@ -349,6 +349,34 @@ impl Drop for Noisy {
     }
 }
 
+/// A loop over handles that only ends when it has taken each, as the way out
+/// of it through a call that never returns is one out of the program: each
+/// is dropped where the loop is through with it, and none after the loop.
+fn show_each(listed: usize, most: usize) -> usize {
+    let mut all = vec![];
+    for n in 0..listed {
+        all.push(Noisy::new(&format!("each {n}")));
+    }
+    if most == 0 {
+        return 0;
+    }
+    let count = all.len();
+    if !all.is_empty() {
+        for one in all {
+            let line = format!("held {}", one.name.len().min(most));
+            if let Err(err) = writeln!(std::io::stdout().lock(), "{line}") {
+                if err.kind() == std::io::ErrorKind::BrokenPipe {
+                    std::process::exit(0);
+                } else {
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
+    println!("after each");
+    count
+}
+
 /// Each handle is dropped where its owner's scope ends, and neither when
 /// nothing more reads it nor only when the program ends.
 fn show_dropped(listed: usize) {
@@ -370,6 +398,7 @@ fn show_dropped(listed: usize) {
 
 fn main() {
     show_dropped(2);
+    println!("{} {}", show_each(3, 5), show_each(1, 0));
     show_kinds();
     show_kept();
     show_nowhere();

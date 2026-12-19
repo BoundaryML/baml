@@ -483,6 +483,7 @@ fn handles() {
             "handles::show_kept",
             "handles::show_nowhere",
             "handles::show_dropped",
+            "handles::show_each",
             "handles::show_seen",
             "handles::show_inferred",
             "handles::chosen",
