@@ -43,6 +43,7 @@ pub const WASM_REQUIRED_EXPORTS: &[&str] = &[
     "baml_wasm_alloc",
     "baml_wasm_free",
     "baml_wasm_complete",
+    "baml_wasm_gc_summary",
 ];
 const BAML_LLD_ENV: &str = "BAML_LLD";
 const BAML_SYSROOT_ENV: &str = "BAML_SYSROOT";

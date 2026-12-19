@@ -1440,6 +1440,12 @@ fn record_gc_complete(start_ticks: u64, end_ticks: u64, stats: GcStats) {
     assert!(end_ticks >= start_ticks);
     assert!(stats.collections > 0);
     assert!(stats.heap_size > 0);
+    // The timing fields: requested at `start_ticks`, resumed at `end_ticks`.
+    assert_eq!(stats.start_ns, start_ticks);
+    assert_eq!(stats.stw_ns, end_ticks - start_ticks);
+    assert!(stats.ttsp_ns <= stats.stw_ns);
+    assert!(stats.pause_ns <= stats.stw_ns);
+    assert!(stats.phase_ns.iter().sum::<u64>() <= stats.pause_ns);
     HOOK_LAST_LIVE.store(stats.live_bytes, Ordering::SeqCst);
     HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
@@ -1706,6 +1712,255 @@ fn gen_immix_age_mark_promotion_and_noscan_pool() {
     }
 }
 
+/// Parallel Minor collections resume their labs' partly filled blocks, so a
+/// long run of small promotions does not take fresh Old-Gen blocks each time.
+#[test]
+fn parallel_minor_promotions_reuse_lab_blocks() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator.heap().set_gc_threads(4);
+    mutator.heap().set_par_always(true);
+
+    let mut committed = Vec::new();
+    for i in 0..200 {
+        let cell = mutator.alloc_cell(Value::int(i));
+        mutator.push_root(val_obj(cell));
+        let bi = mutator.alloc_bigint_i128(i128::from(i) << 70);
+        mutator.push_root(val_obj(bi));
+        mutator.collect_minor(0);
+        let rep = mutator.collect_minor(0);
+        assert!(!rep.stats.is_major);
+        committed.push(rep.stats.old_committed_bytes);
+    }
+    // 200 cells and bigints fit in a few blocks; a fresh block per collection
+    // would commit hundreds.
+    let blocks = committed.last().unwrap() / (32 * 1024);
+    assert!(
+        blocks <= 16,
+        "old gen grew to {blocks} blocks: {committed:?}"
+    );
+}
+
+/// Serial and parallel Minor collections can follow each other: the serial
+/// one leaves the parallel labs' partly filled blocks alone.
+#[test]
+fn serial_and_parallel_minors_alternate() {
+    let mut mutator = Mutator::standalone(64 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator.heap().set_gc_threads(4);
+
+    let mut roots = Vec::new();
+    for i in 0..200 {
+        // Off, it stays serial: it copies far fewer objects than the handoff point.
+        mutator.heap().set_par_always(i % 2 == 0);
+        let cell = mutator.alloc_cell(Value::int(i));
+        roots.push(mutator.push_root(val_obj(cell)));
+        let bi = mutator.alloc_bigint_i128(i128::from(i) << 70);
+        mutator.push_root(val_obj(bi));
+        let rep = mutator.collect_minor(0);
+        assert!(!rep.stats.is_major);
+    }
+    mutator.collect_major(0);
+    for (i, r) in roots.into_iter().enumerate() {
+        let cell = unsafe {
+            mutator
+                .get_root(r)
+                .as_ptr()
+                .unwrap()
+                .cast::<CellObject>()
+                .as_ref()
+        };
+        assert_eq!(
+            cell.value.get_relaxed().as_int(),
+            Some(i64::try_from(i).unwrap())
+        );
+    }
+}
+
+/// Pushes a tree of arrays whose leaves hold `first..first + 2^depth` as a root.
+fn build_wide_tree(m: &mut Mutator, depth: u32, first: i64) -> usize {
+    let ty = m.sentinels().unknown_type;
+    if depth == 0 {
+        let leaf = m.alloc_array(ty, &[Value::int(first)]);
+        return m.push_root(val_obj(leaf));
+    }
+    let l = build_wide_tree(m, depth - 1, first);
+    let r = build_wide_tree(m, depth - 1, first + (1 << (depth - 1)));
+    let node = m.alloc_array(ty, &[m.get_root(l), m.get_root(r)]);
+    m.pop_roots_to(l);
+    m.push_root(val_obj(node))
+}
+
+/// Sum of a [`build_wide_tree`] tree's leaves, checking its shape.
+fn wide_tree_sum(v: Value, depth: u32) -> i64 {
+    let arr = unsafe { v.as_ptr().unwrap().cast::<ArrayObject>().as_ref() };
+    let data = unsafe { arr.ptr.as_ref() }.data();
+    if depth == 0 {
+        assert_eq!(arr.len, 1);
+        return data[0].get_relaxed().as_int().unwrap();
+    }
+    assert_eq!(arr.len, 2);
+    wide_tree_sum(data[0].get_relaxed(), depth - 1)
+        + wide_tree_sum(data[1].get_relaxed(), depth - 1)
+}
+
+/// A parallel Minor collection of a wide graph, big enough for workers to
+/// share their to-space work, keeps every object.
+#[test]
+fn parallel_minor_copies_a_wide_tree() {
+    const DEPTH: u32 = 14;
+    let mut mutator = Mutator::standalone(1024 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator.heap().set_gc_threads(4);
+    mutator.heap().set_par_always(true);
+    let root = build_wide_tree(&mut mutator, DEPTH, 0);
+    let n = 1i64 << DEPTH;
+    for _ in 0..3 {
+        assert!(!mutator.collect_minor(0).stats.is_major);
+        assert_eq!(
+            wide_tree_sum(mutator.get_root(root), DEPTH),
+            n * (n - 1) / 2
+        );
+    }
+    mutator.collect_major(0);
+    assert_eq!(
+        wide_tree_sum(mutator.get_root(root), DEPTH),
+        n * (n - 1) / 2
+    );
+}
+
+/// Minor collections of a 1 MiB large-object array whose every slot holds a
+/// young cell: returns each collection's dirty cards scanned, after checking
+/// every slot's value.
+fn minors_of_a_large_array(threads: usize) -> Vec<usize> {
+    const SLOTS: usize = 64 * 1024;
+    let mut mutator = Mutator::standalone(4 * 1024 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator.heap().set_gc_threads(threads);
+    mutator.heap().set_par_always(threads > 1);
+    let ty = mutator.sentinels().unknown_type;
+    let arr = mutator.alloc_array_with_capacity(ty, SLOTS);
+    let r_arr = mutator.push_root(val_obj(arr));
+    let st = unsafe {
+        let arr_ptr = mutator
+            .get_root(r_arr)
+            .as_ptr()
+            .unwrap()
+            .addr()
+            .as_ptr()
+            .cast::<ArrayObject>();
+        let st = (*arr_ptr).ptr;
+        mutator
+            .heap()
+            .publish_array_len_and_storage(mutator.no_gc(), arr_ptr, SLOTS, st);
+        st
+    };
+    assert!(
+        mutator
+            .heap()
+            .in_large_object_space(st.addr().as_ptr() as usize)
+    );
+    mutator.collect_major(0);
+    // Large objects never move, so `st` stays valid.
+    for i in 0..SLOTS {
+        let cell = mutator.alloc_cell(Value::int(i64::try_from(i).unwrap()));
+        let data = unsafe { st.as_ref() }.data();
+        mutator
+            .heap()
+            .store_slot(mutator.no_gc(), &data[i], val_obj(cell));
+    }
+    let mut cards = Vec::new();
+    // Copied, promoted, then nothing young is left.
+    for _ in 0..3 {
+        let rep = mutator.collect_minor(0);
+        assert!(!rep.stats.is_major);
+        cards.push(rep.stats.dirty_cards_scanned);
+        let data = unsafe { st.as_ref() }.data();
+        for (i, slot) in data.iter().enumerate() {
+            let cell = unsafe {
+                slot.get_relaxed()
+                    .as_ptr()
+                    .unwrap()
+                    .cast::<CellObject>()
+                    .as_ref()
+            };
+            assert_eq!(
+                cell.value.get_relaxed().as_int(),
+                Some(i64::try_from(i).unwrap())
+            );
+        }
+    }
+    cards
+}
+
+/// A parallel Minor collection splits a large object's dirty cards between
+/// workers without losing or scanning any card twice: it scans the same cards
+/// as the serial one.
+#[test]
+fn parallel_minor_splits_a_large_objects_cards() {
+    let serial = minors_of_a_large_array(0);
+    // 1 MiB of slots is 2048 cards: more than one claim's worth.
+    assert!(serial[0] >= 2048, "{serial:?}");
+    assert_eq!(serial[2], 0, "{serial:?}");
+    assert_eq!(minors_of_a_large_array(4), serial);
+}
+
+/// A Minor collection of a tree, as the serial collector, the parallel one
+/// from its roots (`par_always`), and the serial one handing off to the pool
+/// part way: the same survivors, counted the same; threads used per collection.
+fn minors_of_a_tree(depth: u32, mode: &str) -> (Vec<usize>, Vec<usize>, usize) {
+    // Room for the whole tree, so no collection runs while building it.
+    let mut mutator = Mutator::standalone(16 * 1024 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator
+        .heap()
+        .set_gc_threads(if mode == "serial" { 0 } else { 4 });
+    mutator.heap().set_par_always(mode == "par_always");
+    let root = build_wide_tree(&mut mutator, depth, 0);
+    let (counts, threads) = (0..4)
+        .map(|_| {
+            let st = mutator.collect_minor(0).stats;
+            assert!(!st.is_major);
+            (st.survivor_objects, st.gc_threads_used)
+        })
+        .unzip();
+    let n = 1i64 << depth;
+    assert_eq!(
+        wide_tree_sum(mutator.get_root(root), depth),
+        n * (n - 1) / 2
+    );
+    (counts, threads, mutator.heap().gc_threads())
+}
+
+/// Serial, parallel and handed-off Minor collections count the same survivor
+/// objects. A big collection hands off; the one after a big one starts in
+/// parallel (the second, which promotes the aged tree, and the third, which
+/// finds nothing young); the one after a small one is serial again. The
+/// thread count follows the expected work: one thread per 20K objects, at
+/// least 2 (the handoff expects the 40K copied so far, the next ones the
+/// last collection's 65K).
+#[test]
+fn minors_hand_off_big_collections_to_the_pool() {
+    const DEPTH: u32 = 14; // 2 * (2^15 - 1) objects: above the handoff point (40K)
+    // Every array and its storage: copied, then promoted, then nothing young left.
+    let objects = 2 * ((1 << (DEPTH + 1)) - 1);
+    let (serial, serial_threads, _) = minors_of_a_tree(DEPTH, "serial");
+    assert_eq!(serial, [objects, objects, 0, 0]);
+    assert_eq!(serial_threads, [0, 0, 0, 0]);
+    let (par, par_threads, n) = minors_of_a_tree(DEPTH, "par_always");
+    assert_eq!(par, serial);
+    assert_eq!(par_threads, [n, n, n, n]);
+    let (handoff, handoff_threads, n) = minors_of_a_tree(DEPTH, "handoff");
+    assert_eq!(handoff, serial);
+    if n >= 2 {
+        let sized = |objs: usize| (objs / 20_480).clamp(2, n);
+        let next = sized(objects);
+        assert_eq!(handoff_threads, [sized(40 * 1024), next, next, 0]);
+    }
+    let (_, small_threads, _) = minors_of_a_tree(8, "handoff");
+    assert_eq!(small_threads, [0, 0, 0, 0]);
+}
+
 #[test]
 fn gen_immix_old_to_young_card_barrier_and_card_cleanup() {
     let mut mutator = Mutator::standalone(64 * 1024);
@@ -1957,6 +2212,100 @@ fn gen_immix_bounded_defrag_evacuates_swiss_cheese_blocks() {
                 .as_int()
         };
         assert_eq!(actual, Some(expected));
+    }
+}
+
+/// Defragments Old-Gen cells referenced from heap objects (a 1 MiB large
+/// array, several fixup pieces, and small arrays in Immix blocks) after
+/// keeping 1 cell in 64; returns the blocks evacuated after checking that
+/// every reference reaches its cell.
+fn defrag_with_heap_references(threads: usize) -> usize {
+    const CELLS: usize = 64 * 1024;
+    let mut mutator = Mutator::standalone(4 * 1024 * 1024);
+    mutator.heap().set_stress_gc(false);
+    mutator.heap().set_gc_threads(threads);
+    mutator.heap().set_par_always(threads > 1);
+    let ty = mutator.sentinels().unknown_type;
+    let arr = mutator.alloc_array_with_capacity(ty, CELLS);
+    let r_arr = mutator.push_root(val_obj(arr));
+    let st = unsafe {
+        let arr_ptr = mutator
+            .get_root(r_arr)
+            .as_ptr()
+            .unwrap()
+            .addr()
+            .as_ptr()
+            .cast::<ArrayObject>();
+        let st = (*arr_ptr).ptr;
+        mutator
+            .heap()
+            .publish_array_len_and_storage(mutator.no_gc(), arr_ptr, CELLS, st);
+        st
+    };
+    let slot = |i: usize| unsafe { st.as_ref() }.data()[i].get_relaxed();
+    for i in 0..CELLS {
+        let cell = mutator.alloc_cell(Value::int(i64::try_from(i).unwrap()));
+        let data = unsafe { st.as_ref() }.data();
+        mutator
+            .heap()
+            .store_slot(mutator.no_gc(), &data[i], val_obj(cell));
+    }
+    mutator.collect_major(0);
+    // Every 64th cell, also from a small array in Immix; the others die.
+    let kept: Vec<usize> = (0..CELLS).step_by(64).collect();
+    let holders: Vec<usize> = kept
+        .chunks(16)
+        .map(|chunk| {
+            let vals: Vec<Value> = chunk.iter().map(|&i| slot(i)).collect();
+            let holder = mutator.alloc_array(ty, &vals);
+            mutator.push_root(val_obj(holder))
+        })
+        .collect();
+    for i in (0..CELLS).filter(|i| i % 64 != 0) {
+        let data = unsafe { st.as_ref() }.data();
+        mutator
+            .heap()
+            .store_immediate(mutator.no_gc(), &data[i], ImmediateValue::NULL);
+    }
+    let evacuated: usize = (0..3)
+        .map(|_| mutator.collect_major(0).stats.defrag_blocks_evacuated)
+        .sum();
+    let cell_value = |v: Value| {
+        unsafe { v.as_ptr().unwrap().cast::<CellObject>().as_ref() }
+            .value
+            .get_relaxed()
+    };
+    for (h, chunk) in holders.iter().zip(kept.chunks(16)) {
+        let holder = unsafe {
+            mutator
+                .get_root(*h)
+                .as_ptr()
+                .unwrap()
+                .cast::<ArrayObject>()
+                .as_ref()
+        };
+        let data = unsafe { holder.ptr.as_ref() }.data();
+        for (j, &i) in chunk.iter().enumerate() {
+            let from_holder = data[j].get_relaxed();
+            assert_eq!(
+                cell_value(slot(i)).as_int(),
+                Some(i64::try_from(i).unwrap())
+            );
+            assert_eq!(from_holder.as_ptr(), slot(i).as_ptr(), "cell {i}");
+        }
+    }
+    evacuated
+}
+
+/// Defragmentation's fixup, run by the Major collection's workers, rewrites
+/// every heap reference to a moved object, as the serial one does. (The
+/// blocks moved can differ by a few: parallel promotion fills blocks in a
+/// different order.)
+#[test]
+fn parallel_defrag_fixes_heap_references() {
+    for threads in [0, 4] {
+        let evacuated = defrag_with_heap_references(threads);
+        assert!(evacuated >= 4, "{threads} threads: {evacuated}");
     }
 }
 

@@ -1,0 +1,53 @@
+# What the write barrier costs compiled code. Native emits a conditional card
+# mark by default (read the card, store only if clean); wasm always stores
+# (its blocks cannot branch, so it has no conditional variant). The counting
+# rows are not timed: they add an atomic increment per barrier, and only report
+# how many barriers ran and how many found a clean card (the probe's
+# `barriers` column). Counts cover compiled code only, not the runtime's own
+# stores.
+#
+#   python3 tools/gcbench/gcbench.py run --config tools/gcbench/configs/barrier.toml
+
+baseline = "native"
+iters = 20
+workloads = [
+  "memory/live-heap",
+  "memory/cyclic-churn",
+  "memory/splay-2k",
+  "memory/binary-trees-14",
+  "latency/old-gen-writes",
+  "latency/streams-large-heap",
+]
+
+[iters_override]
+"memory/live-heap" = 40
+"memory/cyclic-churn" = 170
+"memory/splay-2k" = 24
+"memory/binary-trees-14" = 5
+"latency/old-gen-writes" = 10
+"latency/streams-large-heap" = 4
+
+[[variant]]
+label = "native"
+backend = "native"
+
+[[variant]]
+label = "native-uncond"
+backend = "native"
+build_args = ["--card-mark", "unconditional"]
+
+[[variant]]
+label = "native-count"
+backend = "native"
+build_args = ["--count-barriers"]
+timed = false
+
+[[variant]]
+label = "wasm"
+backend = "wasm"
+
+[[variant]]
+label = "wasm-count"
+backend = "wasm"
+build_args = ["--count-barriers"]
+timed = false

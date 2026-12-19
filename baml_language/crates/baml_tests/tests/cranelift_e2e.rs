@@ -155,6 +155,8 @@ const fn options(opt_level: OptLevel, profile: RuntimeProfile, emit_clif: bool) 
         profile,
         emit_clif,
         emit_disassembly: false,
+        card_mark: None,
+        count_barriers: false,
     }
 }
 

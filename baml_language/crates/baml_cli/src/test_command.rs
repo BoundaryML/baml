@@ -1126,6 +1126,8 @@ impl TestArgs {
                 }),
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
+            card_mark: self.native_flags.card_mark.clone(),
+            count_barriers: self.native_flags.count_barriers,
         };
         native_flags.validate(native || recipe.is_some())?;
 

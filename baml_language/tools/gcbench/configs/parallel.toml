@@ -1,0 +1,57 @@
+# Parallel GC (M3): the serial collector against the parallel one at 1, 2, 4
+# and 8 threads, native only, timed and probed. Gate 1: par@1 vs serial (if
+# within noise, the serial path can go). Gate 2: the default thread count, from
+# the pause p99/max and phase tables.
+#
+#   cargo build --release -p bex2_runtime --features entry
+#   python3 tools/gcbench/gcbench.py run --config tools/gcbench/configs/parallel.toml
+
+baseline = "serial"
+iters = 20
+workloads = [
+  "memory/binary-trees-14",
+  "memory/live-heap",
+  "memory/allocation-low-retention",
+  "memory/allocation-high-retention",
+  "memory/cyclic-churn",
+  "memory/cycles-into-live",
+  "memory/splay-2k",
+  "memory/heap-calls",
+  "memory/live-walk",
+  "latency/streams-large-heap",
+  "latency/old-gen-writes",
+  "latency/ttsp-tight-loop",
+]
+
+[iters_override]  # as in backends.toml
+"memory/binary-trees-14" = 5
+"memory/live-heap" = 40
+"memory/allocation-low-retention" = 22
+"memory/allocation-high-retention" = 20
+"memory/cyclic-churn" = 170
+"memory/cycles-into-live" = 35
+"memory/splay-2k" = 24
+"memory/heap-calls" = 1200
+"memory/live-walk" = 50
+"latency/streams-large-heap" = 4
+"latency/old-gen-writes" = 10
+"latency/ttsp-tight-loop" = 3
+
+[[variant]]
+label = "serial"
+backend = "native"
+env = { BAML_GC_THREADS = "1" }
+
+[[variant]]
+label = "par"
+backend = "native"
+sweep = { var = "BAML_GC_THREADS", values = [1, 2, 4, 8] }
+
+[[variant]]  # BAML_GC_THREADS unset: up to 8, capped by performance cores and BAML_WORKERS
+label = "default"
+backend = "native"
+
+[[variant]]  # identical to the baseline: its distance from 1.000 is the noise floor
+label = "serial-again"
+backend = "native"
+env = { BAML_GC_THREADS = "1" }

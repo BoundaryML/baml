@@ -35,6 +35,8 @@ impl TargetTriple {
     }
 }
 
+pub use bex2_abi::CardMark;
+
 /// Codegen options for [`compile`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CompileOptions {
@@ -42,6 +44,11 @@ pub struct CompileOptions {
     pub profile: RuntimeProfile,
     pub emit_clif: bool,
     pub emit_disassembly: bool,
+    /// The write barrier's card mark; `None` is [`bex2_abi::CardMark::Conditional`].
+    pub card_mark: Option<bex2_abi::CardMark>,
+    /// Count barrier executions into the mutator's `barrier_counts` (slow; for
+    /// measurement builds only).
+    pub count_barriers: bool,
 }
 
 /// In-memory relocatable native object file produced by [`compile`].
@@ -251,6 +258,7 @@ mod tests {
             profile: RuntimeProfile::Release,
             emit_clif,
             emit_disassembly,
+            ..CompileOptions::default()
         }
     }
 
@@ -1923,6 +1931,7 @@ mod tests {
             profile: RuntimeProfile::Release,
             emit_clif: false,
             emit_disassembly: false,
+            ..CompileOptions::default()
         };
         let pack = PackMode::Single {
             func: roots.funcs[0],

@@ -142,6 +142,40 @@ impl ImmixBlockMeta {
         true
     }
 
+    /// [`mark_object`](Self::mark_object) for a parallel collection, where
+    /// other workers mark objects in the same block at the same time.
+    ///
+    /// # Safety
+    ///
+    /// `meta` points at a block's metadata, and until the phase ends every
+    /// thread reads and writes its marks only through this function.
+    #[inline]
+    pub unsafe fn mark_object_shared(meta: *mut Self, addr: usize, size: usize) -> bool {
+        use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+        // SAFETY: the caller's contract; the fields are plain integers that
+        // only this function touches while the phase runs.
+        unsafe {
+            let start = (*meta).start_addr;
+            debug_assert!(addr >= start && addr + size <= start + IMMIX_BLOCK_SIZE);
+            let g = (addr - start) >> 4;
+            let word = AtomicU64::from_ptr((&raw mut (*meta).mark_bitmap[g >> 6]).cast());
+            let bit = 1u64 << (g & 63);
+            if word.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+                return false;
+            }
+            let first_line = (addr - start) >> IMMIX_LINE_SHIFT;
+            let last_line = (addr + size - 1 - start) >> IMMIX_LINE_SHIFT;
+            for line in first_line..=last_line {
+                AtomicU8::from_ptr(&raw mut (*meta).line_mark_table[line])
+                    .store(1, Ordering::Relaxed);
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            AtomicU32::from_ptr(&raw mut (*meta).live_bytes)
+                .fetch_add(size as u32, Ordering::Relaxed);
+        }
+        true
+    }
+
     /// Marks exact lines `[first_line ..= last_line]` occupied by a newly
     /// promoted object at `[addr, addr + size)`.
     #[inline]
@@ -328,6 +362,18 @@ pub struct ImmixSpace {
     pub live_bytes_after_major: usize,
     /// Total blocks evacuated across all Major GCs (telemetry).
     pub total_defrag_blocks: u64,
+    /// Partly filled blocks of parallel Minor promotion labs, resumed by the
+    /// next parallel Minor so each collection does not start fresh blocks.
+    /// Dropped by a Major collection, whose sweep classifies them.
+    pub lab_tails: Vec<LabTail>,
+}
+
+/// A promotion lab's block with free room from `cursor` to its end.
+#[derive(Clone, Copy, Debug)]
+pub struct LabTail {
+    pub block: usize,
+    pub cursor: usize,
+    pub is_noscan: bool,
 }
 
 impl ImmixSpace {
@@ -342,6 +388,7 @@ impl ImmixSpace {
             bytes_promoted_since_major: 0,
             live_bytes_after_major: 0,
             total_defrag_blocks: 0,
+            lab_tails: Vec::new(),
         }
     }
 
@@ -394,6 +441,18 @@ impl ImmixSpace {
     pub fn block_index(&self, addr: usize) -> usize {
         self.backing
             .block_index(HeapAddr::new(addr), self.blocks.len())
+    }
+
+    /// A copy of the address-to-block mapping, for workers of a parallel
+    /// collection that must not borrow the space while blocks are written.
+    pub fn block_indexer(&self) -> BlockIndexer {
+        BlockIndexer(
+            self.backing
+                .index_ranges(self.blocks.len())
+                .into_iter()
+                .map(|(r, first)| (r.base.as_usize(), r.end.as_usize(), first))
+                .collect(),
+        )
     }
 
     #[inline]
@@ -602,6 +661,38 @@ impl ImmixSpace {
         addr
     }
 
+    /// Takes `count` empty blocks out of `free_blocks` for a parallel
+    /// collection to promote into, committing chunks as needed so that
+    /// `blocks` cannot grow while workers hold pointers into it. `None` if the
+    /// Old-Gen budget cannot hold that many.
+    pub fn take_free_blocks(
+        &mut self,
+        count: usize,
+        va: &HeapVaLayout,
+        cards: &CardTable,
+    ) -> Option<Vec<usize>> {
+        if self.available_free_blocks(va) < count {
+            return None;
+        }
+        while self.free_blocks.len() < count {
+            let before = self.free_blocks.len();
+            self.commit_chunk(va, cards);
+            if self.free_blocks.len() == before {
+                return None;
+            }
+        }
+        let taken = self.free_blocks.split_off(self.free_blocks.len() - count);
+        for &idx in &taken {
+            let blk = &mut self.blocks[idx];
+            if blk.pages_released {
+                va.va
+                    .reclaim_physical_pages(blk.start_addr, IMMIX_BLOCK_SIZE);
+                blk.pages_released = false;
+            }
+        }
+        Some(taken)
+    }
+
     /// Releases surplus empty blocks' physical RAM back to the OS while keeping
     /// a small warm reserve of free blocks for upcoming promotions.
     pub fn release_surplus_free_pages(&mut self, va: &HeapVaLayout) {
@@ -619,3 +710,148 @@ impl ImmixSpace {
         }
     }
 }
+
+/// Maps an Old-Gen address to its block index (see [`ImmixSpace::block_indexer`]).
+pub struct BlockIndexer(Vec<(usize, usize, usize)>);
+
+impl BlockIndexer {
+    #[inline]
+    pub fn index(&self, addr: usize) -> usize {
+        let &(start, _, first) = self
+            .0
+            .iter()
+            .find(|&&(start, end, _)| addr >= start && addr < end)
+            .expect("Old-Gen address in a committed range");
+        first + ((addr - start) >> IMMIX_BLOCK_SHIFT)
+    }
+}
+
+/// One worker's promotion cursors in a parallel collection: it bump-allocates
+/// into whole empty blocks that it alone owns, taken from a shared reserve
+/// (see [`ImmixSpace::take_free_blocks`]).
+pub struct PromotionLab<'r> {
+    blocks: *mut ImmixBlockMeta,
+    reserve: &'r std::sync::Mutex<Vec<usize>>,
+    scan: LabCursor,
+    noscan: LabCursor,
+    /// Blocks this worker filled and gave up, then the two it still holds.
+    pub retired: Vec<usize>,
+    pub promoted_bytes: usize,
+}
+
+#[derive(Default)]
+struct LabCursor {
+    block: Option<usize>,
+    cursor: usize,
+    limit: usize,
+}
+
+impl<'r> PromotionLab<'r> {
+    /// # Safety
+    ///
+    /// `blocks` is `ImmixSpace::blocks.as_mut_ptr()`, which does not move
+    /// while the lab is used, and every block in `reserve` is empty and given
+    /// to only one lab.
+    pub unsafe fn new(
+        blocks: *mut ImmixBlockMeta,
+        reserve: &'r std::sync::Mutex<Vec<usize>>,
+    ) -> Self {
+        Self {
+            blocks,
+            reserve,
+            scan: LabCursor::default(),
+            noscan: LabCursor::default(),
+            retired: Vec::new(),
+            promoted_bytes: 0,
+        }
+    }
+
+    /// Room for a `size`-byte object (16-byte aligned, at most 8 KiB), with
+    /// its start and lines recorded in its block. Panics if the reserve runs
+    /// out, which its size rules out (see where it is taken).
+    pub fn alloc(&mut self, size: usize, is_noscan: bool) -> usize {
+        debug_assert!(size >= 16 && size.is_multiple_of(16) && size <= IMMIX_BLOCK_SIZE);
+        let lab = if is_noscan {
+            &mut self.noscan
+        } else {
+            &mut self.scan
+        };
+        if lab.block.is_none() || lab.cursor + size > lab.limit {
+            if let Some(full) = lab.block.take() {
+                self.retired.push(full);
+            }
+            let idx = self
+                .reserve
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop()
+                .expect("parallel GC promotion reserve is sized for the whole nursery");
+            // SAFETY: the reserve gives each block to one lab only.
+            let blk = unsafe { &mut *self.blocks.add(idx) };
+            blk.is_noscan = is_noscan;
+            blk.state = BlockState::InUse;
+            lab.block = Some(idx);
+            lab.cursor = blk.start_addr;
+            lab.limit = blk.start_addr + IMMIX_BLOCK_SIZE;
+        }
+        let idx = lab.block.expect("lab has a block");
+        let addr = lab.cursor;
+        lab.cursor += size;
+        // SAFETY: this lab owns the block.
+        let blk = unsafe { &mut *self.blocks.add(idx) };
+        blk.set_object_start(addr);
+        blk.mark_lines_for_promoted(addr, size);
+        self.promoted_bytes += size;
+        addr
+    }
+
+    /// Continues filling a block an earlier lab left (see [`ImmixSpace::lab_tails`]).
+    pub fn resume(&mut self, tail: LabTail) {
+        let lab = if tail.is_noscan {
+            &mut self.noscan
+        } else {
+            &mut self.scan
+        };
+        debug_assert!(lab.block.is_none());
+        // SAFETY: the caller gives each tail to one lab only.
+        let start = unsafe { (*self.blocks.add(tail.block)).start_addr };
+        lab.block = Some(tail.block);
+        lab.cursor = tail.cursor;
+        lab.limit = start + IMMIX_BLOCK_SIZE;
+    }
+
+    /// The block holding `addr`, which this lab allocated.
+    pub fn block_of(&self, addr: usize) -> *mut ImmixBlockMeta {
+        let idx = [self.scan.block, self.noscan.block]
+            .into_iter()
+            .flatten()
+            .find(|&i| {
+                // SAFETY: this lab owns its blocks.
+                let start = unsafe { (*self.blocks.add(i)).start_addr };
+                addr >= start && addr < start + IMMIX_BLOCK_SIZE
+            })
+            .expect("address from this lab's current block");
+        // SAFETY: as above.
+        unsafe { self.blocks.add(idx) }
+    }
+
+    /// Ends the lab: the blocks it filled, the (up to two) it still holds, and
+    /// the bytes it promoted.
+    pub fn finish(self) -> (Vec<usize>, Vec<LabTail>, usize) {
+        let tails = [(self.scan, false), (self.noscan, true)]
+            .into_iter()
+            .filter_map(|(lab, is_noscan)| {
+                Some(LabTail {
+                    block: lab.block?,
+                    cursor: lab.cursor,
+                    is_noscan,
+                })
+            })
+            .collect();
+        (self.retired, tails, self.promoted_bytes)
+    }
+}
+
+// SAFETY: a lab is used by one worker at a time; the blocks it points into are
+// its own (see `PromotionLab::new`).
+unsafe impl Send for PromotionLab<'_> {}

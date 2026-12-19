@@ -499,6 +499,7 @@ pub unsafe fn run_packed_cli(
     if worker.heap().has_cleanup_activity() {
         scheduler.drain_all_finalizers_for_exit(worker);
     }
+    worker.heap().emit_gc_summary();
 
     exit_code
 }

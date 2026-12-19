@@ -1,12 +1,18 @@
 # gcbench configuration: the rows to compare and the workloads to run.
 #
-# A variant is a label plus how to pack and how to run:
-#   baml_cli    the CLI that packs, relative to baml_language/ or absolute; `${VAR}`
+# A variant is a label plus how to build and how to run:
+#   baml_cli    the CLI that builds, relative to baml_language/ or absolute; `${VAR}`
 #               and `~` are expanded (default target/release/baml-cli)
-#   pack_host   the host embedded in the packed program (default: the
+#   backend     vm (default), native, or wasm (run with node)
+#   pack_host   vm: the host embedded in the program (default: the
 #               baml-pack-host next to baml_cli)
-#   pack_toml   text appended to the packed project's baml.toml, for settings
-#               baked in at pack time, e.g. pack_toml = "[pack.gc]\ngrowth = 2"
+#   runtime_lib native/wasm: --runtime-lib (default: this checkout's
+#               libbex2_runtime.a next to baml_cli, or the wasm-runtime build of
+#               libbex2_wasm_runtime.a, if there is one); std_lib_dir: --std-lib-dir
+#   build_args  extra `baml-cli build` arguments, e.g. ["--count-barriers"]
+#   timed       false: build, verify and probe only, never time
+#   pack_toml   text appended to the built project's baml.toml, for settings
+#               baked in at build time, e.g. pack_toml = "[build.gc]\ngrowth = 2"
 #   env         environment for every run, e.g. { BAML_TELEMETRY = "low" }
 #   sweep       run the variant once per value of one environment variable:
 #               sweep = { var = "NAME", values = [1.5, 2, 4] }. Each value is a row
@@ -16,7 +22,7 @@
 # Every run gets a fresh, empty BAML_HOME (a variant cannot change it).
 # Inherited BAML_GC_*, BAML_TELEMETRY, MALLOC_*, GLIBC_TUNABLES and every swept
 # variable are dropped: only a variant sets them.
-# Variants with the same baml_cli, pack_host and pack_toml share packed programs.
+# Variants with the same binaries, backend, build_args and pack_toml share built programs.
 
 baseline = "vm"
 

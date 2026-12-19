@@ -17,10 +17,10 @@ use std::{
 use baml_type::TyTemplate;
 use bex2_heap::{
     ArenaAlloc, Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET,
-    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
-    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder, PackageArenaSizer,
-    RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size, instance_to_value,
-    rust_instance_to_value,
+    MUTATOR_BARRIER_COUNTS_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_STACK_LIMIT_OFFSET,
+    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder,
+    PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size,
+    instance_to_value, rust_instance_to_value,
 };
 use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
@@ -720,6 +720,19 @@ pub const OS_WORKER_ALLOCATION_LIMIT_OFFSET: usize = MUTATOR_TLAB_LIMIT_OFFSET;
 pub const OS_WORKER_STACK_LIMIT_OFFSET: usize = MUTATOR_STACK_LIMIT_OFFSET;
 pub const OS_WORKER_ANCHOR_HEAD_OFFSET: usize = MUTATOR_ANCHOR_HEAD_OFFSET;
 pub const OS_WORKER_CARD_TABLE_BIAS_OFFSET: usize = MUTATOR_CARD_TABLE_BIAS_OFFSET;
+/// Pointer to the `[executed, clean->dirty]` `u64` write-barrier counters.
+pub const OS_WORKER_BARRIER_COUNTS_OFFSET: usize = MUTATOR_BARRIER_COUNTS_OFFSET;
+
+/// How compiled code marks a card after a heap store (the write barrier).
+/// Both are correct; they trade a load and a branch for a store, which is
+/// what barrier experiments compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardMark {
+    /// Store only when the card is not already dirty.
+    Conditional,
+    /// Always store.
+    Unconditional,
+}
 
 const EXT_BASE: usize = offset_of!(Mutator<WorkerRuntimeHeader>, ext);
 pub const OS_WORKER_GLOBALS_PTR_OFFSET: usize =
@@ -792,6 +805,7 @@ const _: () = assert!(OS_WORKER_STACK_LIMIT_OFFSET == 16);
 const _: () = assert!(OS_WORKER_ANCHOR_HEAD_OFFSET == 24);
 // SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
 const _: () = assert!(OS_WORKER_CARD_TABLE_BIAS_OFFSET == 32);
+const _: () = assert!(OS_WORKER_BARRIER_COUNTS_OFFSET == 40);
 const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 48);
 const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 56);
 const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 64);

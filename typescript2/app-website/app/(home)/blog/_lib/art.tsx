@@ -588,9 +588,146 @@ function CompilingToRust({ id }: { id: string }) {
   );
 }
 
+/** One pane's heap for "Faster Garbage Collection in BAML": roots, four objects, three children
+ *  each. The first `marked` objects (each column's top object, then its children) are drawn as
+ *  traversed; `threads` labels each column with the thread that traced it. */
+function Heap({
+  marked,
+  threads,
+  x,
+}: {
+  marked: number;
+  threads: boolean;
+  x: number;
+}) {
+  const col = (c: number) => x + (HALF * (c + 1)) / 5;
+  const done = (n: number) => n < marked;
+  const box = (cx: number, cy: number, w: number, h: number, on: boolean) => (
+    <rect
+      fill={on ? 'var(--color-clover)' : 'none'}
+      fillOpacity={on ? 0.25 : undefined}
+      height={h}
+      key={cx}
+      rx={6}
+      stroke={on ? 'var(--color-clover)' : 'var(--rule)'}
+      strokeWidth={2}
+      width={w}
+      x={cx - w / 2}
+      y={cy - h / 2}
+    />
+  );
+  return (
+    <g>
+      <g stroke="var(--rule)" strokeWidth={2}>
+        {[0, 1, 2, 3].map((c) => (
+          <g key={c}>
+            <line x1={x + HALF / 2} x2={col(c)} y1={166} y2={205} />
+            {[-30, 0, 30].map((dx) => (
+              <line key={dx} x1={col(c)} x2={col(c) + dx} y1={235} y2={279} />
+            ))}
+          </g>
+        ))}
+      </g>
+      <rect
+        fill="var(--ground)"
+        height={36}
+        rx={18}
+        stroke="var(--color-clover)"
+        strokeWidth={2}
+        width={120}
+        x={x + HALF / 2 - 60}
+        y={130}
+      />
+      <text
+        fill="var(--head)"
+        fontSize={20}
+        style={MONO}
+        textAnchor="middle"
+        x={x + HALF / 2}
+        y={155}
+      >
+        roots
+      </text>
+      {[0, 1, 2, 3].map((c) => (
+        <g key={c}>
+          {box(col(c), 220, 60, 30, done(c * 4))}
+          {[-30, 0, 30].map((dx, j) =>
+            box(col(c) + dx, 292, 22, 22, done(c * 4 + j + 1)),
+          )}
+          {threads && (
+            <text
+              fill="var(--color-clover)"
+              fontSize={17}
+              style={MONO}
+              textAnchor="middle"
+              x={col(c)}
+              y={338}
+            >
+              {`T${c + 1}`}
+            </text>
+          )}
+        </g>
+      ))}
+    </g>
+  );
+}
+
+/** "Faster Garbage Collection in BAML": one GC thread partway through tracing a heap beside four
+ *  threads that have finished it, with live-heap's longest pause from the post's chart. */
+function ParallelGc({ id }: { id: string }) {
+  const bar = (x: number, w: number, on: boolean) => (
+    <rect
+      fill={on ? 'var(--color-clover)' : 'none'}
+      fillOpacity={on ? 0.3 : undefined}
+      height={20}
+      rx={5}
+      stroke={on ? 'var(--color-clover)' : 'var(--rule)'}
+      strokeDasharray={on ? undefined : '6 6'}
+      strokeWidth={2}
+      width={w}
+      x={x + 32}
+      y={392}
+    />
+  );
+  // Stops short of the pane's fade at its right edge.
+  const full = HALF - 128;
+  return (
+    <>
+      <Pane id={`${id}-a`} title="Single-threaded GC" w={HALF} x={LEFT}>
+        <Heap marked={6} threads={false} x={LEFT} />
+        <rect
+          fill="var(--body)"
+          fillOpacity={0.15}
+          height={20}
+          rx={5}
+          stroke="var(--body)"
+          strokeWidth={2}
+          width={full}
+          x={LEFT + 32}
+          y={392}
+        />
+        <Stat label="Longest pause" value="42 ms" w={HALF} x={LEFT} />
+      </Pane>
+      <Pane id={`${id}-b`} title="Parallel GC" w={HALF} x={RIGHT}>
+        <Heap marked={16} threads x={RIGHT} />
+        {bar(RIGHT, full, false)}
+        {bar(RIGHT, (full * 11.5) / 42.2, true)}
+        <Stat
+          color="var(--color-clover)"
+          label="Longest pause"
+          value="11 ms"
+          w={HALF}
+          x={RIGHT}
+        />
+      </Pane>
+    </>
+  );
+}
+
 const ART: Record<string, (props: { id: string }) => ReactNode> = {
   '5-years-12-pivots': Pivots,
   'compiling-baml-to-rust': CompilingToRust,
+  'parallel-gc': ParallelGc,
   'schema-aligned-parsing': SchemaAlignedParsing,
   'structured-output-from-llms': ComparisonChart,
   'structured-outputs-create-false-confidence': FalseConfidence,

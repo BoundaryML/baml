@@ -3623,6 +3623,7 @@ impl BexEngine {
         finalizer_id: u64,
     ) -> bex_heap::GcStats {
         let cycle = bex_heap::GcCycleProfiler::start();
+        let park_requested_at = web_time::Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
         let park_request_guard = ParkRequestGuard::new(Arc::clone(&self.park_requested));
         let heap_guard = self.heap_permit_manager.request_park().await;
@@ -3632,7 +3633,14 @@ impl BexEngine {
         // Boxed so a collection's state (roots, forwarding map, statistics) is
         // not laid out inside every call's future: this is awaited from the VM
         // event loop, and a collection is rare and already allocates.
-        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle, finalizer_id)).await
+        Box::pin(self.collect_garbage_parked(
+            reason,
+            heap_guard,
+            cycle,
+            finalizer_id,
+            park_requested_at,
+        ))
+        .await
     }
 
     async fn collect_garbage_parked(
@@ -3641,7 +3649,13 @@ impl BexEngine {
         mut heap_guard: HeapGuard<'_>,
         mut cycle: bex_heap::GcCycleProfiler,
         finalizer_id: u64,
+        park_requested_at: web_time::Instant,
     ) -> bex_heap::GcStats {
+        // Time to safepoint: from asking every VM to park until all had.
+        #[cfg(not(target_arch = "wasm32"))]
+        let park_wait = park_requested_at.elapsed();
+        #[cfg(target_arch = "wasm32")]
+        let _ = park_requested_at;
         #[cfg(not(target_arch = "wasm32"))]
         let mut gc_telemetry = telemetry_state::GcTelemetry::start(self.telemetry.as_ref());
         let cleanup_version = self.bex_work.cleanup_version();
@@ -3779,7 +3793,13 @@ impl BexEngine {
         drop(heap_guard);
         cycle.released();
         #[cfg(not(target_arch = "wasm32"))]
-        gc_telemetry.finish(self.telemetry.as_ref(), &self.heap, &stats, reason);
+        gc_telemetry.finish(
+            self.telemetry.as_ref(),
+            &self.heap,
+            &stats,
+            reason,
+            park_wait,
+        );
 
         // Flush deferred host-value releases now that the stop-the-world window
         // has closed. Collecting a dead `Object::HostClosure` runs

@@ -33,7 +33,7 @@ use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Tr
 
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
-    lower::lower_mir_function,
+    lower::{Barriers, lower_mir_function},
     reach::{self, CompiledFuncId, HookKind},
     rodata::{self, FuncStackMaps, instance_value_header},
     scion_module::ScionModule,
@@ -360,6 +360,12 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &symbols,
                             spec,
                             options.profile,
+                            Barriers {
+                                card_mark: options
+                                    .card_mark
+                                    .unwrap_or(bex2_abi::CardMark::Conditional),
+                                count: options.count_barriers,
+                            },
                             fb_ctx,
                             frontend_config,
                         )
@@ -717,6 +723,12 @@ pub(crate) fn compile_dynamic_scion(
                             &symbols,
                             spec,
                             options.profile,
+                            Barriers {
+                                card_mark: options
+                                    .card_mark
+                                    .unwrap_or(bex2_abi::CardMark::Conditional),
+                                count: options.count_barriers,
+                            },
                             fb_ctx,
                             frontend_config,
                         )

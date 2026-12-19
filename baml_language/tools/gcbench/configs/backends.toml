@@ -1,0 +1,52 @@
+# The same programs on each backend, at default settings: the VM (bex_heap),
+# native code and WebAssembly under Node (both bex2_heap).
+#
+#   cargo build --release -p baml_cli -p baml_pack_host
+#   cargo build --release -p bex2_runtime --features entry   # native
+#   ./scripts/build-wasm-libs.sh                             # wasm (needs node on PATH)
+#   python3 tools/gcbench/gcbench.py run --config tools/gcbench/configs/backends.toml
+#
+# Ratios are against the VM; the latency tables compare pauses, time to
+# safepoint and MMU across collectors.
+
+baseline = "vm"
+iters = 20
+workloads = [
+  "memory/binary-trees-14",
+  "memory/live-heap",
+  "memory/allocation-low-retention",
+  "memory/allocation-high-retention",
+  "memory/cyclic-churn",
+  "memory/cycles-into-live",
+  "memory/splay-2k",
+  "memory/heap-calls",
+  "memory/live-walk",
+  "latency/streams-large-heap",
+  "latency/old-gen-writes",
+  "latency/ttsp-tight-loop",
+]
+
+[iters_override]  # as in variants.toml; the latency workloads are slow on the VM
+"memory/binary-trees-14" = 5
+"memory/live-heap" = 40
+"memory/allocation-low-retention" = 22
+"memory/allocation-high-retention" = 20
+"memory/cyclic-churn" = 170
+"memory/cycles-into-live" = 35
+"memory/splay-2k" = 24
+"memory/heap-calls" = 1200
+"memory/live-walk" = 50
+"latency/streams-large-heap" = 4
+"latency/old-gen-writes" = 10
+"latency/ttsp-tight-loop" = 3
+
+[[variant]]
+label = "vm"
+
+[[variant]]
+label = "native"
+backend = "native"
+
+[[variant]]
+label = "wasm"
+backend = "wasm"

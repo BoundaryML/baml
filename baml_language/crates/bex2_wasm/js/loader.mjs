@@ -1408,6 +1408,7 @@ export class BamlRuntime {
     if (o.maxTurnPolls !== undefined) cfg.max_turn_polls = o.maxTurnPolls;
     if (o.maxTickPolls !== undefined) cfg.max_tick_polls = o.maxTickPolls;
     if (o.gcStress) cfg.gc_stress = true;
+    if (o.gcStats) cfg.gc_stats = true;
     if (o.args !== undefined) cfg.args = o.args.map(String);
     try {
       const [ptr, len] = this.#put(JSON.stringify(cfg));
@@ -2088,6 +2089,11 @@ export class BamlRuntime {
     const p = new Promise((resolve, reject) => this.#calls.set(handle, { resolve, reject }));
     this.#kick();
     return p;
+  }
+
+  /** Writes the `[bex2-gc-summary]` line to stderr when `gcStats` is on. */
+  gcSummary() {
+    if (!this.#closed) this.#exports.baml_wasm_gc_summary?.();
   }
 
   async call(name, args = {}, options = {}) {

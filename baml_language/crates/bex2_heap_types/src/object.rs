@@ -199,6 +199,9 @@ bitflags! {
     pub struct ObjectHeaderFlags: u8 {
         const SLICE_MARK = 1 << 0;
         const CLEANED_UP = 1 << 1;
+        /// A parallel collection is moving this object (see
+        /// [`ThinPtr::<Object>::claim_forwarding`]). Only set during a collection.
+        const FORWARDING = 1 << 2;
         const LOCKED = 1 << 7;
     }
 }
@@ -217,24 +220,29 @@ impl AtomicObjectHeaderFlags {
         Self(AtomicU8::new(flags.bits()))
     }
 
+    #[inline]
     pub fn load(&self, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
+    #[inline]
     pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
         self.0.store(flags.bits(), ordering);
     }
 
+    #[inline]
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
 
+    #[inline]
     pub fn fetch_and(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_and(flags.bits(), ordering))
     }
 }
 
 impl<'h> crate::Ref<'h, Object> {
+    #[inline]
     #[expect(unsafe_code)]
     pub const fn header(self) -> &'h ObjectHeader {
         let addr: ::core::ptr::NonNull<ObjectHeader> = self.addr().cast();
@@ -328,6 +336,76 @@ impl crate::Mut<'_, Object> {
         // SAFETY: this has the object to itself, and every layout is aligned
         // as a tombstone is and is no shorter than one.
         unsafe { start.write(TombstoneObject::new(Some(to))) }
+    }
+}
+
+impl ThinPtr<Object> {
+    /// For a collection that moves objects on several threads: claims the
+    /// right to move this object. `Ok` means this thread must copy it and then
+    /// call [`publish_forwarding`](Self::publish_forwarding); `Err` gives
+    /// where another thread moved it (waiting until that move is published).
+    ///
+    /// The layout stays as it is until the move is published, so the winner
+    /// can still read the object's size.
+    ///
+    /// # Safety
+    ///
+    /// This points at an object or a tombstone with a forward address, and
+    /// during the collection every thread that moves objects goes through this
+    /// method and reads the header only atomically.
+    #[expect(unsafe_code)]
+    #[inline]
+    pub unsafe fn claim_forwarding(self) -> Result<(), Self> {
+        let base = self.addr().as_ptr().cast::<u8>();
+        // SAFETY: the header is the object's first two bytes (layout, flags),
+        // and while objects move it is only read and written atomically.
+        let (layout, flags) =
+            unsafe { (AtomicU8::from_ptr(base), AtomicU8::from_ptr(base.add(1))) };
+        let tombstone = ObjectLayout::Tombstone as u8;
+        if layout.load(Ordering::Acquire) != tombstone {
+            // Relaxed: the claim needs atomicity (one winner), not ordering.
+            // What the winner copies was written before the collection, which
+            // every mover already sees; a loser orders itself on the tombstone
+            // below, which the winner releases after copying.
+            let prev = flags.fetch_or(ObjectHeaderFlags::FORWARDING.bits(), Ordering::Relaxed);
+            if prev & ObjectHeaderFlags::FORWARDING.bits() == 0 {
+                return Ok(());
+            }
+            while layout.load(Ordering::Acquire) != tombstone {
+                ::core::hint::spin_loop();
+            }
+        }
+        // SAFETY: a published tombstone has its forward address at offset 8,
+        // written before the layout byte was released.
+        let forward = unsafe { base.add(8).cast::<Option<Self>>().read() };
+        Err(forward.expect("a moved object has a forward address"))
+    }
+
+    /// Finishes a move claimed with [`claim_forwarding`](Self::claim_forwarding):
+    /// clears the claim in the copy and turns this place into a tombstone that
+    /// says where the object is now.
+    ///
+    /// # Safety
+    ///
+    /// This thread claimed the object, and copied all of it, byte for byte, to
+    /// `to`, which no other thread can see yet.
+    #[expect(unsafe_code)]
+    #[inline]
+    pub unsafe fn publish_forwarding(self, to: Self) {
+        let base = self.addr().as_ptr().cast::<u8>();
+        // SAFETY: the copy is private to this thread until published, so a
+        // load and a store need no read-modify-write.
+        let flags = &unsafe { to.as_ref() }.header().flags;
+        flags.store(
+            flags.load(Ordering::Relaxed) - ObjectHeaderFlags::FORWARDING,
+            Ordering::Relaxed,
+        );
+        // SAFETY: bytes 8..16 of the old place are read by nobody until the
+        // layout byte is released below; the layout byte is read atomically.
+        unsafe {
+            base.add(8).cast::<Option<Self>>().write(Some(to));
+            AtomicU8::from_ptr(base).store(ObjectLayout::Tombstone as u8, Ordering::Release);
+        }
     }
 }
 
@@ -1216,5 +1294,98 @@ mod tests {
         unsafe { room.object().as_mut().entomb() };
         assert!(room.is_freed_tombstone());
         assert_eq!(drops.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use std::{
+        alloc::{Layout, alloc_zeroed, dealloc},
+        ptr::NonNull,
+        sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use super::*;
+
+    /// Eight threads race to move one object: exactly one copies it, and every
+    /// thread ends up with the copy's address; the copy has no claim left.
+    #[test]
+    #[expect(unsafe_code)]
+    fn one_thread_moves_an_object_and_all_see_where() {
+        let layout = Layout::from_size_align(32, 16).unwrap();
+        for _ in 0..200 {
+            // SAFETY: a nonzero size.
+            let (from, copies): (usize, Vec<usize>) = unsafe {
+                let from = alloc_zeroed(layout);
+                write_header(from, ObjectLayout::Cell);
+                from.add(16).write_bytes(0xAB, 16);
+                (
+                    from as usize,
+                    (0..8).map(|_| alloc_zeroed(layout) as usize).collect(),
+                )
+            };
+            let winners = AtomicUsize::new(0);
+            let start = Barrier::new(8);
+            let seen: Vec<usize> = std::thread::scope(|s| {
+                let handles: Vec<_> = copies
+                    .iter()
+                    .map(|&dst| {
+                        let (winners, start) = (&winners, &start);
+                        s.spawn(move || {
+                            start.wait();
+                            // SAFETY: `from` is an object that only this test moves.
+                            let obj = unsafe {
+                                ThinPtr::<Object>::from_addr(NonNull::new_unchecked(
+                                    from as *mut (),
+                                ))
+                            };
+                            match unsafe { obj.claim_forwarding() } {
+                                Ok(()) => {
+                                    winners.fetch_add(1, Ordering::SeqCst);
+                                    // SAFETY: claimed; `dst` is this thread's own buffer.
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            from as *const u8,
+                                            dst as *mut u8,
+                                            32,
+                                        );
+                                        let to = ThinPtr::<Object>::from_addr(
+                                            NonNull::new_unchecked(dst as *mut ()),
+                                        );
+                                        obj.publish_forwarding(to);
+                                    }
+                                    dst
+                                }
+                                Err(moved) => moved.addr().as_ptr() as usize,
+                            }
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert_eq!(winners.load(Ordering::SeqCst), 1);
+            assert!(seen.iter().all(|&a| a == seen[0]));
+            // SAFETY: the copy is complete and nothing else uses it now.
+            unsafe {
+                let copy = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(seen[0] as *mut ()));
+                assert_eq!(copy.as_ref().layout(), ObjectLayout::Cell);
+                assert!(
+                    !copy
+                        .as_ref()
+                        .flags()
+                        .contains(ObjectHeaderFlags::FORWARDING)
+                );
+                assert_eq!(*(seen[0] as *const u8).add(16), 0xAB);
+                let old = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(from as *mut ()));
+                assert_eq!(old.as_ref().layout(), ObjectLayout::Tombstone);
+                dealloc(from as *mut u8, layout);
+                for dst in copies {
+                    dealloc(dst as *mut u8, layout);
+                }
+            }
+        }
     }
 }

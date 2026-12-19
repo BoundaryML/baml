@@ -92,8 +92,12 @@ testset "Rust classes" {
         for (let i = 0; i < 1000; i += 1) {
             Counter.start(i);
         }
-        baml.sys.collect_garbage();
+        // `Drop` runs soon after `collect_garbage`, not before it returns.
         // The other tests keep a few for as long as they run.
+        for (let tries = 0; tries < 500 && live_counters() >= 100; tries += 1) {
+            baml.sys.collect_garbage();
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+        }
         assert.is_true(live_counters() < 100)
     }
 }

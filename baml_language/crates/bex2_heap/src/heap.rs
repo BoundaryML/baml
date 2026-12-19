@@ -131,6 +131,12 @@ pub struct GenSpaces {
     pub nursery_size: usize,
     /// Minimum/initial logical Nursery size.
     pub initial_nursery_size: usize,
+    /// Objects the last Minor collection copied or promoted: the next one's
+    /// guess at its own work (whether it starts parallel, and on how many threads).
+    pub last_minor_survivor_objects: usize,
+    /// Dirty cards the last Minor collection scanned: the next one's guess at
+    /// its own when its card table is too big to count first.
+    pub last_minor_dirty_cards: usize,
     /// Maximum byte stride of each Nursery VA slot.
     pub slot_stride: usize,
     /// Age-mark pointer inside the active Nursery: objects at `addr < age_mark`
@@ -413,13 +419,29 @@ pub struct Heap {
     sentinels: Sentinels,
     /// Total completed STW GC cycles (minor + major).
     collections: AtomicU64,
+    /// Stop-the-world pauses; a minor collection that escalates to a major one
+    /// is one pause but counts in both `minor_collections` and `major_collections`.
+    pub(crate) stw_pauses: AtomicU64,
     /// Total completed Minor GC cycles.
     minor_collections: AtomicU64,
     /// Total completed Major GC cycles.
     major_collections: AtomicU64,
     /// When `true`, triggers a GC cycle on every allocation (from `BAML_GC_STRESS=1`).
     stress_gc: AtomicBool,
+    /// Workers for parallel collection (`BAML_GC_THREADS`, else
+    /// [`DEFAULT_GC_THREADS`] capped at the machine's parallelism); 0 or 1
+    /// runs the serial collector.
+    gc_threads: AtomicUsize,
+    /// Use every configured worker however small the collection
+    /// (`BAML_GC_PAR_ALWAYS=1`; for tests and for measuring the pool's cost).
+    par_always: AtomicBool,
 }
+
+/// GC threads when `BAML_GC_THREADS` is unset, before the machine's
+/// performance cores (`par::performance_threads`) and the scheduler's worker
+/// count cap them (`HotSpot` caps its default at 8 too). shortcut: not measured above 8 cores; measure on a
+/// bigger machine before raising it.
+pub(crate) const DEFAULT_GC_THREADS: usize = 8;
 
 unsafe impl Send for Heap {}
 unsafe impl Sync for Heap {}
@@ -455,6 +477,8 @@ impl Heap {
             active_slot: 0,
             nursery_size: aligned_initial,
             initial_nursery_size: aligned_initial,
+            last_minor_survivor_objects: 0,
+            last_minor_dirty_cards: 0,
             slot_stride,
             age_mark: nursery_slots[0].base,
             nursery_slots,
@@ -467,6 +491,9 @@ impl Heap {
         let end = spaces.active_nursery_end();
 
         let stress_gc = crate::clock::env_flag("BAML_GC_STRESS");
+        let gc_threads = crate::clock::env_usize("BAML_GC_THREADS")
+            .unwrap_or_else(|| DEFAULT_GC_THREADS.min(crate::par::performance_threads()))
+            .clamp(1, crate::par::max_threads());
 
         Self {
             va,
@@ -502,9 +529,12 @@ impl Heap {
             dirty_traced_payloads: Mutex::new(Vec::new()),
             sentinels: Sentinels::new(),
             collections: AtomicU64::new(0),
+            stw_pauses: AtomicU64::new(0),
             minor_collections: AtomicU64::new(0),
             major_collections: AtomicU64::new(0),
             stress_gc: AtomicBool::new(stress_gc),
+            gc_threads: AtomicUsize::new(gc_threads),
+            par_always: AtomicBool::new(crate::clock::env_flag("BAML_GC_PAR_ALWAYS")),
         }
     }
 
@@ -629,10 +659,60 @@ impl Heap {
         self.major_collections.load(Ordering::Acquire)
     }
 
+    /// Emits one `[bex2-gc-summary]` line when stats lines are on, so a reader
+    /// can tell a run without collections from one that printed nothing.
+    pub fn emit_gc_summary(&self) {
+        if !crate::clock::gc_stats_enabled() {
+            return;
+        }
+        let [executed, dirtied] = &crate::clock::BARRIER_COUNTS;
+        crate::clock::emit_gc_stats(&format!(
+            "[bex2-gc-summary] pauses={} collections={} minor={} major={} barrier_executed={} barrier_dirtied={}",
+            self.stw_pauses.load(Ordering::Acquire),
+            self.collections(),
+            self.minor_collections(),
+            self.major_collections(),
+            executed.load(Ordering::Relaxed),
+            dirtied.load(Ordering::Relaxed),
+        ));
+    }
+
     /// Returns whether `BAML_GC_STRESS` mode is active.
     #[inline]
     pub fn is_stress_gc(&self) -> bool {
         self.stress_gc.load(Ordering::Relaxed)
+    }
+
+    /// Workers for parallel collection: 0 or 1 means the serial collector
+    /// (unless [`par_always`](Self::par_always)), `n >= 2` the parallel one
+    /// with up to `n` threads (`BAML_GC_THREADS`, by default up to 8).
+    #[inline]
+    pub fn gc_threads(&self) -> usize {
+        self.gc_threads.load(Ordering::Relaxed)
+    }
+
+    /// Sets [`gc_threads`](Self::gc_threads) (capped at the machine's
+    /// parallelism; wasm always runs one thread).
+    #[inline]
+    pub fn set_gc_threads(&self, n: usize) {
+        let n = if n == 0 {
+            0
+        } else {
+            n.min(crate::par::max_threads())
+        };
+        self.gc_threads.store(n, Ordering::Relaxed);
+    }
+
+    /// Whether parallel phases use every worker however little work there is.
+    #[inline]
+    pub fn par_always(&self) -> bool {
+        self.par_always.load(Ordering::Relaxed)
+    }
+
+    /// Sets [`par_always`](Self::par_always).
+    #[inline]
+    pub fn set_par_always(&self, enabled: bool) {
+        self.par_always.store(enabled, Ordering::Relaxed);
     }
 
     /// Enables or disables stress-GC mode (useful in deterministic unit tests).

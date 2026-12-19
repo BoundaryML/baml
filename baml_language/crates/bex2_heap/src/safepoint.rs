@@ -67,10 +67,23 @@ pub struct GcStats {
     pub old_committed_bytes: usize,
     pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
+    /// Objects a Minor collection copied or promoted; 0 for a Major one.
+    pub survivor_objects: usize,
+    /// Most threads a parallel phase of the collection used; 0 if serial.
+    pub gc_threads_used: usize,
     pub defrag_blocks_evacuated: usize,
     pub freed_droppable_count: usize,
     pub revived_cleanup_count: usize,
+    /// The collection itself, with every mutator stopped.
     pub pause_ns: u64,
+    /// Clock reading when the collection was requested.
+    pub start_ns: u64,
+    /// Request until every mutator was stopped (time to safepoint).
+    pub ttsp_ns: u64,
+    /// Request until the world resumed: `ttsp_ns` + collection + resume work.
+    pub stw_ns: u64,
+    /// Part of `pause_ns` spent in each [`GC_PHASES`](crate::collector::GC_PHASES) entry.
+    pub phase_ns: [u64; crate::collector::GC_PHASES.len()],
 }
 
 /// Optional callback invoked **after** resuming the world from Stop-The-World GC.
@@ -113,16 +126,16 @@ pub struct CollectReport {
 /// - `stack_limit` (+16): active fiber stack-overflow limit, or `usize::MAX` when STW is active
 /// - `anchor_head` (+24): head of active C->BAML [`AnchorSegment`] linked list
 /// - `card_table_bias` (+32): biased 512B card-table base (`card = bias + (slot >> 9)`)
-/// - `_reserved` (+40): reserved for future concurrent-marking flags (keeps 16B alignment)
+/// - `barrier_counts` (+40): the `[executed, clean->dirty]` counters
+///   ([`crate::BARRIER_COUNTS`]) that compiled code built with barrier counting adds to
 #[repr(C, align(16))]
-#[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
     pub tlab_bump: AbiMutPtr<u8>,
     pub tlab_limit: AbiMutPtr<u8>,
     pub stack_limit: AbiAtomicUsize,
     pub anchor_head: AbiMutPtr<AnchorSegment>,
     pub card_table_bias: AbiMutPtr<u8>,
-    pub _reserved: u64,
+    pub barrier_counts: AbiMutPtr<u64>,
 }
 
 pub const MUTATOR_TLAB_BUMP_OFFSET: usize = offset_of!(MutatorHeader, tlab_bump);
@@ -130,6 +143,7 @@ pub const MUTATOR_TLAB_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, tlab_limi
 pub const MUTATOR_STACK_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, stack_limit);
 pub const MUTATOR_ANCHOR_HEAD_OFFSET: usize = offset_of!(MutatorHeader, anchor_head);
 pub const MUTATOR_CARD_TABLE_BIAS_OFFSET: usize = offset_of!(MutatorHeader, card_table_bias);
+pub const MUTATOR_BARRIER_COUNTS_OFFSET: usize = offset_of!(MutatorHeader, barrier_counts);
 pub const MUTATOR_HEADER_SIZE: usize = size_of::<MutatorHeader>();
 
 const _: () = assert!(MUTATOR_TLAB_BUMP_OFFSET == 0);
@@ -138,6 +152,7 @@ const _: () = assert!(MUTATOR_STACK_LIMIT_OFFSET == 16);
 const _: () = assert!(MUTATOR_ANCHOR_HEAD_OFFSET == 24);
 // SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
 const _: () = assert!(MUTATOR_CARD_TABLE_BIAS_OFFSET == 32);
+const _: () = assert!(MUTATOR_BARRIER_COUNTS_OFFSET == 40);
 const _: () = assert!(MUTATOR_HEADER_SIZE == 48);
 const _: () = assert!(align_of::<MutatorHeader>() == 16);
 
@@ -815,6 +830,7 @@ impl SafepointCoordinator {
             }
             guard = self.all_stopped_cv.wait(guard).unwrap();
         }
+        let stopped_ticks_opt = hook_clock.now();
 
         // 3. ALL mutators are stopped or pinned! Build root sets and run Cheney GC.
         let mutator_roots: Vec<MutatorRootSet> = guard
@@ -854,6 +870,7 @@ impl SafepointCoordinator {
 
         let mut stw = unsafe { StwGuard::new() };
         let outcome = collect_stop_the_world_with_mode(heap, &mut stw, &stw_roots, needed, mode);
+        heap.stw_pauses.fetch_add(1, Ordering::Release);
 
         // 4. Invalidate every mutator's private TLAB, update TLAB refill size,
         // and restore `stack_limit` BEFORE releasing peers.
@@ -874,7 +891,7 @@ impl SafepointCoordinator {
             }
         }
 
-        let stats = GcStats {
+        let mut stats = GcStats {
             collections: heap.collections(),
             minor_collections: heap.minor_collections(),
             major_collections: heap.major_collections(),
@@ -886,10 +903,14 @@ impl SafepointCoordinator {
             old_committed_bytes: outcome.old_committed_bytes,
             large_object_live_bytes: outcome.large_object_live_bytes,
             dirty_cards_scanned: outcome.dirty_cards_scanned,
+            survivor_objects: outcome.survivor_objects,
+            gc_threads_used: outcome.gc_threads_used,
             defrag_blocks_evacuated: outcome.defrag_blocks_evacuated,
             freed_droppable_count: outcome.freed_droppable_count(),
             revived_cleanup_count: outcome.revived_cleanup_count,
             pause_ns: outcome.pause_ns,
+            phase_ns: outcome.phase_ns,
+            ..GcStats::default()
         };
         let hook = guard.on_gc_complete;
         let finalizers_hook = guard.on_finalizers_enqueued;
@@ -897,6 +918,11 @@ impl SafepointCoordinator {
             (Some(s), Some(e)) => (s, e),
             _ => (0, 0),
         };
+        if let (Some(start), Some(stopped)) = (start_ticks_opt, stopped_ticks_opt) {
+            stats.start_ns = start;
+            stats.ttsp_ns = stopped.saturating_sub(start);
+            stats.stw_ns = end_ticks.saturating_sub(start);
+        }
 
         // 5. Mark the STW epoch finished BEFORE releasing `STW_HOLD` on pinned
         // peers and BEFORE waking safepointed peers.
@@ -1063,7 +1089,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 stack_limit: AbiAtomicUsize::new(0),
                 anchor_head: AbiMutPtr::null(),
                 card_table_bias: AbiMutPtr::new(card_table_bias),
-                _reserved: 0,
+                // `AtomicU64` has the layout of `u64`; compiled code adds to it.
+                barrier_counts: AbiMutPtr::new(
+                    crate::clock::BARRIER_COUNTS.as_ptr().cast_mut().cast(),
+                ),
             },
             ext,
             saved_stack_limit: 0,
@@ -1383,6 +1412,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         // slow native drops or stderr locking never block or deadlock peer STWs.
         // Revived cleanup instances are already safely rooted inside
         // `heap.finalizer_queue` (walked by `walk_all_roots` on every GC pass).
+        if let Some(line) = &mut outcome.stats_line {
+            use std::fmt::Write as _;
+            let _ = write!(
+                line,
+                " start_ns={} ttsp_ns={} stw_ns={} collect_ns={}",
+                stats.start_ns, stats.ttsp_ns, stats.stw_ns, stats.pause_ns
+            );
+        }
         if !outcome.pending_entombs.is_empty() || outcome.stats_line.is_some() {
             let heap_ref = Arc::clone(&self.heap);
             self.in_native(|| {

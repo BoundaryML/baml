@@ -184,11 +184,9 @@ impl LargeObjectSpace {
         }
     }
 
-    /// Releases a freed `(start, mapped_len)` extent back to `free_extents`
-    /// with coalescing and advises physical pages back to the OS.
-    pub fn release_extent(&mut self, start: usize, mapped_len: usize, va: &HeapVaLayout) {
-        va.va.release_physical_pages(start, mapped_len);
-
+    /// Returns a freed `(start, mapped_len)` extent to `free_extents` with
+    /// coalescing (its physical pages are released by the caller).
+    fn free_extent(&mut self, start: usize, mapped_len: usize) {
         let mut merged_start = start;
         let mut merged_len = mapped_len;
 
@@ -212,12 +210,15 @@ impl LargeObjectSpace {
     }
 
     /// Sweeps all unmarked LOS objects during Major GC,
-    /// returning `(reclaimed_count, live_bytes)`.
+    /// returning `(reclaimed_count, live_bytes)`. `release_pages` returns the
+    /// freed extents' physical pages to the OS (`release_physical_pages`), on
+    /// as many threads as it likes.
     pub fn sweep_unmarked(
         &mut self,
         stw: &StwGuard<'_>,
         va: &HeapVaLayout,
         cards: &CardTable,
+        release_pages: impl FnOnce(&[(usize, usize)]),
     ) -> (usize, usize) {
         let mut to_free: Vec<(usize, usize)> = Vec::new();
         let mut live_bytes = 0usize;
@@ -231,11 +232,13 @@ impl LargeObjectSpace {
         }
 
         let freed = to_free.len();
-        for (start, mapped_len) in to_free {
+        for &(start, mapped_len) in &to_free {
             self.objects.remove(&start);
             cards.clean_range(stw, start, start + mapped_len);
-            self.release_extent(start, mapped_len, va);
+            self.free_extent(start, mapped_len);
         }
+        // Before any chunk goes back to the OS below.
+        release_pages(&to_free);
         self.backing
             .reclaim_empty_chunks(va, &mut self.free_extents);
 

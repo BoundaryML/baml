@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """gcbench: measure the garbage collector's cost on BAML programs.
 
-Each workload is packed with `baml-cli pack` and run by the VM, once per row:
-a build of the CLI and pack host, plus environment variables (for example a
-collector setting swept over several values).
+Each workload is built with `baml-cli build` for a backend (the VM, native code
+or WebAssembly under Node) and run once per row: a build of the CLI (and pack
+host or runtime library), plus environment variables (for example a collector
+setting swept over several values).
 
     gcbench.py build     pack, verify and count collections (no timing)
     gcbench.py run       build what is missing, then measure and summarise
@@ -79,16 +80,24 @@ def file_digest(path):
 # ---------------------------------------------------------------- configuration
 
 
+BACKENDS = ("vm", "native", "wasm")
+
+
 @dataclass
 class Variant:
     label: str
-    baml_cli: Path | None = None    # the CLI that packs
-    pack_host: Path | None = None   # the host embedded in the packed program
-    pack_toml: str = ""             # appended to the packed project's baml.toml
+    baml_cli: Path | None = None    # the CLI that builds
+    pack_host: Path | None = None   # vm: the host embedded in the program
+    pack_toml: str = ""             # appended to the built project's baml.toml
     env: dict = field(default_factory=dict)
     sweep_var: str | None = None    # run once per value of this environment variable
     sweep_values: list = field(default_factory=list)
     relative_to: str | None = None  # the sweep tables' reference variant (default: the baseline)
+    backend: str = "vm"             # vm, native or wasm (run with node)
+    runtime_lib: Path | None = None  # native/wasm: --runtime-lib (default: the CLI's own lookup)
+    std_lib_dir: Path | None = None  # native/wasm: --std-lib-dir
+    build_args: list = field(default_factory=list)  # extra `baml-cli build` arguments
+    timed: bool = True              # false: build, verify and probe only (e.g. counting builds)
 
     @property
     def env_vars(self):
@@ -96,8 +105,13 @@ class Variant:
         return dict(self.env)
 
     def describe(self):
-        d = {"label": self.label, "env": self.env_vars, "pack_toml": self.pack_toml,
-             "baml_cli": binary_identity(self.baml_cli, version=True), "pack_host": binary_identity(self.pack_host)}
+        d = {"label": self.label, "env": self.env_vars, "pack_toml": self.pack_toml, "backend": self.backend,
+             "build_args": self.build_args, "timed": self.timed,
+             "baml_cli": binary_identity(self.baml_cli, version=True),
+             "pack_host": binary_identity(self.pack_host) if self.backend == "vm" else None,
+             "runtime_lib": binary_identity(self.runtime_lib) if self.runtime_lib else None}
+        if self.backend == "wasm":
+            d["node"] = node_version()
         if self.sweep_var:
             d["sweep"] = {"var": self.sweep_var, "values": self.sweep_values, "relative_to": self.relative_to}
         return d
@@ -146,9 +160,22 @@ def load_config(path):
     for v in raw.get("variant", []):
         var, values = parse_sweep(v["label"], v.get("sweep"))
         cli = config_path(v.get("baml_cli", DEFAULT_CLI))
+        backend = v.get("backend", "vm")
+        if backend not in BACKENDS:
+            sys.exit(f"variant {v['label']}: backend is one of {', '.join(BACKENDS)}, not {backend!r}")
+        runtime_lib = config_path(v["runtime_lib"]) if "runtime_lib" in v else None
+        # This checkout's runtime, not an installed toolchain's, when there is one.
+        # shortcut: only the runtime archive is hashed into the cache key, not the
+        # std_*.a archives beside it; remove the cache after rebuilding only those.
+        local = {"native": cli.parent / "libbex2_runtime.a",
+                 "wasm": cli.parent.parent / "wasm32-unknown-unknown/wasm-runtime/libbex2_wasm_runtime.a"}
+        if runtime_lib is None and backend in local and local[backend].is_file():
+            runtime_lib = local[backend]
         variant = Variant(v["label"], cli, config_path(v["pack_host"]) if "pack_host" in v else cli.parent / "baml-pack-host",
                           str(v.get("pack_toml", "")), {k: str(x) for k, x in v.get("env", {}).items()},
-                          var, values, v.get("relative_to"))
+                          var, values, v.get("relative_to"), backend, runtime_lib,
+                          config_path(v["std_lib_dir"]) if "std_lib_dir" in v else None,
+                          [str(a) for a in v.get("build_args", [])], bool(v.get("timed", True)))
         try:
             tomllib.loads(pack_project_toml(variant))
         except tomllib.TOMLDecodeError as e:
@@ -178,11 +205,21 @@ def load_config(path):
 
 
 def missing_binaries(variants):
-    """Exit, naming every selected variant whose baml-cli or pack host is missing."""
-    missing = [f"{v.label}: no {what} at {path}" for v in variants
-               for what, path in (("baml-cli", v.baml_cli), ("baml-pack-host", v.pack_host)) if not path.is_file()]
+    """Exit, naming every selected variant whose baml-cli, pack host (vm),
+    runtime library or node (wasm) is missing."""
+    need = lambda v: [("baml-cli", v.baml_cli)] + ([("baml-pack-host", v.pack_host)] if v.backend == "vm" else []) \
+        + ([("runtime library", v.runtime_lib)] if v.runtime_lib else [])
+    missing = [f"{v.label}: no {what} at {path}" for v in variants for what, path in need(v) if not path.is_file()]
+    missing += [f"{v.label}: no `node` on PATH (the wasm backend runs under Node.js 22+)"
+                for v in variants if v.backend == "wasm" and not shutil.which("node")]
     if missing:
-        sys.exit("missing binaries (cargo build --release -p baml_cli -p baml_pack_host):\n  " + "\n  ".join(missing))
+        sys.exit("missing binaries (cargo build --release -p baml_cli -p baml_pack_host; native: "
+                 "cargo build --release -p bex2_runtime --features entry):\n  " + "\n  ".join(missing))
+
+
+def node_version():
+    r = subprocess.run(["node", "--version"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
 
 
 _identities = {}
@@ -286,66 +323,92 @@ function {ENTRY}() -> string{w.throws} {{
 # ----------------------------------------------------------------------- builds
 
 
+# What `baml-cli build -o <dir>/exe` leaves to run, per backend.
+EXE_NAME = {"vm": "exe", "native": "exe", "wasm": "exe.mjs"}
+
+
 @dataclass
 class Exe:
     path: Path | None
     key: str
     error: str | None = None
+    backend: str = "vm"
+
+    @property
+    def argv(self):
+        """The command that runs it: the executable itself, or node and the .mjs."""
+        return ["node", self.path] if self.backend == "wasm" else [self.path]
 
 
 def pack_project_toml(variant):
-    """The packed project's baml.toml. The packed program reads BAML_TELEMETRY
-    only if baml.toml names it (as speedtest's rows do); without this the level is
-    fixed at pack time. The variant's pack_toml follows the [pack.env_var_names]
-    table, so keys before its first table header add names to that table."""
+    """The built project's baml.toml. The program reads BAML_TELEMETRY only if
+    baml.toml names it (as speedtest's rows do); without this the level is fixed
+    at build time. The variant's pack_toml follows the
+    [telemetry.build.env_var_names] table, so keys before its first table header
+    add names to that table."""
     toml = ('[package]\nname = "gcbench_workload"\n\n'
-            '[pack.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n')
+            '[telemetry.build.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n')
     return toml + ("\n" + variant.pack_toml.strip() + "\n" if variant.pack_toml.strip() else "")
 
 
-def build_vm(variant, w, n, cache):
-    """Pack the workload with the variant's baml-cli and pack host: a project with
-    main.baml and the generated entry function beside it, packed into one
-    executable. The cache key is both binaries' content, the sources and the
-    project file, so a rebuilt CLI or host repacks and an unchanged one does not."""
+def build_command(variant, out):
+    """`baml-cli build` for the variant's backend, writing `out`."""
+    cmd = [str(variant.baml_cli), "--color", "never", "build", ENTRY, f"--{variant.backend}", "-o", str(out)]
+    if variant.backend == "vm":
+        cmd += ["--host-binary", str(variant.pack_host)]
+    else:
+        cmd += ["--runtime-lib", str(variant.runtime_lib)] if variant.runtime_lib else []
+        cmd += ["--std-lib-dir", str(variant.std_lib_dir)] if variant.std_lib_dir else []
+    return cmd + variant.build_args
+
+
+def build_exe(variant, w, n, cache):
+    """Build the workload with the variant's baml-cli for its backend: a project
+    with main.baml and the generated entry function beside it, built into one
+    program. The cache key is the binaries' content (CLI, and pack host or
+    runtime library), node's version for wasm, the build arguments, the sources
+    and the project file, so a rebuilt binary rebuilds and an unchanged one does not."""
     try:
         entry = wrapper(w, n)
     except ValueError as e:
-        return Exe(None, "", str(e))
+        return Exe(None, "", str(e), variant.backend)
     toml = pack_project_toml(variant)
-    cli, host = binary_identity(variant.baml_cli), binary_identity(variant.pack_host)
-    key = digest("vm", cli["sha256"], host["sha256"], toml, w.baml, entry)
-    final = cache / "vm" / key
+    cli = binary_identity(variant.baml_cli)
+    linked = (binary_identity(variant.pack_host)["sha256"] if variant.backend == "vm"
+              else binary_identity(variant.runtime_lib)["sha256"] if variant.runtime_lib else "toolchain")
+    key = digest(variant.backend, cli["sha256"], linked, str(variant.std_lib_dir), variant.build_args,
+                 node_version() if variant.backend == "wasm" else "", toml, w.baml, entry)
+    final = cache / variant.backend / key
+    name = EXE_NAME[variant.backend]
 
     def complete():
         meta = final / "meta.json"
-        return meta.exists() and (final / "exe").exists() and json.loads(meta.read_text())["ok"]
+        return meta.exists() and (final / name).exists() and json.loads(meta.read_text())["ok"]
 
     if complete():
-        return Exe(final / "exe", key)
+        return Exe(final / name, key, None, variant.backend)
     # Pack in a private directory and publish it complete with one rename, so a
     # concurrent invocation never sees, or deletes, a half-built entry. A failed
     # pack is not cached: the next invocation tries again.
     import tempfile
-    (cache / "vm").mkdir(parents=True, exist_ok=True)
-    d = Path(tempfile.mkdtemp(prefix=f".{key}-", dir=cache / "vm"))
+    (cache / variant.backend).mkdir(parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(prefix=f".{key}-", dir=cache / variant.backend))
     meta = d / "meta.json"
     (d / "project/baml_src").mkdir(parents=True)
     (d / "project/baml.toml").write_text(toml)
     (d / "project/baml_src/main.baml").write_text(w.baml)
     (d / "project/baml_src/gcbench_entry.baml").write_text(entry)
-    cmd = [str(variant.baml_cli), "--color", "never", "pack", ENTRY, "-o", str(d / "exe"),
-           "--host-binary", str(variant.pack_host)]
+    cmd = build_command(variant, d / "exe")
     start = time.perf_counter()
     r = subprocess.run(cmd, cwd=d / "project", capture_output=True, text=True, env=cli_env(), stdin=subprocess.DEVNULL)
-    ok = r.returncode == 0 and (d / "exe").exists()
+    ok = r.returncode == 0 and (d / name).exists()
     lines = [l for l in r.stderr.strip().splitlines() if l.strip() and not l.startswith("warning:")]
     error = None if ok else ("\n".join(lines[-5:]) or r.stdout.strip() or f"exit {r.returncode}")[-2000:]
     meta.write_text(json.dumps({"ok": ok, "error": error, "cmd": cmd, "workload": w.id, "n": n,
                                 "seconds": round(time.perf_counter() - start, 2)}, indent=1))
     if not ok:
         shutil.rmtree(d, ignore_errors=True)
-        return Exe(None, key, error)
+        return Exe(None, key, error, variant.backend)
     # Publish with one rename, and never delete a published entry: an entry only
     # ever appears here complete, so one that exists is another invocation's copy
     # of the same program, possibly in use.
@@ -354,8 +417,8 @@ def build_vm(variant, w, n, cache):
     except OSError:
         shutil.rmtree(d, ignore_errors=True)
         if not complete():
-            return Exe(None, key, f"unusable cache entry {final}: remove it and run again")
-    return Exe(final / "exe", key)
+            return Exe(None, key, f"unusable cache entry {final}: remove it and run again", variant.backend)
+    return Exe(final / name, key, None, variant.backend)
 
 
 # ---------------------------------------------------------------------- running
@@ -497,7 +560,7 @@ def verify(inst, w, cmd, timeout):
     executable, per instance environment and expected result, so later
     invocations skip it."""
     env_vars = inst.variant.env_vars | inst.setting
-    marker = Path(cmd[0]).parent / f"verified-{digest(env_vars, w.expect, [str(c) for c in cmd[1:]])}.json"
+    marker = Path(cmd[-1]).parent / f"verified-{digest(env_vars, w.expect, [str(c) for c in cmd[:-1]])}.json"
     if marker.exists():
         record = json.loads(marker.read_text())
         if "peak_bytes" in record:
@@ -512,22 +575,167 @@ def verify(inst, w, cmd, timeout):
     return record
 
 
-GC_QUERY = "SELECT duration, context_metadata FROM spans WHERE span_name = 'baml.gc'"
+GC_QUERY = "SELECT duration, start_time, context_metadata FROM spans WHERE span_name = 'baml.gc'"
+PROBE_VERSION = 3  # bump when what a probe records changes, so cached probes are redone
+
+# One line per bex2 collection (BAML_GC_STATS=1), and the summary at exit.
+BEX2_GC_LINE = re.compile(r"^\[bex2-gc #\d+ (minor|MAJOR)\].*? start_ns=(\d+) ttsp_ns=(\d+) stw_ns=(\d+) collect_ns=(\d+)")
+BEX2_SUMMARY = re.compile(r"^\[bex2-gc-summary\] pauses=(\d+) collections=(\d+) minor=(\d+) major=(\d+) "
+                          r"barrier_executed=(\d+) barrier_dirtied=(\d+)")
+MMU_WINDOWS_MS = (1, 10, 100)
+# Parts of a bex2 collection, as `<name>_ns=` fields on its line (bex2_heap GC_PHASES).
+GC_PHASES = ("setup", "roots", "cards", "trace", "final", "sweep", "defrag")
+BEX2_PHASE = re.compile(r" (" + "|".join(GC_PHASES) + r")_ns=(\d+)")
+BEX2_LIVE = re.compile(r" live=([\d.]+)M")
 
 
-def gc_probe(inst, w, exe, timeout):
-    """GC counts and pauses for a program, from one untimed run with telemetry
-    on: the engine records every collection as a `baml.gc` span (its duration is
-    the pause, from the request to the end of the collection, parking included;
-    finalizers run after it), and `baml-cli local recordings query` reads them
-    back. The timed runs keep telemetry off, so this costs them nothing; the
-    probe's own counts can differ slightly from a telemetry-off run. The
-    collection at shutdown is left out. Cached next to the executable."""
+def rfc3339_ns(text):
+    """Nanoseconds since the epoch from an RFC 3339 UTC time, keeping all nine
+    fraction digits (datetime stops at microseconds)."""
+    import datetime
+    m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$", text)
+    if not m:
+        raise ValueError(f"not an RFC 3339 time: {text!r}")
+    tz = "+00:00" if m.group(3) == "Z" else m.group(3)
+    seconds = datetime.datetime.fromisoformat(m.group(1) + tz).timestamp()
+    return round(seconds) * 1_000_000_000 + int((m.group(2) or "0").ljust(9, "0")[:9])
+
+
+def mmu(pauses, total_ns, window_ns):
+    """Minimum mutator utilisation: over every window of window_ns inside
+    [0, total_ns], the smallest share not spent in a pause. pauses are
+    (start_ns, length_ns). A window's pause time is piecewise linear in where it
+    starts, bending only where one of its edges meets a pause's start or end, so
+    the worst window is at one of those places (or an edge of the run)."""
+    import bisect
+    if total_ns <= 0 or window_ns <= 0:
+        return None
+    window_ns = min(window_ns, total_ns)
+    merged = []
+    for s, e in sorted((max(0, s), min(total_ns, s + n)) for s, n in pauses if n > 0):
+        if e <= s:
+            continue
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    starts, ends = [s for s, _ in merged], [e for _, e in merged]
+    prefix = [0]
+    for s, e in merged:
+        prefix.append(prefix[-1] + e - s)
+
+    def busy(a, b):
+        i, j = bisect.bisect_right(ends, a), bisect.bisect_left(starts, b)  # intervals [i, j) overlap (a, b)
+        if i >= j:
+            return 0
+        total = prefix[j] - prefix[i]
+        return total - max(0, a - starts[i]) - max(0, ends[j - 1] - b)
+
+    last = total_ns - window_ns
+    edges = starts + ends
+    candidates = {0, last} | {min(max(x - d, 0), last) for x in edges for d in (0, window_ns)}
+    return min(1 - busy(a, a + window_ns) / window_ns for a in candidates)
+
+
+def gc_summary(events, wall_ns):
+    """The probe's numbers from its collections: events are dicts with start_ns,
+    pause_ns (request to resume), ttsp_ns and major."""
+    pauses = [e["pause_ns"] for e in events]
+    t0 = min((e["start_ns"] for e in events), default=0)
+    total = max([wall_ns or 0] + [e["start_ns"] - t0 + e["pause_ns"] for e in events])
+    spans = [(e["start_ns"] - t0, e["pause_ns"]) for e in events]
+    return {"collections": len(events), "pause_ns_total": sum(pauses), "pause_ns_max": max(pauses, default=0),
+            "pause_ns": pauses, "ttsp_ns": [e["ttsp_ns"] for e in events if e["ttsp_ns"] is not None],
+            "major": sum(1 for e in events if e["major"]), "minor": sum(1 for e in events if not e["major"]),
+            "mmu": {str(ms): mmu(spans, total, ms * 1_000_000) for ms in MMU_WINDOWS_MS}, "probe_wall_ns": wall_ns,
+            "breakdown": phase_breakdown(events)}
+
+
+def phase_breakdown(events):
+    """Per collection kind (minor, major): count, total pause, TTSP and time
+    per phase, and live heap after collecting. Only bex2 lines carry phases;
+    other events give None."""
+    out = {}
+    for kind in ("minor", "major"):
+        es = [e for e in events if e["major"] == (kind == "major") and "phases" in e]
+        if es:
+            out[kind] = {"n": len(es), "pause_ns": sum(e["pause_ns"] for e in es),
+                         "ttsp_ns": sum(e["ttsp_ns"] or 0 for e in es),
+                         "phases": {p: sum(e["phases"].get(p, 0) for e in es) for p in GC_PHASES},
+                         "live_mb_mean": statistics.mean(e["live_mb"] for e in es),
+                         "live_mb_max": max(e["live_mb"] for e in es)}
+    return out or None
+
+
+def parse_bex2_stats(stderr):
+    """(events, summary) from a bex2 program's BAML_GC_STATS=1 stderr."""
+    events, summary = [], None
+    for line in stderr.splitlines():
+        if m := BEX2_GC_LINE.match(line):
+            kind, start, ttsp, stw, _collect = m.groups()
+            event = {"start_ns": int(start), "pause_ns": int(stw), "ttsp_ns": int(ttsp), "major": kind == "MAJOR"}
+            if phases := BEX2_PHASE.findall(line):
+                live = BEX2_LIVE.search(line)
+                event |= {"phases": {p: int(ns) for p, ns in phases}, "live_mb": float(live.group(1)) if live else 0.0}
+            events.append(event)
+        elif m := BEX2_SUMMARY.match(line):
+            summary = dict(zip(("pauses", "collections", "minor", "major", "barrier_executed",
+                                "barrier_dirtied"), map(int, m.groups())))
+    return events, summary
+
+
+def gc_probe(inst, w, cmd, timeout):
+    """GC numbers for a program, from one untimed run (the timed runs pay
+    nothing for it; the probe's own counts can differ slightly from theirs).
+    Cached next to the executable.
+
+    vm: with telemetry on, the engine records every collection as a `baml.gc`
+    span, and `baml-cli local recordings query` reads them back. A span starts
+    once every VM has parked; its `park_wait_ns` is the time before that (time to
+    safepoint), so a pause here is the span plus its park wait. The collection
+    at shutdown is left out.
+
+    native, wasm: with BAML_GC_STATS=1 the runtime prints a line per collection
+    (its pause runs from the request until the world resumes) and a summary at
+    exit, with the write-barrier counts of a counting build."""
     v = inst.variant
     env_vars = v.env_vars | inst.setting
-    marker = Path(exe).parent / f"gcprobe-{digest(env_vars)}.json"
+    marker = Path(cmd[-1]).parent / f"gcprobe-{digest(env_vars, PROBE_VERSION)}.json"
     if marker.exists():
         return json.loads(marker.read_text())
+    stats = probe_vm(inst, w, cmd, timeout) if v.backend == "vm" else probe_bex2(inst, w, cmd, timeout)
+    if "error" not in stats:
+        marker.write_text(json.dumps(stats))
+    return stats
+
+
+def probe_bex2(inst, w, cmd, timeout):
+    env = run_env(inst) | {"BAML_GC_STATS": "1"}
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="gcbench-probe-") as home:
+        start = time.perf_counter_ns()
+        try:
+            r = subprocess.run(list(map(str, cmd)), capture_output=True, text=True, timeout=timeout,
+                               env=env | {"BAML_HOME": home}, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return {"error": "probe run timed out"}
+        wall = time.perf_counter_ns() - start
+    lines = [l for l in r.stdout.splitlines() if l.strip()]
+    t = {"exit": r.returncode, "stdout": lines[-1] if lines else "", "stderr_tail": r.stderr[-1500:]}
+    if outcome(w, t)[0] != "ok":
+        return {"error": f"probe run failed: {describe_failure(t)}"}
+    events, summary = parse_bex2_stats(r.stderr)
+    if summary is None:
+        return {"error": "no [bex2-gc-summary] line on stderr: is the runtime too old to report BAML_GC_STATS?"}
+    if summary["pauses"] != len(events):
+        return {"error": f"the summary counts {summary['pauses']} pauses, but {len(events)} lines were printed"}
+    return gc_summary(events, wall) | {"barrier_executed": summary["barrier_executed"],
+                                       "barrier_dirtied": summary["barrier_dirtied"]}
+
+
+def probe_vm(inst, w, cmd, timeout):
+    v = inst.variant
+    env_vars = v.env_vars | inst.setting
     import tempfile
     with tempfile.TemporaryDirectory(prefix="gcbench-probe-") as root:
         root = Path(root)
@@ -537,7 +745,7 @@ def gc_probe(inst, w, exe, timeout):
         probe_level = "low" if (not level or level.strip().lower() in ("off", "false", "0", "no")) else level
         env = run_env(inst) | {"BAML_HOME": str(root / ".baml"),
                                      "BAML_TELEMETRY": probe_level}
-        t = run_once([exe], env, timeout)
+        t = run_once(cmd, env, timeout)
         if outcome(w, t)[0] != "ok":
             return {"error": f"probe run failed: {describe_failure(t) if t['exit'] != 'timeout' else 'timeout'}"}
         try:
@@ -554,14 +762,17 @@ def gc_probe(inst, w, exe, timeout):
     if status.get("status") != "complete" or status.get("source_missing"):
         return {"error": f"recordings query incomplete: status {status.get('status')}, "
                          f"source_missing {status.get('source_missing')}"}
-    rows = [(d, m) for d, m in rows if not (isinstance(m, dict) and m.get("trigger") == "shutdown")]
-    if any(d is None for d, _ in rows):
+    rows = [(d, s, m) for d, s, m in rows if not (isinstance(m, dict) and m.get("trigger") == "shutdown")]
+    if any(d is None for d, _, _ in rows):
         return {"error": "a baml.gc span has no recorded duration"}
-    pauses = [int(d) for d, _ in rows]
-    stats = {"collections": len(pauses), "pause_ns_total": sum(pauses), "pause_ns_max": max(pauses, default=0),
-             "pause_ns": pauses, "probe_wall_ns": t["wall_ns"], "probe_telemetry": env["BAML_TELEMETRY"]}
-    marker.write_text(json.dumps(stats))
-    return stats
+    events = []
+    for d, s, m in rows:
+        m = m if isinstance(m, dict) else {}
+        wait = m.get("park_wait_ns")
+        wait = int(wait) if wait is not None else None
+        events.append({"start_ns": rfc3339_ns(s) - (wait or 0), "pause_ns": int(d) + (wait or 0), "ttsp_ns": wait,
+                       "major": m.get("collection_level", "major") == "major"})
+    return gc_summary(events, t["wall_ns"]) | {"probe_telemetry": env["BAML_TELEMETRY"]}
 
 
 def apply_probe(a, probe, n):
@@ -578,13 +789,21 @@ def apply_probe(a, probe, n):
         a[phase]["pause_p50_ns_med"] = pct(s["pause_ns"], 50)
         a[phase]["pause_p99_ns_med"] = pct(s["pause_ns"], 99)
         a[phase]["pause_share_med"] = s["pause_ns_total"] / s["probe_wall_ns"] if s["probe_wall_ns"] else None
+        a[phase]["ttsp_p99_ns"] = pct(s.get("ttsp_ns", []), 99)
+        a[phase]["ttsp_max_ns"] = max(s.get("ttsp_ns", []), default=None)
+        a[phase]["minor"], a[phase]["major"] = s.get("minor"), s.get("major")
+        for ms, u in (s.get("mmu") or {}).items():
+            a[phase][f"mmu_{ms}ms"] = u
+        a[phase]["barrier_executed"] = s.get("barrier_executed")
+        a[phase]["barrier_dirtied"] = s.get("barrier_dirtied")
+        a[phase]["breakdown"] = s.get("breakdown")
     if "steady" in a and n > 1:
         a["steady"]["collections_per_iter"] = (steady["collections"] - cold["collections"]) / (n - 1)
 
 
 def command(exes, phase, n):
     """The command line for one phase: cold = one iteration, steady = n iterations."""
-    return [exes[1 if phase == "cold" else n]]
+    return exes[1 if phase == "cold" else n]
 
 
 SWEPT_VARS = set()  # every variable any configured variant sweeps (filled by main)
@@ -700,14 +919,14 @@ def prepare(cfg, args, cache):
             insts = [i for i in rows if i.variant is v]
             if not insts:
                 continue
-            built = {k: build_vm(v, w, k, cache) for k in (1, n)}
+            built = {k: build_exe(v, w, k, cache) for k in (1, n)}
             bad = [e for e in built.values() if e.error]
             if bad:
                 problems.append(f"{v.label}: does not compile: {bad[0].error.splitlines()[-1][:300]}")
                 continue
             for inst in insts:
                 for k, e in built.items():
-                    t = verify(inst, w, [e.path], args.timeout)
+                    t = verify(inst, w, e.argv, args.timeout)
                     if not t["ok"]:
                         problems.append(f"{inst.label}: N={k} FAILED verification ({t['outcome']}): "
                                         f"{t['failure'] if t['outcome'] != 'wrong' else repr(t['stdout'][:80])}")
@@ -715,13 +934,13 @@ def prepare(cfg, args, cache):
                         break
                     accs.setdefault(k, {})[inst.label] = t["acc"]
                 if args.gc_probe and (inst.label, wid) not in dropped:
-                    probe = {phase: gc_probe(inst, w, built[k].path, args.timeout)
+                    probe = {phase: gc_probe(inst, w, built[k].argv, args.timeout)
                              for phase, k in (("cold", 1), ("steady", n))}
                     errors = [p["error"] for p in probe.values() if "error" in p]
                     if errors:
                         log(f"  {wid}: {inst.label}: no GC numbers: {errors[0]}")
                     probes[(inst.label, wid)] = probe
-            exes[(v.label, wid)] = {k: e.path for k, e in built.items()}
+            exes[(v.label, wid)] = {k: e.argv for k, e in built.items()}
         # Every row must compute the same accumulated result, in the cold program
         # and in the steady one: the baseline's (or, without one, the most
         # common). A row that disagrees is dropped.
@@ -831,6 +1050,8 @@ def measure(cfg, args, cache):
         for w, n in plan["workloads"]:
             k = r % len(insts)
             for inst in insts[k:] + insts[:k]:  # rotate so no variant always runs first
+                if not inst.variant.timed:
+                    continue
                 exes = plan["exes"].get((inst.variant.label, w.id))
                 if exes is None or (inst.label, w.id) in skip:
                     continue
@@ -979,6 +1200,55 @@ def fmt(v, scale=1.0, digits=1):
     return "–" if v is None else f"{v / scale:,.{digits}f}"
 
 
+def latency_table(order, agg, wid):
+    """Per workload, from the N-iteration probe: pause and TTSP tails, minimum
+    mutator utilisation, collection kinds and (counting builds) write barriers."""
+    rows = []
+    for inst in order:
+        s = agg.get((inst, wid), {}).get("steady")
+        if not s or s.get("collections_med") is None:
+            continue
+        mmu_cell = lambda ms: fmt(None if s.get(f"mmu_{ms}ms") is None else s[f"mmu_{ms}ms"] * 100, 1, 1)
+        barriers = (f"{s['barrier_executed']:,} / {s['barrier_dirtied']:,}" if s.get("barrier_executed") else "–")
+        rows.append(f"| {inst} | {fmt(s.get('pause_p50_ns_med'), 1e6, 2)} | {fmt(s.get('pause_p99_ns_med'), 1e6, 2)} "
+                    f"| {fmt(s.get('pause_max_ns_med'), 1e6, 2)} | {fmt(s.get('ttsp_p99_ns'), 1e6, 3)} "
+                    f"| {fmt(s.get('ttsp_max_ns'), 1e6, 3)} | {mmu_cell(1)} | {mmu_cell(10)} | {mmu_cell(100)} "
+                    f"| {fmt(s.get('minor'), 1, 0)} | {fmt(s.get('major'), 1, 0)} | {barriers} |")
+    if not rows:
+        return []
+    return [f"Latency (N-iteration probe run). MMU = minimum mutator utilisation in %, the worst share of any "
+            f"window of that length left to the program; barriers = executed / clean-to-dirty (counting builds "
+            f"only; compiled code only, not the runtime's own stores).", "",
+            "| variant | p50 pause ms | p99 pause ms | max pause ms | p99 TTSP ms | max TTSP ms | MMU 1ms "
+            "| MMU 10ms | MMU 100ms | minor | major | barriers |",
+            "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|", *rows, ""]
+
+
+def phase_table(order, agg, wid):
+    """Per workload and collection kind, from the N-iteration probe: where pause
+    time goes, as a share of the summed pauses. other = pause - TTSP - phases
+    (resuming, stats, publishing the nursery)."""
+    rows = []
+    for inst in order:
+        b = (agg.get((inst, wid), {}).get("steady") or {}).get("breakdown")
+        for kind, k in (b or {}).items():
+            total = k["pause_ns"] or 1
+            parts = [k["ttsp_ns"]] + [k["phases"][p] for p in GC_PHASES]
+            pct_cells = " | ".join(f"{100 * x / total:.0f}" for x in parts + [k["pause_ns"] - sum(parts)])
+            rows.append(f"| {inst} | {kind} | {k['n']} | {k['pause_ns'] / k['n'] / 1e6:.2f} "
+                        f"| {k['live_mb_mean']:.1f} / {k['live_mb_max']:.1f} | {pct_cells} |")
+    if not rows:
+        return []
+    return ["Where pause time goes (native and wasm; N-iteration probe run), % of the kind's summed pauses. "
+            "setup: nursery and mark-state reset; roots: stacks and globals (on minor, also copying what they "
+            "point at); cards: dirty old-to-young cards; trace: the rest of the copy or mark; final: cleanup "
+            "revival and droppable sweep; sweep: Immix/LOS sweep; defrag: evacuation and fixup. "
+            "A minor that escalates to a major counts as major.", "",
+            "| variant | kind | n | mean pause ms | live MiB mean / max | TTSP | "
+            + " | ".join(GC_PHASES) + " | other |",
+            "|---|---|--:|--:|--:|" + "--:|" * (len(GC_PHASES) + 2), *rows, ""]
+
+
 def summarize(results):
     meta, trials = results["meta"], results["trials"]
     order = [i["label"] for i in meta.get("instances", [])]
@@ -986,14 +1256,19 @@ def summarize(results):
         if t["instance"] not in order:
             order.append(t["instance"])
     probes = {(x["instance"], x["workload"]): x for x in meta.get("gc_probe", [])}
+    for inst, _ in probes:  # probe-only (untimed) rows have no trials
+        if inst not in order:
+            order.append(inst)
     agg = {}
     for wid, info in meta["workloads"].items():
         for inst in order:
             ts = [t for t in trials if t["workload"] == wid and t["instance"] == inst]
             if ts:
                 agg[(inst, wid)] = aggregate(ts, info["iters"])
-                if (inst, wid) in probes:
-                    apply_probe(agg[(inst, wid)], probes[(inst, wid)], info["iters"])
+            elif (inst, wid) in probes:
+                agg[(inst, wid)] = {"cold": {}, "steady": {}, "failed": "", "probe_only": True}
+            if (inst, wid) in probes and (inst, wid) in agg:
+                apply_probe(agg[(inst, wid)], probes[(inst, wid)], info["iters"])
     lines = [f"# gcbench {meta['date']}", ""]
     m = meta["machine"]
     cpu_ns = m.get("cpu_metric") == "cpu_ns"
@@ -1018,20 +1293,27 @@ def summarize(results):
     origin = lambda p: (f"(checkout at {p['commit'][:10] if p.get('commit') else '?'}{'+dirty' if p.get('dirty') else ''}, "
                         f"sha256 {p['sha256']})")
     for v in meta["variants"]:
+        linked = (f" pack host ({v['pack_host']['sha256']})" if v.get("pack_host")
+                  else f" runtime {v['runtime_lib']['path']} ({v['runtime_lib']['sha256']})" if v.get("runtime_lib")
+                  else " runtime from the toolchain")
         extra = (f" baml-cli {v['baml_cli']['path']} {origin(v['baml_cli'])}"
-                 f"{' ' + repr(v['baml_cli']['version']) if v['baml_cli'].get('version') else ''},"
-                 f" pack host ({v['pack_host']['sha256']})")
+                 f"{' ' + repr(v['baml_cli']['version']) if v['baml_cli'].get('version') else ''},{linked}"
+                 f"{', node ' + v['node'] if v.get('node') else ''}")
         sweep = v.get("sweep")
         sweep = f" sweeps {sweep['var']} over {', '.join(sweep['values'])}" if sweep else ""
-        lines.append(f"- `{v['label']}`: env {v['env']}{sweep}{extra}")
+        how = f"{v.get('backend', 'vm')}{' ' + ' '.join(v['build_args']) if v.get('build_args') else ''}"
+        how += "" if v.get("timed", True) else ", probe only (not timed)"
+        lines.append(f"- `{v['label']}` ({how}): env {v['env']}{sweep}{extra}")
     lines += ["", "Steady = cost per iteration of the N-iteration build beyond the 1-iteration one; "
               "cold = the 1-iteration build (process start + setup + 1 call). CPU in "
               + ("milliseconds of user + system CPU time (wait4 resource usage)" if cpu_ns else "million cycles")
               + " (summed over threads), best of the rounds, median in brackets. Peak = "
               + ("peak resident set size (ru_maxrss)" if cpu_ns else "peak memory footprint")
-              + " of the N-iteration run. GC columns come from the untimed telemetry probe run (each `baml.gc` "
-              "span; its pause includes parking the VM's threads; the shutdown collection is left out); pauses "
-              "are from the N-iteration run. fails counts runs that did not finish or gave a wrong result.", ""]
+              + " of the N-iteration run. GC columns come from one untimed probe run per program: on the VM "
+              "its `baml.gc` telemetry spans (the shutdown collection is left out), on native and wasm its "
+              "`BAML_GC_STATS=1` lines. A pause runs from the collection's request until the world resumes, so "
+              "it includes the time to safepoint (TTSP: until every thread has stopped); pauses are from the "
+              "N-iteration run. fails counts runs that did not finish or gave a wrong result.", ""]
     for wid, info in meta["workloads"].items():
         lines += [f"## {wid} (N = {info['iters']})", "",
                   f"| variant | steady {cpu_unit}/iter | cold {cpu_unit} | steady wall ms/iter | peak MiB "
@@ -1044,6 +1326,11 @@ def summarize(results):
                     lines.append(f"| {inst} | **FAILED** (see Skipped) |" + " |" * 10)
                 continue
             c, s = a.get("cold", {}), a.get("steady", {})
+            if a.get("probe_only"):
+                lines.append(f"| {inst} | probe only |" + " – |" * 5
+                             + f" {fmt(c.get('collections_med'), 1, 0)} | {fmt(s.get('pause_max_ns_med'), 1e6, 2)} "
+                             f"| {fmt(s.get('pause_p99_ns_med'), 1e6, 2)} | – | |")
+                continue
             lines.append(
                 f"| {inst} | {fmt(s.get('cycles_best'), 1e6)} "
                 f"({fmt(s.get('cycles_med'), 1e6)}) | {fmt(c.get('cycles_best'), 1e6)} ({fmt(c.get('cycles_med'), 1e6)}) "
@@ -1054,6 +1341,8 @@ def summarize(results):
                 f"| {fmt(None if s.get('pause_share_med') is None else s['pause_share_med'] * 100, 1, 1)} "
                 f"| {a['failed'] or ''} |")
         lines.append("")
+        lines += latency_table(order, agg, wid)
+        lines += phase_table(order, agg, wid)
     base = meta["baseline"]
     lines += by_value(meta, agg, "steady CPU", lambda a: a.get("steady", {}).get("cycles_best"))
     lines += by_value(meta, agg, "peak memory", lambda a: a.get("steady", {}).get("peak_bytes_med"))
@@ -1102,11 +1391,11 @@ def calibrate(cfg, args, cache):
             for n in (1, kk):
                 if n in walls:
                     continue
-                e = build_vm(v, w, n, cache)
+                e = build_exe(v, w, n, cache)
                 if e.error:
                     error = f"does not build: {e.error.splitlines()[-1][:200]}"
                     break
-                ts = [run_trial(Instance(v), [e.path]) for _ in range(2)]
+                ts = [run_trial(Instance(v), e.argv) for _ in range(2)]
                 if any(outcome(w, t)[0] != "ok" for t in ts):
                     error = "FAILED a calibration run"
                     break
@@ -1181,7 +1470,7 @@ def memtrace(cfg, args, cache):
         for name, extra in sets.items():
             import tempfile
             env = run_env(Instance(v)) | extra | {"BAML_HOME": tempfile.mkdtemp(prefix="gcbench-home-")}
-            r = trace_rss([exes[n]], env, args.interval)
+            r = trace_rss(exes[n], env, args.interval)
             shutil.rmtree(env["BAML_HOME"], ignore_errors=True)
             ok, _ = check_output(w, {"exit": r["exit"], "stdout": r["stdout"]})
             kib = [k for _, k in r["samples"]]
