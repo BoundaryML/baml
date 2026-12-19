@@ -44,14 +44,18 @@ use bex2_abi::{
     OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
     PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
     PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
-    RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
-    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
-    truncate_enum_tag,
+    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_SLOTS_OFFSET,
+    RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING,
+    TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET,
+    TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE,
+    instance_alloc_size, truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TruncatedTypeTag, TypeTag,
+    FUTURE_READY, ObjectLayout, TAG_TRUNC_CLASS, TAG_TRUNC_ENUM, TYPE_CANONICAL_ID_BIGINT,
+    TYPE_CANONICAL_ID_BOOL, TYPE_CANONICAL_ID_FLOAT, TYPE_CANONICAL_ID_INT,
+    TYPE_CANONICAL_ID_NOMINAL_MIN, TYPE_CANONICAL_ID_NULL, TYPE_CANONICAL_ID_STRING,
+    TYPE_CANONICAL_ID_TYPE, TYPE_CANONICAL_ID_UINT8ARRAY, TYPE_OBJECT_CANONICAL_ID_OFFSET,
+    TruncatedTypeTag, TypeTag,
 };
 use cranelift_codegen::{
     ir::{
@@ -1759,9 +1763,21 @@ impl<'a> FuncLowerer<'a, '_> {
         let entry_bb = self.blocks[self.body.entry.0];
         self.builder.ins().jump(entry_bb, &[]);
 
-        // 4. Lower every MIR basic block.
+        // 4. Detect chains of parameterized `TypeTest::Class` checks on the same
+        //    `(scrutinee, class_id)` (e.g. `Id<T1> | Id<T2> | ...`) so Cranelift
+        //    emits ONE outer tag check + ONE `type_args[slot]` canonical_id load
+        //    + ONE `br_table` / binary search instead of N `baml_rt_is_type` calls.
         let mut local_mention_counts: Option<Vec<usize>> = None;
+        let (type_arg_chains, skipped_blocks) =
+            self.detect_type_arg_switch_chains(&mut local_mention_counts);
+
+        // 5. Lower every MIR basic block.
         for bb_idx in 0..self.body.blocks.len() {
+            if skipped_blocks.get(bb_idx).copied().unwrap_or(false) {
+                self.builder.switch_to_block(self.blocks[bb_idx]);
+                self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
+                continue;
+            }
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
             self.current_block_shielded = mir_bb.shielded;
@@ -1769,11 +1785,15 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
 
+            let ta_chain = type_arg_chains.get(&bb_idx);
+
             // Detect modifier-free plain `spawn { body }` where `Plan.new` was
             // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
             // skip the dead Plan & empty-array allocations and emit direct C-ABI
             // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
-            let plain_spawn = if matches!(mir_bb.terminator, Some(Terminator::Spawn { .. })) {
+            let plain_spawn = if ta_chain.is_none()
+                && matches!(mir_bb.terminator, Some(Terminator::Spawn { .. }))
+            {
                 let counts = local_mention_counts
                     .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
                 patterns::match_plain_spawn_with_counts(
@@ -1793,16 +1813,25 @@ impl<'a> FuncLowerer<'a, '_> {
                 {
                     continue;
                 }
+                if let Some(chain) = ta_chain
+                    && chain.head_skip_stmt == Some(stmt_idx)
+                {
+                    continue;
+                }
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            match (&plain_spawn, &mir_bb.terminator) {
-                (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
-                    self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
-                }
-                (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
-                (_, None) => {
-                    self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
+            if let Some(chain) = ta_chain {
+                self.lower_type_arg_switch_chain(bb_idx, chain);
+            } else {
+                match (&plain_spawn, &mir_bb.terminator) {
+                    (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
+                        self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
+                    }
+                    (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
+                    (_, None) => {
+                        self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
+                    }
                 }
             }
         }
@@ -4108,13 +4137,44 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .brif(head, args_bb, &[], merge_bb, &[no.into()]);
                 self.builder.switch_to_block(args_bb);
-                let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
-                let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
-                let matched = self.call_rt(
-                    |r| &r.is_type,
-                    &[RtArg::Mutator, RtArg::Val(val), RtArg::Payload(ty_val)],
-                );
-                self.builder.ins().jump(merge_bb, &[matched.into()]);
+                if let (Some(is_rust_cls), Some(fast_ids)) = (
+                    class_type_args_layout(self.program, *class, args.len()),
+                    fast_template_canonical_ids(args),
+                ) {
+                    // Inline O(1) `TypeObject::canonical_id` comparison for every
+                    // concrete non-generic nominal/primitive generic argument —
+                    // zero `baml_rt_is_type` call.
+                    let matched = self.no_safepoint(|ns| {
+                        let (_, inst_ptr) = ns.unpack_val(val);
+                        let mut all_eq = ns.ins().iconst(types::I8, 1);
+                        for (slot_idx, &expected_id) in fast_ids.iter().enumerate() {
+                            let ta_ptr =
+                                ns.load_instance_type_arg_ptr(inst_ptr, is_rust_cls, slot_idx);
+                            let actual_id = ns.ins().load(
+                                types::I64,
+                                MemFlagsData::trusted(),
+                                ta_ptr,
+                                off(TYPE_OBJECT_CANONICAL_ID_OFFSET),
+                            );
+                            let eq_i = ns.ins().icmp_imm_s(IntCC::Equal, actual_id, expected_id);
+                            all_eq = if slot_idx == 0 {
+                                eq_i
+                            } else {
+                                ns.ins().band(all_eq, eq_i)
+                            };
+                        }
+                        all_eq
+                    });
+                    self.builder.ins().jump(merge_bb, &[matched.into()]);
+                } else {
+                    let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
+                    let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
+                    let matched = self.call_rt(
+                        |r| &r.is_type,
+                        &[RtArg::Mutator, RtArg::Val(val), RtArg::Payload(ty_val)],
+                    );
+                    self.builder.ins().jump(merge_bb, &[matched.into()]);
+                }
                 self.builder.switch_to_block(merge_bb);
                 return Ok(self.builder.block_params(merge_bb)[0]);
             }
@@ -4214,12 +4274,252 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.block_params(merge_bb)[0]
     }
 
+    /// Detects chains of parameterized `TypeTest::Class` checks testing the same
+    /// `(scrutinee, class_id)` across distinct concrete type arguments at a
+    /// single generic slot (e.g. `Id<T1> | Id<T2> | ...`), collapsing each chain
+    /// into one outer class-tag check + one `TypeObject::canonical_id` load +
+    /// one `br_table` / binary search.
+    fn detect_type_arg_switch_chains(
+        &self,
+        local_mention_counts: &mut Option<Vec<usize>>,
+    ) -> (FxHashMap<usize, TypeArgSwitchChain>, Vec<bool>) {
+        let mut chains: FxHashMap<usize, TypeArgSwitchChain> = FxHashMap::default();
+        let n_blocks = self.body.blocks.len();
+        if self.symbols.scion.is_some() || n_blocks < 4 {
+            return (chains, Vec::new());
+        }
+
+        // Fast pre-check: only build predecessor/mention tables if the body
+        // contains at least one parameterized `TypeTest::Class` test.
+        let has_candidate = self.body.blocks.iter().any(|bb| match &bb.terminator {
+            Some(Terminator::NarrowBind {
+                test: TypeTest::Class { args, .. },
+                ..
+            }) => !args.is_empty(),
+            Some(Terminator::Branch { .. }) => bb
+                .statements
+                .iter()
+                .rev()
+                .find(|st| !matches!(st.kind, StatementKind::Nop))
+                .is_some_and(|st| {
+                    matches!(
+                        &st.kind,
+                        StatementKind::Assign {
+                            value: Rvalue::IsType {
+                                test: TypeTest::Class { args, .. },
+                                ..
+                            },
+                            ..
+                        } if !args.is_empty()
+                    )
+                }),
+            _ => false,
+        });
+        if !has_candidate {
+            return (chains, Vec::new());
+        }
+
+        let counts = local_mention_counts
+            .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+
+        let mut pred_count = vec![0usize; n_blocks];
+        let mut skipped = vec![false; n_blocks];
+        for bb in &self.body.blocks {
+            if let Some(term) = &bb.terminator {
+                for succ in term.successors() {
+                    if succ.0 < n_blocks {
+                        pred_count[succ.0] += 1;
+                    }
+                }
+            }
+            if let Some(uw) = bb.unwind
+                && uw.0 < n_blocks
+            {
+                pred_count[uw.0] += 1;
+            }
+        }
+
+        let entry_id = self.body.entry.0;
+        for head_idx in 0..n_blocks {
+            if skipped[head_idx] {
+                continue;
+            }
+            let Some(step0) =
+                extract_type_arg_step(self.program, self.body, head_idx, counts, false)
+            else {
+                continue;
+            };
+            let head_bb = &self.body.blocks[head_idx];
+            let arity = step0.canon_ids.len();
+            let mut vary_slot = if arity == 1 { Some(0) } else { None };
+            let mut raw_arms = vec![(step0.canon_ids.clone(), step0.then_block, step0.narrow_dest)];
+            let mut subsumed: Vec<usize> = Vec::new();
+            let mut in_chain: FxHashSet<usize> = FxHashSet::default();
+            in_chain.insert(head_idx);
+
+            let mut cur_next = step0.else_block;
+            while cur_next.0 < n_blocks
+                && cur_next.0 != entry_id
+                && pred_count[cur_next.0] == 1
+                && !skipped[cur_next.0]
+                && !in_chain.contains(&cur_next.0)
+            {
+                let next_bb = &self.body.blocks[cur_next.0];
+                if next_bb.shielded != head_bb.shielded || next_bb.handling != head_bb.handling {
+                    break;
+                }
+                let Some(step) =
+                    extract_type_arg_step(self.program, self.body, cur_next.0, counts, true)
+                else {
+                    break;
+                };
+                if step.scrut_local != step0.scrut_local
+                    || step.class_id != step0.class_id
+                    || step.canon_ids.len() != arity
+                    || step.then_block.0 == cur_next.0
+                {
+                    break;
+                }
+                let mut diff_slot = vary_slot;
+                let mut ok_slot = true;
+                for slot_idx in 0..arity {
+                    if step.canon_ids[slot_idx] != step0.canon_ids[slot_idx] {
+                        match diff_slot {
+                            None => diff_slot = Some(slot_idx),
+                            Some(prev) if prev == slot_idx => {}
+                            Some(_) => {
+                                ok_slot = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ok_slot {
+                    break;
+                }
+                vary_slot = diff_slot;
+                in_chain.insert(cur_next.0);
+                subsumed.push(cur_next.0);
+                raw_arms.push((step.canon_ids, step.then_block, step.narrow_dest));
+                cur_next = step.else_block;
+            }
+
+            if raw_arms.len() >= 3 {
+                let resolved_vary = vary_slot.unwrap_or(0);
+                let fixed_slots: Vec<(usize, i64)> = (0..arity)
+                    .filter(|&slot| slot != resolved_vary)
+                    .map(|slot| (slot, step0.canon_ids[slot]))
+                    .collect();
+                let mut seen_keys: FxHashSet<i64> = FxHashSet::default();
+                let mut arms: Vec<TypeArgSwitchArm> = Vec::with_capacity(raw_arms.len());
+                for (cids, then_block, narrow_dest) in raw_arms {
+                    let canon_id = cids[resolved_vary];
+                    if seen_keys.insert(canon_id) {
+                        arms.push(TypeArgSwitchArm {
+                            canon_id,
+                            then_block,
+                            narrow_dest,
+                        });
+                    }
+                }
+                for sid in subsumed {
+                    skipped[sid] = true;
+                }
+                chains.insert(
+                    head_idx,
+                    TypeArgSwitchChain {
+                        scrut_local: step0.scrut_local,
+                        class_id: step0.class_id,
+                        is_rust_class: step0.is_rust_class,
+                        vary_slot: resolved_vary,
+                        fixed_slots,
+                        head_skip_stmt: step0.skip_stmt,
+                        arms,
+                        otherwise_block: cur_next,
+                    },
+                );
+            }
+        }
+
+        (chains, skipped)
+    }
+
+    fn lower_type_arg_switch_chain(&mut self, cur_bb: usize, chain: &TypeArgSwitchChain) {
+        let src_val = self.read_local_boxed(chain.scrut_local);
+        let head_ok = self.emit_nominal_tag_bool(
+            src_val,
+            truncate_class_tag(TypeTag::from_raw(nominal_type_tag(chain.class_id))),
+        );
+        let check_ta_bb = self.builder.create_block();
+        self.brif_edges(
+            cur_bb,
+            head_ok,
+            Edge::Block(check_ta_bb),
+            Edge::Mir(chain.otherwise_block),
+        );
+
+        self.builder.switch_to_block(check_ta_bb);
+        for &(slot_idx, expected_id) in &chain.fixed_slots {
+            let f_eq = self.no_safepoint(|ns| {
+                let (_, inst_ptr) = ns.unpack_val(src_val);
+                let f_ptr = ns.load_instance_type_arg_ptr(inst_ptr, chain.is_rust_class, slot_idx);
+                let f_id = ns.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    f_ptr,
+                    off(TYPE_OBJECT_CANONICAL_ID_OFFSET),
+                );
+                ns.ins().icmp_imm_s(IntCC::Equal, f_id, expected_id)
+            });
+            let next_fixed_bb = self.builder.create_block();
+            self.brif_edges(
+                cur_bb,
+                f_eq,
+                Edge::Block(next_fixed_bb),
+                Edge::Mir(chain.otherwise_block),
+            );
+            self.builder.switch_to_block(next_fixed_bb);
+        }
+
+        let canon_id = self.no_safepoint(|ns| {
+            let (_, inst_ptr) = ns.unpack_val(src_val);
+            let ta_ptr =
+                ns.load_instance_type_arg_ptr(inst_ptr, chain.is_rust_class, chain.vary_slot);
+            ns.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                ta_ptr,
+                off(TYPE_OBJECT_CANONICAL_ID_OFFSET),
+            )
+        });
+
+        let mut switch_entries: Vec<(i64, Edge)> = Vec::with_capacity(chain.arms.len());
+        let mut bind_blocks: Vec<(ir::Block, Local, BlockId)> = Vec::new();
+        for arm in &chain.arms {
+            if let Some(dest) = arm.narrow_dest {
+                let bind_bb = self.builder.create_block();
+                bind_blocks.push((bind_bb, dest, arm.then_block));
+                switch_entries.push((arm.canon_id, Edge::Block(bind_bb)));
+            } else {
+                switch_entries.push((arm.canon_id, Edge::Mir(arm.then_block)));
+            }
+        }
+
+        self.emit_i64_switch_edges(cur_bb, canon_id, switch_entries, chain.otherwise_block);
+
+        for (bind_bb, dest, then_bb) in bind_blocks {
+            self.builder.switch_to_block(bind_bb);
+            self.write_local_boxed(dest, src_val);
+            self.jump_edge(cur_bb, then_bb);
+        }
+    }
+
     /// Lowers `Terminator::Switch` using:
     /// - Runtime tag comparison chain for dynamic scions with `SwitchKey::Class` arms
     ///   (whose type tags are patched at load time),
     /// - Fast linear `icmp_imm_s` chain for `< 6` unique static arms,
-    /// - Cranelift `br_table` jump table for dense static ranges (`span` in `6..=256`,
-    ///   density `>= 50%`),
+    /// - Cranelift `br_table` jump table for dense static ranges (`span` in `6..=512`,
+    ///   density `>= 33%`),
     /// - O(log N) balanced binary search tree for sparse static switches (`>= 6` arms).
     fn lower_switch_terminator(
         &mut self,
@@ -4254,30 +4554,41 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let mut seen: FxHashSet<i64> = FxHashSet::default();
-        let mut entries: Vec<(i64, BlockId)> = Vec::with_capacity(arms.len());
+        let mut entries: Vec<(i64, Edge)> = Vec::with_capacity(arms.len());
         for &(key, target_bb) in arms {
             let key_i64 = match key {
                 SwitchKey::Int(n) => n,
                 SwitchKey::Class(tid) => typetag::CLASS_BASE + i64::from(tid.raw()),
             };
             if seen.insert(key_i64) {
-                entries.push((key_i64, target_bb));
+                entries.push((key_i64, Edge::Mir(target_bb)));
             }
         }
 
+        self.emit_i64_switch_edges(cur_bb, disc_i64, entries, otherwise);
+        Ok(())
+    }
+
+    fn emit_i64_switch_edges(
+        &mut self,
+        cur_bb: usize,
+        disc_i64: ir::Value,
+        mut entries: Vec<(i64, Edge)>,
+        otherwise: BlockId,
+    ) {
         // Small switches (< 6 arms): fast linear icmp chain.
         if entries.len() < 6 {
-            for &(key_i64, target_bb) in &entries {
+            for &(key_i64, target_edge) in &entries {
                 let eq = self
                     .builder
                     .ins()
                     .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
                 let next_bb = self.builder.create_block();
-                self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
+                self.brif_edges(cur_bb, eq, target_edge, Edge::Block(next_bb));
                 self.builder.switch_to_block(next_bb);
             }
             self.jump_edge(cur_bb, otherwise);
-            return Ok(());
+            return;
         }
 
         entries.sort_unstable_by_key(|&(k, _)| k);
@@ -4285,24 +4596,29 @@ impl<'a> FuncLowerer<'a, '_> {
         let max_val = entries[entries.len() - 1].0;
         let span_i128 = i128::from(max_val) - i128::from(min_val) + 1;
 
-        // Dense range (>= 50% density, span in [6, 256]): Cranelift `br_table` jump table.
-        if (6..=256).contains(&span_i128) && (entries.len() * 2) as i128 >= span_i128 {
-            let span = usize::try_from(span_i128).expect("span in 6..=256");
+        // Dense range (>= 33% density, span in [6, 512]): Cranelift `br_table` jump table.
+        if (6..=512).contains(&span_i128) && (entries.len() * 3) as i128 >= span_i128 {
+            let span = usize::try_from(span_i128).expect("span in 6..=512");
             let mut resolved: FxHashMap<BlockId, ir::Block> = FxHashMap::default();
             let mut trampolines: Vec<(ir::Block, ir::Block)> = Vec::new();
-            let mut resolve_mir = |this: &mut Self, target: BlockId| -> ir::Block {
-                if let Some(&bb) = resolved.get(&target) {
-                    return bb;
+            let mut resolve_edge = |this: &mut Self, edge: Edge| -> ir::Block {
+                match edge {
+                    Edge::Block(bb) => bb,
+                    Edge::Mir(target) => {
+                        if let Some(&bb) = resolved.get(&target) {
+                            return bb;
+                        }
+                        let (clif_bb, tramp) = this.resolve_edge_target(cur_bb, Edge::Mir(target));
+                        resolved.insert(target, clif_bb);
+                        if let Some(t) = tramp {
+                            trampolines.push(t);
+                        }
+                        clif_bb
+                    }
                 }
-                let (clif_bb, tramp) = this.resolve_edge_target(cur_bb, Edge::Mir(target));
-                resolved.insert(target, clif_bb);
-                if let Some(t) = tramp {
-                    trampolines.push(t);
-                }
-                clif_bb
             };
 
-            let default_clif_bb = resolve_mir(self, otherwise);
+            let default_clif_bb = resolve_edge(self, Edge::Mir(otherwise));
             let diff_i64 = if min_val == 0 {
                 disc_i64
             } else {
@@ -4312,7 +4628,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let in_range = self.builder.ins().icmp_imm_s(
                 IntCC::UnsignedLessThan,
                 diff_i64,
-                i64::try_from(span).expect("span <= 256"),
+                i64::try_from(span).expect("span <= 512"),
             );
             let jt_bb = self.builder.create_block();
             self.builder
@@ -4322,10 +4638,10 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.switch_to_block(jt_bb);
             let idx_i32 = self.builder.ins().ireduce(types::I32, diff_i64);
             let mut target_blocks = vec![default_clif_bb; span];
-            for &(key_i64, target_bb) in &entries {
+            for &(key_i64, target_edge) in &entries {
                 let slot = usize::try_from(i128::from(key_i64) - i128::from(min_val))
                     .expect("slot within span");
-                target_blocks[slot] = resolve_mir(self, target_bb);
+                target_blocks[slot] = resolve_edge(self, target_edge);
             }
             let def_call =
                 BlockCall::new(default_clif_bb, [], &mut self.builder.func.dfg.value_lists);
@@ -4343,29 +4659,28 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.emit_safepoint(SafepointSite::Backedge);
                 self.builder.ins().jump(dest_bb, &[]);
             }
-            return Ok(());
+            return;
         }
 
         // Sparse range (>= 6 arms): O(log N) balanced binary search tree.
         self.emit_switch_bsearch(cur_bb, disc_i64, &entries, otherwise);
-        Ok(())
     }
 
     fn emit_switch_bsearch(
         &mut self,
         cur_bb: usize,
         disc_i64: ir::Value,
-        sorted: &[(i64, BlockId)],
+        sorted: &[(i64, Edge)],
         otherwise: BlockId,
     ) {
         if sorted.len() <= 3 {
-            for &(key_i64, target_bb) in sorted {
+            for &(key_i64, target_edge) in sorted {
                 let eq = self
                     .builder
                     .ins()
                     .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
                 let next_bb = self.builder.create_block();
-                self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
+                self.brif_edges(cur_bb, eq, target_edge, Edge::Block(next_bb));
                 self.builder.switch_to_block(next_bb);
             }
             self.jump_edge(cur_bb, otherwise);
@@ -4379,7 +4694,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .ins()
             .icmp_imm_s(IntCC::Equal, disc_i64, mid_key);
         let not_eq_bb = self.builder.create_block();
-        self.brif_edges(cur_bb, is_eq, Edge::Mir(mid_target), Edge::Block(not_eq_bb));
+        self.brif_edges(cur_bb, is_eq, mid_target, Edge::Block(not_eq_bb));
 
         self.builder.switch_to_block(not_eq_bb);
         let is_lt = self
@@ -6187,4 +6502,226 @@ impl<'a> FuncLowerer<'a, '_> {
 enum SpawnSource<'p> {
     Plan(&'p Operand),
     Closure(&'p PlainSpawnMatch),
+}
+
+// ============================================================================
+// Parameterized-Class Union Switch Helpers (`TypeObject::canonical_id`)
+// ============================================================================
+
+/// One arm of a collapsed same-class generic-arg switch (`C<T_0> | C<T_1> | ...`).
+struct TypeArgSwitchArm {
+    canon_id: i64,
+    then_block: BlockId,
+    narrow_dest: Option<Local>,
+}
+
+/// Collapsed chain of `TypeTest::Class` checks testing the same
+/// `(scrut_local, class_id)` across distinct concrete type arguments at
+/// `vary_slot`.
+struct TypeArgSwitchChain {
+    scrut_local: Local,
+    class_id: TypeDefId,
+    is_rust_class: bool,
+    vary_slot: usize,
+    fixed_slots: Vec<(usize, i64)>,
+    head_skip_stmt: Option<usize>,
+    arms: Vec<TypeArgSwitchArm>,
+    otherwise_block: BlockId,
+}
+
+struct TypeArgStep {
+    scrut_local: Local,
+    class_id: TypeDefId,
+    is_rust_class: bool,
+    canon_ids: Vec<i64>,
+    then_block: BlockId,
+    else_block: BlockId,
+    narrow_dest: Option<Local>,
+    skip_stmt: Option<usize>,
+}
+
+impl NoSafepoint<'_, '_> {
+    fn load_instance_type_arg_ptr(
+        &mut self,
+        inst_ptr: ir::Value,
+        is_rust_class: bool,
+        slot_idx: usize,
+    ) -> ir::Value {
+        let byte_off = if is_rust_class {
+            RUST_INSTANCE_SLOTS_OFFSET + slot_idx * WORD_SIZE
+        } else {
+            INSTANCE_SLOTS_OFFSET + slot_idx * VALUE_SIZE + VALUE_PAYLOAD_OFFSET
+        };
+        self.ins()
+            .load(types::I64, MemFlagsData::trusted(), inst_ptr, off(byte_off))
+    }
+}
+
+/// Maps a concrete non-generic nominal or primitive `TyTemplate` to its exact
+/// runtime `TypeObject::canonical_id` (matching `bex2_heap_types::fast_type_canonical_id`).
+fn fast_template_canonical_id(tmpl: &TyTemplate) -> Option<i64> {
+    let raw: u64 = match tmpl {
+        TyTemplate::Null => TYPE_CANONICAL_ID_NULL,
+        TyTemplate::Bool => TYPE_CANONICAL_ID_BOOL,
+        TyTemplate::Int => TYPE_CANONICAL_ID_INT,
+        TyTemplate::Float => TYPE_CANONICAL_ID_FLOAT,
+        TyTemplate::String => TYPE_CANONICAL_ID_STRING,
+        TyTemplate::Uint8Array => TYPE_CANONICAL_ID_UINT8ARRAY,
+        TyTemplate::Bigint => TYPE_CANONICAL_ID_BIGINT,
+        TyTemplate::Type => TYPE_CANONICAL_ID_TYPE,
+        TyTemplate::Class(head, args) if args.is_empty() => {
+            let tag = nominal_type_tag(*head);
+            if tag >= TYPE_CANONICAL_ID_NOMINAL_MIN {
+                tag
+            } else {
+                return None;
+            }
+        }
+        TyTemplate::Enum(head) => {
+            let tag = nominal_type_tag(*head);
+            if tag >= TYPE_CANONICAL_ID_NOMINAL_MIN {
+                tag
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    i64::try_from(raw).ok()
+}
+
+fn fast_template_canonical_ids(args: &[TyTemplate]) -> Option<Vec<i64>> {
+    if args.is_empty() {
+        return None;
+    }
+    args.iter().map(fast_template_canonical_id).collect()
+}
+
+/// Returns `Some(false)` for a standard BAML `InstanceObject`, `Some(true)` for
+/// a BEP-092 `RustInstanceObject`, or `None` if `class_id` is not eligible for
+/// direct inline type-arg slot loading with `expected_arity`.
+fn class_type_args_layout(
+    program: &LinkedMirProgram,
+    class_id: TypeDefId,
+    expected_arity: usize,
+) -> Option<bool> {
+    if expected_arity == 0 {
+        return None;
+    }
+    match &program.type_def(class_id).1.decl {
+        LocalTypeDecl::Class(cd) => {
+            if u32::try_from(expected_arity).ok() != Some(cd.generic_param_count)
+                || cd.rust_type__vm_only.is_some()
+                || cd.media.is_some()
+            {
+                None
+            } else {
+                Some(cd.rust.is_some())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn operand_local_id(op: &Operand) -> Option<Local> {
+    match op {
+        Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => Some(*l),
+        _ => None,
+    }
+}
+
+/// Extract a single parameterized `TypeTest::Class` dispatch step from `bb_idx`.
+/// When `require_pure_continuation` is `true`, no unrelated statements may
+/// precede the type test in `bb_idx` so the block can be safely subsumed.
+fn extract_type_arg_step(
+    program: &LinkedMirProgram,
+    body: &MirFunctionBody,
+    bb_idx: usize,
+    mention_counts: &[usize],
+    require_pure_continuation: bool,
+) -> Option<TypeArgStep> {
+    let bb = &body.blocks[bb_idx];
+    let term = bb.terminator.as_ref()?;
+    match term {
+        Terminator::NarrowBind {
+            source,
+            test: TypeTest::Class { class, args },
+            destination,
+            then_block,
+            else_block,
+        } => {
+            if require_pure_continuation
+                && bb
+                    .statements
+                    .iter()
+                    .any(|st| !matches!(st.kind, StatementKind::Nop))
+            {
+                return None;
+            }
+            let scrut_local = operand_local_id(source)?;
+            let is_rust_class = class_type_args_layout(program, *class, args.len())?;
+            let canon_ids = fast_template_canonical_ids(args)?;
+            Some(TypeArgStep {
+                scrut_local,
+                class_id: *class,
+                is_rust_class,
+                canon_ids,
+                then_block: *then_block,
+                else_block: *else_block,
+                narrow_dest: Some(*destination),
+                skip_stmt: None,
+            })
+        }
+        Terminator::Branch {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            let cond_loc = operand_local_id(condition)?;
+            if mention_counts.get(cond_loc.0).copied().unwrap_or(0) != 2 {
+                return None;
+            }
+            let mut last_idx: Option<usize> = None;
+            let mut non_nop = 0usize;
+            for (si, st) in bb.statements.iter().enumerate() {
+                if !matches!(st.kind, StatementKind::Nop) {
+                    last_idx = Some(si);
+                    non_nop += 1;
+                }
+            }
+            let last_idx = last_idx?;
+            if require_pure_continuation && non_nop != 1 {
+                return None;
+            }
+            match &bb.statements[last_idx].kind {
+                StatementKind::Assign {
+                    destination: Place::Local(dst),
+                    value:
+                        Rvalue::IsType {
+                            operand,
+                            test: TypeTest::Class { class, args },
+                        },
+                } if *dst == cond_loc => {
+                    let scrut_local = operand_local_id(operand)?;
+                    if scrut_local == cond_loc {
+                        return None;
+                    }
+                    let is_rust_class = class_type_args_layout(program, *class, args.len())?;
+                    let canon_ids = fast_template_canonical_ids(args)?;
+                    Some(TypeArgStep {
+                        scrut_local,
+                        class_id: *class,
+                        is_rust_class,
+                        canon_ids,
+                        then_block: *then_block,
+                        else_block: *else_block,
+                        narrow_dest: None,
+                        skip_stmt: Some(last_idx),
+                    })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
