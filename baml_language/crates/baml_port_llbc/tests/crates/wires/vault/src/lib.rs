@@ -1,6 +1,7 @@
 //! A crate that stays in Rust: what it takes and gives is plain data, which
 //! crosses by value.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZero;
 use std::ops::{Range, RangeInclusive};
@@ -79,4 +80,37 @@ pub fn measured(span: &Span) -> String {
         span.columns.clone().count(),
         span.columns.clone().last()
     )
+}
+
+pub struct Ledger {
+    pub counts: BTreeMap<String, u32>,
+    pub seen: BTreeSet<u8>,
+    pub names: HashMap<u8, String>,
+    pub tags: HashSet<String>,
+}
+
+pub fn ledger(text: &str) -> Ledger {
+    let mut ledger = Ledger {
+        counts: BTreeMap::new(),
+        seen: BTreeSet::new(),
+        names: HashMap::new(),
+        tags: HashSet::new(),
+    };
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        *ledger.counts.entry(word.to_owned()).or_default() += 1;
+        let size = word.len() as u8;
+        ledger.seen.insert(size);
+        ledger.names.insert(size, word.to_uppercase());
+        ledger.tags.insert(word[..1].to_owned());
+    }
+    ledger
+}
+
+pub fn summed(ledger: &Ledger) -> String {
+    let counts: Vec<String> = ledger.counts.iter().map(|(k, n)| format!("{k}={n}")).collect();
+    let mut names: Vec<&String> = ledger.names.values().collect();
+    names.sort();
+    let mut tags: Vec<&String> = ledger.tags.iter().collect();
+    tags.sort();
+    format!("{counts:?} {:?} {names:?} {tags:?}", ledger.seen)
 }

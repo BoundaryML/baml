@@ -1,7 +1,7 @@
 //! Plain data that holds std types with no class in BAML: each crosses the
 //! boundary as the number it is, and the struct that holds it by value.
 
-use vault::{Host, Limits, Span};
+use vault::{Host, Ledger, Limits, Span};
 
 fn describe(limits: &Limits) -> String {
     let retries = match limits.retries {
@@ -34,7 +34,22 @@ fn total(span: &Span) -> usize {
     sum + span.offsets.as_ref().map_or(0, |o| o.contains(&0) as usize)
 }
 
+/// The ledger with one more of `word`, and what it held of size nine.
+fn noted(mut ledger: Ledger, word: &str) -> (Ledger, Option<String>) {
+    *ledger.counts.entry(word.to_owned()).or_insert(0) += 1;
+    ledger.seen.insert(9);
+    ledger.tags.insert(word.to_owned());
+    let old = ledger.names.insert(9, word.to_owned());
+    (ledger, old)
+}
+
 fn main() {
+    for text in ["", "one two two", "a bb ccc bb a zzzzzzzzz"] {
+        let ledger = vault::ledger(text);
+        println!("{} of {}", vault::summed(&ledger), ledger.counts.len());
+        let (ledger, old) = noted(ledger, "two");
+        println!("{} after {old:?}", vault::summed(&ledger));
+    }
     for text in ["", "ab", "abc", &"wide".repeat(80)] {
         let span = vault::span(text);
         println!("{} sums to {}", vault::measured(&span), total(&span));

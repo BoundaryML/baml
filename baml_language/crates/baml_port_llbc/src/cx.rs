@@ -1214,6 +1214,33 @@ impl<'a> Cx<'a> {
         self.std_number(r).is_some() || self.int_range(r).is_some()
     }
 
+    /// The keys of the std map or set `r`, and the values of a map, when it
+    /// is one a binding can collect: an ordered one, or a hashed one with
+    /// the hasher std gives it. It crosses by value as a list of entries,
+    /// which is what a binding has for a BAML map.
+    pub(crate) fn std_entries<'t>(&self, r: &'t TypeDeclRef) -> Option<(&'t Ty, Option<&'t Ty>)> {
+        let Adt::Foreign(key) = self.adt(r) else {
+            return None;
+        };
+        let arg = |i: usize| r.generics.types.get(TypeVarId::new(i));
+        // What follows the keys and the values: a hasher, or an allocator.
+        let (is_map, rest) = match foreign_ty(&key)? {
+            Foreign::Map => (true, 2),
+            Foreign::Set => (false, 1),
+            _ => return None,
+        };
+        let std_made = |t: &Ty| {
+            matches!(t.kind(), TyKind::Adt(of) if matches!(
+                self.item_key(of.id).as_str(),
+                "std::hash::random::RandomState" | "alloc::alloc::Global"
+            ))
+        };
+        if !r.generics.types.iter().skip(rest).all(std_made) {
+            return None;
+        }
+        Some((arg(0)?, if is_map { Some(arg(1)?) } else { None }))
+    }
+
     /// The type of the bounds of `r`, a `Range` or a `RangeInclusive` of
     /// integers, and whether it is the latter: plain data, which crosses by
     /// value as the class BAML has for it.

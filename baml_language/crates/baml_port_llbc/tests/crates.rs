@@ -744,8 +744,14 @@ fn wires() {
             "wires::moved",
             "wires::widened",
             "wires::total",
+            "wires::noted",
         ],
         &[],
-        &["vault::Limits", "vault::Host", "vault::Span"],
+        &[
+            "vault::Limits",
+            "vault::Host",
+            "vault::Span",
+            "vault::Ledger",
+        ],
     );
 }

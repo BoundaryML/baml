@@ -1721,6 +1721,9 @@ pub(crate) fn can_clone(cx: &Cx, t: &Ty) -> bool {
                 Adt::Box if r.generics.types.iter().all(unsized_clones) => true,
                 Adt::Unit | Adt::Tuple | Adt::String | Adt::Vec | Adt::Option | Adt::Box => args(),
                 Adt::Foreign(k) if k == "std::process::ExitCode" => true,
+                _ if let Some((key, value)) = cx.std_entries(r) => {
+                    can_clone(cx, key) && value.is_none_or(|v| can_clone(cx, v))
+                }
                 _ => cx.time(r).is_some() || cx.is_std_data(r) || cx.has_clone(r.id) && args(),
             }
         }
@@ -2719,6 +2722,10 @@ impl Sig<'_, '_> {
             Adt::Shared if plain_field(self.cx, &TyKind::Adt(r.clone()).into_ty(), self.plain) => {
                 Ok(())
             }
+            _ if let Some((key, value)) = self.cx.std_entries(r) => {
+                self.crosses(key, Position::Nested)?;
+                value.map_or(Ok(()), |v| self.crosses(v, Position::Nested))
+            }
             _ if self.plain.contains(&r.id)
                 || self.cx.std_error(r).is_some()
                 || self.cx.time(r).is_some()
@@ -2891,6 +2898,9 @@ fn plain_field(cx: &Cx, t: &Ty, set: &BTreeSet<TypeDeclId>) -> bool {
                 }
                 Adt::Struct(_) | Adt::UnitEnum(_) | Adt::DataEnum(_) => {
                     r.generics.types.is_empty() && set.contains(&r.id) && !cx.holds_arguments(r.id)
+                }
+                _ if let Some((key, value)) = cx.std_entries(r) => {
+                    plain_field(cx, key, set) && value.is_none_or(|v| plain_field(cx, v, set))
                 }
                 _ => {
                     cx.os_text(r).is_some()

@@ -1021,6 +1021,16 @@ impl<'c, 'a> Gen<'c, 'a> {
     }
 
     fn adt_ty(&self, r: &TypeDeclRef) -> Result<String, String> {
+        // Its hasher or allocator is the one std gives it, and is not written.
+        if let Some((key, value)) = self.cx.std_entries(r) {
+            let path = self.cx.item_key(r.id);
+            let name = path.rsplit("::").next().unwrap_or_default();
+            let mut args = self.ty(key)?;
+            if let Some(value) = value {
+                args = format!("{args}, {}", self.ty(value)?);
+            }
+            return Ok(format!("::std::collections::{name}<{args}>"));
+        }
         let args = r
             .generics
             .types
@@ -1351,6 +1361,19 @@ impl<'c, 'a> Gen<'c, 'a> {
                             format!("crate::port_shim::try_from_int_error({v}.too_small)")
                         }
                     },
+                    _ if let Some((key, value)) = self.cx.std_entries(r) => {
+                        let key = self.nested(key, "k")?;
+                        let entry = match value {
+                            Some(value) => {
+                                format!("|(k, x)| ({key}, {})", self.nested(value, "x")?)
+                            }
+                            None => format!("|(k, _)| {key}"),
+                        };
+                        format!(
+                            "{v}.into_iter().map({entry}).collect::<{}>()",
+                            self.adt_ty(r)?
+                        )
+                    }
                     _ if let Some((bound, inclusive)) = self.cx.int_range(r) => {
                         let wide = if crate::cx::ty_is_big(bound) {
                             ".to_i128().expect(\"integer out of range\")"
@@ -1489,6 +1512,16 @@ impl<'c, 'a> Gen<'c, 'a> {
                             "::baml_bindings::rstd::TryFromIntError::Owned {{ too_small: {v} == crate::port_shim::try_from_int_error(true) }}"
                         ),
                     },
+                    _ if let Some((key, value)) = self.cx.std_entries(r) => {
+                        let key = self.result(key, "k", true)?;
+                        let entry = match value {
+                            Some(value) => {
+                                format!("|(k, x)| ({key}, {})", self.result(value, "x", true)?)
+                            }
+                            None => format!("|k| ({key}, true)"),
+                        };
+                        format!("{v}.into_iter().map({entry}).collect::<::std::vec::Vec<_>>()")
+                    }
                     _ if let Some((bound, inclusive)) = self.cx.int_range(r) => {
                         let wide =
                             "let __w = |n| <i128>::try_from(n).expect(\"integer out of range\");";
