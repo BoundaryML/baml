@@ -906,7 +906,6 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 without_self(s.to_token_stream(), &mut names_self)
             }))
             .collect();
-        // Before anything compares the source with the rejected outlines.
         let with_uses = |tokens: &TokenStream| {
             let source = tokens.to_string();
             let in_scope = |u: &&Use| {

@@ -69,17 +69,13 @@ pub(crate) enum Blocker {
     Unused,
 }
 
-/// What lowering and the shim found wanting (see `settle.rs`).
+/// What lowering found wanting (see `settle.rs`).
 #[derive(Default, Clone)]
 pub(crate) struct Overrides {
     /// The crates and paths whose functions all stay in Rust.
     pub leaves: BTreeSet<String>,
     /// Functions with more holes than outlines hold.
     pub unported: BTreeMap<FunDeclId, String>,
-    /// Bound functions the shim can't call, with why.
-    pub opaque: BTreeMap<FnInst, String>,
-    /// Outlines the shim can't make, by function and source.
-    pub outlines: BTreeMap<(FunDeclId, String), String>,
     /// Functions `main` or a test reaches that have holes, which stay in
     /// Rust where no outline holds them.
     pub holes: BTreeMap<FunDeclId, Holes>,
@@ -182,6 +178,8 @@ pub(crate) struct Boundary {
     /// What has to be held another way; the rest is then not settled.
     pub(crate) conventions: BTreeSet<Convention>,
     pub(crate) overrides: Overrides,
+    /// The uses the shim can't call, with why.
+    opaque: BTreeMap<FnInst, String>,
 }
 
 /// A type that became a handle, and why.
@@ -281,6 +279,18 @@ impl fmt::Display for Crossable {
     }
 }
 
+/// Says why the shim can't call a use, or make an outline of a function,
+/// while some types are the handles and others cross by value.
+pub(crate) struct Shim<'f> {
+    pub uncallable: &'f CantCall<'f>,
+    pub unoutlinable: &'f CantOutline<'f>,
+}
+
+type Handles = BTreeMap<TypeInst, Vec<Blocker>>;
+type CantCall<'f> = dyn Fn(&Handles, &BTreeSet<TypeDeclId>, &FnInst) -> Option<String> + 'f;
+type CantOutline<'f> =
+    dyn Fn(&Handles, &BTreeSet<TypeDeclId>, FunDeclId, &Outline) -> Option<String> + 'f;
+
 /// Finds the statements of a function that hold its calls to some callees.
 pub(crate) type FindOutlines<'f> = &'f dyn Fn(
     &FunDecl,
@@ -298,9 +308,9 @@ pub(crate) struct Memo {
     stages: RefCell<BTreeMap<Vec<TypeInst>, Rc<Stage>>>,
     /// How many boundaries there were.
     boundaries: Cell<usize>,
-    /// The outlines the shim could not make, when those in `outlined` were
-    /// found.
-    rejected: RefCell<BTreeMap<(FunDeclId, String), String>>,
+    /// The uses that code which runs as BAML would call and no binding
+    /// can, with why: none crosses, and no type becomes a handle for one.
+    opaque: RefCell<BTreeMap<FnInst, String>>,
     /// Whether each use asked about crosses.
     crossed: RefCell<FxHashMap<FnInst, Crossed>>,
     outlined: RefCell<Outlined>,
@@ -320,11 +330,21 @@ type Outlined = FxHashMap<(FunDeclId, BTreeSet<FunDeclId>, Vec<SpanData>), Vec<F
 
 type FoundOutlines = (Key, Result<Vec<Outline>, String>, Option<Rc<Noted>>);
 
-/// The types a use's signature names, and whether it crosses for each state
-/// of them, with what finding that noted.
+/// The types a use's signature names, and what was found for each state
+/// of them.
 struct Crossed {
     types: Vec<TypeDeclId>,
-    found: Vec<(Key, Rc<Crossable>, Option<Rc<Noted>>)>,
+    found: Vec<Found>,
+}
+
+/// What was found of a use for one state of the types its signature names.
+struct Found {
+    seen: Key,
+    crosses: Rc<Crossable>,
+    /// What finding whether it crosses noted.
+    noted: Option<Rc<Noted>>,
+    /// Why no binding could call it, once asked.
+    uncallable: OnceCell<Option<String>>,
 }
 
 /// What holds while the same types are handles and no body changes.
@@ -353,8 +373,7 @@ struct Stage {
     noted: Option<Box<Noted>>,
 }
 
-/// Uses of functions, each with whether it crosses once that is asked,
-/// whatever the shim can call.
+/// Uses of functions, each with whether it crosses once that is asked.
 #[derive(Default)]
 struct Insts {
     index: FxHashMap<FnInst, usize>,
@@ -399,20 +418,9 @@ impl Memo {
         self.stages.get_mut().clear();
     }
 
-    /// Starts a boundary, for which the shim could not make `rejected`.
-    fn start(&self, rejected: &BTreeMap<(FunDeclId, String), String>) {
+    /// Starts a boundary.
+    fn start(&self) {
         self.boundaries.set(self.boundaries.get() + 1);
-        let mut known = self.rejected.borrow_mut();
-        if *known != *rejected {
-            let changed = |(of, why): (&(FunDeclId, String), &String)| {
-                (known.get(of) != Some(why) || !rejected.contains_key(of)).then_some(of.0)
-            };
-            let changed: BTreeSet<FunDeclId> =
-                rejected.iter().chain(&*known).filter_map(changed).collect();
-            let mut outlined = self.outlined.borrow_mut();
-            outlined.retain(|(f, ..), _| !changed.contains(f));
-            known.clone_from(rejected);
-        }
     }
 
     /// Forgets the handles the boundary did not have: the next is not
@@ -429,6 +437,7 @@ struct Program<'a, 'c> {
     cx: &'a Cx<'c>,
     ov: &'a Overrides,
     open: &'a dyn Fn(TypeDeclId) -> bool,
+    shim: &'a Shim<'a>,
     local_fns: &'a [&'c FunDecl],
     mentioned: &'a Mentioned,
     traits: &'a TraitImpls,
@@ -508,17 +517,20 @@ impl<'a> Program<'a, '_> {
 /// `open` says which local types the bindings can build and take apart
 /// (see [`plain_types`]); `is_root` says which functions the port has
 /// whatever mentions them; `outline` finds the statements of a function
-/// that hold every call of it to the given callees.
+/// that hold every call of it to the given callees; `shim` says what the
+/// shim can't call or make, so that nothing it can't is bound or outlined.
+/// So this is the boundary that the port is built of as it is: nothing is
+/// found about it later but what lowering finds (see `settle.rs`).
 pub(crate) fn compute(
     cx: &Cx,
     ov: &Overrides,
     (open, is_root): (&dyn Fn(TypeDeclId) -> bool, &dyn Fn(FunDeclId) -> bool),
-    outline: FindOutlines,
+    (outline, shim): (FindOutlines, &Shim),
     (scans, memo): (&Scans<Scan>, &Memo),
     mentioned: &Mentioned,
 ) -> Boundary {
     let k = cx.k;
-    memo.start(&ov.outlines);
+    memo.start();
     let local_fns: Vec<&FunDecl> = k
         .fun_decls
         .iter()
@@ -534,6 +546,8 @@ pub(crate) fn compute(
     for t in &cx.conventions.static_refs {
         bound_types.insert(Inst::whole(*t), vec![Blocker::Leaf]);
     }
+    // The handles that no function is the reason for.
+    let fixed_types = bound_types.clone();
     let traits = TraitImpls::new(cx);
     let reached = crate::emit::roots(cx).map(|roots| {
         let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
@@ -552,6 +566,7 @@ pub(crate) fn compute(
         cx,
         ov,
         open,
+        shim,
         local_fns: &local_fns,
         mentioned,
         traits: &traits,
@@ -666,16 +681,28 @@ pub(crate) fn compute(
         if needed.is_empty() {
             drop(crosses);
             let mut b = finish(climb, &at);
+            b.mentioned = mentioned.clone();
+            b.stage = Some(Rc::clone(&stage));
+            // No binding is made for a use the shim can't call, and no type
+            // is a handle for one: what calls it stays in Rust with it. The
+            // handles so far may be for it, so they are sought again.
+            let uncallable = uncallable(&at, &b);
+            if !uncallable.is_empty() {
+                memo.opaque.borrow_mut().extend(uncallable);
+                bound_types.clone_from(&fixed_types);
+                freed.clear();
+                bound_for.clear();
+                continue;
+            }
             let mut outlines = outlines.of;
             outlines.retain(|id, _| !b.unportable.contains_key(id));
             b.outlines = outlines;
             b.not_outlined = not_outlined;
             b.bound_for = bound_for;
             b.overrides = ov.clone();
+            b.opaque.clone_from(&memo.opaque.borrow());
             b.by_value.clone_from(&stage.plain);
             b.bound_types = bound_types;
-            b.mentioned = mentioned.clone();
-            b.stage = Some(stage);
             memo.end();
             return b;
         }
@@ -695,6 +722,30 @@ pub(crate) fn compute(
         }
         bound_types.extend(new);
     }
+}
+
+/// The uses that `b` binds for what the port is for, `main` and the tests or
+/// every function, and that the shim can't call, with why. A binding that
+/// nothing of those calls is not written, and calls nothing.
+fn uncallable(at: &At, b: &Boundary) -> Vec<(FnInst, String)> {
+    let cx = at.program.cx;
+    let uses: BTreeSet<&FnInst> = match reach(cx, b) {
+        Some(reached) => {
+            let roots = crate::emit::roots(cx).unwrap_or_default();
+            let roots = roots.iter().map(|f| Inst::whole(*f));
+            let ported = reached.ported.iter().filter_map(|f| b.callers.get(f));
+            let called: BTreeSet<&FnInst> = ported.flatten().collect();
+            let bound = b.bound_fns.keys();
+            bound
+                .filter(|u| called.contains(u) || roots.clone().any(|r| r == **u))
+                .collect()
+        }
+        None => b.bound_fns.keys().collect(),
+    };
+    let why = |u: &FnInst| Some(format!("the shim can't call it: {}", at.uncallable(u)?));
+    uses.into_iter()
+        .filter_map(|u| Some((u.clone(), why(u)?)))
+        .collect()
 }
 
 /// The outlines found so far for one set of handles.
@@ -949,7 +1000,7 @@ impl<'a> At<'a, '_, '_> {
         insts.all.len() - 1
     }
 
-    /// Whether the use `i` of the stage's crosses, could the shim call it.
+    /// Whether the use `i` of the stage's crosses.
     fn crossed(&self, i: usize) -> Rc<Crossable> {
         let insts = self.stage.insts.borrow();
         let (i, crossed) = &insts.all[i];
@@ -994,17 +1045,38 @@ impl<'a> At<'a, '_, '_> {
             Crossed { types, found }
         });
         let seen = self.stage.types.state(known.types.iter().copied());
-        if let Some((_, known, noted)) = known.found.iter().find(|(key, ..)| *key == seen) {
-            if let Some(noted) = noted {
+        if let Some(known) = known.found.iter().find(|f| f.seen == seen) {
+            if let Some(noted) = &known.noted {
                 noted.again(cx);
             }
-            return Rc::clone(known);
+            return Rc::clone(&known.crosses);
         }
         let (bound_types, plain) = (self.bound_types, &self.stage.plain);
         let (c, noted) = Noted::of(cx, || crossable(cx, i, bound_types, plain));
         let c = Rc::new(c);
-        known.found.push((seen, Rc::clone(&c), noted.map(Rc::from)));
+        let found = Found {
+            seen,
+            crosses: Rc::clone(&c),
+            noted: noted.map(Rc::from),
+            uncallable: OnceCell::new(),
+        };
+        known.found.push(found);
         c
+    }
+
+    /// Why no binding can call the use `i`, which crosses, when none can.
+    fn uncallable(&self, i: &FnInst) -> Option<String> {
+        let crossed = self.program.memo.crossed.borrow();
+        let known = &crossed[i];
+        let seen = self.stage.types.state(known.types.iter().copied());
+        let found = known.found.iter().find(|f| f.seen == seen);
+        let found = found.expect("a use that crosses was asked about");
+        let (bound_types, plain) = (self.bound_types, &self.stage.plain);
+        let shim = self.program.shim;
+        let why = found
+            .uncallable
+            .get_or_init(|| (shim.uncallable)(bound_types, plain, i));
+        why.clone()
     }
 
     /// The statements of `id`, kept in Rust for `blockers` that outlines
@@ -1017,6 +1089,7 @@ impl<'a> At<'a, '_, '_> {
         outline: FindOutlines,
     ) -> Option<Result<Vec<Outline>, String>> {
         let (cx, ov, memo) = (self.program.cx, self.program.ov, self.program.memo);
+        let (bound_types, plain) = (self.bound_types, &self.stage.plain);
         let calls = blockers.iter().filter_map(|b| match b {
             Blocker::Calls(f) => Some(*f),
             _ => None,
@@ -1040,10 +1113,11 @@ impl<'a> At<'a, '_, '_> {
         }
         let (_, callees, sites) = &key;
         let accept = |o: &Outline| {
-            if let Some(why) = ov.outlines.get(&(id, o.source.clone())) {
-                return Err(format!("its outline is rejected: {why}"));
+            outline_crosses(cx, o, bound_types, plain)?;
+            match (self.program.shim.unoutlinable)(bound_types, plain, id, o) {
+                Some(why) => Err(format!("no function can be made of it: {why}")),
+                None => Ok(()),
             }
-            outline_crosses(cx, o, self.bound_types, &self.stage.plain)
         };
         let d = &cx.k.fun_decls[id];
         let (found, noted) = Noted::of(cx, || outline(d, callees, sites, &accept));
@@ -1112,7 +1186,7 @@ impl Ground {
                 ground.own.insert(f, own.blockers);
             }
         }
-        for (i, why) in &at.program.ov.opaque {
+        for (i, why) in &*at.program.memo.opaque.borrow() {
             let why = Rc::new(Crossable::No(why.clone()));
             ground.opaque.insert(at.inst(i), why);
         }
@@ -2934,8 +3008,7 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
             .iter()
             .map(|(id, why)| format!("{} := {why}", cx.item_key(*id)))
             .chain(
-                b.overrides
-                    .opaque
+                b.opaque
                     .iter()
                     .map(|(f, why)| format!("{} := {why}", inst_key(cx.item_key(f.id), f.key()))),
             )

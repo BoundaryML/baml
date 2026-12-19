@@ -78,6 +78,11 @@ impl Choices {
         let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
+        let trial = shim::Trial::new(self.cx(cx.k), sources, &outliner);
+        let shim = boundary::Shim {
+            uncallable: &|handles, plain, f| trial.uncallable(handles, plain, f),
+            unoutlinable: &|handles, plain, f, o| trial.unoutlinable(handles, plain, f, o),
+        };
         let mentioned = self.mentions.of(cx, &self.ov, &self.fresh(cx.k));
         stages.part("mentions");
         let memos = (&self.scans, &self.found);
@@ -92,14 +97,17 @@ impl Choices {
             };
             selected && !cx.copies.contains_key(&f)
         };
-        boundary::compute(cx, &self.ov, (&open, &is_root), outline, memos, &mentioned)
+        let seek = (outline, &shim);
+        boundary::compute(cx, &self.ov, (&open, &is_root), seek, memos, &mentioned)
     }
 }
 
 /// Makes every choice, and gives `then` the port they make. One choice can
 /// call for another: a function that stays in Rust can make a type a handle,
-/// which a copy of a generic function then takes. So this goes on until none
-/// does.
+/// which a copy of a generic function then takes, and what lowering a
+/// function finds it has no BAML for keeps it, or statements of it, in Rust.
+/// So this goes on until none does. Only the last boundary is built into a
+/// port: the others are lowered, for what that finds.
 pub(crate) fn settle<R>(
     data: &mut CrateData,
     sources: &patch::Sources,
@@ -140,11 +148,12 @@ pub(crate) fn settle<R>(
             stages.done("settle: copies");
             continue;
         }
-        let port = crate::build(&cx, &boundary, sources, &choices.outlines, stages);
+        let items = crate::lower(&cx, &boundary, stages);
         // Without a check there is no native build to keep holes out of.
-        if choices.binds && revise(&cx, &boundary, &port.keys, &mut choices.ov) {
+        if choices.binds && revise(&cx, &boundary, &mut choices.ov) {
             continue;
         }
+        let port = crate::build(&cx, &boundary, items, sources, &choices.outlines, stages);
         return then(&cx, &boundary, port, stages);
     }
 }
@@ -165,11 +174,9 @@ fn reached_holes(
         .collect()
 }
 
-/// Keeps in Rust what the port of `b` shows can't run as BAML or be called
-/// from it, and says whether `ov` changed.
-fn revise(cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> bool {
-    let mut uncallable = keys.uncallable.clone();
-    uncallable.retain(|f, _| !ov.opaque.contains_key(f));
+/// Keeps in Rust what the port of `b` shows can't run as BAML, and says
+/// whether `ov` changed.
+fn revise(cx: &cx::Cx, b: &Boundary, ov: &mut Overrides) -> bool {
     let mut holes = reached_holes(cx, b);
     // What a function has no BAML for can come of a callee's running as
     // BAML: one that calls another found wanting waits to be ported beside
@@ -179,13 +186,9 @@ fn revise(cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> b
     if waiting.len() < holes.len() {
         holes.retain(|f, _| !waiting.contains(f));
     }
-    let mut unoutlinable = keys.unoutlinable.clone();
-    unoutlinable.retain(|o, _| !ov.outlines.contains_key(o));
-    let changed = !holes.is_empty() || !uncallable.is_empty() || !unoutlinable.is_empty();
+    let changed = !holes.is_empty();
     for (f, holes) in holes {
         ov.add_holes(f, holes);
     }
-    ov.opaque.extend(uncallable);
-    ov.outlines.extend(unoutlinable);
     changed
 }

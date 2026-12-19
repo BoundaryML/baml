@@ -22,6 +22,7 @@ use charon_lib::ast::{
     ItemId, PathElem, RefKind, Region, ScalarTy, TraitDeclRef, Ty, TyKind, TypeDbVar, TypeDeclId,
     TypeDeclKind, TypeDeclRef, TypeVarId, Variant, VariantId,
 };
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,20 +83,96 @@ pub(crate) fn key(ns: &[String], name: &str) -> String {
         .join(".")
 }
 
-/// The item behind each key of a [`Spec`].
+/// What the shim could call and make were some types the handles, asked
+/// while a boundary is sought. It has a context of its own, where those
+/// types are the handles. Nothing is written, so it names a handle for its
+/// type alone and an outline for nothing, as no name tells what can be made.
+pub(crate) struct Trial<'c, 'a> {
+    cx: Cx<'a>,
+    sources: &'c Sources,
+    outliner: &'c outline::Outliner<'c, 'a>,
+    /// The handles of `cx`.
+    held: RefCell<Option<Vec<TypeInst>>>,
+    known: Known,
+}
+
+/// What a generator found that holds whatever the handles are.
 #[derive(Default)]
-pub(crate) struct Keys {
-    pub functions: BTreeMap<String, FnInst>,
-    pub types: BTreeMap<String, TypeInst>,
-    /// Bound functions the shim can't call, with why.
-    pub uncallable: BTreeMap<FnInst, String>,
-    pub accessors: BTreeMap<String, (TypeInst, crate::boundary::Access)>,
-    /// The type of each conversion.
-    pub conversions: BTreeMap<String, TypeDeclId>,
-    /// The function and the source of each outline.
-    pub outlines: BTreeMap<String, (FunDeclId, String)>,
-    /// Outlines the shim can't make or call, with why.
-    pub unoutlinable: BTreeMap<(FunDeclId, String), String>,
+struct Known {
+    /// What [`Gen::available`] gives.
+    available: RefCell<FxHashMap<ItemId, bool>>,
+    /// What [`Gen::ty`] gives.
+    types: RefCell<FxHashMap<Ty, Result<String, String>>>,
+}
+
+impl<'c, 'a> Trial<'c, 'a> {
+    pub(crate) fn new(
+        cx: Cx<'a>,
+        sources: &'c Sources,
+        outliner: &'c outline::Outliner<'c, 'a>,
+    ) -> Self {
+        Trial {
+            cx,
+            sources,
+            outliner,
+            held: RefCell::default(),
+            known: Known::default(),
+        }
+    }
+
+    fn generator<'s>(
+        &'s self,
+        handles: &BTreeMap<TypeInst, Vec<boundary::Blocker>>,
+        by_value: &'s BTreeSet<TypeDeclId>,
+    ) -> Gen<'s, 'a> {
+        let mut held = self.held.borrow_mut();
+        if !held.as_ref().is_some_and(|h| h.iter().eq(handles.keys())) {
+            let named = |t: &TypeInst| (t.clone(), self.cx.short(t.id));
+            self.cx
+                .rust_types
+                .replace(handles.keys().map(named).collect());
+            self.forget_held();
+            *held = Some(handles.keys().cloned().collect());
+        }
+        Gen::new(&self.cx, self.sources, self.outliner, by_value, &self.known)
+    }
+
+    /// Why no binding can call the use `f` while `handles` are the handles
+    /// and `by_value` cross by value, when none can.
+    pub(crate) fn uncallable(
+        &self,
+        handles: &BTreeMap<TypeInst, Vec<boundary::Blocker>>,
+        by_value: &BTreeSet<TypeDeclId>,
+        f: &FnInst,
+    ) -> Option<String> {
+        let g = self.generator(handles, by_value);
+        // Only tests call test-only code, and the native build has none.
+        if g.test_only(f.id) {
+            return None;
+        }
+        g.binding(&self.cx.k.fun_decls[f.id], f, "").err()
+    }
+
+    /// Forgets what the context found that depends on which types are
+    /// handles, which changed.
+    fn forget_held(&self) {
+        self.cx.in_out.borrow_mut().clear();
+        self.cx.shares.borrow_mut().clear();
+    }
+
+    /// Why no function can be made of the outline `o` of `f`, when none
+    /// can.
+    pub(crate) fn unoutlinable(
+        &self,
+        handles: &BTreeMap<TypeInst, Vec<boundary::Blocker>>,
+        by_value: &BTreeSet<TypeDeclId>,
+        f: FunDeclId,
+        o: &Outline,
+    ) -> Option<String> {
+        self.generator(handles, by_value)
+            .outline(f, "__outline", o)
+            .err()
+    }
 }
 
 /// The shim of the bindings in `written`, which has the key of every item the
@@ -106,21 +183,15 @@ pub(crate) fn spec(
     sources: &Sources,
     outlines: &outline::Memo,
     written: &BTreeSet<String>,
-) -> (Spec, Keys) {
-    let mut keys = Keys::default();
+) -> Spec {
     let mut spec = Spec {
         crates: sources.crates.values().cloned().collect(),
         lock: sources.lock.clone(),
         ..Spec::default()
     };
-    let g = Gen {
-        cx,
-        sources,
-        outliner: outline::Outliner::new(cx, sources, outlines),
-        by_value: &boundary.by_value,
-        fresh: Cell::new(0),
-        conversions: RefCell::default(),
-    };
+    let outliner = outline::Outliner::new(cx, sources, outlines);
+    let known = Known::default();
+    let g = Gen::new(cx, sources, &outliner, &boundary.by_value, &known);
     for t in boundary.bound_types.keys() {
         let ns = cx.ns_of(t.id);
         let name = cx.rust_types.borrow()[t].clone();
@@ -147,7 +218,6 @@ pub(crate) fn spec(
             .map(|s| baml_codegen::escape(s))
             .collect::<Vec<_>>()
             .join("::");
-        keys.types.insert(type_key.clone(), t.clone());
         spec.types.insert(
             type_key,
             format!(
@@ -161,32 +231,21 @@ pub(crate) fn spec(
         if !written.contains(&fn_key) {
             continue;
         }
-        let d = &cx.k.fun_decls[f.id];
-        let made = g.made_test(f.id).then(|| g.test_caller(d, &fn_key));
-        let called = match made {
-            Some(Ok((file, caller))) => {
-                spec.outlines.entry(file).or_default().push(caller);
-                g.body(d, f)
-            }
-            Some(Err(why)) => Err(why),
-            None => g.body(d, f),
-        };
-        let body = match called {
-            Ok(b) => b,
-            Err(why) => {
-                let why = format!("the shim can't call it: {why}");
-                let body = format!(
-                    "panic!(\"{{}}\", {:?})",
-                    format!("{}: {why}", cx.item_key(f.id))
-                );
-                // Only tests call test-only code, and the native build has none.
-                if !g.test_only(f.id) {
-                    keys.uncallable.insert(f.clone(), why);
+        let body = match g.binding(&cx.k.fun_decls[f.id], f, &fn_key) {
+            Ok((caller, body)) => {
+                if let Some((file, caller)) = caller {
+                    spec.outlines.entry(file).or_default().push(caller);
                 }
                 body
             }
+            // Nothing that `main` or a test runs calls it (see
+            // `boundary::uncallable`), or it is test-only code, which only
+            // tests call and the native build has none of.
+            Err(why) => format!(
+                "panic!(\"{{}}\", {:?})",
+                format!("{}: the shim can't call it: {why}", cx.item_key(f.id))
+            ),
         };
-        keys.functions.insert(fn_key.clone(), f.clone());
         spec.functions.insert(fn_key, body);
     }
     for ((t, a), name) in cx.accessors.borrow().iter() {
@@ -197,8 +256,6 @@ pub(crate) fn spec(
         let body = g
             .accessor(t, a)
             .unwrap_or_else(|why| format!("panic!(\"{{}}\", {:?})", format!("{name}: {why}")));
-        keys.accessors
-            .insert(fn_key.clone(), (t.clone(), a.clone()));
         spec.functions.insert(fn_key, body);
     }
     let outlines = boundary
@@ -206,32 +263,24 @@ pub(crate) fn spec(
         .iter()
         .flat_map(|(f, os)| os.iter().enumerate().map(move |(i, o)| (*f, i, o)));
     for (f, i, o) in outlines {
-        let fn_key = key(&cx.ns_of(f), &outline::name(cx, f, i));
+        let name = outline::name(cx, f, i);
+        let fn_key = key(&cx.ns_of(f), &name);
         if !written.contains(&fn_key) {
             continue;
         }
-        let body = match g.outline(f, i, o) {
-            Ok((item, body)) => {
-                let file = spec.outlines.entry(o.file.clone()).or_default();
-                file.push(Outlined {
-                    key: fn_key.clone(),
-                    modules: o.modules.clone(),
-                    item,
-                    absent: None,
-                });
-                body
-            }
-            Err(why) => {
-                let body = format!("panic!(\"{{}}\", {why:?})");
-                keys.unoutlinable.insert((f, o.source.clone()), why);
-                body
-            }
-        };
-        keys.outlines.insert(fn_key.clone(), (f, o.source.clone()));
+        let (item, body) = g.outline(f, &name, o).unwrap_or_else(|why| {
+            panic!("{}: an outline no function is of: {why}", cx.item_key(f))
+        });
+        let file = spec.outlines.entry(o.file.clone()).or_default();
+        file.push(Outlined {
+            key: fn_key.clone(),
+            modules: o.modules.clone(),
+            item,
+            absent: None,
+        });
         spec.functions.insert(fn_key, body);
     }
-    for (name, (id, f)) in g.conversions.into_inner() {
-        keys.conversions.insert(format!("port_types.{name}"), id);
+    for (_, f) in g.conversions.into_inner().into_values() {
         spec.conversions.push(f);
     }
     if cx.support.borrow().contains(&crate::cx::Support::Os) {
@@ -240,7 +289,7 @@ pub(crate) fn spec(
     if cx.support.borrow().contains(&crate::cx::Support::Process) {
         crate::process::fill(&mut spec);
     }
-    (spec, keys)
+    spec
 }
 
 /// Whether the BAML class of a field's owner reaches itself through a field
@@ -270,8 +319,9 @@ fn boxed(cx: &Cx, owner: TypeDeclId, t: &Ty) -> bool {
 struct Gen<'c, 'a> {
     cx: &'c Cx<'a>,
     sources: &'c Sources,
-    outliner: outline::Outliner<'c, 'a>,
+    outliner: &'c outline::Outliner<'c, 'a>,
     by_value: &'c BTreeSet<TypeDeclId>,
+    known: &'c Known,
     /// The next number for a local a conversion binds.
     fresh: Cell<usize>,
     /// The functions that convert plain types, by name, each empty until
@@ -308,7 +358,39 @@ impl Body {
     }
 }
 
-impl Gen<'_, '_> {
+impl<'c, 'a> Gen<'c, 'a> {
+    fn new(
+        cx: &'c Cx<'a>,
+        sources: &'c Sources,
+        outliner: &'c outline::Outliner<'c, 'a>,
+        by_value: &'c BTreeSet<TypeDeclId>,
+        known: &'c Known,
+    ) -> Self {
+        Gen {
+            cx,
+            sources,
+            outliner,
+            by_value,
+            known,
+            fresh: Cell::new(0),
+            conversions: RefCell::default(),
+        }
+    }
+
+    /// The body of the binding `key` for the use `f` of `d`, with the
+    /// function that calls `d` for it when a macro makes `d` a test, or why
+    /// nothing can call the use.
+    fn binding(
+        &self,
+        d: &FunDecl,
+        f: &FnInst,
+        key: &str,
+    ) -> Result<(Option<(PathBuf, Outlined)>, String), String> {
+        let made = self.made_test(f.id);
+        let caller = made.then(|| self.test_caller(d, key)).transpose()?;
+        Ok((caller, self.body(d, f)?))
+    }
+
     /// Whether `id` is compiled only for tests.
     fn test_only(&self, id: impl Into<ItemId>) -> bool {
         test_only(self.cx, self.sources, id)
@@ -321,9 +403,15 @@ impl Gen<'_, '_> {
     /// Whether the native build compiles `id`: its crate has sources, and it
     /// is not test-only.
     fn available(&self, id: impl Into<ItemId> + Copy) -> bool {
+        let id = id.into();
+        if let Some(known) = self.known.available.borrow().get(&id) {
+            return *known;
+        }
         let path = self.source_path(id);
         let krate = path.split("::").next().unwrap_or_default();
-        self.sources.has_crate(krate) && !self.test_only(id)
+        let available = self.sources.has_crate(krate) && !self.test_only(id);
+        self.known.available.borrow_mut().insert(id, available);
+        available
     }
 
     /// Whether `f` is a test that a macro writes, in a crate whose copy is
@@ -711,10 +799,10 @@ impl Gen<'_, '_> {
         ))
     }
 
-    /// The generated function that is `o`, the `i`th outline of `f`, and
+    /// The generated function `name` that is the outline `o` of `f`, and
     /// the body of the binding that calls it.
-    fn outline(&self, f: FunDeclId, i: usize, o: &Outline) -> Result<(String, String), String> {
-        let name = ident(&outline::name(self.cx, f, i));
+    fn outline(&self, f: FunDeclId, name: &str, o: &Outline) -> Result<(String, String), String> {
+        let name = ident(name);
         let module = self.module_path(f)?;
         let mut b = Body::default();
         let mut params = vec![];
@@ -909,6 +997,17 @@ impl Gen<'_, '_> {
 
     /// `t` in Rust syntax. Only types that cross the boundary are printed.
     fn ty(&self, t: &Ty) -> Result<String, String> {
+        if let Some(known) = self.known.types.borrow().get(t) {
+            return known.clone();
+        }
+        let written = self.written(t);
+        let mut types = self.known.types.borrow_mut();
+        types.insert(t.clone(), written.clone());
+        written
+    }
+
+    /// [`Self::ty`], when it is not known.
+    fn written(&self, t: &Ty) -> Result<String, String> {
         Ok(match t.kind() {
             TyKind::Scalar(s) => scalar(*s),
             TyKind::Ref(_, inner, RefKind::Shared) => format!("&{}", self.ty(inner)?),

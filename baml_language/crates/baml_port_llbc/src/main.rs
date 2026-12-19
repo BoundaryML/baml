@@ -449,16 +449,15 @@ fn check(
 struct Port {
     files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>>,
     spec: shim::Spec,
-    keys: shim::Keys,
 }
 
-fn build(
+/// What the functions that run as BAML for `boundary` are lowered to. `cx`
+/// then has what they have no BAML for.
+fn lower(
     cx: &cx::Cx,
     boundary: &boundary::Boundary,
-    sources: &patch::Sources,
-    outlines: &outline::Memo,
     stages: &mut Stages,
-) -> Port {
+) -> Vec<(Vec<String>, baml_codegen::Item)> {
     cx.bind_rust(boundary);
     *cx.dispatched.borrow_mut() = traits::dispatched(cx, boundary);
     stages.done("dispatch");
@@ -470,9 +469,20 @@ fn build(
             cx.rust_initialized.borrow_mut().insert(g.def_id, *f);
         }
     }
-    let mut files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>> = BTreeMap::new();
     let items = emit::crate_items(cx, boundary);
     stages.done("lower");
+    items
+}
+
+/// The port for `boundary`, of the `items` its functions were lowered to.
+fn build(
+    cx: &cx::Cx,
+    boundary: &boundary::Boundary,
+    items: Vec<(Vec<String>, baml_codegen::Item)>,
+    sources: &patch::Sources,
+    outlines: &outline::Memo,
+    stages: &mut Stages,
+) -> Port {
     let items = items
         .into_iter()
         .chain(traits::trait_items(cx, boundary))
@@ -492,13 +502,14 @@ fn build(
         .iter()
         .filter_map(|(ns, item)| Some(shim::key(ns, reached::name(item)?)))
         .collect();
+    let mut files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>> = BTreeMap::new();
     for (ns, mut item) in items {
         emit::localize(&mut item, &ns);
         files.entry(ns).or_default().push(item);
     }
-    let (spec, keys) = shim::spec(cx, boundary, sources, outlines, &written);
+    let spec = shim::spec(cx, boundary, sources, outlines, &written);
     stages.done("shim");
-    Port { files, spec, keys }
+    Port { files, spec }
 }
 
 /// Writes `port`, and returns where each item went.
