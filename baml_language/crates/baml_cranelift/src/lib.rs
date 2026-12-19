@@ -1999,4 +1999,93 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn emits_br_table_for_dense_switch_and_bsearch_for_sparse_switch() {
+        use baml_bcu::mir::SwitchKey;
+
+        let build_switch_program = |keys: &[i64]| -> LinkedMirProgram {
+            let mut blocks = Vec::with_capacity(keys.len() + 2);
+            let arms: Vec<(SwitchKey, BlockId)> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| (SwitchKey::Int(k), BlockId(i + 1)))
+                .collect();
+            let otherwise = BlockId(keys.len() + 1);
+            blocks.push(BasicBlock {
+                id: BlockId(0),
+                statements: Vec::new(),
+                terminator: Some(Terminator::Switch {
+                    discriminant: Operand::copy_local(Local(1)),
+                    arms,
+                    otherwise,
+                    exhaustive: false,
+                    arm_names: Vec::new(),
+                }),
+                ..BasicBlock::new(BlockId(0))
+            });
+            for (i, &k) in keys.iter().enumerate() {
+                let mut bb = BasicBlock::new(BlockId(i + 1));
+                bb.statements.push(assign(0, Rvalue::Use(int(k * 10))));
+                bb.terminator = Some(Terminator::Return);
+                blocks.push(bb);
+            }
+            let mut def_bb = BasicBlock::new(otherwise);
+            def_bb.statements.push(assign(0, Rvalue::Use(int(-1))));
+            def_bb.terminator = Some(Terminator::Return);
+            blocks.push(def_bb);
+
+            let mir = MirFunctionBody {
+                blocks,
+                entry: BlockId(0),
+                locals: vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Int)],
+                captures: Vec::new(),
+            };
+            linked_program(
+                "test_pkg",
+                Vec::new(),
+                Vec::new(),
+                vec![unfiled(free("answer"), bytecode(1, mir))],
+            )
+        };
+
+        let host = TargetTriple::host();
+        let opts = o2(true, false);
+
+        // Dense 8-arm switch (keys 10..=17) -> must emit Cranelift `br_table`.
+        let dense = build_switch_program(&[10, 11, 12, 13, 14, 15, 16, 17]);
+        let dense_obj = compile(
+            &dense,
+            &CompileRoots::root_package(&dense),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("dense switch compiles");
+        let dense_clif = dense_obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            dense_clif.contains("br_table"),
+            "expected dense 8-arm switch to emit `br_table`:\n{dense_clif}"
+        );
+
+        // Sparse 8-arm switch (keys spread across 1..100_000) -> binary search (`slt`), no `br_table`.
+        let sparse = build_switch_program(&[1, 100, 1000, 5000, 10_000, 25_000, 50_000, 100_000]);
+        let sparse_obj = compile(
+            &sparse,
+            &CompileRoots::root_package(&sparse),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("sparse switch compiles");
+        let sparse_clif = sparse_obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            !sparse_clif.contains("br_table"),
+            "sparse switch should not emit a huge br_table:\n{sparse_clif}"
+        );
+        assert!(
+            sparse_clif.contains("icmp.i64 slt") || sparse_clif.contains("icmp slt"),
+            "expected sparse 8-arm switch to emit binary search `slt`:\n{sparse_clif}"
+        );
+    }
 }
