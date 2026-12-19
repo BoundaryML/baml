@@ -404,6 +404,10 @@ impl BexScheduler {
     #[allow(clippy::unused_self)]
     pub(super) fn on_earlier_timer_armed(&self) {}
 
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn on_io_poller_registered(&self) {}
+
     pub(super) fn ensure_root_stack(
         &self,
         slot: usize,
