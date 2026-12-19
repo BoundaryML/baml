@@ -597,6 +597,7 @@ impl OsThreadInner {
         }
     }
 
+    #[cfg_attr(stackless, allow(clippy::needless_pass_by_value))]
     fn execute_item(item: MailboxItem) {
         match item {
             MailboxItem::Callback { run, data, .. } => {
@@ -692,7 +693,7 @@ pub fn spawn_os_thread(
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (name, stack_size);
-        return Ok(init_main_thread());
+        Ok(init_main_thread())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

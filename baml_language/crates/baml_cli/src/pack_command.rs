@@ -1182,7 +1182,7 @@ impl PackArgs {
         }
         if self.functions.is_empty() {
             use crate::run_command::ENTRY_POINT;
-            if !engine.function_exists(ENTRY_POINT) {
+            if engine.find_user_function(ENTRY_POINT).is_none() {
                 crate::usage_bail!(
                     "no target specified and there is no `{ENTRY_POINT}` to default to. Pass a \
                      positional `<TARGET>` to pack one function as the binary's only entry \
@@ -1354,7 +1354,7 @@ fn function_not_found_error(func: &str, suggestions: &[String]) -> anyhow::Error
 /// Resolve a single function-name string against the engine; returns
 /// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
-    if !engine.function_exists(func) {
+    if engine.find_user_function(func).is_none() {
         return Err(function_not_found_error(
             func,
             &function_suggestions(engine, func),
