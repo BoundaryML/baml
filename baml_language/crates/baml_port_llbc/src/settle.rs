@@ -55,8 +55,11 @@ impl Choices {
         wanted: &specialize::Wants,
     ) {
         while !plan.is_empty() {
+            // What a caller had no BAML for was found in the body it had.
             for f in plan.callers() {
                 self.outlines.forget(f);
+                self.ov.holes.remove(&f);
+                self.ov.unported.remove(&f);
             }
             self.scans.forget(plan.callers());
             self.mentions.forget(plan.callers());
@@ -106,8 +109,9 @@ impl Choices {
 /// call for another: a function that stays in Rust can make a type a handle,
 /// which a copy of a generic function then takes, and what lowering a
 /// function finds it has no BAML for keeps it, or statements of it, in Rust.
-/// So this goes on until none does. Only the last boundary is built into a
-/// port: the others are lowered, for what that finds.
+/// So this goes on until none does. Each boundary is lowered for what that
+/// finds, with the copies it calls for still to make, so that the next has
+/// both; only the last is built into a port.
 pub(crate) fn settle<R>(
     data: &mut CrateData,
     sources: &patch::Sources,
@@ -142,17 +146,25 @@ pub(crate) fn settle<R>(
         };
         let plan = choices.specializer.plan(&cx, callers, &wanted);
         stages.part("plan");
+        // A function whose calls are to go to copies is lowered once they
+        // do: it is another function then.
+        let later = plan.callers().collect();
+        // Without a check there is no native build to keep holes out of,
+        // and nothing to lower a boundary for but its port.
+        let lowers = choices.binds || plan.is_empty();
+        let items = lowers.then(|| crate::lower(&cx, &boundary, &later, stages));
+        let revised = choices.binds && revise(&cx, &boundary, &mut choices.ov);
         if !plan.is_empty() {
+            drop(items);
             drop(cx);
             choices.copy(&mut data.translated, plan, &wanted);
             stages.done("settle: copies");
             continue;
         }
-        let items = crate::lower(&cx, &boundary, stages);
-        // Without a check there is no native build to keep holes out of.
-        if choices.binds && revise(&cx, &boundary, &mut choices.ov) {
+        if revised {
             continue;
         }
+        let items = items.expect("a boundary that calls for no copies is lowered");
         let port = crate::build(&cx, &boundary, items, sources, &choices.outlines, stages);
         return then(&cx, &boundary, port, stages);
     }

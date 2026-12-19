@@ -411,8 +411,13 @@ fn should_panic(d: &FunDecl) -> bool {
         .any(|a| matches!(a, Attribute::Builtin(AttributeKind::ShouldPanic { .. })))
 }
 
-/// Every local type, function and test of the crate.
-pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
+/// Every local type, function and test of the crate, but the functions
+/// `later`, whose calls are yet to go to copies.
+pub(crate) fn crate_items(
+    cx: &Cx,
+    boundary: &Boundary,
+    later: &BTreeSet<FunDeclId>,
+) -> Vec<(Vec<String>, b::Item)> {
     let mut items: Vec<(Vec<String>, b::Item)> = vec![];
     let k = cx.k;
     for d in k.type_decls.iter() {
@@ -542,7 +547,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
             }
             continue;
         }
-        if boundary.in_rust(d.def_id) {
+        if boundary.in_rust(d.def_id) || later.contains(&d.def_id) {
             continue;
         }
         let Body::Structured(body) = &d.body else {
