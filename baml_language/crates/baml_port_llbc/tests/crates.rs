@@ -372,6 +372,62 @@ fn failures() {
     assert_eq!(fails(tmp.join("failures.port")), original);
 }
 
+/// A crate that is not translated: the port has its types without what
+/// they hold, and each is a handle where rustc found it can be, as Charon's
+/// driver wrote down. So a `main` that fails with the crate's error runs as
+/// BAML, with what converts other errors into it, takes its values and
+/// gives them back; a type that is not `Send`, or a use of a generic one
+/// with an argument that is not, stays behind a function kept in Rust.
+#[test]
+fn opaques() {
+    let boundary = port_with(
+        "opaques",
+        &["--package", "opaques", "--leaf", "locker"],
+        &[
+            "opaques::main",
+            "opaques::parse",
+            "opaques::halved",
+            "opaques::tallied",
+            "opaques::within",
+            "opaques::seal",
+            "opaques::opened",
+            "opaques::describe",
+        ],
+        &[],
+        &[],
+    );
+    let said = [
+        "\nlocker::Fault := Leaf\n",
+        "\nlocker::Tally := Leaf\n",
+        "\nlocker::Sealed<String> := handle in ",
+        "\nrust opaques::scratched\n",
+        "\nrust opaques::shared\n",
+        "result: locker::Scratch can't be a handle: not Send: rustc finds no Send for it",
+        "<Rc<str>>: result: locker::Sealed can't be a handle: not Send: ",
+    ];
+    for said in said {
+        assert!(boundary.contains(said), "no {said:?} in:\n{boundary}");
+    }
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates");
+    let fails = |binary: PathBuf| {
+        let failed = Command::new(binary)
+            .env("OPAQUES_MORE", "two")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&failed.stderr).into_owned();
+        (failed.status.code(), stderr)
+    };
+    let original = fails(tmp.join("original/debug/opaques"));
+    assert_eq!(original.0, Some(1));
+    assert_eq!(fails(tmp.join("opaques.port")), original);
+    let ran = run(Command::new(tool("BAML_CLI"))
+        .args(["test", "--native", "--all"])
+        .current_dir(tmp.join("opaques")));
+    let ran =
+        String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.contains("2 passed, 0 failed"), "{ran}");
+}
+
 #[test]
 fn depths() {
     let boundary = port_with(

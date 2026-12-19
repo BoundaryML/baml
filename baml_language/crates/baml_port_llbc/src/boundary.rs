@@ -544,6 +544,13 @@ pub(crate) fn compute(
         let blockers = type_blockers(cx, d.def_id);
         if !blockers.is_empty() {
             bound_types.insert(Inst::whole(d.def_id), blockers);
+        } else if cx.is_hidden(d.def_id)
+            && d.generics.types.is_empty()
+            && d.generics.const_generics.is_empty()
+        {
+            // BAML has no other form for a type it can't see inside. A use
+            // of one with parameters is bound when a signature needs it.
+            bound_types.insert(Inst::whole(d.def_id), vec![Blocker::Leaf]);
         }
     }
     for t in &cx.conventions.static_refs {
@@ -2650,7 +2657,8 @@ impl Sig<'_, '_> {
     }
 
     /// Whether `r` crosses as a `rust class` handle: it is bound, or is a
-    /// local type that can be. A handle can't carry lifetime parameters, as
+    /// local type that can be, one of a crate kept in Rust whose contents
+    /// no translation has included. A handle can't carry lifetime parameters, as
     /// the runtime owns it for an unknown time; a use of a generic type is a
     /// handle of its own.
     fn handle(&mut self, r: &TypeDeclRef) -> Result<bool, String> {
@@ -2662,14 +2670,14 @@ impl Sig<'_, '_> {
         if !bound && self.plain.contains(&r.id) {
             return Ok(false);
         }
-        let bindable = decl.item_meta.is_local
-            && matches!(decl.kind, TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_))
+        let shown = matches!(decl.kind, TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_))
             && !matches!(decl.src, TypeSource::Closure { .. })
-            && r.builtin.is_none()
             && matches!(
                 self.cx.adt(r),
                 Adt::Struct(_) | Adt::UnitEnum(_) | Adt::DataEnum(_)
             );
+        let bindable =
+            decl.item_meta.is_local && r.builtin.is_none() && (shown || self.cx.is_hidden(r.id));
         if !bound && !bindable {
             return Ok(false);
         }

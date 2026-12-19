@@ -414,7 +414,11 @@ impl Cx<'_> {
                             drops |= self.drops_in(t, seen, is_handle, has_drop);
                         }
                     }
-                    Adt::Foreign(key) => drops |= closes(&key) || is_writer(&key),
+                    // What dropping a type no translation has the contents
+                    // of does, only its crate knows.
+                    Adt::Foreign(key) => {
+                        drops |= closes(&key) || is_writer(&key) || self.is_hidden(r.id);
+                    }
                     _ => {}
                 }
                 drops

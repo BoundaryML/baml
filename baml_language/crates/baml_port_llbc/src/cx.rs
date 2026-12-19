@@ -674,6 +674,9 @@ impl<'a> Cx<'a> {
     /// `Send`, or has no size known at compile time.
     pub(crate) fn handle_blocker(&self, t: &TypeInst) -> Option<String> {
         let id = t.id;
+        if self.is_hidden(id) {
+            return self.hidden_blocker(t);
+        }
         if let Some(why) = self.not_send(id) {
             return Some(format!("not Send: {why}"));
         }
@@ -687,6 +690,39 @@ impl<'a> Cx<'a> {
             _ => false,
         };
         unsized_ty.then(|| format!("unsized: {}", self.ty_str(&last.ty)))
+    }
+
+    /// Whether `id` is a type of a crate kept in Rust that no translation
+    /// has the contents of: the crates that were translated declare it
+    /// with private fields, as they see it.
+    pub(crate) fn is_hidden(&self, id: TypeDeclId) -> bool {
+        self.k.type_decls.get(id).is_some_and(|d| {
+            d.item_meta.is_local
+                && matches!(d.kind, TypeDeclKind::Opaque)
+                && matches!(d.src, TypeSource::Normal)
+        })
+    }
+
+    /// [`Self::handle_blocker`] for a use of a hidden type (see
+    /// [`Self::is_hidden`]), which has no fields to tell by: what rustc
+    /// found for the declaration, which Charon's driver wrote down (patch
+    /// 0008 of the fork). For a type with parameters that is what holds
+    /// when it does for each of them, so the arguments of the use decide.
+    fn hidden_blocker(&self, t: &TypeInst) -> Option<String> {
+        let decl = &self.k.type_decls[t.id];
+        let Some(markers) = &decl.marker_traits else {
+            return Some("its translation does not say whether it is Send".into());
+        };
+        if !markers.is_sized {
+            return Some("unsized".into());
+        }
+        if !markers.is_send {
+            return Some("not Send: rustc finds no Send for it".into());
+        }
+        let mut seen = BTreeSet::new();
+        let held = t.args.types.iter();
+        let mut whys = held.filter_map(|a| self.ty_not_send(a, t.id, &mut seen));
+        whys.next().map(|why| format!("not Send: {why}"))
     }
 
     /// Why the local type `id` is not `Send`, or `None` if it is: it holds a
@@ -726,6 +762,11 @@ impl<'a> Cx<'a> {
             return None;
         }
         let decl = self.k.type_decls.get(id)?;
+        if self.is_hidden(id) {
+            // What it holds of its arguments, the type that names them says.
+            let send = decl.marker_traits.as_ref().is_some_and(|m| m.is_send);
+            return (!send).then(|| "rustc finds no Send for it".to_owned());
+        }
         let mut fields = vec![];
         decl.kind.visit_once(|f: &Field| fields.push(f.ty.clone()));
         if let TypeDeclKind::Alias(t) = &decl.kind {
