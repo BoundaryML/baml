@@ -71,6 +71,34 @@ fn locate(from: Option<&Path>) -> Result<(PathBuf, workspace::Location)> {
     Ok((start, location))
 }
 
+/// Chooses and downloads the packages of the registry that the project at
+/// `location` uses, before it is read. With `lenient`, failing to is a warning:
+/// the dependency is then one that can't be loaded.
+fn sync_dependencies(location: &workspace::Location, lenient: bool) -> Result<()> {
+    match crate::dependencies::sync(location) {
+        Ok(_) => Ok(()),
+        Err(error) if lenient => {
+            crate::reporter::print_warning_once(format!("{error:#}"));
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The package `from` (or cwd when omitted) is in, and where that is, for a
+/// command that changes one package's manifest.
+pub(crate) fn package_here(from: Option<&Path>) -> Result<(PathBuf, workspace::Location)> {
+    let (_, location) = locate(from)?;
+    match &location.package {
+        Some(root) => Ok((root.clone(), location)),
+        None if location.workspace.is_some() => anyhow::bail!(
+            "this is the top of a workspace; run the command in the package to change, or pass \
+             `--project-dir`"
+        ),
+        None => Err(not_in_a_project(from)?),
+    }
+}
+
 /// The error for a command that needs a project where there is none.
 pub(crate) fn not_in_a_project(from: Option<&Path>) -> Result<anyhow::Error> {
     Ok(anyhow::anyhow!(
@@ -183,6 +211,7 @@ impl Scope {
     /// With `lenient`, a dependency that can't be used is no error.
     fn look(from: Option<&Path>, lenient: bool) -> Result<Option<Self>> {
         let (start, location) = locate(from)?;
+        sync_dependencies(&location, lenient)?;
         let scope = match (&location.workspace, &location.package) {
             (Some(top), here) => Self::workspace(top.clone(), here.clone(), lenient)?,
             (None, Some(root)) => Self {
@@ -607,7 +636,7 @@ impl<'a> Walk<'a, '_> {
         let mut edges = Vec::new();
         for dependency in &package.dependencies {
             let target = match &dependency.root {
-                Ok(root) => self.visit(&dependency.key, root),
+                Ok(root) => self.visit(&dependency.key, package, root),
                 Err(problem) => Err(Problems(vec![problem.clone()]).into()),
             };
             match target {
@@ -619,7 +648,8 @@ impl<'a> Walk<'a, '_> {
         Ok(edges)
     }
 
-    fn visit(&mut self, key: &str, root: &Path) -> Result<PathBuf> {
+    /// Reads the package at `root`, which `by` uses under the name `key`.
+    fn visit(&mut self, key: &str, by: &'a Package, root: &Path) -> Result<PathBuf> {
         if let Some(start) = self.stack.iter().position(|(above, _)| above == root) {
             let names: Vec<&str> = self.stack[start..]
                 .iter()
@@ -634,7 +664,7 @@ impl<'a> Walk<'a, '_> {
             );
         }
         if !self.done.iter().any(|done| done.root == root) {
-            let package = self.packages.get(root).expect("dependencies are read too");
+            let package = (self.packages.used_by(by, root)).expect("dependencies are read too");
             if !package.problems.is_empty() {
                 return Err(anyhow::Error::new(Problems(package.problems.clone()))
                     .context(format!("dependency `{key}` can't be loaded")));
@@ -773,6 +803,7 @@ pub(crate) fn resolve_leniently(
             if from.is_some() {
                 refuse_unread_files(&start, &location)?;
             }
+            sync_dependencies(&location, true)?;
             let package = Selected::alone(root);
             if !project_source_root(root).is_dir() {
                 return Err(Problems(package.problems.clone()).into());

@@ -97,9 +97,6 @@ Rust options:
       --strict
           Fail if a Rust function is still a `baml_todo!`
 
-      --locked
-          Fail if `Cargo.lock` would have to change
-
       --offline
           Compile without the network, with the Rust libraries that are already here
 
@@ -115,6 +112,10 @@ Global options:
 
       --color <WHEN>
           Control ANSI colors [possible values: auto, always, never]
+
+      --locked
+          Use lockfiles as they are: an error if one is out of date, and none is written. That is
+          BAML's own (`baml.lock`, `baml.workspace.lock`) and the `Cargo.lock` of a project's Rust
 
       --output-preset <PRESET>
           Select output defaults [default: auto] [possible values: auto, human, agent]

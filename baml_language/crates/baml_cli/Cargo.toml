@@ -28,6 +28,7 @@ baml_ide = { workspace = true }
 baml_lsp_server = { workspace = true }
 baml_mir_linker = { workspace = true }
 baml_native_plan = { workspace = true }
+baml_packages = { workspace = true }
 baml_parser = { workspace = true }
 baml_query_btel = { workspace = true }
 baml_release = { workspace = true }
@@ -68,7 +69,7 @@ tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 url = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = [ "v4" ] }
 webbrowser = { workspace = true }
 
 [features]
@@ -83,6 +84,7 @@ internal = [  ]
 skip-integ-tests = [  ]
 
 [dev-dependencies]
+baml_packages = { workspace = true, features = [ "testing" ] }
 baml_tests = { workspace = true }
 btel_bcs = { workspace = true }
 btel_file = { workspace = true }

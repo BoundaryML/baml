@@ -82,8 +82,28 @@ pub enum ProblemKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     Reserved,
-    /// It has neither or both of `path` and `workspace = true`.
+    /// It does not say where the package is in one of the ways an entry can.
     NoSource,
+    /// Its `package` and `version` do not say what is wanted.
+    Wanted(baml_packages::InvalidWanted),
+    /// The lockfile `lock` has no version that `wanted` accepts.
+    NotLocked {
+        wanted: Box<baml_packages::Wanted>,
+        lock: PathBuf,
+    },
+    /// The lockfile `lock` cannot be read.
+    Lock {
+        lock: PathBuf,
+        why: String,
+    },
+    /// The source of the locked version `id` is not at `folder`, where this
+    /// machine unpacks it.
+    NotDownloaded {
+        id: Box<baml_packages::PackageId>,
+        folder: PathBuf,
+    },
+    /// This host has nowhere to unpack the packages of a registry.
+    NoStore(Box<baml_packages::Wanted>),
     /// It has `workspace = true`, and the package is in no workspace.
     InNoWorkspace,
     /// The package with the manifest `used_in` has `workspace = true`, and the
@@ -91,7 +111,7 @@ pub enum Fault {
     NotShared {
         used_in: PathBuf,
     },
-    /// The workspace shares `key` without a `path`.
+    /// The workspace shares `key` and its entry says `workspace = true`.
     SharedWithoutPath,
     /// Nothing is there. `instead` is a `path` that leads to a package.
     NotFound {
@@ -352,8 +372,34 @@ fn describe_fault(
         ),
         Fault::NoSource => write!(
             f,
-            "dependency `{key}` in `{path}` needs either a `path` or `workspace = true`, and not \
-             both: `{key} = {{ path = \"../{key}\" }}` or `{key} = {{ workspace = true }}`."
+            "dependency `{key}` in `{path}` has to say where the package is, in one of these \
+             ways: `{key} = {{ path = \"../{key}\" }}`, `{key} = {{ package = \
+             \"organization/{key}\", version = \"^1.0\" }}`, both of those together, or `{key} = \
+             {{ workspace = true }}`."
+        ),
+        Fault::Wanted(invalid) => write!(f, "dependency `{key}` in `{path}`: {invalid}."),
+        Fault::NotLocked { wanted, lock } => write!(
+            f,
+            "dependency `{key}` in `{path}` is `{wanted}`, and `{}` has no version chosen for \
+             it. Run `baml check` without `--locked` to choose one.",
+            lock.display()
+        ),
+        Fault::Lock { lock, why } => write!(
+            f,
+            "dependency `{key}` in `{path}` is a package of the registry, and `{}` cannot be \
+             read: {why}.",
+            lock.display()
+        ),
+        Fault::NotDownloaded { id, folder } => write!(
+            f,
+            "dependency `{key}` in `{path}` is `{id}`, which is not downloaded: nothing is at \
+             `{}`. Run `baml check` to download it.",
+            folder.display()
+        ),
+        Fault::NoStore(wanted) => write!(
+            f,
+            "dependency `{key}` in `{path}` is `{wanted}`, and packages of a registry cannot \
+             be used here yet."
         ),
         Fault::InNoWorkspace => write!(
             f,
@@ -362,8 +408,8 @@ fn describe_fault(
         ),
         Fault::SharedWithoutPath => write!(
             f,
-            "dependency `{key}` in `{path}` needs a `path` from the top of the workspace, such as \
-             {example}."
+            "dependency `{key}` in `{path}` is the workspace's own entry, so it cannot say \
+             `workspace = true`. Write where the package is, such as {example}."
         ),
         Fault::NotFound {
             written,

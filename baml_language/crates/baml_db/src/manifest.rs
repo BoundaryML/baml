@@ -158,15 +158,25 @@ impl Script {
 
 /// One `[dependencies]` entry. The edge name is the table key.
 ///
-/// It has exactly one of `path`, relative to the folder holding the manifest,
-/// and `workspace = true`, which takes the entry of the same name from
-/// `baml.workspace.toml`. [`crate::workspace`] checks that and finds the
-/// package.
+/// It says where the package is in one of these ways. [`crate::workspace`]
+/// checks that and finds the package.
+///
+/// - `path`, a folder relative to the one holding the manifest.
+/// - `package` and `version`: a package of the registry, as
+///   `organization/name`, and the versions of it that will do, such as
+///   `^2.1`. The project's lockfile says which version that is.
+/// - All three, for a package of this repository that is also published: the
+///   folder is used here, and whoever uses this package once it is published
+///   gets the version.
+/// - `workspace = true`, which takes the entry of the same name from
+///   `baml.workspace.toml`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(expecting = "a table such as `{ path = \"../auth\" }`")]
 pub struct DependencySpec {
     pub path: Option<String>,
     pub workspace: Option<bool>,
+    pub package: Option<String>,
+    pub version: Option<String>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,

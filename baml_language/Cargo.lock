@@ -347,6 +347,7 @@ dependencies = [
  "baml_lsp_server",
  "baml_mir_linker",
  "baml_native_plan",
+ "baml_packages",
  "baml_parser",
  "baml_query_btel",
  "baml_release",
@@ -554,6 +555,7 @@ dependencies = [
  "baml_compiler_diagnostics",
  "baml_env",
  "baml_mir_linker",
+ "baml_packages",
  "baml_parser",
  "baml_project_root",
  "baml_type",
@@ -730,6 +732,18 @@ dependencies = [
  "bex2_tokio_compat",
  "serde",
  "tokio",
+]
+
+[[package]]
+name = "baml_packages"
+version = "0.0.0-beta"
+dependencies = [
+ "barn-core",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+ "toml",
+ "uuid",
 ]
 
 [[package]]

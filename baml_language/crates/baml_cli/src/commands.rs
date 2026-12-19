@@ -99,6 +99,16 @@ pub(crate) struct GlobalArgs {
         display_order = 20
     )]
     pub quiet: bool,
+
+    /// Use lockfiles as they are: an error if one is out of date, and none is written. That is
+    /// BAML's own (`baml.lock`, `baml.workspace.lock`) and the `Cargo.lock` of a project's Rust.
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        display_order = 30
+    )]
+    pub locked: bool,
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -125,6 +135,13 @@ pub(crate) enum Commands {
 
     #[command(about = "Check BAML source files for compiler errors")]
     Check(crate::check_command::CheckArgs),
+
+    /// Add a package of the registry to this project's dependencies.
+    #[command(
+        long_about = "Add a package of the registry to this project's dependencies: write it under `[dependencies]` in `baml.toml`, choose its version and those of what it needs in the lockfile, and download them. The registry is the one at the Boundary API URL: `BOUNDARY_API_URL`, else `[boundary].api_url` in `baml.toml`, else Boundary's public registry. Commit `baml.toml` and the lockfile.",
+        after_long_help = "Examples:\n  Add the newest version of a package:\n    baml add boundary/http_client\n\n  Say which versions will do, and what to call it:\n    baml add boundary/http_client@^2.1 --rename http"
+    )]
+    Add(crate::dependencies::AddArgs),
 
     #[command(about = "Format BAML source files", name = "fmt")]
     Format(crate::format::FormatArgs),
@@ -363,6 +380,7 @@ impl RuntimeCli {
 
     pub fn run(&self) -> Result<ExitCode> {
         crate::reporter::init(self.global.quiet);
+        crate::dependencies::init(self.global.locked);
 
         // The detached telemetry flush child must run before (and without)
         // `record_invocation` below: recording its own invocation would
@@ -396,6 +414,7 @@ impl RuntimeCli {
             Commands::New(args) => run_command(args, cx),
             Commands::Init(args) => run_command(args, cx),
             Commands::Check(args) => run_command(args, cx),
+            Commands::Add(args) => run_command(args, cx),
             Commands::Format(args) => run_command(args, cx),
             Commands::Test(args) => run_command(args, cx),
             Commands::Run(args) => run_raw(args, cx),

@@ -60,13 +60,13 @@ const MANIFEST: &str = "baml.toml";
 const CONFIRMATION_POLL: Duration = Duration::from_secs(2);
 
 /// A registry, asked with the login saved for its URL if there is one.
-enum Connection {
+pub(crate) enum Connection {
     Anonymous(Registry),
     LoggedIn(AuthorizedRegistry),
 }
 
 impl Connection {
-    fn open(url: &RegistryUrl) -> Result<Self> {
+    pub(crate) fn open(url: &RegistryUrl) -> Result<Self> {
         let endpoint = bcs_api::Endpoint::parse(url.as_str())?;
         let login = bcs_api::store(&endpoint).read()?;
         let registry = Registry::new(url.clone())?;
@@ -79,7 +79,7 @@ impl Connection {
         })
     }
 
-    fn reads(&self) -> &Registry {
+    pub(crate) fn reads(&self) -> &Registry {
         match self {
             Self::Anonymous(registry) => registry,
             Self::LoggedIn(registry) => registry,
@@ -201,7 +201,7 @@ fn sent_manifest(root: &Path, bytes: Vec<u8>) -> Result<Vec<u8>> {
 
 /// The registry of the project at `root`, or of no project: the data plane the CLI is
 /// configured with.
-fn registry_url(root: Option<&Path>) -> Result<RegistryUrl> {
+pub(crate) fn registry_url(root: Option<&Path>) -> Result<RegistryUrl> {
     let settings = match root {
         Some(root) => crate::cloud_config::Boundary::read(root)?,
         None => crate::cloud_config::Boundary::default(),
@@ -245,6 +245,12 @@ pub(crate) enum PackagesCommands {
         after_long_help = "Examples:\n  Look up a package:\n    baml cloud packages get acme/retry_utils\n\n  Show this project's package:\n    baml cloud packages get"
     )]
     Get(GetArgs),
+
+    /// Add a package of the registry to this project's dependencies. The same as `baml add`.
+    #[command(
+        after_long_help = "Examples:\n  Add the newest version of a package:\n    baml cloud packages add boundary/http_client\n\n  Say which versions will do, and what to call it:\n    baml cloud packages add boundary/http_client@^2.1 --rename http"
+    )]
+    Add(crate::dependencies::AddArgs),
 }
 
 impl PackagesCommands {
@@ -252,6 +258,8 @@ impl PackagesCommands {
         match self {
             Self::Publish(args) => run_command(&Scoped { args, scope }, cx),
             Self::Get(args) => run_command(&Scoped { args, scope }, cx),
+            // A dependency may be any organization's package, so the scope says nothing of it.
+            Self::Add(args) => run_command(args, cx),
         }
     }
 }

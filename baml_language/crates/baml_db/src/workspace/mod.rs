@@ -17,6 +17,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use baml_packages::{BAML_LOCK, BAML_WORKSPACE_LOCK, store::Store};
+use baml_packages::{PackageId, Wanted, lock::Lockfile};
 pub use baml_parser::names::package_name_like;
 use baml_parser::names::{Position, why_refused};
 use baml_project_root::{
@@ -99,11 +101,21 @@ impl Place {
     }
 }
 
-/// A package as it is written, whatever is wrong with it.
+/// A package as it is written, whatever is wrong with it, and as one project
+/// uses it.
+///
+/// The folder alone does not say which package this is. A package of the
+/// registry is unpacked once and used by every project, and a folder can be a
+/// dependency of two projects; each project's lockfile says which versions its
+/// dependencies are. So a package is its folder together with that lockfile.
 #[derive(Debug)]
 pub struct Package {
     /// The folder with its `baml.toml` and its `baml_src/`.
     pub root: PathBuf,
+    /// The lockfile that says which versions it and everything it uses get
+    /// ([`lock_path`] of the package it was read for). Its dependencies are
+    /// packages under the same one.
+    pub lock: PathBuf,
     /// The text of its `baml.toml`; `None` if it has none.
     pub text: Option<String>,
     /// Empty if it can't be read.
@@ -123,15 +135,24 @@ pub struct Dependency {
     pub key: String,
     /// The folder it is written to be in, whether anything is there or not.
     pub written: Option<PathBuf>,
+    /// The package of the registry it is, if it is taken from there.
+    pub wanted: Option<Wanted>,
     /// The folder of the package it leads to.
     pub root: Result<PathBuf, Problem>,
 }
 
 /// Read the package at `root`, without following its dependencies.
 pub fn read_package(files: &dyn ProjectFiles, root: &Path) -> Package {
+    read_package_under(files, root, lock_path(files, root))
+}
+
+/// Read the package at `root` as a project whose lockfile is `lock` uses it,
+/// without following its dependencies.
+fn read_package_under(files: &dyn ProjectFiles, root: &Path, lock: PathBuf) -> Package {
     let path = root.join(BAML_TOML);
     let mut package = Package {
         root: root.to_path_buf(),
+        lock,
         text: None,
         manifest: BamlToml::default(),
         name: folder_name(root),
@@ -238,14 +259,68 @@ fn folder_name(root: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The packages read so far, by folder, with every package they use.
+/// The packages read so far, with every package they use.
 pub struct Packages<'a> {
     files: &'a dyn ProjectFiles,
     /// The folders to leave out when looking for files in no package.
     skip: &'static [&'static str],
-    by_root: BTreeMap<PathBuf, Package>,
+    /// Each by its folder and then its lockfile: the same folder is one
+    /// package for each lockfile it was read under.
+    read: BTreeMap<(PathBuf, PathBuf), Package>,
+    /// The lockfile of each package that was asked for itself ([`Self::load`]).
+    own: BTreeMap<PathBuf, PathBuf>,
     /// What the `baml.workspace.toml` of each workspace says.
     shared: BTreeMap<PathBuf, Result<WorkspaceToml, Problem>>,
+    /// What each lockfile read so far says, by its path. One that is not there
+    /// is empty.
+    locks: BTreeMap<PathBuf, Result<Lockfile, String>>,
+    /// Where the packages of a registry are unpacked, if anywhere.
+    store: Option<Store>,
+}
+
+/// Where a `[dependencies]` entry says its package is.
+enum Written {
+    Path(String),
+    Workspace,
+    Registry(Wanted),
+    /// A folder for this repository and a package of the registry for whoever
+    /// uses the published package.
+    Both(String, Wanted),
+}
+
+impl Written {
+    fn of(spec: &DependencySpec) -> Result<Self, Fault> {
+        let wanted = match (&spec.package, &spec.version) {
+            (None, None) => None,
+            (Some(package), Some(version)) => {
+                Some(Wanted::parse(package, version).map_err(Fault::Wanted)?)
+            }
+            (Some(_), None) | (None, Some(_)) => return Err(Fault::NoSource),
+        };
+        match (&spec.path, spec.workspace, wanted) {
+            (Some(path), None, None) => Ok(Self::Path(path.clone())),
+            (Some(path), None, Some(wanted)) => Ok(Self::Both(path.clone(), wanted)),
+            (None, None, Some(wanted)) => Ok(Self::Registry(wanted)),
+            (None, Some(true), None) => Ok(Self::Workspace),
+            _ => Err(Fault::NoSource),
+        }
+    }
+}
+
+/// What a `[dependencies]` entry leads to, before it is looked for.
+enum Source {
+    /// A path, and the folder it starts from.
+    Folder(PathBuf, String),
+    Registry(Wanted),
+}
+
+/// The lockfile that says which versions the package at `root` and everything
+/// it uses get: its workspace's, or its own if it is in none.
+pub fn lock_path(files: &dyn ProjectFiles, root: &Path) -> PathBuf {
+    match locate(files, root).workspace {
+        Some(top) => top.join(BAML_WORKSPACE_LOCK),
+        None => root.join(BAML_LOCK),
+    }
 }
 
 impl<'a> Packages<'a> {
@@ -253,9 +328,27 @@ impl<'a> Packages<'a> {
         Self {
             files,
             skip: &["node_modules"],
-            by_root: BTreeMap::new(),
+            read: BTreeMap::new(),
+            own: BTreeMap::new(),
             shared: BTreeMap::new(),
+            locks: BTreeMap::new(),
+            store: files.package_store(),
         }
+    }
+
+    /// With `store` as the place the packages of a registry are unpacked,
+    /// whatever the host's is.
+    #[must_use]
+    pub fn with_store(self, store: Store) -> Self {
+        Self {
+            store: Some(store),
+            ..self
+        }
+    }
+
+    /// Where the packages of a registry are unpacked, if anywhere.
+    pub fn store(&self) -> Option<&Store> {
+        self.store.as_ref()
     }
 
     /// For any folder an editor may open: without those that are large and
@@ -267,14 +360,25 @@ impl<'a> Packages<'a> {
         }
     }
 
-    /// The package at `root`, if it has been read.
+    /// The package at `root` as [`Self::load`] read it for itself, if it did.
     pub fn get(&self, root: &Path) -> Option<&Package> {
-        self.by_root.get(root)
+        self.under(root, self.own.get(root)?)
     }
 
-    /// In path order.
+    /// The package at `root` that `by` uses, if it has been read: the one
+    /// under the lockfile of `by`.
+    pub fn used_by(&self, by: &Package, root: &Path) -> Option<&Package> {
+        self.under(root, &by.lock)
+    }
+
+    fn under(&self, root: &Path, lock: &Path) -> Option<&Package> {
+        self.read.get(&(root.to_path_buf(), lock.to_path_buf()))
+    }
+
+    /// In path order, and for one folder in the order of its lockfiles. A
+    /// folder is here once for each lockfile it was read under.
     pub fn iter(&self) -> impl Iterator<Item = &Package> {
-        self.by_root.values()
+        self.read.values()
     }
 
     /// The files below `dir` that the layout of a project depends on.
@@ -283,61 +387,92 @@ impl<'a> Packages<'a> {
     }
 
     /// Read the package at `root` and every package it uses, directly or not.
+    ///
+    /// A package of the registry is the version that the lockfile of `root`
+    /// gives it ([`lock_path`]), for everything read on the way. What was read
+    /// under another lockfile is another package, and is not used.
     pub fn load(&mut self, root: &Path) -> &Package {
+        let lock = match self.own.get(root) {
+            Some(lock) => lock.clone(),
+            None => {
+                let lock = lock_path(self.files, root);
+                self.own.insert(root.to_path_buf(), lock.clone());
+                lock
+            }
+        };
         let mut pending = vec![root.to_path_buf()];
         while let Some(root) = pending.pop() {
-            if self.by_root.contains_key(&root) {
+            let key = (root, lock.clone());
+            if self.read.contains_key(&key) {
                 continue;
             }
-            let mut package = read_package(self.files, &root);
-            for (key, spec) in &package.manifest.dependencies {
-                let dependency = self.resolve(&root, key, spec);
+            let (root, _) = &key;
+            let mut package = read_package_under(self.files, root, lock.clone());
+            for (name, spec) in &package.manifest.dependencies {
+                let dependency = self.resolve(root, name, spec, &lock);
                 pending.extend(dependency.root.clone());
                 package.dependencies.push(dependency);
             }
-            self.by_root.insert(root, package);
+            self.read.insert(key, package);
         }
-        &self.by_root[root]
+        self.get(root).expect("it was just read")
     }
 
-    /// Where the entry `key` of the package at `package` leads.
-    fn resolve(&mut self, package: &Path, key: &str, spec: &DependencySpec) -> Dependency {
+    /// Which version's source the package at `root` is, if it is one this host
+    /// unpacked from the registry.
+    pub fn published(&self, root: &Path) -> Option<PackageId> {
+        let (id, _) = self.store.as_ref()?.holds(root)?;
+        Some(id)
+    }
+
+    /// Where the entry `key` of the package at `package` leads. `lock` is the
+    /// lockfile that says which versions are used.
+    fn resolve(
+        &mut self,
+        package: &Path,
+        key: &str,
+        spec: &DependencySpec,
+        lock: &Path,
+    ) -> Dependency {
         let manifest = package.join(BAML_TOML);
-        let refuse = |fault| Err(Problem::dependency(&manifest, key, fault));
-        let source = match (&spec.path, spec.workspace) {
-            (Some(path), None) => Ok((package.to_path_buf(), path.clone())),
-            (None, Some(true)) => match locate(self.files, package).workspace {
-                Some(top) => self.shared_path(&top, key, &manifest),
-                None => refuse(Fault::InNoWorkspace),
+        let published = self.published(package);
+        let here = |path: String| Ok(Source::Folder(package.to_path_buf(), path));
+        let source = match Written::of(spec) {
+            Ok(Written::Path(path)) => here(path),
+            Ok(Written::Registry(wanted)) => Ok(Source::Registry(wanted)),
+            // A published package's folder for a dependency is its author's,
+            // and is not among its files.
+            Ok(Written::Both(_, wanted)) if published.is_some() => Ok(Source::Registry(wanted)),
+            Ok(Written::Both(path, _)) => here(path),
+            Ok(Written::Workspace) => match locate(self.files, package).workspace {
+                Some(top) => self.shared_source(&top, key, &manifest),
+                None => Err(Problem::dependency(&manifest, key, Fault::InNoWorkspace)),
             },
-            _ => refuse(Fault::NoSource),
+            Err(fault) => Err(Problem::dependency(&manifest, key, fault)),
         };
-        self.follow(&manifest, key, source)
+        self.follow(&manifest, key, source, published.as_ref(), lock)
     }
 
     /// Where the entry `key` in the `[dependencies]` of the workspace at `top`
     /// leads.
     fn resolve_shared(&mut self, top: &Path, key: &str) -> Dependency {
         let manifest = top.join(BAML_WORKSPACE_TOML);
-        let source = self.shared_path(top, key, &manifest);
-        self.follow(&manifest, key, source)
+        let source = self.shared_source(top, key, &manifest);
+        self.follow(&manifest, key, source, None, &top.join(BAML_WORKSPACE_LOCK))
     }
 
     /// What `key = { workspace = true }` in the manifest `used_in` stands for:
-    /// the top of the workspace and the path written there.
-    fn shared_path(
-        &mut self,
-        top: &Path,
-        key: &str,
-        used_in: &Path,
-    ) -> Result<(PathBuf, String), Problem> {
+    /// the entry `key` of the workspace at `top`, whose paths start there.
+    fn shared_source(&mut self, top: &Path, key: &str, used_in: &Path) -> Result<Source, Problem> {
         let fault = match self.workspace_manifest(top)?.dependencies.get(key) {
-            Some(DependencySpec {
-                path: Some(written),
-                workspace: None,
-                ..
-            }) => return Ok((top.to_path_buf(), written.clone())),
-            Some(_) => Fault::SharedWithoutPath,
+            Some(spec) => match Written::of(spec) {
+                Ok(Written::Path(path) | Written::Both(path, _)) => {
+                    return Ok(Source::Folder(top.to_path_buf(), path));
+                }
+                Ok(Written::Registry(wanted)) => return Ok(Source::Registry(wanted)),
+                Ok(Written::Workspace) => Fault::SharedWithoutPath,
+                Err(fault) => fault,
+            },
             None => Fault::NotShared {
                 used_in: used_in.to_path_buf(),
             },
@@ -354,27 +489,91 @@ impl<'a> Packages<'a> {
         read.as_ref().map_err(Clone::clone)
     }
 
-    /// `key` in `manifest`, where `source` is a path and the folder it starts
-    /// from.
+    /// What the lockfile at `path` says. One that is not there says nothing.
+    pub fn lockfile(&mut self, path: &Path) -> Result<&Lockfile, String> {
+        let files = self.files;
+        let read = self.locks.entry(path.to_path_buf()).or_insert_with(|| {
+            if !files.is_file(path) {
+                return Ok(Lockfile::default());
+            }
+            let text = files
+                .read_to_string(path)
+                .map_err(|error| error.to_string())?;
+            Lockfile::parse(&text).map_err(|error| error.to_string())
+        });
+        read.as_ref().map_err(Clone::clone)
+    }
+
+    /// The folder of `wanted`, which a published package `of` asks for, or one
+    /// of the project's own if there is none.
+    fn locked_folder(
+        &mut self,
+        wanted: &Wanted,
+        of: Option<&PackageId>,
+        lock: &Path,
+    ) -> Result<PathBuf, Fault> {
+        let Some(store) = self.store.clone() else {
+            return Err(Fault::NoStore(Box::new(wanted.clone())));
+        };
+        let files = self.files;
+        let locked = self.lockfile(lock).map_err(|why| Fault::Lock {
+            lock: lock.to_path_buf(),
+            why,
+        })?;
+        let id = match of {
+            Some(of) => locked.for_dependency_of(of, wanted),
+            None => locked.for_project(wanted),
+        };
+        let Some(id) = id else {
+            return Err(Fault::NotLocked {
+                wanted: Box::new(wanted.clone()),
+                lock: lock.to_path_buf(),
+            });
+        };
+        let archive = &locked
+            .get(id)
+            .expect("it is one of the lockfile's")
+            .source
+            .sha256;
+        let folder = store.folder(id, archive);
+        if files.is_dir(&folder) {
+            Ok(folder)
+        } else {
+            let id = Box::new(id.clone());
+            Err(Fault::NotDownloaded { id, folder })
+        }
+    }
+
+    /// `key` in `manifest`, which leads to `source`. `published` is the
+    /// version the manifest is of, if it is a published package's.
     fn follow(
-        &self,
+        &mut self,
         manifest: &Path,
         key: &str,
-        source: Result<(PathBuf, String), Problem>,
+        source: Result<Source, Problem>,
+        published: Option<&PackageId>,
+        lock: &Path,
     ) -> Dependency {
-        let written = source.as_ref().ok();
-        let written = written.map(|(base, path)| without_dots(&base.join(path)));
+        let (written, wanted) = match &source {
+            Ok(Source::Folder(base, path)) => (Some(without_dots(&base.join(path))), None),
+            Ok(Source::Registry(wanted)) => (None, Some(wanted.clone())),
+            Err(_) => (None, None),
+        };
         let root = if why_refused(key, Position::Dependency).is_some() {
             Err(Problem::dependency(manifest, key, Fault::Reserved))
         } else {
-            source.and_then(|(base, path)| {
-                self.usable_folder(&base, &path, key)
-                    .map_err(|fault| Problem::dependency(manifest, key, fault))
+            source.and_then(|source| {
+                let found = match source {
+                    Source::Folder(base, path) => self.usable_folder(&base, &path, key),
+                    Source::Registry(wanted) => self.locked_folder(&wanted, published, lock),
+                };
+                found.map_err(|fault| Problem::dependency(manifest, key, fault))
             })
         };
         Dependency {
             key: key.to_string(),
             written,
+            wanted,
             root,
         }
     }
@@ -471,7 +670,7 @@ impl<'a> Packages<'a> {
     /// One problem for each name that more than one of `members` has.
     fn shared_names(&self, top: &Path, members: &[PathBuf]) -> Vec<Problem> {
         let mut by_name: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
-        for package in members.iter().map(|root| &self.by_root[root]) {
+        for package in members.iter().filter_map(|root| self.get(root)) {
             if package.problems.is_empty() {
                 let sharing = by_name.entry(&package.name).or_default();
                 sharing.push(package.root.clone());
@@ -517,12 +716,11 @@ impl<'a> Packages<'a> {
                 unusable.insert(key);
             }
         }
-        for package in members.iter().map(|root| &self.by_root[root]) {
+        for package in members.iter().filter_map(|root| self.get(root)) {
             for dependency in &package.dependencies {
                 // Said about the workspace's own entry.
-                let is_shared = package.manifest.dependencies[&dependency.key]
-                    .path
-                    .is_none();
+                let is_shared =
+                    package.manifest.dependencies[&dependency.key].workspace == Some(true);
                 if is_shared && unusable.contains(&dependency.key) {
                     continue;
                 }
@@ -561,7 +759,7 @@ impl<'a> Packages<'a> {
         let leads_here = |dependency: &Dependency| {
             real.is_some() && dependency.root.as_ref().ok() == real.as_ref()
         };
-        let own = &self.by_root[&package].dependencies;
+        let own = &self.get(&package).expect("it was read above").dependencies;
         if let Some(Dependency { key, .. }) = own.iter().find(|entry| leads_here(entry)) {
             return Some(format!(
                 "This package depends on `{name}` under the name `{key}`, so write `{key}.` instead"
@@ -1263,18 +1461,32 @@ mod tests {
             (
                 "[dependencies]\nauth = { workspace = true }",
                 "auth = { workspace = true }",
-                "needs a `path` from the top",
+                "is the workspace's own entry, so it cannot say `workspace = true`",
             ),
             (
                 "",
                 "auth = {}",
-                "needs either a `path` or `workspace = true`",
+                "has to say where the package is, in one of these ways",
             ),
-            ("", "auth = { workspace = false }", "needs either a `path`"),
+            (
+                "",
+                "auth = { workspace = false }",
+                "has to say where the package is",
+            ),
+            (
+                "",
+                "auth = { package = \"acme/auth\" }",
+                "has to say where the package is",
+            ),
+            (
+                "",
+                "auth = { package = \"acme/auth\", version = \"one\" }",
+                "`one` is not a version requirement such as `^2.1`",
+            ),
             (
                 "",
                 "auth = { path = \"../auth\", workspace = true }",
-                "and not both",
+                "has to say where the package is",
             ),
             ("", "auth = { path = \"../nope\" }", "does not exist"),
             ("", "log = { path = \"../auth\" }", "is reserved"),
@@ -1455,5 +1667,244 @@ mod tests {
                 .starts_with("dependency `id` can't be loaded: `packages/auth` has no `baml.toml`"),
             "{message}"
         );
+    }
+
+    /// A store in a folder of its own, with the sources of `(id, digest byte,
+    /// manifest)` unpacked in it.
+    fn store_with(sources: &[(&str, &str, &str)]) -> (tempfile::TempDir, Store) {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::in_home(&fs::canonicalize(home.path()).unwrap());
+        for (id, byte, manifest) in sources {
+            let folder = store.folder(&id.parse().unwrap(), &byte.repeat(32).parse().unwrap());
+            fs::create_dir_all(folder.join(BAML_SRC_DIR)).unwrap();
+            fs::write(folder.join(BAML_TOML), manifest).unwrap();
+        }
+        (home, store)
+    }
+
+    fn lock_entry(id: &str, byte: &str, dependencies: &[&str]) -> String {
+        let (package, version) = id.split_once(' ').unwrap();
+        let dependencies: Vec<String> = dependencies.iter().map(|id| format!("\"{id}\"")).collect();
+        format!(
+            "\n[[package]]\npackage = \"{package}\"\nversion = \"{version}\"\nuuid = \
+             \"0193a6a2-7d4f-7b62-a3f5-0c8a0e3b5a11\"\nsha256 = \"{}\"\nsize = 1\ndependencies = \
+             [{}]\n",
+            byte.repeat(32),
+            dependencies.join(", ")
+        )
+    }
+
+    #[test]
+    fn one_unpacked_package_is_a_package_for_each_lockfile_that_uses_it() {
+        let published = |name: &str, dependencies: &str| {
+            format!(
+                "[package]\norganization = \"acme\"\nname = \"{name}\"\nversion = \
+                 \"1.0.0\"\npublish = true\n[dependencies]\n{dependencies}"
+            )
+        };
+        let (_home, store) = store_with(&[
+            (
+                "acme/http 2.1.0",
+                "aa",
+                &published(
+                    "http",
+                    "json = { package = \"acme/json\", version = \"^1\" }\n",
+                ),
+            ),
+            ("acme/json 1.4.0", "bb", &published("json", "")),
+            ("acme/json 1.5.0", "cc", &published("json", "")),
+        ]);
+        let folder = |id: &str, byte: &str| {
+            store.folder(&id.parse().unwrap(), &byte.repeat(32).parse().unwrap())
+        };
+        let manifest = "[package]\nname = \"app\"\n[dependencies]\nhttp = { package = \
+                        \"acme/http\", version = \"^2\" }\n";
+        let project = |json: &str, byte: &str| {
+            let project = Project::new(&[("baml.toml", manifest)]);
+            let lock = format!(
+                "version = 1\n{}{}",
+                lock_entry("acme/http 2.1.0", "aa", &[json]),
+                lock_entry(json, byte, &[])
+            );
+            project.write(BAML_LOCK, &lock);
+            project
+        };
+        let (older, newer) = (
+            project("acme/json 1.4.0", "bb"),
+            project("acme/json 1.5.0", "cc"),
+        );
+        // Both are read into the same packages, as an editor with both open does.
+        let mut packages = Packages::new(&NativeFiles).with_store(store.clone());
+        packages.load(&older.root());
+        packages.load(&newer.root());
+        let http = folder("acme/http 2.1.0", "aa");
+        let json_of = |project: &Project| {
+            let app = packages.get(&project.root()).unwrap();
+            assert_eq!(app.dependencies[0].root, Ok(http.clone()));
+            let http = packages.used_by(app, &http).unwrap();
+            http.dependencies[0].root.clone().unwrap()
+        };
+        assert_eq!(json_of(&older), folder("acme/json 1.4.0", "bb"));
+        assert_eq!(json_of(&newer), folder("acme/json 1.5.0", "cc"));
+        // The one folder is two packages.
+        assert_eq!(
+            packages
+                .iter()
+                .filter(|package| package.root == http)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_package_of_the_registry_is_the_version_the_lockfile_gives_it() {
+        let published = |name: &str, dependencies: &str| {
+            format!(
+                "[package]\norganization = \"acme\"\nname = \"{name}\"\nversion = \
+                 \"1.0.0\"\npublish = true\n[dependencies]\n{dependencies}"
+            )
+        };
+        let (_home, store) = store_with(&[
+            (
+                "acme/http 2.1.0",
+                "aa",
+                // The folder is its author's. Whoever uses the package gets the version.
+                &published(
+                    "http",
+                    "json = { path = \"../json\", package = \"acme/json\", version = \"^1\" }\n",
+                ),
+            ),
+            ("acme/json 1.4.0", "bb", &published("json", "")),
+            ("acme/json 2.0.0", "cc", &published("json", "")),
+        ]);
+        let project = Project::new(&[
+            (
+                "baml.toml",
+                "[package]\nname = \"app\"\n[dependencies]\nhttp = { package = \"acme/http\", \
+                 version = \"^2\" }\njson = { package = \"acme/json\", version = \">=1\" }\nlocal \
+                 = { path = \"local\", package = \"acme/local\", version = \"^1\" }\n",
+            ),
+            ("local/baml.toml", &named("local")),
+        ]);
+        let root = project.root();
+        let load = |key: &str| {
+            let mut packages = Packages::new(&NativeFiles).with_store(store.clone());
+            packages.load(&root);
+            let app = packages.get(&root).unwrap();
+            let entry = app
+                .dependencies
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap();
+            let found = entry
+                .root
+                .clone()
+                .map_err(|problem| project.relative(&problem.to_string()));
+            let uses: Vec<PathBuf> = match &found {
+                Ok(folder) => (packages.used_by(app, folder).unwrap().dependencies.iter())
+                    .map(|entry| entry.root.clone().unwrap())
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            (found, uses)
+        };
+        let folder = |id: &str, byte: &str| {
+            store.folder(&id.parse().unwrap(), &byte.repeat(32).parse().unwrap())
+        };
+
+        // A folder that is also published is the folder, with no lockfile.
+        assert_eq!(load("local").0, Ok(root.join("local")));
+        assert_eq!(
+            load("http").0.unwrap_err(),
+            "dependency `http` in `baml.toml` is `acme/http ^2`, and `baml.lock` has no version \
+             chosen for it. Run `baml check` without `--locked` to choose one."
+        );
+        let lock = format!(
+            "version = 1\n{}{}{}",
+            lock_entry("acme/http 2.1.0", "aa", &["acme/json 1.4.0"]),
+            lock_entry("acme/json 1.4.0", "bb", &[]),
+            lock_entry("acme/json 2.0.0", "cc", &[])
+        );
+        project.write(BAML_LOCK, &lock);
+        // The project's own dependency gets the newest locked version it accepts, and a locked
+        // package what it was given.
+        assert_eq!(load("json").0, Ok(folder("acme/json 2.0.0", "cc")));
+        assert_eq!(
+            load("http"),
+            (
+                Ok(folder("acme/http 2.1.0", "aa")),
+                vec![folder("acme/json 1.4.0", "bb")]
+            )
+        );
+        // A version whose archive is another one is not the one that is unpacked.
+        project.write(BAML_LOCK, &lock.replace(&"cc".repeat(32), &"dd".repeat(32)));
+        let missing = load("json").0.unwrap_err();
+        assert!(
+            missing.starts_with(
+                "dependency `json` in `baml.toml` is `acme/json 2.0.0`, which is not downloaded"
+            ) && missing.ends_with("Run `baml check` to download it."),
+            "{missing}"
+        );
+        project.write(BAML_LOCK, "version = 9\n");
+        assert_eq!(
+            load("json").0.unwrap_err(),
+            "dependency `json` in `baml.toml` is a package of the registry, and `baml.lock` \
+             cannot be read: it is in format 9, and this BAML reads format 1; a newer BAML wrote \
+             it, so update BAML."
+        );
+    }
+
+    #[test]
+    fn a_workspace_shares_a_package_of_the_registry_and_has_one_lockfile() {
+        let (_home, store) =
+            store_with(&[("acme/json 1.4.0", "bb", "[package]\nname = \"json\"\n")]);
+        let project = Project::new(&[
+            (
+                BAML_WORKSPACE_TOML,
+                "[dependencies]\njson = { package = \"acme/json\", version = \"^1\" }\nbad = { \
+                 package = \"json\", version = \"^1\" }\nhalf = { package = \"acme/json\" }\n",
+            ),
+            (
+                "apps/shop/baml.toml",
+                "[package]\nname = \"shop\"\n[dependencies]\njson = { workspace = true }\n",
+            ),
+        ]);
+        project.write(
+            BAML_WORKSPACE_LOCK,
+            &format!("version = 1\n{}", lock_entry("acme/json 1.4.0", "bb", &[])),
+        );
+        let top = project.root();
+        let mut packages = Packages::new(&NativeFiles).with_store(store.clone());
+        let workspace = packages.load_workspace(&top);
+        let problems: Vec<String> = (workspace.problems.iter())
+            .chain(&workspace.dependency_problems)
+            .map(|problem| project.relative(&problem.to_string()))
+            .collect();
+        assert_eq!(
+            problems,
+            [
+                "dependency `bad` in `baml.workspace.toml`: `json` is not a package: spell it \
+                 `organization/name`.",
+                "dependency `half` in `baml.workspace.toml` has to say where the package is, in \
+                 one of these ways: `half = { path = \"../half\" }`, `half = { package = \
+                 \"organization/half\", version = \"^1.0\" }`, both of those together, or `half = \
+                 { workspace = true }`."
+            ]
+        );
+        let shop = packages.get(&top.join("apps/shop")).unwrap();
+        let json = store.folder(
+            &"acme/json 1.4.0".parse().unwrap(),
+            &"bb".repeat(32).parse().unwrap(),
+        );
+        assert_eq!(shop.dependencies[0].root, Ok(json.clone()));
+        assert_eq!(
+            shop.dependencies[0].wanted.as_ref().unwrap().to_string(),
+            "acme/json ^1"
+        );
+        assert_eq!(
+            packages.published(&json).unwrap().to_string(),
+            "acme/json 1.4.0"
+        );
+        assert_eq!(packages.published(&top.join("apps/shop")), None);
     }
 }

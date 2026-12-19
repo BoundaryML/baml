@@ -50,7 +50,7 @@ pub(crate) fn build(
     // Two builds of one program write the same crate and lockfiles. Cargo locks
     // only what it compiles.
     let files = lock(home)?;
-    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
+    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked())?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
         RustDirs::of(home).versions()
@@ -71,7 +71,7 @@ pub(crate) fn build(
         triple,
         config.rust.strict,
     )?;
-    lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+    lock_program(&cargo, home, &versions, &program.dir, config.rust.locked())?;
     drop(files);
 
     let is_cross = triple != native_link::host_target_triple();
@@ -94,7 +94,7 @@ pub(crate) fn build(
         if share_features {
             Cargo::share_features(&mut command);
         }
-        if config.rust.locked {
+        if config.rust.locked() {
             command.arg("--locked");
         }
         if is_cross && triple != native_link::WASM_TARGET_TRIPLE {
@@ -166,7 +166,7 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
         if console::colors_enabled_stderr() {
             command.args(["--color", "always"]);
         }
-        if options.locked {
+        if options.locked() {
             command.arg("--locked");
         }
         for (package, id) in packages.iter().zip(&ids) {

@@ -17,6 +17,7 @@ pub(crate) mod cloud;
 mod cloud_config;
 pub(crate) mod codequality_command;
 pub(crate) mod commands;
+mod dependencies;
 pub(crate) mod describe_command;
 #[cfg(test)]
 mod describe_command_tests;
