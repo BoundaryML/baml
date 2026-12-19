@@ -2950,10 +2950,8 @@ fn not_by_value(cx: &Cx, b: &Boundary) -> Vec<String> {
     };
     let mut lines = vec![];
     let mut seen: BTreeSet<TypeDeclId> = BTreeSet::new();
+    let named = |t: &TypeInst| (t.id, t.key().to_owned());
     let mut next: Vec<(TypeDeclId, String)> = b.bound_types.keys().rev().map(named).collect();
-    fn named(t: &TypeInst) -> (TypeDeclId, String) {
-        (t.id, t.key().to_owned())
-    }
     while let Some((id, key)) = next.pop() {
         let Some(why) = stage.not_plain.get(&id) else {
             continue;
