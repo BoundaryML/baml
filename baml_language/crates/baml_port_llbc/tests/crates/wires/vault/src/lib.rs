@@ -3,6 +3,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::num::NonZero;
+use std::ops::{Range, RangeInclusive};
 
 pub struct Limits {
     pub workers: NonZero<usize>,
@@ -46,4 +47,36 @@ pub fn shown(host: &Host) -> String {
         Some(v6) => format!("{v6} port {}", host.port),
         None => format!("{} port {}", host.v4, host.port),
     }
+}
+
+pub struct Span {
+    pub lines: Range<usize>,
+    pub columns: RangeInclusive<u8>,
+    pub offsets: Option<Range<i32>>,
+}
+
+pub fn span(text: &str) -> Span {
+    let width = text.len();
+    Span {
+        lines: width..width * 2,
+        columns: 0..=u8::try_from(width).unwrap_or(u8::MAX),
+        offsets: (width % 2 == 0).then(|| -(width as i32)..3),
+    }
+}
+
+/// The span with each range emptied from its front.
+pub fn drained(mut span: Span) -> Span {
+    span.lines.by_ref().for_each(drop);
+    span.columns.by_ref().for_each(drop);
+    span
+}
+
+pub fn measured(span: &Span) -> String {
+    let offsets = span.offsets.clone().map_or(0, |o| o.len());
+    format!(
+        "{} lines, {} columns, {offsets} offsets, last column {:?}",
+        span.lines.len(),
+        span.columns.clone().count(),
+        span.columns.clone().last()
+    )
 }

@@ -380,8 +380,7 @@ impl Cx<'_> {
         let arg = |i: usize| r.generics.types.get(TypeVarId::new(i));
         let elements = |i: usize| match self.ty(arg(i)?, g) {
             B::Array(item) => Some(*item),
-            B::Apply(n, mut t) if n == "root.rstd.Range" => t.pop(),
-            _ => None,
+            other => crate::cx::range_bound(&other),
         };
         let Adt::Foreign(key) = self.adt(r) else {
             return None;

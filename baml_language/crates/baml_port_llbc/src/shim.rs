@@ -1055,6 +1055,10 @@ impl<'c, 'a> Gen<'c, 'a> {
                 StdError::TryFromInt => "::core::num::TryFromIntError",
             }
             .into(),
+            _ if let Some((_, inclusive)) = self.cx.int_range(r) => {
+                let name = if inclusive { "RangeInclusive" } else { "Range" };
+                format!("::core::ops::{name}<{}>", args[0])
+            }
             _ if let Some(n) = self.cx.std_number(r) => match n {
                 StdNumber::NonZero => format!("::core::num::NonZero<{}>", args[0]),
                 StdNumber::Ipv4 => "::core::net::Ipv4Addr".into(),
@@ -1347,6 +1351,22 @@ impl<'c, 'a> Gen<'c, 'a> {
                             format!("crate::port_shim::try_from_int_error({v}.too_small)")
                         }
                     },
+                    _ if let Some((bound, inclusive)) = self.cx.int_range(r) => {
+                        let wide = if crate::cx::ty_is_big(bound) {
+                            ".to_i128().expect(\"integer out of range\")"
+                        } else {
+                            " as i128"
+                        };
+                        let made = if inclusive {
+                            "if __b <= __a { let mut __e = __t(__a)..=__t(__a); ::core::iter::Iterator::next(&mut __e); __e } else { __t(__a)..=__t(__b - 1) }"
+                        } else {
+                            "__t(__a)..__t(__b)"
+                        };
+                        format!(
+                            "{{ let __r = {v}; let (__a, __b): (i128, i128) = (__r.start{wide}, __r.end{wide}); let __t = |n: i128| <{}>::try_from(n).expect(\"integer out of range\"); {made} }}",
+                            self.ty(bound)?
+                        )
+                    }
                     _ if let Some(n) = self.cx.std_number(r) => {
                         let bits = self.nested(&std_number_ty(n, r), v)?;
                         match n {
@@ -1469,6 +1489,26 @@ impl<'c, 'a> Gen<'c, 'a> {
                             "::baml_bindings::rstd::TryFromIntError::Owned {{ too_small: {v} == crate::port_shim::try_from_int_error(true) }}"
                         ),
                     },
+                    _ if let Some((bound, inclusive)) = self.cx.int_range(r) => {
+                        let wide =
+                            "let __w = |n| <i128>::try_from(n).expect(\"integer out of range\");";
+                        let ends = if inclusive {
+                            "{ let __a = __w(*__r.start()); if __r.is_empty() { (__a, __a) } else { (__a, __w(*__r.end()) + 1) } }"
+                        } else {
+                            "(__w(__r.start), __w(__r.end))"
+                        };
+                        let (class, narrow) = if crate::cx::ty_is_big(bound) {
+                            ("BigRange", "::baml_bindings::BigInt::from_i128")
+                        } else {
+                            (
+                                "Range",
+                                "|n: i128| <i64>::try_from(n).expect(\"integer out of range\")",
+                            )
+                        };
+                        format!(
+                            "{{ let __r = {v}; {wide} let (__a, __b): (i128, i128) = {ends}; let __n = {narrow}; ::baml_bindings::rstd::{class}::Owned {{ start: __n(__a), end: __n(__b) }} }}"
+                        )
+                    }
                     _ if let Some(n) = self.cx.std_number(r) => {
                         let bits = match n {
                             StdNumber::NonZero => format!("{v}.get()"),

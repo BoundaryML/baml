@@ -2457,7 +2457,7 @@ pub(crate) fn finalize(b: &mut Block) {
         {
             let t = if *big { B::BigInt } else { B::Int };
             *e = Expr::Construct(
-                B::Apply("root.rstd.Range".into(), vec![t]),
+                crate::cx::range_ty(t),
                 vec![("start".into(), r[0].clone()), ("end".into(), r[1].clone())],
             );
         }

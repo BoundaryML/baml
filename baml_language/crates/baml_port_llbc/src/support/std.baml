@@ -2642,14 +2642,26 @@ function flow_branch<B, C>(flow: Continue<C> | Break<B>) -> Continue<C> | Break<
   }
 }
 
-/// `start..end`, which Rust code reads, mutates and iterates.
-class Range<T> {
+/// `start..end`, which Rust code reads, mutates and iterates. One of `int`s
+/// or of `bigint`s is a class without parameters, which a binding can take
+/// and give by value.
+class Range {
+  start: int,
+  end: int,
+}
+
+class BigRange {
+  start: bigint,
+  end: bigint,
+}
+
+class RangeOf<T> {
   start: T,
   end: T,
 }
 
 /// `Iterator::next` on an `int` range: the next value, consumed from the front.
-function int_range_next(r: Range<int>) -> int? {
+function int_range_next(r: Range) -> int? {
   if (r.start >= r.end) {
     return null;
   }
@@ -2657,7 +2669,7 @@ function int_range_next(r: Range<int>) -> int? {
   r.start - 1
 }
 
-function big_range_next(r: Range<bigint>) -> bigint? {
+function big_range_next(r: BigRange) -> bigint? {
   if (r.start >= r.end) {
     return null;
   }

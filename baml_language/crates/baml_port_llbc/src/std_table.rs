@@ -373,26 +373,23 @@ pub(crate) fn range_items(l: &Lower, r: Expr, t: &Ty) -> Expr {
 /// to use where the iterator is advanced by hand.
 fn next(l: &mut Lower, it: Expr, ty: &Ty, dest: &Ty) -> Expr {
     // A `for` loop needs no mapping of the iterator's type.
-    let by_hand = match l.cx.quiet(|| l.ty(ty)) {
-        B::Apply(n, t) if n == "root.rstd.Range" && t == [B::Int] => {
-            rstd(l, "int_range_next", vec![], vec![it.clone()])
-        }
-        B::Apply(n, t) if n == "root.rstd.Range" && t == [B::BigInt] => {
-            rstd(l, "big_range_next", vec![], vec![it.clone()])
-        }
+    let iterated = l.cx.quiet(|| l.ty(ty));
+    let by_hand = match (crate::cx::range_bound(&iterated), iterated) {
+        (Some(B::Int), _) => rstd(l, "int_range_next", vec![], vec![it.clone()]),
+        (Some(B::BigInt), _) => rstd(l, "big_range_next", vec![], vec![it.clone()]),
         // An iterator made for this call: its list is the one it goes over.
-        B::Array(_) if crate::iter::is_collection_place(l, &it) => {
+        (_, B::Array(_)) if crate::iter::is_collection_place(l, &it) => {
             at_index(l, it.clone(), Expr::int(0), dest)
         }
         // Consumed from the front; `own_hand_advanced` gives the local its own copy.
-        B::Array(item) if !matches!(*item, B::Optional(_) | B::Null) => {
+        (_, B::Array(item)) if !matches!(*item, B::Optional(_) | B::Null) => {
             it.clone().method("shift", vec![])
         }
-        B::Array(item) => rstd(l, NEXT_FRONT, vec![*item], vec![it.clone()]),
-        B::Apply(n, t) if n == "root.rstd.ChunksExact" => {
+        (_, B::Array(item)) => rstd(l, NEXT_FRONT, vec![*item], vec![it.clone()]),
+        (_, B::Apply(n, t)) if n == "root.rstd.ChunksExact" => {
             rstd(l, "chunks_exact_next", t, vec![it.clone()])
         }
-        t => Expr::Hole(format!("next on {t:?}"), Some(l.ty(dest)), l.cx.at.get()),
+        (_, t) => Expr::Hole(format!("next on {t:?}"), Some(l.ty(dest)), l.cx.at.get()),
     };
     Expr::Op(Op::Next, vec![it, by_hand])
 }
@@ -1329,7 +1326,7 @@ pub(crate) fn call(
             if matches!(tys[0].kind(), TyKind::Scalar(ScalarTy::Char)) {
                 let end = rstd(l, "char_end", vec![], vec![last]);
                 return Mapped::Expr(Expr::Construct(
-                    B::Apply("root.rstd.Range".into(), vec![B::String]),
+                    crate::cx::range_ty(B::String),
                     vec![("start".into(), a), ("end".into(), end)],
                 ));
             }

@@ -332,6 +332,25 @@ pub(crate) enum StdNumber {
     Ipv6,
 }
 
+/// The class of a range whose bounds are of type `bound`.
+pub(crate) fn range_ty(bound: B) -> B {
+    match bound {
+        B::Int => B::Named("root.rstd.Range".into()),
+        B::BigInt => B::Named("root.rstd.BigRange".into()),
+        other => B::Apply("root.rstd.RangeOf".into(), vec![other]),
+    }
+}
+
+/// The type of the bounds of the range class `t`, if it is one.
+pub(crate) fn range_bound(t: &B) -> Option<B> {
+    match t {
+        B::Named(n) if n == "root.rstd.Range" => Some(B::Int),
+        B::Named(n) if n == "root.rstd.BigRange" => Some(B::BigInt),
+        B::Apply(n, t) if n == "root.rstd.RangeOf" => t.first().cloned(),
+        _ => None,
+    }
+}
+
 /// Standard types that are never `Send`.
 const NOT_SEND: &[&str] = &[
     "alloc::rc::Rc",
@@ -1189,6 +1208,24 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Whether `r` is a std type that is plain data with a rule of its own
+    /// for crossing by value.
+    pub(crate) fn is_std_data(&self, r: &TypeDeclRef) -> bool {
+        self.std_number(r).is_some() || self.int_range(r).is_some()
+    }
+
+    /// The type of the bounds of `r`, a `Range` or a `RangeInclusive` of
+    /// integers, and whether it is the latter: plain data, which crosses by
+    /// value as the class BAML has for it.
+    pub(crate) fn int_range<'t>(&self, r: &'t TypeDeclRef) -> Option<(&'t Ty, bool)> {
+        if self.adt(r) != Adt::Range {
+            return None;
+        }
+        let bound = r.generics.types.iter().next()?;
+        let inclusive = self.item_key(r.id) == "core::ops::range::RangeInclusive";
+        matches!(bound.kind(), TyKind::Scalar(ScalarTy::Integer(_))).then_some((bound, inclusive))
+    }
+
     /// Local types with a `Clone` impl.
     pub(crate) fn has_clone(&self, id: TypeDeclId) -> bool {
         self.impls_for(id)
@@ -1506,7 +1543,7 @@ impl<'a> Cx<'a> {
             // One without a start starts at 0.
             Adt::Range | Adt::RangeTo => {
                 self.need(Support::Std);
-                B::Apply("root.rstd.Range".into(), vec![self.ty(arg(0), g)])
+                range_ty(self.ty(arg(0), g))
             }
             Adt::StdEnum(e) => self.std_enum_ty(e, r, g),
             Adt::RangeFrom => B::Array(Box::new(self.ty(arg(0), g))),

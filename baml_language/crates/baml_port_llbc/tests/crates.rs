@@ -730,15 +730,22 @@ fn records() {
 }
 
 /// Plain data that a crate kept in Rust takes and gives crosses by value,
-/// with the std types it holds that are numbers in BAML: `NonZero`,
-/// `Ipv4Addr` and `Ipv6Addr`.
+/// with the std types it holds that are numbers in BAML (`NonZero`,
+/// `Ipv4Addr` and `Ipv6Addr`) and its ranges of integers, an inclusive one
+/// too, and one that iterating has emptied.
 #[test]
 fn wires() {
     port_with(
         "wires",
         &["--leaf", "vault"],
-        &["wires::main", "wires::describe", "wires::moved"],
+        &[
+            "wires::main",
+            "wires::describe",
+            "wires::moved",
+            "wires::widened",
+            "wires::total",
+        ],
         &[],
-        &["vault::Limits", "vault::Host"],
+        &["vault::Limits", "vault::Host", "vault::Span"],
     );
 }
