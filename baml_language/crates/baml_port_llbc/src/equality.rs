@@ -9,16 +9,22 @@ use crate::std_table::{peeled, rstd};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{FnPtr, FnPtrKind, FunDeclId, GenericArgs, Ty, TyKind, TypeVarId};
 
-/// The method that compares an `a` with a `b`.
-fn method(l: &Lower, a: &Ty, b: &Ty) -> Option<FunDeclId> {
-    let (TyKind::Adt(a), TyKind::Adt(b)) = (a.kind(), b.kind()) else {
+/// The method that compares an `a` with a `b`: the one of the impl for the
+/// type `b` is, as Rust chooses it, where a reference on both sides
+/// compares what the two refer to. A type has an impl for `str` and another
+/// for `&str`.
+fn method(l: &Lower, mut a: &Ty, mut b: &Ty) -> Option<FunDeclId> {
+    while let (TyKind::Ref(_, x, _), TyKind::Ref(_, y, _)) = (a.kind(), b.kind()) {
+        (a, b) = (x, y);
+    }
+    let TyKind::Adt(a) = a.kind() else {
         return None;
     };
     let imp = l.cx.impls_for(a.id).find(|imp| {
         let other = imp.impl_trait.generics.types.iter().nth(1);
         imp.item_meta.is_local
             && l.cx.short(imp.impl_trait.id) == "PartialEq"
-            && matches!(other.map(Ty::kind), Some(TyKind::Adt(of)) if of.id == b.id)
+            && other.is_some_and(|other| same_declared(other, b))
     })?;
     if l.cx.is_builtin_impl(imp.def_id) {
         return None;
@@ -27,14 +33,24 @@ fn method(l: &Lower, a: &Ty, b: &Ty) -> Option<FunDeclId> {
     (!crate::boundary::is_generic(l.cx, id)).then_some(id)
 }
 
+/// Whether `a` and `b` are uses of one declared type, behind as many
+/// references.
+fn same_declared(a: &Ty, b: &Ty) -> bool {
+    match (a.kind(), b.kind()) {
+        (TyKind::Ref(_, a, _), TyKind::Ref(_, b, _)) => same_declared(a, b),
+        (TyKind::Adt(a), TyKind::Adt(b)) => a.id == b.id && a.builtin == b.builtin,
+        _ => false,
+    }
+}
+
 /// `x == y`, values of the types `a` and `b`, where a method compares them
 /// or what they hold.
 pub(crate) fn test(l: &mut Lower, x: Expr, y: Expr, a: &Ty, b: &Ty) -> Option<Expr> {
-    let (a, b) = (peeled(a), peeled(b));
     if let Some(id) = method(l, a, b) {
         let f = FnPtr::new(FnPtrKind::Fun(id), GenericArgs::empty());
         return Some(l.local_call(id, &f, vec![x, y]));
     }
+    let (a, b) = (peeled(a), peeled(b));
     let item = |t: &Ty| match t.kind() {
         TyKind::Array(t, ..) | TyKind::Slice(t, _) => Some((t.clone(), Adt::Vec)),
         TyKind::Adt(r) => {

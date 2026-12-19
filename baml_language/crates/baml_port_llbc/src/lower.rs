@@ -1936,7 +1936,12 @@ impl<'a, 'b> Lower<'a, 'b> {
             let name = Some("x".to_owned());
             let x = self.fresh(name, std_table::peeled(&item).clone(), Origin::Lambda);
             let wanted = args[1].clone();
-            let same = crate::equality::test(self, Expr::Local(x), wanted, &item, &tys[1])?;
+            // The item wanted is given by reference.
+            let wanted_ty = match tys[1].kind() {
+                TyKind::Ref(_, t, _) => t,
+                _ => &tys[1],
+            };
+            let same = crate::equality::test(self, Expr::Local(x), wanted, &item, wanted_ty)?;
             let same = Expr::Lambda(vec![x], B::Bool, vec![Stmt::Tail(same)]);
             return Some(args[0].clone().method("some", vec![same]));
         }

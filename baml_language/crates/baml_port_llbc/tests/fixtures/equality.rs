@@ -95,3 +95,40 @@ fn generics() {
     assert!(same(size(0), Ok(Size::Small)));
     assert!(same(Some(Size::Small), Some(sizes()[1].clone())));
 }
+
+/// A value with an impl for each type it compares with: the one for `str`
+/// and the one for `&str` are two functions, and a comparison uses the one
+/// Rust does.
+#[derive(Debug)]
+struct Label(String);
+
+impl PartialEq<str> for Label {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Label {
+    fn eq(&self, other: &&str) -> bool {
+        self.0.eq_ignore_ascii_case(other)
+    }
+}
+
+impl PartialEq<String> for Label {
+    fn eq(&self, other: &String) -> bool {
+        self.0.len() == other.len()
+    }
+}
+
+fn labels() -> Vec<Label> {
+    vec![Label("One".to_owned()), Label("Two".to_owned())]
+}
+
+#[test]
+fn impls_by_the_other_type() {
+    assert_eq!(labels(), ["one", "TWO"]);
+    assert!(labels() != ["one", "three"]);
+    assert_eq!(labels(), ["abc".to_owned(), "xyz".to_owned()]);
+    assert!(Label("a".to_owned()) == "A");
+    assert!(Label("a".to_owned()) != "b");
+}
