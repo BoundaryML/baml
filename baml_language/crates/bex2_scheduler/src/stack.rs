@@ -36,11 +36,23 @@ use bex2_heap::os_page_size;
 /// before switching to `OSWorker.scheduler_sp` (32 KiB).
 pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
 
+/// Default usable virtual size for spawned `BexTask` stacks.
+///
+/// On 64-bit Unix, arena mappings use demand-paged `mmap` (zero physical RSS for
+/// untouched pages, scavenged via `madvise`), so reserving `1 MiB` (`992 KiB`
+/// above `RUNTIME_STACK_RESERVE`) gives deeply recursive fibers like parsers
+/// ample stack headroom with zero RSS cost for shallow tasks (`SEED-03`).
+/// On Windows (`alloc_zeroed`) and 32-bit platforms, keep `256 KiB` to avoid
+/// eager physical commit or address-space pressure.
+#[cfg(all(unix, target_pointer_width = "64"))]
+pub const DEFAULT_TASK_STACK_USABLE: usize = 1024 * 1024;
+
 /// Default usable virtual size for spawned `BexTask` stacks (256 KiB).
+#[cfg(not(all(unix, target_pointer_width = "64")))]
 pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
 
 /// Number of [`BexTaskStack`] slices carved from one contiguous [`BexStackArena`]
-/// (`256 × 256 KiB = 64 MiB` per single OS VMA).
+/// (`1` single OS VMA per 256 concurrent tasks).
 pub const STACKS_PER_ARENA: usize = 256;
 
 /// Per-`OSWorker` LIFO [`BexTaskStack`] cache capacity (0 mutexes on hot churn).
