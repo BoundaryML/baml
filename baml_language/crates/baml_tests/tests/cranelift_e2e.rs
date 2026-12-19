@@ -4074,3 +4074,147 @@ function main_test() -> string throws never {{
         "unexpected fetch result: {out}"
     );
 }
+
+#[test]
+fn e2e_generic_arg_union_match_jump_table() {
+    let src = r#"
+class Id<T> { raw int }
+class Pair<A, B> { first int }
+class N0 {}
+class N1 {}
+class N2 {}
+class N3 {}
+class N4 {}
+class N5 {}
+
+type DenseId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int[]> | string
+type AnyId = Id<N0> | Id<N1> | Id<N2> | Id<N3> | Id<N4> | Id<N5> | Id<int> | Id<int[]> | string
+type AnyPair = Pair<N0, N1> | Pair<N0, N2> | Pair<N0, N3> | Pair<N0, int> | Pair<N1, N1>
+
+function dispatch_dense(x: DenseId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_id(x: AnyId) -> int {
+    match (x) {
+        let i: Id<N0> => i.raw + 10,
+        let i: Id<N1> => i.raw + 20,
+        let i: Id<N2> => i.raw + 30,
+        let i: Id<N3> => i.raw + 40,
+        let i: Id<N4> => i.raw + 50,
+        let i: Id<N5> => i.raw + 60,
+        let i: Id<int> => i.raw + 70,
+        let i: Id<int[]> => i.raw + 80,
+        let s: string => 900,
+    }
+}
+
+function dispatch_pair(p: AnyPair) -> int {
+    match (p) {
+        let x: Pair<N0, N1> => x.first + 1,
+        let x: Pair<N0, N2> => x.first + 2,
+        let x: Pair<N0, N3> => x.first + 3,
+        let x: Pair<N0, int> => x.first + 4,
+        let x: Pair<N1, N1> => x.first + 5,
+    }
+}
+
+class Box<T> { val int }
+type AnyBox = Box<int> | Box<string> | Box<bool> | Box<int | 1> | Box<true | false> | string
+
+function dispatch_box_chain(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => x.val + 100,
+        let x: Box<string> => x.val + 200,
+        let x: Box<bool> => x.val + 300,
+        _ => 999,
+    }
+}
+
+function is_int_box_inline(b: AnyBox) -> int {
+    match (b) {
+        let x: Box<int> => 1,
+        _ => 0,
+    }
+}
+
+function main_test() -> int {
+    let dense: DenseId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    let total = 0;
+    for (let item in dense) {
+        total += dispatch_dense(item);
+    }
+    let ids: AnyId[] = [
+        Id<N0> { raw: 1 },
+        Id<N1> { raw: 2 },
+        Id<N2> { raw: 3 },
+        Id<N3> { raw: 4 },
+        Id<N4> { raw: 5 },
+        Id<N5> { raw: 6 },
+        Id<int> { raw: 7 },
+        Id<int[]> { raw: 8 },
+        "fallback",
+    ];
+    for (let item in ids) {
+        total += dispatch_id(item);
+    }
+    let pairs: AnyPair[] = [
+        Pair<N0, N1> { first: 10 },
+        Pair<N0, N2> { first: 20 },
+        Pair<N0, N3> { first: 30 },
+        Pair<N0, int> { first: 40 },
+        Pair<N1, N1> { first: 50 },
+    ];
+    for (let p in pairs) {
+        total += dispatch_pair(p);
+    }
+    let b_int_union: AnyBox = Box<int | 1> { val: 7 };
+    let b_bool_union: AnyBox = Box<true | false> { val: 9 };
+    // Equivalent unnormalized unions (`int | 1` == `int`, `true | false` == `bool`)
+    // have `canonical_id == 0` and must fall back to `baml_rt_is_type`:
+    // dispatch_box_chain: 107 + 309 = 416; inline instanceof: 1 + 0 = 1.
+    total += dispatch_box_chain(b_int_union) + dispatch_box_chain(b_bool_union);
+    total += is_int_box_inline(b_int_union) + is_int_box_inline(b_bool_union);
+    total
+}
+"#;
+    let options = CompileOptions {
+        emit_clif: true,
+        ..CompileOptions::default()
+    };
+    let prog = link_single_package(src, options.opt_level);
+    let obj = compile_root(
+        &prog,
+        Some(&single(&prog, "main_test", "main_test")),
+        &options,
+    );
+    let clif = obj.clif.as_deref().expect("emit_clif populates obj.clif");
+    assert!(
+        clif.contains("br_table"),
+        "expected dense generic-arg union match to emit Cranelift br_table:\n{clif}"
+    );
+    let out = Exe::link("generic_arg_union_match_jump_table", &obj).run_ok(&[], &[]);
+    // dense: (11+22+33+44+55+66+88+900) = 1219
+    // ids:   (11+22+33+44+55+66+77+88+900) = 1296
+    // pairs: (11+22+33+44+55) = 165
+    // boxes: (107+309+1+0) = 417
+    assert_eq!(out, "3097");
+}

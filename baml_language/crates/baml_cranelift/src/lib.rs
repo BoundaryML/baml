@@ -2088,4 +2088,122 @@ mod tests {
             "expected sparse 8-arm switch to emit binary search `slt`:\n{sparse_clif}"
         );
     }
+
+    #[test]
+    fn generic_arg_union_match_lowers_to_br_table_without_is_type() {
+        // Class Id<T> { raw: int } + 6 node classes N0..N5.
+        let id_tid = TypeDefId::new(0);
+        let node_tids: Vec<TypeDefId> = (1..=6).map(TypeDefId::new).collect();
+
+        let mut type_defs: Vec<LocalTypeDef> = Vec::new();
+        type_defs.push(type_def(
+            "Id",
+            LocalTypeDecl::Class(LocalClassDecl {
+                generic_param_count: 1,
+                ..class_decl(vec![required("raw", RuntimeTy::Int, TyTemplate::Int)])
+            }),
+        ));
+        for (i, _) in node_tids.iter().enumerate() {
+            type_defs.push(type_def(
+                &format!("N{i}"),
+                LocalTypeDecl::Class(class_decl(Vec::new())),
+            ));
+        }
+
+        // Build a 7-arm Rvalue::IsType + Terminator::Branch chain testing
+        // Id<N0>..Id<N5> + Id<int>, falling through to an otherwise block.
+        let mut arm_templates: Vec<TyTemplate> = node_tids
+            .iter()
+            .map(|&tid| TyTemplate::Class(tid, Box::new([])))
+            .collect();
+        arm_templates.push(TyTemplate::Int);
+
+        let n_arms = arm_templates.len();
+        let mut locals = vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Unknown)];
+        let mut blocks = Vec::new();
+        let first_body = n_arms;
+        let otherwise = BlockId(n_arms * 2);
+
+        for (i, arg_tmpl) in arm_templates.into_iter().enumerate() {
+            let cond_local = Local(locals.len());
+            locals.push(tmp(RuntimeTy::Bool));
+            let else_bb = if i + 1 < n_arms {
+                BlockId(i + 1)
+            } else {
+                otherwise
+            };
+            blocks.push(block(
+                i,
+                vec![assign(
+                    cond_local.0,
+                    Rvalue::IsType {
+                        operand: Operand::copy_local(Local(1)),
+                        test: baml_bcu::mir::TypeTest::Class {
+                            class: id_tid,
+                            args: vec![arg_tmpl],
+                        },
+                    },
+                )],
+                Terminator::Branch {
+                    condition: Operand::copy_local(cond_local),
+                    then_block: BlockId(first_body + i),
+                    else_block: else_bb,
+                },
+            ));
+        }
+
+        for i in 0..n_arms {
+            blocks.push(block(
+                first_body + i,
+                vec![assign(
+                    0,
+                    Rvalue::Use(int((i64::try_from(i).expect("arm idx fits i64") + 1) * 10)),
+                )],
+                Terminator::Return,
+            ));
+        }
+        blocks.push(block(
+            otherwise.0,
+            vec![assign(0, Rvalue::Use(int(-1)))],
+            Terminator::Return,
+        ));
+
+        let mir = MirFunctionBody {
+            blocks,
+            entry: BlockId(0),
+            locals,
+            captures: Vec::new(),
+        };
+        let program = linked_program(
+            "generic_arg_jt_pkg",
+            type_defs,
+            Vec::new(),
+            vec![unfiled(free("tag_of"), bytecode(1, mir))],
+        );
+
+        let host = TargetTriple::host();
+        let opts = o2(true, false);
+        let obj = compile(
+            &program,
+            &CompileRoots::root_package(&program),
+            None,
+            &host,
+            &opts,
+        )
+        .expect("generic-arg union match compiles");
+        let clif = obj.clif.as_deref().expect("emit_clif enabled");
+        assert!(
+            clif.contains("br_table"),
+            "expected 7-arm Id<N0..N5|int> chain to emit `br_table`:\n{clif}"
+        );
+        // The hot dispatch path reads `TypeObject::canonical_id` and branches
+        // directly into `br_table`; `baml_rt_is_type` only appears in the cold
+        // `canonical_id == 0` fallback blocks emitted after `br_table`.
+        let br_table_pos = clif.find("br_table").expect("br_table present");
+        let hot_path = &clif[..br_table_pos];
+        assert!(
+            !hot_path.contains("baml_rt_is_type"),
+            "expected hot path up to `br_table` to emit zero `baml_rt_is_type` calls:\n{hot_path}"
+        );
+    }
 }
