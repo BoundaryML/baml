@@ -1688,3 +1688,114 @@ fn packages_with_one_interface_are_told_apart_by_their_routes() {
         );
     }
 }
+
+#[test]
+fn validate_rejects_out_of_bounds_and_disjoint_type_field_projections() {
+    let meta = meta("pkg");
+    let mut m = module(&meta, &["main.baml"]);
+    let pair_id = m.type_defs.push_local(type_def(
+        "Pair",
+        class(&[
+            ("label", RuntimeTy::String, TyTemplate::String),
+            ("count", RuntimeTy::Int, TyTemplate::Int),
+        ]),
+    ));
+    let pair_ty = class_rt(pair_id);
+
+    // Valid function: reading field 1 (`int`) into `_0: int`.
+    let ok_fn = int_fn(
+        1,
+        vec![tmp(RuntimeTy::Int), named("p", pair_ty.clone())],
+        vec![block(
+            0,
+            vec![assign(0, Rvalue::Use(Operand::Copy(field(local(1), 1))))],
+            Terminator::Return,
+        )],
+    );
+    m.funcs.push_local(func(free("ok"), ok_fn));
+    let m_ok = m.finish().unwrap();
+    let mut program = link_ordinary(&[("pkg", &[], &meta, &m_ok)], 0).expect("valid link");
+    program.validate().expect("valid field projection passes");
+
+    // 1. Out-of-bounds class field index (field 2 on 2-field class `Pair`) must fail.
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
+        body.blocks[0].statements[0].kind = StatementKind::Assign {
+            destination: local(0),
+            value: Rvalue::Use(Operand::Copy(field(local(1), 2))),
+        };
+    }
+    let err = program
+        .validate()
+        .expect_err("out-of-bounds class Place::Field must fail validation");
+    assert!(
+        err.to_string().contains("out of bounds"),
+        "unexpected error: {err}"
+    );
+
+    // 2. PORT-22 class bug: reading `p.0` (`string`) into `_0: int` must fail!
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
+        body.blocks[0].statements[0].kind = StatementKind::Assign {
+            destination: local(0),
+            value: Rvalue::Use(Operand::Copy(field(local(1), 0))),
+        };
+    }
+    let err = program
+        .validate()
+        .expect_err("disjoint-type Place::Field assignment must fail validation");
+    assert!(
+        err.to_string().contains("crosses disjoint types"),
+        "unexpected error: {err}"
+    );
+
+    // 3. Out-of-bounds tuple field projection must fail.
+    if let baml_bcu::mir::MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind {
+        body.locals[1].ty = RuntimeTy::Tuple(Box::new([RuntimeTy::String, RuntimeTy::Int]));
+        body.blocks[0].statements[0].kind = StatementKind::Assign {
+            destination: local(0),
+            value: Rvalue::Use(Operand::Copy(field(local(1), 3))),
+        };
+    }
+    let err = program
+        .validate()
+        .expect_err("out-of-bounds tuple Place::Field must fail validation");
+    assert!(
+        err.to_string()
+            .contains("tuple Place::Field index 3 out of bounds"),
+        "unexpected error: {err}"
+    );
+
+    // 4. Nested lambda out-of-bounds field projection must fail (even under a
+    // valid parent body or a builtin parent).
+    let mut program = link_ordinary(&[("pkg", &[], &meta, &m_ok)], 0).expect("valid link");
+    let bad_lambda = int_fn(
+        1,
+        vec![tmp(RuntimeTy::Int), named("p", pair_ty)],
+        vec![block(
+            0,
+            vec![assign(0, Rvalue::Use(Operand::Copy(field(local(1), 2))))],
+            Terminator::Return,
+        )],
+    );
+    program.funcs[0].1.body.lambdas.push(bad_lambda);
+    let err = program
+        .validate()
+        .expect_err("out-of-bounds Place::Field in nested lambda must fail validation");
+    assert!(
+        err.to_string().contains("out of bounds"),
+        "unexpected error: {err}"
+    );
+
+    // Also verify nested lambdas are still checked when the parent is a builtin.
+    program.funcs[0].1.body.kind = baml_bcu::mir::MirFunctionKind::Builtin {
+        kind: baml_bcu::mir::BuiltinKind::Vm,
+        native_key__vm_only: None,
+        rust: None,
+    };
+    let err = program
+        .validate()
+        .expect_err("out-of-bounds Place::Field in lambda under builtin parent must fail");
+    assert!(
+        err.to_string().contains("out of bounds"),
+        "unexpected error: {err}"
+    );
+}
