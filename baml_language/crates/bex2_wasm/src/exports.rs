@@ -143,7 +143,7 @@ pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *co
 #[link(wasm_import_module = "baml_host")]
 unsafe extern "C" {
     /// Invokes the host's sidecar `compiler.wasm` (or JS compiler callback) with
-    /// a Borsh-encoded [`bex2_abi::ScionCompileRequest`] (`req_ptr[..req_len]`).
+    /// a Borsh-encoded [`bex2_abi::DynamicCompileRequest`] (`req_ptr[..req_len]`).
     /// Writes `(ptr, len)` allocated via `baml_wasm_alloc` into `out_pair` and
     /// returns `0` on success, `-1` when no compiler was supplied, or `-2` on
     /// host error.
@@ -151,18 +151,16 @@ unsafe extern "C" {
 }
 
 fn sidecar_err(code: &str, message: impl Into<String>) -> bex2_abi::ScionCompileResponse {
-    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::ScionCompileDiagnostic::error(
-        code, message,
-    )])
+    bex2_abi::ScionCompileResponse::Err(vec![bex2_abi::UnitDiagnostic::error(code, message)])
 }
 
-fn wasm_sidecar_compile(req: &bex2_abi::ScionCompileRequest) -> bex2_abi::ScionCompileResponse {
+fn wasm_sidecar_compile(req: &bex2_abi::DynamicCompileRequest) -> bex2_abi::ScionCompileResponse {
     let req_bytes = match borsh::to_vec(req) {
         Ok(b) => b,
         Err(e) => {
             return sidecar_err(
                 "E_RUNTIME_COMPILER_HOST",
-                format!("failed to encode ScionCompileRequest: {e}"),
+                format!("failed to encode DynamicCompileRequest: {e}"),
             );
         }
     };
