@@ -67,6 +67,16 @@ pub struct NativeBuildFlags {
     /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
     #[arg(long, value_name = "DIR", hide = true)]
     pub std_lib_dir: Option<PathBuf>,
+
+    /// For GC measurements: the write barrier's card mark, `conditional` (the
+    /// native default) or `unconditional` (the only one the wasm backend emits).
+    #[arg(long, value_name = "MODE", value_parser = ["conditional", "unconditional"], hide = true)]
+    pub card_mark: Option<String>,
+
+    /// For GC measurements: count write-barrier executions, reported with
+    /// `BAML_GC_STATS=1`. Slows the program down.
+    #[arg(long, hide = true)]
+    pub count_barriers: bool,
 }
 
 impl NativeBuildFlags {
@@ -85,6 +95,11 @@ impl NativeBuildFlags {
                     "`--std-lib-dir` can only be used with `--native`, `--wasm`, or `--recipe`."
                 );
             }
+            if self.card_mark.is_some() || self.count_barriers {
+                crate::usage_bail!(
+                    "`--card-mark` and `--count-barriers` can only be used with `--native`, `--wasm`, or `--recipe`."
+                );
+            }
         }
         Ok(())
     }
@@ -101,6 +116,11 @@ impl NativeBuildFlags {
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
             rust: self.rust,
+            card_mark: self.card_mark.as_deref().map(|mode| match mode {
+                "unconditional" => baml_cranelift::CardMark::Unconditional,
+                _ => baml_cranelift::CardMark::Conditional,
+            }),
+            count_barriers: self.count_barriers,
             reporter,
         }
     }

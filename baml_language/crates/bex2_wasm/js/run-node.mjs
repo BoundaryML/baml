@@ -419,6 +419,7 @@ export async function runNodeCli(
     fs: createNodeFs(),
     compiler: rawCompiler,
     gcStress: process.env.BAML_GC_STRESS === "1",
+    gcStats: process.env.BAML_GC_STATS === "1",
     maxHeapBytes: process.env.BAML_WASM_MAX_HEAP
       ? Number(process.env.BAML_WASM_MAX_HEAP)
       : undefined,
@@ -429,6 +430,7 @@ export async function runNodeCli(
       argv,
       cliMode === "packed" ? { packed: true } : { cli: true },
     );
+    rt.gcSummary();
     if (outcome.status === "returned") {
       if (outputFormat === "json") {
         if (outcome.json !== null && outcome.json !== undefined) {

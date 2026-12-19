@@ -395,6 +395,9 @@ function _sleep(delay_nanos: bigint) -> null throws never {
 }
 
 /// Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
+/// The `Drop` of dead Rust objects is not awaited: it runs soon after, on a runtime thread.
+/// A `Drop` may wait for a lock that other Rust code holds only when the runtime has more than
+/// one worker thread; with one (`BAML_WORKERS=1`, a single-CPU machine, or wasm) that hangs.
 /// Intended for deterministic tests and runtime diagnostics; production code should normally
 /// let the runtime schedule collections automatically.
 //baml:effects none

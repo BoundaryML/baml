@@ -11,9 +11,13 @@ is for collector work:
   one row per value against the defaults;
 - it verifies the result of every run;
 - it interleaves rounds, so drift on the machine hits every row equally;
-- it reports collections and pauses for every row.
+- it reports collections, pauses, time to safepoint and minimum mutator
+  utilisation for every row;
+- it runs the same programs on the VM (`bex_heap`), as native code and as
+  WebAssembly under Node (both `bex2_heap`), so collectors can be compared.
 
-It needs Python 3.11 or newer and nothing else. It runs on macOS and Linux.
+It needs Python 3.11 or newer and nothing else (and Node.js 22+ for wasm rows).
+It runs on macOS and Linux.
 
 ## A first table
 
@@ -38,6 +42,60 @@ then matches the baseline.
 `--variants growth` (labels or groups; the baseline always comes along),
 `--values 2,4` and `--workloads live-heap,splay-2k` pick a subset. A full run of the default config takes a few minutes per round.
 
+## Backends and the barrier
+
+A variant's `backend` is `vm` (the default), `native` or `wasm`. Build what each
+needs first:
+
+```sh
+cargo build --release -p baml_cli -p baml_pack_host        # all; vm
+cargo build --release -p bex2_runtime --features entry     # native
+./scripts/build-wasm-libs.sh                               # wasm, run with node
+python3 tools/gcbench/gcbench.py run --config tools/gcbench/configs/backends.toml
+```
+
+A native row links `target/release/libbex2_runtime.a` next to its `baml_cli`,
+and a wasm row `target/wasm32-unknown-unknown/wasm-runtime/libbex2_wasm_runtime.a`,
+when there is one (`runtime_lib` overrides it; otherwise `baml-cli` finds a
+toolchain's). The runtime archive's hash is part of the cache key; the std
+archives beside it are not, so remove the cache after rebuilding only those. `build_args` passes extra arguments to
+`baml-cli build`, and `timed = false` makes a row that is built, verified and
+probed but never timed.
+
+Native and wasm rows also get a "Where pause time goes" table: each
+`[bex2-gc …]` line carries `<phase>_ns=` fields (setup, roots, cards, trace,
+final, sweep, defrag; `GC_PHASES` in `bex2_heap/src/collector.rs`), summed per
+collection kind. `configs/phases.toml` runs only those probes (no timing), in
+a few minutes.
+
+Native collections run on several threads: by default up to 8, capped at the
+performance cores (on macOS and Linux; a CPU with efficiency cores runs GC
+threads slower there) and at the scheduler's worker count (`BAML_WORKERS=1`
+means one thread). `BAML_GC_THREADS=N` overrides that (native only; `1` means the serial
+collector), and the stats line ends in `threads=<used> objs=<survivor
+objects> idle_ns=<time workers waited for work, summed>`. A Minor collection
+starts serial and hands the rest of its work to the threads once it has copied
+`PAR_MINOR_HANDOFF_OBJECTS`; one that follows a Minor that kept that many, or
+one with many dirty cards (`PAR_MINOR_MIN_DIRTY_CARDS`, counted first), runs
+on the threads from the start, and a Major collection does when old live bytes
+reach `PAR_MAJOR_MIN_OLD_BYTES` (all in `collector.rs`). Each uses as many
+threads as its expected work justifies (`sized_workers`), and an idle thread
+sleeps after a few microseconds. `BAML_GC_PAR_ALWAYS=1` runs every collection
+on all the threads (with `BAML_GC_THREADS=1`, the parallel code on the
+collecting thread alone). `configs/parallel.toml` compares serial with 1, 2, 4
+and 8 threads and the default.
+
+`configs/barrier.toml` measures the write barrier. Two hidden build flags exist
+for it: `--card-mark unconditional` (native only; the default there reads the
+card and stores only if it is clean) and `--count-barriers`, which makes
+compiled code count barriers and clean cards. Counting slows the program, so
+those rows are probe-only; their counts appear in the latency table. They cover
+compiled code only, not stores the runtime makes itself.
+
+`tools/gcbench/workloads/latency/` holds workloads for latency: a large heap
+shared by 16 tasks, young objects stored into old ones, and a non-allocating
+loop beside allocating tasks (time to safepoint).
+
 ## Compare two builds
 
 Build `baml-cli` and `baml-pack-host` in both checkouts, then point
@@ -51,11 +109,12 @@ GCBENCH_BASE=../other-checkout/baml_language \
 A variant names its `baml_cli` (and, optionally, its `pack_host`). Relative paths
 are relative to `baml_language/`. `${VAR}` and `~` are expanded. The keys are
 described at the top of `variants.toml`. A variant can also bake settings in at
-pack time with `pack_toml`, for example `"[pack.gc]\ngrowth = 2"`.
+build time with `pack_toml`, for example `"[build.gc]\ngrowth = 2"`.
 
 ## What a run does
 
-Each workload from `tools/speedtest/workloads/` is packed twice per build: one
+Each workload from `tools/speedtest/workloads/` (or `tools/gcbench/workloads/`)
+is built twice per row: one
 program calls it once (cold), the other N times (steady; `iters_override` in the
 config). Every result is folded into an accumulator, so no call can be optimised
 away, and the program prints the first result and the accumulator.
@@ -70,11 +129,15 @@ away, and the program prints the first result and the accumulator.
   and, in brackets, the median.
 - **Steady** cost per iteration is (cost(N) − cost(1)) / (N − 1). **Cold** is the
   1-iteration program: process start, setup and one call.
-- **GC probe.** `build` runs each program once more, untimed, with telemetry on.
-  The VM records every collection as a `baml.gc` span, and
-  `baml-cli local recordings query` reads the spans back: the number of
-  collections and each pause. The collection at shutdown is left out.
-  `--no-gc-probe` skips the probe.
+- **GC probe.** `build` runs each program once more, untimed. On the VM,
+  telemetry is on: every collection is a `baml.gc` span, and
+  `baml-cli local recordings query` reads the spans back. A span starts once
+  every VM has parked; its `park_wait_ns` is the wait before that. The
+  collection at shutdown is left out. On native and wasm, `BAML_GC_STATS=1`
+  makes the runtime print a line per collection and a summary at exit. Either
+  way a pause runs from the request until the world resumes, so it includes
+  the time to safepoint. The timed runs have stats off unless a variant's `env`
+  sets them. `--no-gc-probe` skips the probe.
 - **Environment.** Inherited `BAML_GC_*`, `BAML_TELEMETRY`, `MALLOC_*`,
   `GLIBC_TUNABLES` and every swept variable are dropped. Only a variant sets
   them. Each run gets a fresh, empty `BAML_HOME`, whatever the variant says.
@@ -85,6 +148,10 @@ away, and the program prints the first result and the accumulator.
   iteration, peak memory of the N-iteration run, page faults of the cold run,
   collections per iteration, the longest and 99th-percentile pause, the share of
   time spent in pauses, and failed runs.
+- **Latency, per workload.** From the probe of the N-iteration program: p50, p99
+  and longest pause, p99 and longest time to safepoint, minimum mutator
+  utilisation (the worst share of any 1, 10 or 100 ms window left to the
+  program), minor and major collections, and barrier counts.
 - **Per swept variable.** Two tables, steady CPU and peak memory. Each has one
   line per value: the geometric mean over the workloads, then each workload.
   Every number is relative to the baseline (or to the variant's `relative_to`),

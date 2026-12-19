@@ -157,6 +157,8 @@ pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
         profile: RuntimeProfile::Release,
         emit_clif: false,
         emit_disassembly: false,
+        card_mark: None,
+        count_barriers: false,
     };
 
     match baml_cranelift::compile_dynamic_scion(

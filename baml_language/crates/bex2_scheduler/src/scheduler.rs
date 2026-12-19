@@ -862,6 +862,12 @@ impl BexScheduler {
     /// Creates a [`BexScheduler`] with an explicit maximum `OSWorker` count (`1..=64`).
     pub fn with_worker_count(runtime: Arc<Runtime>, max_workers: usize) -> Arc<Self> {
         let max_workers = backend::normalize_worker_count(max_workers);
+        // The GC runs while the workers are stopped and borrows their CPUs,
+        // so by default it uses no more threads than they do.
+        if std::env::var_os("BAML_GC_THREADS").is_none() {
+            let heap = &runtime.heap;
+            heap.set_gc_threads(heap.gc_threads().min(max_workers));
+        }
         let migrate_stress = backend::detect_migrate_stress();
         let workers = (0..max_workers).map(WorkerSlot::new).collect();
         let wake_gate = SchedulerWakeGate::new_unlinked();
@@ -3057,7 +3063,9 @@ impl BexScheduler {
     }
 
     /// `PARK_OP_COLLECT_GARBAGE`: forces a full Major GC and waits until `run_finalizer_queue`
-    /// completes every finalizer revived by (or prior to) that cycle.
+    /// completes every finalizer revived by (or prior to) that cycle. It does not wait for the
+    /// `Drop` of dead Rust objects (`Heap::user_drops`): one could wait for a lock that the
+    /// caller's own Rust frames hold.
     fn handle_collect_garbage(
         &self,
         slot: usize,
@@ -3071,7 +3079,6 @@ impl BexScheduler {
         t.park_arg = 0;
 
         force_major_gc(worker);
-        worker.in_native(|| self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.

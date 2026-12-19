@@ -30,22 +30,23 @@ use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, CardMark, ENUM_VARIANT_INDEX_OFFSET,
+    FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET,
+    HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
     HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
     HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
     INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
     LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
     OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
-    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
-    RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
-    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_BARRIER_COUNTS_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
@@ -180,6 +181,13 @@ pub(crate) struct LoweredFunction {
     pub(crate) known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
 }
 
+/// How the write barrier is emitted (see [`crate::CompileOptions`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Barriers {
+    pub(crate) card_mark: CardMark,
+    pub(crate) count: bool,
+}
+
 /// Lowers one reachable MIR function (or flattened lambda) into a finalized
 /// Cranelift [`ir::Function`].
 pub(crate) fn lower_mir_function(
@@ -188,6 +196,7 @@ pub(crate) fn lower_mir_function(
     symbols: &CompiledSymbols,
     spec: &CompiledFuncSpec,
     profile: RuntimeProfile,
+    barriers: Barriers,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<LoweredFunction, UnsupportedMir> {
@@ -207,6 +216,7 @@ pub(crate) fn lower_mir_function(
         spec,
         body,
         profile,
+        barriers,
         builder: &mut builder,
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
@@ -325,15 +335,15 @@ enum LocalVar {
 ///   payload with [`crate::gc_verify::verify_gc_safepoints`].
 mod gc_guard {
     use super::{
-        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called,
-        FreshNurseryPtr, FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET,
+        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, Barriers, CARD_SHIFT,
+        Called, CardMark, FreshNurseryPtr, FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET,
         HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE,
         HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
         HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
-        LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK,
-        TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
-        off, trampoline_sig, types,
+        LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_BARRIER_COUNTS_OFFSET,
+        OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet,
+        RuntimeCallSpec, TYPE_ID_MASK, TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET,
+        VALUE_SIZE, Variable, imm, ir, off, trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -781,11 +791,12 @@ mod gc_guard {
     /// expose `FuncLowerer` or any allocating/safepoint call methods.
     pub(super) struct NoSafepoint<'a, 'b> {
         builder: &'b mut FunctionBuilder<'a>,
+        barriers: Barriers,
     }
 
     impl<'a, 'b> NoSafepoint<'a, 'b> {
-        pub(super) fn new(builder: &'b mut FunctionBuilder<'a>) -> Self {
-            Self { builder }
+        pub(super) fn new(builder: &'b mut FunctionBuilder<'a>, barriers: Barriers) -> Self {
+            Self { builder, barriers }
         }
 
         pub(super) fn unpack_val(&mut self, val: GcVal) -> (ir::Value, ir::Value) {
@@ -880,6 +891,21 @@ mod gc_guard {
                     .load(types::I64, mem, m, off(OS_WORKER_CARD_TABLE_BIAS_OFFSET));
             let card_idx = self.builder.ins().ushr_imm_s(slot_addr, imm(CARD_SHIFT));
             let card_ptr = self.builder.ins().iadd(ct_bias, card_idx);
+            let counts = self.barriers.count.then(|| {
+                let counts = self.builder.ins().load(
+                    types::I64,
+                    mem,
+                    m,
+                    off(OS_WORKER_BARRIER_COUNTS_OFFSET),
+                );
+                self.count_barrier(counts, 0);
+                counts
+            });
+            if self.barriers.card_mark == CardMark::Unconditional && counts.is_none() {
+                let zero = self.builder.ins().iconst(types::I8, 0);
+                self.builder.ins().store(mem, zero, card_ptr, 0);
+                return;
+            }
             let cur = self.builder.ins().load(types::I8, mem, card_ptr, 0);
             let is_dirty = self.builder.ins().icmp_imm_s(IntCC::Equal, cur, 0);
 
@@ -893,9 +919,31 @@ mod gc_guard {
             self.builder.switch_to_block(dirty_bb);
             let zero = self.builder.ins().iconst(types::I8, 0);
             self.builder.ins().store(mem, zero, card_ptr, 0);
+            if let Some(counts) = counts {
+                self.count_barrier(counts, 8);
+            }
             self.builder.ins().jump(done_bb, &[]);
 
             self.builder.switch_to_block(done_bb);
+            if self.barriers.card_mark == CardMark::Unconditional {
+                // Counting reads the card to tell clean from dirty; still store
+                // unconditionally so the stores match the uncounted build.
+                let zero = self.builder.ins().iconst(types::I8, 0);
+                self.builder.ins().store(mem, zero, card_ptr, 0);
+            }
+        }
+
+        /// Adds one to the shared `u64` counter at `counts + offset`.
+        fn count_barrier(&mut self, counts: ir::Value, offset: i32) {
+            let addr = self.value_addr(counts, offset);
+            let one = self.builder.ins().iconst(types::I64, 1);
+            self.builder.ins().atomic_rmw(
+                types::I64,
+                MemFlagsData::trusted(),
+                ir::AtomicRmwOp::Add,
+                addr,
+                one,
+            );
         }
 
         /// The type id (`TYPE_ID_MASK` bits) of a `Value` header.
@@ -1139,6 +1187,7 @@ struct FuncLowerer<'a, 'b> {
     spec: &'a CompiledFuncSpec,
     body: &'a MirFunctionBody,
     profile: RuntimeProfile,
+    barriers: Barriers,
     builder: &'b mut FunctionBuilder<'a>,
 
     closure_var: Option<Variable>,
@@ -1417,7 +1466,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// `FuncLowerer` inside `f`.
     #[inline]
     fn no_safepoint<R>(&mut self, f: impl FnOnce(&mut NoSafepoint<'a, '_>) -> R) -> R {
-        let mut guard = NoSafepoint::new(self.builder);
+        let mut guard = NoSafepoint::new(self.builder, self.barriers);
         f(&mut guard)
     }
 

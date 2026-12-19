@@ -37,6 +37,8 @@ baml fmt
   <paths>
 baml test
   --all [default: false]
+  --card-mark <MODE> (hidden)
+  --count-barriers [default: false] (hidden)
   --fail-fast <MODE>
   --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
   --incremental [default: false] (hidden)
@@ -62,7 +64,9 @@ baml test
   -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
+  --card-mark <MODE> (hidden)
   --context <SOURCE> [env: BAML_CONTEXT]
+  --count-barriers [default: false] (hidden)
   --file <PATH>
   --hot [default: false]
   --include-generated [default: false]
@@ -84,6 +88,8 @@ baml run
   <target>
   <target_args>
 baml build
+  --card-mark <MODE> (hidden)
+  --count-barriers [default: false] (hidden)
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>

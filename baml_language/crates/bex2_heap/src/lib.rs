@@ -19,6 +19,7 @@ pub mod immix;
 pub mod large_object_space;
 pub mod layout;
 pub mod package_arena;
+mod par;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;
@@ -28,7 +29,10 @@ pub mod va_arena;
 
 pub use addr::{AddrRange, HeapAddr, HeapRegion};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
-pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
+pub use clock::{
+    BARRIER_COUNTS, GcStatsSinkFn, MonotonicClockFn, monotonic_ns, set_gc_stats_sink,
+    set_monotonic_clock,
+};
 pub use collector::{
     CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
     PendingEntombs, RootVisitor, StopTheWorldRoots, UserDrops, collect_stop_the_world,
@@ -73,10 +77,10 @@ pub use package_arena::{
 };
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{
-    CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
-    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader, NativeGuard,
-    OnFinalizersEnqueuedFn, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE,
+    CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_BARRIER_COUNTS_OFFSET,
+    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET,
+    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader,
+    NativeGuard, OnFinalizersEnqueuedFn, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE,
     SAFEPOINT_IN_NATIVE, SAFEPOINT_RUNNING, SAFEPOINT_STW_HOLD, SafepointCoordinator,
 };
 pub use sentinels::Sentinels;

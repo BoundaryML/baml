@@ -46,6 +46,7 @@ impl GcTelemetry {
         heap: &bex_heap::BexHeap,
         stats: &bex_heap::GcStats,
         reason: &'static str,
+        park_wait: std::time::Duration,
     ) {
         use btel_types::{
             FunctionMetadata, RuntimeFunctionKind, RuntimeFunctionOrigin,
@@ -107,6 +108,11 @@ impl GcTelemetry {
             ("promoted_to_gen1", 0),
             ("promoted_to_gen2", stats.live_count),
             ("live_payload_bytes", stats.live_payload_bytes),
+            // Before the span starts: asking every VM to park until all had.
+            (
+                "park_wait_ns",
+                usize::try_from(park_wait.as_nanos()).unwrap_or(usize::MAX),
+            ),
         ] {
             if let Ok(value) = i64::try_from(count) {
                 patch

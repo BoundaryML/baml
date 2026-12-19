@@ -12,8 +12,8 @@ use baml_native_plan::{
     safepoint::analyze_safepoint_points,
 };
 use bex2_abi::{
-    OS_WORKER_FUEL_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_STATUS_OFFSET,
-    OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
+    OS_WORKER_BARRIER_COUNTS_OFFSET, OS_WORKER_FUEL_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_STATUS_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
 };
 use bex2_heap_types::TruncatedTypeTag;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -396,8 +396,37 @@ impl FnCx<'_, '_> {
         self.i32c(super::i32_of(bex2_abi::CARD_SHIFT));
         self.i(I::I32ShrU);
         self.i(I::I32Add);
+        if self.m.options.count_barriers {
+            let card = self.pop_i32();
+            self.count_barrier(card);
+            self.get(card);
+        }
         self.i32c(0);
         self.i(I::I32Store8(mem(0, 0)));
+    }
+
+    /// Adds one to `barrier_counts[0]` (executed) and, when the card at `card`
+    /// is still clean (non-zero), to `barrier_counts[1]` (clean->dirty).
+    fn count_barrier(&mut self, card: LocalId) {
+        self.worker();
+        self.i(I::I32Load(mem(u32_of(OS_WORKER_BARRIER_COUNTS_OFFSET), 2)));
+        let counts = self.pop_i32();
+        self.get(counts);
+        self.get(counts);
+        self.i(I::I64Load(mem(0, 3)));
+        self.i64c(1);
+        self.i(I::I64Add);
+        self.i(I::I64Store(mem(0, 3)));
+        self.get(counts);
+        self.get(counts);
+        self.i(I::I64Load(mem(8, 3)));
+        self.get(card);
+        self.i(I::I32Load8U(mem(0, 0)));
+        self.i32c(0);
+        self.i(I::I32Ne);
+        self.i(I::I64ExtendI32U);
+        self.i(I::I64Add);
+        self.i(I::I64Store(mem(8, 3)));
     }
 
     pub(crate) fn store_val_plain(&mut self, base: LocalId, off: u32, v: ValueLocal) {

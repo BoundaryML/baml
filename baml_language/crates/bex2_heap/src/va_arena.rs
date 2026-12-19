@@ -770,6 +770,14 @@ mod platform {
             addr.offset_from(self.range.base) >> IMMIX_BLOCK_SHIFT
         }
 
+        /// Committed ranges with the index of each one's first block.
+        pub fn index_ranges(&self, committed_blocks: usize) -> Vec<(AddrRange, usize)> {
+            vec![(
+                AddrRange::new(self.range.base, self.committed_end(committed_blocks)),
+                0,
+            )]
+        }
+
         pub fn commit_chunk(
             &mut self,
             va: &HeapVaLayout,
@@ -1177,6 +1185,11 @@ mod platform {
                 .find(|(r, _)| r.range().contains(addr))
                 .expect("Old-Gen address outside any wasm Immix chunk");
             first_idx + (addr.offset_from(HeapAddr::new(r.base)) >> IMMIX_BLOCK_SHIFT)
+        }
+
+        /// Committed ranges with the index of each one's first block.
+        pub fn index_ranges(&self, _committed_blocks: usize) -> Vec<(AddrRange, usize)> {
+            self.chunks.iter().map(|(r, i)| (r.range(), *i)).collect()
         }
 
         pub fn commit_chunk(

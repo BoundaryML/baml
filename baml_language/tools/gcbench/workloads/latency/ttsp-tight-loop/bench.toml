@@ -1,0 +1,3 @@
+name = "ttsp tight loop"
+description = "one task in a 30M-step non-allocating loop beside four allocating tasks"
+expect = "340307"

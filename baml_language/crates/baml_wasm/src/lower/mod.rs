@@ -62,6 +62,12 @@ pub struct CompileOptions {
     pub emit_names: bool,
     pub preemption_polls: bool,
     pub export_functions: bool,
+    /// The write barrier's card mark. Only `Unconditional` (the default, also
+    /// for `None`) is supported: a block's instructions cannot branch.
+    pub card_mark: Option<bex2_abi::CardMark>,
+    /// Count barrier executions into the worker's `barrier_counts` (slower;
+    /// for measurement builds only).
+    pub count_barriers: bool,
 }
 
 impl Default for CompileOptions {
@@ -72,6 +78,8 @@ impl Default for CompileOptions {
             emit_names: true,
             preemption_polls: true,
             export_functions: false,
+            card_mark: None,
+            count_barriers: false,
         }
     }
 }
@@ -552,6 +560,11 @@ fn compile_impl(
     options: &CompileOptions,
     target: &Target,
 ) -> Result<WasmObject, CompileError> {
+    if options.card_mark == Some(bex2_abi::CardMark::Conditional) {
+        return Err(CompileError::Module(
+            "the wasm backend only emits an unconditional card mark".into(),
+        ));
+    }
     if let OutputMode::Dynamic(bases) = mode {
         if bases.table_base == 0 {
             return Err(CompileError::Emit(EmitError::Module(

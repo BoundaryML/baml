@@ -1,0 +1,3 @@
+name = "streams large heap"
+description = "16 spawned tasks, each keeping 8,000 records live while making 40,000 short-lived summaries"
+expect = "508166475"

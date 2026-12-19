@@ -16,10 +16,11 @@
 
 use std::{
     ffi::c_void,
+    fmt::Write as _,
     ptr::{self, NonNull},
     sync::{
-        Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -34,26 +35,26 @@ use bex2_heap_types::{
     ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
 
+use crate::large_object_space::LargeObjectEntry;
 #[cfg(feature = "gc_verifier")]
 use crate::large_object_space::LargeObjectSpace;
 use crate::{
     card_table::CARD_SIZE,
     heap::{Heap, is_noscan_layout},
-    immix::{BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SIZE},
+    immix::{
+        BlockIndexer, BlockState, DEFRAG_BUDGET_BYTES, DEFRAG_LIVE_THRESHOLD, IMMIX_BLOCK_SIZE,
+        ImmixBlockMeta, LabTail, PromotionLab,
+    },
     layout::{
         ARRAY_STORAGE_DATA_OFFSET, INSTANCE_SLOTS_OFFSET, MAP_ENTRIES_RECORDS_OFFSET,
         TUPLE_DATA_OFFSET, VALUE_ALIGN, WORD_SIZE, prefix_mut,
     },
+    par::{Deferred, Grey},
     proofs::StwGuard,
     stack_maps::{AnchorSegment, ROOT_IS_VALUE, STACK_MAP_VALUE, StackMaps},
 };
 
 const _: () = assert!(std::mem::size_of::<Option<ThinPtr<Object>>>() == WORD_SIZE);
-
-fn gc_stats_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
-}
 
 /// Requested Stop-The-World collection scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +164,10 @@ impl DeferredDrop {
 }
 
 /// Dead structs of users, whose `Drop` runs between two turns of a task. Then no
-/// function on that thread can hold a lock that it waits for.
+/// function on that thread can hold a lock that it waits for. Nothing waits for
+/// them, not even `collect_garbage`: a `Drop` that waits for a lock held by a
+/// suspended task only finishes if another worker runs that task, so with one
+/// worker (or on wasm) it hangs the program.
 #[derive(Default)]
 pub struct UserDrops {
     waiting: Mutex<Vec<DeferredDrop>>,
@@ -191,11 +195,6 @@ impl UserDrops {
         if let Ok(turn) = self.running.try_lock() {
             self.run_all(&turn);
         }
-    }
-
-    /// Runs them, and waits for those that another worker runs.
-    pub fn finish(&self) {
-        self.run_all(&self.running.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
     fn run_all(&self, _turn: &MutexGuard<'_, ()>) {
@@ -336,6 +335,46 @@ impl PendingEntombs {
     }
 }
 
+/// The parts of a collection timed separately, in `[bex2-gc …]` line order.
+pub const GC_PHASES: [&str; 7] = [
+    "setup", "roots", "cards", "trace", "final", "sweep", "defrag",
+];
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Setup,
+    Roots,
+    Cards,
+    Trace,
+    Final,
+    Sweep,
+    Defrag,
+}
+
+/// Charges the time between two laps to a [`Phase`] of a [`CollectOutcome`].
+struct PhaseClock {
+    clock: crate::clock::CapturedClock,
+    last: Option<u64>,
+}
+
+impl PhaseClock {
+    fn start() -> Self {
+        let clock = crate::clock::capture_clock();
+        Self {
+            clock,
+            last: clock.now(),
+        }
+    }
+
+    fn lap(&mut self, outcome: &mut CollectOutcome, phase: Phase) {
+        let now = self.clock.now();
+        if let (Some(last), Some(now)) = (self.last, now) {
+            outcome.phase_ns[phase as usize] += now.saturating_sub(last);
+        }
+        self.last = now;
+    }
+}
+
 /// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
@@ -347,11 +386,19 @@ pub struct CollectOutcome {
     pub old_committed_bytes: usize,
     pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
+    /// Objects a Minor collection copied or promoted; 0 for a Major one.
+    pub survivor_objects: usize,
     pub defrag_blocks_evacuated: usize,
     /// `true` when Minor GC kept aged Nursery survivors in `to-space` because
     /// Old-Gen had no remaining budget before sweeping dead LOS/Old-Gen chunks.
     deferred_promotion: bool,
     pub pause_ns: u64,
+    /// Time per [`GC_PHASES`] entry; a minor collection escalated to a major adds both.
+    pub phase_ns: [u64; GC_PHASES.len()],
+    /// Most workers a parallel phase of this collection used; 0 if it ran serially.
+    pub gc_threads_used: usize,
+    /// Time parallel workers spent waiting for work, summed over workers.
+    pub gc_idle_ns: u64,
     /// Optional preformatted `BAML_GC_STATS=1` line printed strictly **post-STW**
     /// (inside `in_native`) so `Stderr::lock()` can never deadlock stopped peers.
     pub stats_line: Option<String>,
@@ -368,13 +415,11 @@ impl CollectOutcome {
         }
     }
 
-    /// Prints and consumes the formatted `BAML_GC_STATS=1` summary line outside STW.
+    /// Emits and consumes the formatted stats line outside STW (see
+    /// [`crate::set_gc_stats_sink`]).
     pub fn print_stats_line(&mut self) {
         if let Some(line) = self.stats_line.take() {
-            #[allow(clippy::print_stderr)]
-            {
-                eprintln!("{line}");
-            }
+            crate::clock::emit_gc_stats(&line);
         }
     }
 }
@@ -434,6 +479,8 @@ pub fn collect_stop_the_world_with_mode(
 ) -> CollectOutcome {
     let clock = crate::clock::capture_clock();
     let t0 = clock.now();
+    let cpu0 = crate::clock::gc_stats_enabled()
+        .then(|| crate::par::thread_cpu_ns() + crate::par::helper_cpu_ns());
 
     let mut outcome = match mode {
         GcMode::Minor => {
@@ -457,9 +504,13 @@ pub fn collect_stop_the_world_with_mode(
                 old_committed_bytes: 0,
                 large_object_live_bytes: 0,
                 dirty_cards_scanned: 0,
+                survivor_objects: 0,
                 defrag_blocks_evacuated: 0,
                 deferred_promotion: false,
                 pause_ns: 0,
+                phase_ns: [0; GC_PHASES.len()],
+                gc_threads_used: 0,
+                gc_idle_ns: 0,
                 stats_line: None,
             };
             collect_major_stw(heap, stw, roots, needed, empty)
@@ -472,7 +523,7 @@ pub fn collect_stop_the_world_with_mode(
     };
     outcome.pause_ns = pause_ns;
 
-    if gc_stats_enabled() {
+    if crate::clock::gc_stats_enabled() {
         let kind = if outcome.is_major { "MAJOR" } else { "minor" };
         let gc_num = heap.collections();
         let dead_drop = outcome.freed_droppable_count();
@@ -491,6 +542,21 @@ pub fn collect_stop_the_world_with_mode(
                 ext_live as f64 / 1_048_576.0,
                 pause_ns as f64 / 1_000_000.0,
             ));
+        }
+        if let Some(line) = &mut outcome.stats_line {
+            for (name, ns) in GC_PHASES.iter().zip(outcome.phase_ns) {
+                let _ = write!(line, " {name}_ns={ns}");
+            }
+            let _ = write!(
+                line,
+                " threads={} objs={} idle_ns={} cpu_ns={}",
+                outcome.gc_threads_used,
+                outcome.survivor_objects,
+                outcome.gc_idle_ns,
+                cpu0.map_or(0, |c| {
+                    (crate::par::thread_cpu_ns() + crate::par::helper_cpu_ns()).saturating_sub(c)
+                })
+            );
         }
     }
 
@@ -1096,6 +1162,8 @@ struct MinorCopier<'a> {
     to_end: usize,
     to_alloc: usize,
     promoted_bytes: usize,
+    /// Objects copied or promoted.
+    objects: usize,
     deferred_promotion: bool,
     promoted_scan_queue: Vec<usize>,
 }
@@ -1166,6 +1234,7 @@ impl MinorCopier<'_> {
             dst
         };
 
+        self.objects += 1;
         unsafe {
             ptr::copy_nonoverlapping(old_addr as *const u8, new_addr as *mut u8, size);
             let new_obj = ThinPtr::<Object>::from_addr(NonNull::new_unchecked(new_addr as *mut ()));
@@ -1218,11 +1287,15 @@ impl MinorCopier<'_> {
 
     /// Drains BOTH `nursery_to` (Cheney BFS) and `promoted_scan_queue` (newly
     /// promoted Old-Gen objects whose child slots may point back into `nursery_to`,
-    /// dirtying those cards automatically!).
-    unsafe fn drain_queues(&mut self, nursery_scan_ptr: &mut usize) {
+    /// dirtying those cards automatically!). Stops early, returning `true`,
+    /// once `handoff_at` objects have been copied and work is left.
+    unsafe fn drain_queues(&mut self, nursery_scan_ptr: &mut usize, handoff_at: usize) -> bool {
         loop {
             let mut did_work = false;
             while *nursery_scan_ptr < self.to_alloc {
+                if self.objects >= handoff_at {
+                    return true;
+                }
                 did_work = true;
                 let cur = *nursery_scan_ptr;
                 let size = unsafe {
@@ -1239,6 +1312,10 @@ impl MinorCopier<'_> {
                 *nursery_scan_ptr += size;
             }
             while let Some(old_obj) = self.promoted_scan_queue.pop() {
+                if self.objects >= handoff_at {
+                    self.promoted_scan_queue.push(old_obj);
+                    return true;
+                }
                 did_work = true;
                 let cards = &self.heap.cards;
                 let stw = self.stw;
@@ -1264,7 +1341,7 @@ impl MinorCopier<'_> {
                 }
             }
             if !did_work {
-                break;
+                return false;
             }
         }
     }
@@ -1296,6 +1373,7 @@ fn collect_minor_stw(
     roots: &StopTheWorldRoots<'_>,
     needed: usize,
 ) -> CollectOutcome {
+    let mut phases = PhaseClock::start();
     #[cfg(feature = "gc_verifier")]
     verify_card_table_before_minor(heap, stw);
 
@@ -1309,9 +1387,13 @@ fn collect_minor_stw(
         old_committed_bytes: 0,
         large_object_live_bytes: 0,
         dirty_cards_scanned: 0,
+        survivor_objects: 0,
         defrag_blocks_evacuated: 0,
         deferred_promotion: false,
         pause_ns: 0,
+        phase_ns: [0; GC_PHASES.len()],
+        gc_threads_used: 0,
+        gc_idle_ns: 0,
         stats_line: None,
     };
 
@@ -1334,6 +1416,54 @@ fn collect_minor_stw(
         )
     };
 
+    // A Minor collection starts serial and hands the rest of its work to the
+    // pool once it has copied `PAR_MINOR_HANDOFF_OBJECTS`. It runs in
+    // parallel from the start (cards included: card scanning cannot change
+    // hands midway) after a Minor collection that kept that many objects, with
+    // many dirty cards, or under `par_always`. A wrong guess costs a small
+    // collection the pool's wake-up; a big one that follows a small one still
+    // hands off. Either way the thread count follows the expected work
+    // (`sized_workers`).
+    let max_workers = phase_workers(heap, true);
+    let last_objects = heap.spaces_mut(stw).last_minor_survivor_objects;
+    let workers = if max_workers == 0 || heap.par_always() {
+        max_workers
+    } else {
+        let mut want = 0;
+        if last_objects >= PAR_MINOR_HANDOFF_OBJECTS {
+            want = last_objects / PAR_MINOR_OBJECTS_PER_WORKER;
+        }
+        if want < max_workers {
+            let cards = dirty_card_count(heap, stw)
+                .unwrap_or_else(|| heap.spaces_mut(stw).last_minor_dirty_cards);
+            if cards >= PAR_MINOR_MIN_DIRTY_CARDS {
+                want = want.max(cards / PAR_MINOR_CARDS_PER_WORKER);
+            }
+        }
+        if want == 0 {
+            0
+        } else {
+            sized_workers(max_workers, want)
+        }
+    };
+    phases.lap(&mut outcome, Phase::Setup);
+    let par = if workers > 0 {
+        par_minor(
+            heap,
+            stw,
+            roots,
+            from_start,
+            from_end,
+            age_mark,
+            to_start,
+            to_start + to_size,
+            workers,
+            ParStart::Roots,
+        )
+    } else {
+        None
+    };
+
     let mut copier = MinorCopier {
         heap,
         stw,
@@ -1342,72 +1472,133 @@ fn collect_minor_stw(
         age_mark,
         to_start,
         to_end: to_start + to_size,
-        to_alloc: to_start,
-        promoted_bytes: 0,
+        to_alloc: par.as_ref().map_or(to_start, |p| p.to_top),
+        promoted_bytes: par.as_ref().map_or(0, |p| p.promoted_bytes),
+        objects: par.as_ref().map_or(0, |p| p.objects),
         deferred_promotion: false,
         promoted_scan_queue: Vec::new(),
     };
+    let mut nursery_scan_ptr = copier.to_alloc;
+    if let Some(p) = &par {
+        outcome.dirty_cards_scanned = p.dirty_cards_scanned;
+        outcome.gc_threads_used = workers;
+        outcome.gc_idle_ns += p.idle_ns;
+        phases.lap(&mut outcome, Phase::Trace);
+    } else {
+        // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks, FinalizerQueue).
+        walk_all_roots(heap, roots, &mut copier);
+        phases.lap(&mut outcome, Phase::Roots);
 
-    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks, FinalizerQueue).
-    walk_all_roots(heap, roots, &mut copier);
+        // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
+        let mut dirty_cards_scanned = 0usize;
+        {
+            // Snapshot the current committed block count (new blocks committed during promotion
+            // are scanned via `promoted_scan_queue`, not dirty cards).
+            let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
+            for blk_idx in 0..block_count {
+                let (blk_start, is_noscan, state) = {
+                    let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
+                    (blk.start_addr, blk.is_noscan, blk.state)
+                };
+                if is_noscan || matches!(state, BlockState::Free | BlockState::Evacuating) {
+                    continue;
+                }
+                heap.cards.for_each_dirty_card_in(
+                    stw,
+                    blk_start,
+                    blk_start + IMMIX_BLOCK_SIZE,
+                    |card_start| {
+                        dirty_cards_scanned += 1;
+                        let card_end = card_start + CARD_SIZE;
+                        heap.cards.clean_card(stw, card_start);
+                        let mut still_has_young = false;
 
-    // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
-    let mut dirty_cards_scanned = 0usize;
-    {
-        // Snapshot the current committed block count (new blocks committed during promotion
-        // are scanned via `promoted_scan_queue`, not dirty cards).
-        let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
-        for blk_idx in 0..block_count {
-            let (blk_start, is_noscan, state) = {
-                let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
-                (blk.start_addr, blk.is_noscan, blk.state)
-            };
-            if is_noscan || matches!(state, BlockState::Free | BlockState::Evacuating) {
-                continue;
-            }
-            heap.cards.for_each_dirty_card_in(
-                stw,
-                blk_start,
-                blk_start + IMMIX_BLOCK_SIZE,
-                |card_start| {
-                    dirty_cards_scanned += 1;
-                    let card_end = card_start + CARD_SIZE;
-                    heap.cards.clean_card(stw, card_start);
-                    let mut still_has_young = false;
+                        // Collect live object addresses intersecting `[card_start, card_end)`
+                        // using `object_start_bitmap` (0 dead objects touched!).
+                        let mut objs_in_card: [usize; 34] = [0; 34];
+                        let mut count = 0usize;
+                        {
+                            let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
+                            let start_g = (card_start - blk_start) >> 4;
+                            let end_g = (card_end - blk_start) >> 4;
+                            if let Some(prev_g) = blk.find_object_start_le(start_g) {
+                                let prev_addr = blk_start + (prev_g << 4);
+                                let prev_size = unsafe { object_byte_size(prev_addr) };
+                                if prev_addr + prev_size > card_start {
+                                    objs_in_card[count] = prev_addr;
+                                    count += 1;
+                                }
+                            }
+                            let scan_from = if count > 0 && objs_in_card[0] == card_start {
+                                start_g + 1
+                            } else {
+                                start_g
+                            };
+                            blk.for_each_object_start_in_granules(scan_from, end_g, |addr| {
+                                if count < objs_in_card.len() {
+                                    objs_in_card[count] = addr;
+                                    count += 1;
+                                }
+                            });
+                        }
 
-                    // Collect live object addresses intersecting `[card_start, card_end)`
-                    // using `object_start_bitmap` (0 dead objects touched!).
-                    let mut objs_in_card: [usize; 34] = [0; 34];
-                    let mut count = 0usize;
-                    {
-                        let blk = &unsafe { &*heap.spaces.get() }.immix.blocks[blk_idx];
-                        let start_g = (card_start - blk_start) >> 4;
-                        let end_g = (card_end - blk_start) >> 4;
-                        if let Some(prev_g) = blk.find_object_start_le(start_g) {
-                            let prev_addr = blk_start + (prev_g << 4);
-                            let prev_size = unsafe { object_byte_size(prev_addr) };
-                            if prev_addr + prev_size > card_start {
-                                objs_in_card[count] = prev_addr;
-                                count += 1;
+                        for &obj_addr in &objs_in_card[..count] {
+                            unsafe {
+                                scan_object_slots(obj_addr, card_start, card_end, true, |slot| {
+                                    match slot {
+                                        SlotRef::Word(w) => {
+                                            if copier.forward_word(w) {
+                                                still_has_young = true;
+                                            }
+                                        }
+                                        SlotRef::Value(v) => {
+                                            if copier.forward_value(
+                                                v,
+                                                false,
+                                                "minor_dirty_card_old",
+                                                Some(obj_addr),
+                                            ) {
+                                                still_has_young = true;
+                                            }
+                                        }
+                                    }
+                                });
                             }
                         }
-                        let scan_from = if count > 0 && objs_in_card[0] == card_start {
-                            start_g + 1
-                        } else {
-                            start_g
-                        };
-                        blk.for_each_object_start_in_granules(scan_from, end_g, |addr| {
-                            if count < objs_in_card.len() {
-                                objs_in_card[count] = addr;
-                                count += 1;
-                            }
-                        });
-                    }
 
-                    for &obj_addr in &objs_in_card[..count] {
+                        if still_has_young {
+                            heap.cards.mark_card_dirty_stw(stw, card_start);
+                        }
+                    },
+                );
+            }
+
+            // Scan dirty cards in live non-`noscan` LOS objects!
+            let large_object_ranges: Vec<(usize, usize)> = {
+                let los = heap.large_object_space.lock().unwrap();
+                los.objects
+                    .values()
+                    .filter(|e| !e.is_noscan)
+                    .map(|e| (e.start, e.obj_size))
+                    .collect()
+            };
+            for (large_object_start, large_object_size) in large_object_ranges {
+                heap.cards.for_each_dirty_card_in(
+                    stw,
+                    large_object_start,
+                    large_object_start + large_object_size,
+                    |card_start| {
+                        dirty_cards_scanned += 1;
+                        let card_end = card_start + CARD_SIZE;
+                        heap.cards.clean_card(stw, card_start);
+                        let mut still_has_young = false;
                         unsafe {
-                            scan_object_slots(obj_addr, card_start, card_end, true, |slot| {
-                                match slot {
+                            scan_object_slots(
+                                large_object_start,
+                                card_start,
+                                card_end,
+                                true,
+                                |slot| match slot {
                                     SlotRef::Word(w) => {
                                         if copier.forward_word(w) {
                                             still_has_young = true;
@@ -1417,98 +1608,113 @@ fn collect_minor_stw(
                                         if copier.forward_value(
                                             v,
                                             false,
-                                            "minor_dirty_card_old",
-                                            Some(obj_addr),
+                                            "minor_dirty_card_los",
+                                            Some(large_object_start),
                                         ) {
                                             still_has_young = true;
                                         }
                                     }
-                                }
-                            });
+                                },
+                            );
                         }
-                    }
-
-                    if still_has_young {
-                        heap.cards.mark_card_dirty_stw(stw, card_start);
-                    }
-                },
-            );
+                        if still_has_young {
+                            heap.cards.mark_card_dirty_stw(stw, card_start);
+                        }
+                    },
+                );
+            }
         }
 
-        // Scan dirty cards in live non-`noscan` LOS objects!
-        let large_object_ranges: Vec<(usize, usize)> = {
-            let los = heap.large_object_space.lock().unwrap();
-            los.objects
-                .values()
-                .filter(|e| !e.is_noscan)
-                .map(|e| (e.start, e.obj_size))
-                .collect()
+        // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
+        //     (works on both scheduled and standalone workers without a scheduler).
+        {
+            let mut dirty = heap
+                .dirty_traced_payloads
+                .try_lock()
+                .expect("STW GC: dirty_traced_payloads held across safepoint");
+            dirty.retain(|weak| {
+                let Some(payload) = weak.upgrade() else {
+                    return false;
+                };
+                // SAFETY: STW GC holds exclusive world ownership.
+                unsafe { payload.visit_roots(&mut copier) };
+                let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
+                let next_count =
+                    (prev & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK).saturating_sub(1);
+                payload.gc_nursery_dirty().store(
+                    (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) | next_count,
+                    Ordering::Relaxed,
+                );
+                next_count > 0
+            });
+        }
+
+        phases.lap(&mut outcome, Phase::Cards);
+        // 3. Drain Cheney BFS & newly promoted Old-Gen objects, handing the
+        // rest to the pool if this turns out to be a big collection.
+        let handoff_at = if max_workers > 0 {
+            PAR_MINOR_HANDOFF_OBJECTS
+        } else {
+            usize::MAX
         };
-        for (large_object_start, large_object_size) in large_object_ranges {
-            heap.cards.for_each_dirty_card_in(
+        if unsafe { copier.drain_queues(&mut nursery_scan_ptr, handoff_at) } {
+            let MinorCopier {
+                to_alloc,
+                mut promoted_bytes,
+                mut objects,
+                deferred_promotion,
+                mut promoted_scan_queue,
+                ..
+            } = copier;
+            // At least what it has copied so far is still to come, as a guess.
+            let workers = sized_workers(
+                max_workers,
+                last_objects.max(objects) / PAR_MINOR_OBJECTS_PER_WORKER,
+            );
+            let par = par_minor(
+                heap,
                 stw,
-                large_object_start,
-                large_object_start + large_object_size,
-                |card_start| {
-                    dirty_cards_scanned += 1;
-                    let card_end = card_start + CARD_SIZE;
-                    heap.cards.clean_card(stw, card_start);
-                    let mut still_has_young = false;
-                    unsafe {
-                        scan_object_slots(large_object_start, card_start, card_end, true, |slot| {
-                            match slot {
-                                SlotRef::Word(w) => {
-                                    if copier.forward_word(w) {
-                                        still_has_young = true;
-                                    }
-                                }
-                                SlotRef::Value(v) => {
-                                    if copier.forward_value(
-                                        v,
-                                        false,
-                                        "minor_dirty_card_los",
-                                        Some(large_object_start),
-                                    ) {
-                                        still_has_young = true;
-                                    }
-                                }
-                            }
-                        });
-                    }
-                    if still_has_young {
-                        heap.cards.mark_card_dirty_stw(stw, card_start);
-                    }
+                roots,
+                from_start,
+                from_end,
+                age_mark,
+                to_start,
+                to_start + to_size,
+                workers,
+                ParStart::Handoff {
+                    to_top: to_alloc,
+                    unscanned: (nursery_scan_ptr, to_alloc),
+                    promoted: &mut promoted_scan_queue,
                 },
             );
-        }
-    }
-
-    // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
-    //     (works on both scheduled and standalone workers without a scheduler).
-    {
-        let mut dirty = heap
-            .dirty_traced_payloads
-            .try_lock()
-            .expect("STW GC: dirty_traced_payloads held across safepoint");
-        dirty.retain(|weak| {
-            let Some(payload) = weak.upgrade() else {
-                return false;
+            let to_alloc = par.as_ref().map_or(to_alloc, |p| {
+                promoted_bytes += p.promoted_bytes;
+                objects += p.objects;
+                outcome.gc_threads_used = workers;
+                outcome.gc_idle_ns += p.idle_ns;
+                nursery_scan_ptr = p.to_top;
+                p.to_top
+            });
+            copier = MinorCopier {
+                heap,
+                stw,
+                from_start,
+                from_end,
+                age_mark,
+                to_start,
+                to_end: to_start + to_size,
+                to_alloc,
+                promoted_bytes,
+                objects,
+                deferred_promotion,
+                promoted_scan_queue,
             };
-            // SAFETY: STW GC holds exclusive world ownership.
-            unsafe { payload.visit_roots(&mut copier) };
-            let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
-            let next_count = (prev & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK).saturating_sub(1);
-            payload.gc_nursery_dirty().store(
-                (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) | next_count,
-                Ordering::Relaxed,
-            );
-            next_count > 0
-        });
+            // Nothing is left after the pool; without a reserve for it, the rest.
+            unsafe { copier.drain_queues(&mut nursery_scan_ptr, usize::MAX) };
+        }
+        phases.lap(&mut outcome, Phase::Trace);
+        outcome.dirty_cards_scanned = dirty_cards_scanned;
     }
-
-    // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
-    let mut nursery_scan_ptr = to_start;
-    unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
 
     // 4. Revive unreachable `young_cleanup_instances` (`old_cleanup_instances` untouched!).
     {
@@ -1561,7 +1767,7 @@ fn collect_minor_stw(
                 .push_stw(copier.stw, inst_ptr, cleanup_method_index);
             outcome.revived_cleanup_count += 1;
         }
-        unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
+        unsafe { copier.drain_queues(&mut nursery_scan_ptr, usize::MAX) };
     }
 
     // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
@@ -1665,8 +1871,10 @@ fn collect_minor_stw(
             .fetch_add(promoted_ext_bytes, Ordering::Relaxed);
     }
 
+    phases.lap(&mut outcome, Phase::Final);
     let young_live = copier.to_alloc.saturating_sub(to_start);
     let promoted_bytes = copier.promoted_bytes;
+    let survivor_objects = copier.objects;
     let deferred_promotion = copier.deferred_promotion;
     let new_age_mark = copier.to_alloc;
     drop(copier);
@@ -1694,6 +1902,8 @@ fn collect_minor_stw(
         spaces.active_slot = to_slot;
         spaces.nursery_size = to_size;
         spaces.age_mark = new_age_mark;
+        spaces.last_minor_survivor_objects = survivor_objects;
+        spaces.last_minor_dirty_cards = outcome.dirty_cards_scanned;
         let old_live =
             spaces.immix.live_bytes_after_major + spaces.immix.bytes_promoted_since_major;
         let old_committed = spaces.immix.committed_bytes();
@@ -1705,10 +1915,10 @@ fn collect_minor_stw(
 
     outcome.live_bytes = young_live + old_live + large_object_live;
     outcome.promoted_bytes = promoted_bytes;
+    outcome.survivor_objects = survivor_objects;
     outcome.old_live_bytes = old_live;
     outcome.old_committed_bytes = old_committed;
     outcome.large_object_live_bytes = large_object_live;
-    outcome.dirty_cards_scanned = dirty_cards_scanned;
     outcome.deferred_promotion = deferred_promotion;
     outcome
 }
@@ -1869,6 +2079,1231 @@ impl RootVisitor for MajorMarker<'_> {
     }
 }
 
+// ============================================================================
+// Parallel collection (`BAML_GC_THREADS`): shared pieces and Major marking
+// ============================================================================
+
+/// A pointer the workers of one parallel phase share; the phase's join keeps
+/// what it points at alive and in place.
+#[derive(Clone, Copy)]
+struct SharedPtr<T>(*mut T);
+// SAFETY: see the type's doc: workers only use it while the phase runs, and
+// each piece of what it points at is written by one worker or atomically.
+unsafe impl<T> Send for SharedPtr<T> {}
+// SAFETY: as above.
+unsafe impl<T> Sync for SharedPtr<T> {}
+
+/// Old live bytes above which a Major collection wakes the worker pool. In
+/// gcbench (`configs/parallel.toml`, forced parallel) 2 and 4 threads won at
+/// every size measured, down to 1-2 MB (7.1 ms serial, 3.4 ms on 4 threads);
+/// below 1 MiB there is no data.
+const PAR_MAJOR_MIN_OLD_BYTES: usize = 1024 * 1024;
+/// Objects a serial Minor collection copies before it hands the rest of its
+/// work to the pool. Deciding within the collection, not from the last one,
+/// keeps small collections serial however their sizes alternate. Measured
+/// with gcbench (`configs/parallel.toml`, 4 threads, minor GC time against
+/// serial): at 8K-32K binary-trees' 32.8K-object collections handed off with
+/// too little left and lost (1.06-1.13x); at 64K the big collections
+/// (126K-280K objects) kept a third of their work serial (splay 0.77x
+/// against 0.62x); at 40K neither (binary-trees 1.01x, splay 0.62x,
+/// allocation 0.49x).
+const PAR_MINOR_HANDOFF_OBJECTS: usize = 40 * 1024;
+/// Dirty cards (counted before the collection starts) above which a Minor
+/// collection runs in parallel from its roots, scanning cards in parallel.
+/// Not the Old-Gen block count: a big Old-Gen with few dirty cards is quick
+/// to scan. In gcbench parallel won on every card-heavy collection (822 to
+/// 25K cards), and a card costs about 13 objects' copying serially (0.17
+/// against 0.013 us).
+/// shortcut: no gcbench workload has many dirty cards and few survivors, so
+/// the value is derived, not measured; add one if this decides real programs.
+const PAR_MINOR_MIN_DIRTY_CARDS: usize = 4096;
+
+/// Most workers for a parallel phase: the configured count when there is
+/// enough work and at least two threads, else 0 to run the serial collector
+/// (the parallel code costs more than it saves on a small collection, and on
+/// one thread). `par_always` overrides both.
+fn phase_workers(heap: &Heap, enough_work: bool) -> usize {
+    match heap.gc_threads() {
+        n if heap.par_always() || (enough_work && n >= 2) => n,
+        _ => 0,
+    }
+}
+
+/// Work per thread when a collection picks its thread count: objects
+/// expected (Minor), dirty cards (Minor), and old live bytes (Major). Idle
+/// threads cost little since they sleep, so these only keep a collection
+/// just past its threshold from waking every thread: twice the work of the
+/// threshold gets 4 threads.
+/// shortcut: half each threshold, not measured; measure if a collection's
+/// thread count matters on machines with many cores.
+const PAR_MINOR_OBJECTS_PER_WORKER: usize = PAR_MINOR_HANDOFF_OBJECTS / 2;
+const PAR_MINOR_CARDS_PER_WORKER: usize = PAR_MINOR_MIN_DIRTY_CARDS / 2;
+const PAR_MAJOR_BYTES_PER_WORKER: usize = PAR_MAJOR_MIN_OLD_BYTES / 2;
+
+/// `want` workers, at least 2 and at most `max` (`max` itself below 2).
+fn sized_workers(max: usize, want: usize) -> usize {
+    if max < 2 { max } else { want.clamp(2, max) }
+}
+
+/// Old-Gen blocks whose dirty cards a Minor collection scans.
+fn card_scan_blocks(heap: &Heap, stw: &mut StwGuard<'_>) -> Vec<usize> {
+    let blocks = &heap.spaces_mut(stw).immix.blocks;
+    (0..blocks.len())
+        .filter(|&i| {
+            !blocks[i].is_noscan
+                && !matches!(blocks[i].state, BlockState::Free | BlockState::Evacuating)
+        })
+        .collect()
+}
+
+/// Most heap bytes whose cards `dirty_card_count` walks. The walk costs as
+/// much as the serial card scan it decides about: on a 1 GiB heap (BAML in
+/// BAML's checker) 150 us, 40% more time for its many small Minor
+/// collections. 128 MiB bounds it to about 20 us.
+const PAR_MINOR_COUNT_MAX_BYTES: usize = 128 * 1024 * 1024;
+
+/// Dirty cards a Minor collection would scan (Old-Gen scan blocks and
+/// non-`noscan` large objects): a pass over the card table, 64 bytes a block.
+/// `None` past `PAR_MINOR_COUNT_MAX_BYTES` of heap.
+fn dirty_card_count(heap: &Heap, stw: &mut StwGuard<'_>) -> Option<usize> {
+    // Every block, not only those to scan: listing those is a walk too.
+    let block_bytes = heap.spaces_mut(stw).immix.blocks.len() * IMMIX_BLOCK_SIZE;
+    let los = heap.large_object_space.lock().unwrap();
+    let los_objects = || los.objects.values().filter(|e| !e.is_noscan);
+    if block_bytes + los_objects().map(|e| e.obj_size).sum::<usize>() > PAR_MINOR_COUNT_MAX_BYTES {
+        return None;
+    }
+    let blocks = card_scan_blocks(heap, stw);
+    let mut n = 0;
+    for blk in blocks {
+        let start = heap.spaces_mut(stw).immix.blocks[blk].start_addr;
+        heap.cards
+            .for_each_dirty_card_in(stw, start, start + IMMIX_BLOCK_SIZE, |_| n += 1);
+    }
+    for e in los_objects() {
+        heap.cards
+            .for_each_dirty_card_in(stw, e.start, e.start + e.obj_size, |_| n += 1);
+    }
+    Some(n)
+}
+
+/// The large objects' claim-size pieces, for workers to claim one at a time:
+/// object start, piece range. Cut at absolute multiples of the claim size (a
+/// card multiple), so no two pieces share a card.
+fn large_object_pieces<'e>(
+    objects: impl Iterator<Item = &'e LargeObjectEntry>,
+) -> Vec<(usize, usize, usize)> {
+    let mut pieces = Vec::new();
+    for e in objects {
+        let (mut lo, end) = (e.start, e.start + e.obj_size);
+        while lo < end {
+            let hi =
+                ((lo / LARGE_OBJECT_BYTES_PER_CLAIM + 1) * LARGE_OBJECT_BYTES_PER_CLAIM).min(end);
+            pieces.push((e.start, lo, hi));
+            lo = hi;
+        }
+    }
+    pieces
+}
+
+/// Freed large objects whose pages one worker releases at a time.
+const RELEASED_EXTENTS_PER_CLAIM: usize = 32;
+
+/// Returns freed large objects' physical pages to the OS, on the Major
+/// collection's `workers`: one `madvise` each, together 4-6 ms of the
+/// largest pauses of BAML in BAML's checker (4,300 objects, 113 MiB).
+fn release_large_extents(heap: &Heap, extents: &[(usize, usize)], workers: usize) {
+    let next = AtomicUsize::new(0);
+    crate::par::run(workers.max(1), &|_| loop {
+        let first = next.fetch_add(RELEASED_EXTENTS_PER_CLAIM, Ordering::Relaxed);
+        let Some(claim) =
+            extents.get(first..(first + RELEASED_EXTENTS_PER_CLAIM).min(extents.len()))
+        else {
+            break;
+        };
+        for &(start, len) in claim {
+            heap.va.va.release_physical_pages(start, len);
+        }
+    });
+}
+
+/// How a parallel Minor collection starts.
+enum ParStart<'q> {
+    /// From the roots, scanning dirty cards in parallel (steps 1-3).
+    Roots,
+    /// From where the serial copier stopped after roots, cards and step 2b:
+    /// its to-space top, the copies it has not scanned, and its promoted
+    /// objects still to scan (taken only if the collection goes ahead).
+    Handoff {
+        to_top: usize,
+        unscanned: (usize, usize),
+        promoted: &'q mut Vec<usize>,
+    },
+}
+
+/// Nursery bytes in use: the most one collection can copy or promote.
+fn nursery_used(heap: &Heap, from_start: usize, from_end: usize) -> usize {
+    heap.bump
+        .load(Ordering::Acquire)
+        .clamp(from_start, from_end)
+        - from_start
+}
+
+/// Promotion blocks to reserve for `bytes` of survivors: a block is retired
+/// only when an object (at most 8 KiB, a quarter block) did not fit, so each
+/// retired block holds at least three quarters of its size; plus the two
+/// blocks each worker may hold partly filled.
+fn promotion_reserve_blocks(bytes: usize, workers: usize) -> usize {
+    (bytes * 4 / 3).div_ceil(IMMIX_BLOCK_SIZE) + 2 * workers + 2
+}
+
+/// Whether the object's Rust payload must be traced (on the collecting
+/// thread only: it runs generated code and records dirty payloads).
+unsafe fn has_traced_payload(addr: usize) -> bool {
+    let obj_ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+    if unsafe { obj_ptr.as_ref() }.layout() != ObjectLayout::RustInstance {
+        return false;
+    }
+    let ri = unsafe { obj_ptr.cast::<RustInstanceObject>().as_ref() };
+    let payload = ri.payload();
+    payload.vtable().is_some_and(|vt| vt.traced.is_some()) && !payload.data().is_null()
+}
+
+/// Copies a claimed object to `dst` and publishes the move.
+unsafe fn copy_and_publish(obj: ThinPtr<Object>, dst: usize, size: usize) {
+    unsafe {
+        ptr::copy_nonoverlapping(obj.addr().as_ptr() as *const u8, dst as *mut u8, size);
+        obj.publish_forwarding(ThinPtr::<Object>::from_addr(NonNull::new_unchecked(
+            dst as *mut (),
+        )));
+    }
+}
+
+/// Clears an array's dead storage slots `[len, cap)` (what `scan_object_slots`
+/// does with `clear_array_tails`), if `addr` is an array and `may_clear` allows
+/// it for the storage's address. Does nothing to a storage already moved.
+unsafe fn clear_array_tail(addr: usize, may_clear: impl FnOnce(usize) -> bool) {
+    let obj_ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+    if unsafe { obj_ptr.as_ref() }.layout() != ObjectLayout::Array {
+        return;
+    }
+    unsafe {
+        let arr = addr as *mut ArrayObject;
+        let storage = (*arr).ptr;
+        if !may_clear(storage.addr().as_ptr() as usize)
+            || storage.cast::<Object>().as_ref().layout() != ObjectLayout::ArrayStorage
+        {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let len = (*arr).len as usize;
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = *storage.as_ref().capacity() as usize;
+        if len < cap {
+            for slot in &mut storage.as_mut().data_mut()[len..cap] {
+                *slot.get_mut() = Value::NULL;
+            }
+        }
+    }
+}
+
+/// What every worker of a parallel Major marking shares.
+struct ParMajor<'a, 's> {
+    heap: &'a Heap,
+    stw: &'a StwGuard<'s>,
+    from_start: usize,
+    from_end: usize,
+    blocks: SharedPtr<ImmixBlockMeta>,
+    index: BlockIndexer,
+    labs: Vec<Mutex<PromotionLab<'a>>>,
+    payloads: Deferred,
+}
+
+impl<'a, 's> ParMajor<'a, 's> {
+    /// Runs `f` on the collecting thread alone, between phases; returns the
+    /// objects it found to scan.
+    fn on_worker0(&self, f: impl FnOnce(&mut MajorWorker<'_, 'a, 's>)) -> Vec<usize> {
+        let mut lab = self.labs[0].lock().unwrap();
+        let mut w = MajorWorker {
+            par: self,
+            lab: &mut lab,
+            grey: None,
+            local: Vec::new(),
+            payloads: Vec::new(),
+        };
+        f(&mut w);
+        debug_assert!(w.payloads.is_empty(), "worker 0 traces payloads directly");
+        w.local
+    }
+}
+
+/// One worker of a parallel Major marking (or worker 0 alone, between phases,
+/// when `grey` is `None`).
+struct MajorWorker<'w, 'a, 's> {
+    par: &'w ParMajor<'a, 's>,
+    lab: &'w mut PromotionLab<'a>,
+    grey: Option<&'w Grey>,
+    local: Vec<usize>,
+    payloads: Vec<usize>,
+}
+
+impl MajorWorker<'_, '_, '_> {
+    #[inline]
+    fn push(&mut self, addr: usize) {
+        match self.grey {
+            Some(grey) => grey.push(&mut self.local, addr),
+            None => self.local.push(addr),
+        }
+    }
+
+    /// [`MajorMarker::mark_or_promote`] for several threads at once.
+    unsafe fn mark_or_promote(&mut self, addr: usize) -> usize {
+        let par = self.par;
+        if addr >= par.from_start && addr < par.from_end {
+            let obj =
+                unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+            if let Err(moved) = unsafe { obj.claim_forwarding() } {
+                return moved.addr().as_ptr() as usize;
+            }
+            let layout = unsafe { obj.as_ref() }.layout();
+            let size = unsafe { obj.as_ref() }.size_in_bytes();
+            let is_noscan = is_noscan_layout(layout);
+            let dst = self.lab.alloc(size, is_noscan);
+            let meta = self.lab.block_of(dst);
+            // Mark before publishing, so whoever finds the copy finds it marked;
+            // `alloc` already counted its bytes (as `alloc_for_promotion` does).
+            unsafe {
+                let newly = ImmixBlockMeta::mark_object_shared(meta, dst, size);
+                debug_assert!(newly);
+                #[allow(clippy::cast_possible_truncation)]
+                std::sync::atomic::AtomicU32::from_ptr(&raw mut (*meta).live_bytes)
+                    .fetch_sub(size as u32, Ordering::Relaxed);
+                copy_and_publish(obj, dst, size);
+            }
+            if !is_noscan {
+                self.push(dst);
+            }
+            return dst;
+        }
+        if par.heap.in_old(addr) {
+            let meta = unsafe { par.blocks.0.add(par.index.index(addr)) };
+            let is_noscan = unsafe { (*meta).is_noscan };
+            let size = unsafe { object_byte_size(addr) };
+            if unsafe { ImmixBlockMeta::mark_object_shared(meta, addr, size) } && !is_noscan {
+                self.push(addr);
+            }
+            return addr;
+        }
+        if par.heap.in_large_object_space(addr) {
+            let marked = par
+                .heap
+                .large_object_space
+                .lock()
+                .unwrap()
+                .mark_object(par.stw, addr);
+            if marked == Some(false) {
+                self.push(addr);
+            }
+            return addr;
+        }
+        addr
+    }
+
+    #[inline]
+    unsafe fn visit_word_slot(&mut self, slot: *mut usize) {
+        let addr = unsafe { *slot };
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.mark_or_promote(addr) };
+        if new_addr != addr {
+            unsafe { *slot = new_addr };
+        }
+    }
+
+    #[inline]
+    unsafe fn visit_value_slot(
+        &mut self,
+        slot: *mut Value,
+        in_frame: bool,
+        origin: &'static str,
+        parent: Option<usize>,
+    ) {
+        let val = unsafe { *slot };
+        #[cfg(feature = "checks")]
+        unsafe {
+            validate_value_slot(slot, val, in_frame, origin, parent);
+        }
+        let _ = (in_frame, origin, parent);
+        if !val.is_object() {
+            return;
+        }
+        let [hdr_word, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        if addr == 0 {
+            return;
+        }
+        let new_addr = unsafe { self.mark_or_promote(addr) };
+        if new_addr != addr {
+            unsafe { *slot = Value::from_words([hdr_word, new_addr as u64]) };
+        }
+    }
+
+    /// Scans one grey object. An array's dead tail is cleared before its
+    /// storage pointer is visited: until then no other worker can reach the
+    /// storage (each array has its own), so nobody scans it meanwhile.
+    unsafe fn scan(&mut self, obj: usize) {
+        unsafe {
+            clear_array_tail(obj, |_| true);
+            scan_object_slots(obj, 0, usize::MAX, false, |slot| match slot {
+                SlotRef::Word(w) => self.visit_word_slot(w),
+                SlotRef::Value(v) => self.visit_value_slot(v, false, "par_major_scan", Some(obj)),
+            });
+            if has_traced_payload(obj) {
+                self.payloads.push(obj);
+            }
+        }
+    }
+}
+
+impl RootVisitor for MajorWorker<'_, '_, '_> {
+    unsafe fn visit_word(&mut self, slot: *mut usize) {
+        unsafe { self.visit_word_slot(slot) };
+    }
+
+    unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
+        unsafe { self.visit_value_slot(slot, in_frame, "par_major_root", None) };
+    }
+}
+
+/// Marks everything reachable from `roots` (step 2 of a Major collection)
+/// with `workers` threads, promoting Nursery survivors. Returns the bytes
+/// promoted, or `None` if the Old-Gen budget cannot hold the promotion
+/// reserve (then the caller marks serially).
+fn par_mark_major(
+    heap: &Heap,
+    stw: &mut StwGuard<'_>,
+    roots: &StopTheWorldRoots<'_>,
+    from_start: usize,
+    from_end: usize,
+    workers: usize,
+) -> Option<(usize, u64)> {
+    let reserve_count = promotion_reserve_blocks(nursery_used(heap, from_start, from_end), workers);
+    let (reserve, blocks, index) = {
+        let spaces = heap.spaces_mut(stw);
+        let reserve = spaces
+            .immix
+            .take_free_blocks(reserve_count, &heap.va, &heap.cards)?;
+        (
+            reserve,
+            spaces.immix.blocks.as_mut_ptr(),
+            spaces.immix.block_indexer(),
+        )
+    };
+    let reserve = Mutex::new(reserve);
+    let mut idle_ns = 0;
+    let promoted = {
+        let par = ParMajor {
+            heap,
+            stw,
+            from_start,
+            from_end,
+            blocks: SharedPtr(blocks),
+            index,
+            // SAFETY: `blocks` stays in place until the labs are finished below
+            // (nothing commits chunks meanwhile), and the reserve hands each
+            // block to one lab.
+            labs: (0..workers)
+                .map(|_| Mutex::new(unsafe { PromotionLab::new(blocks, &reserve) }))
+                .collect(),
+            payloads: Deferred::new(),
+        };
+        let mut seed = par.on_worker0(|w| walk_all_roots(heap, roots, w));
+        loop {
+            let grey = Grey::new(workers, std::mem::take(&mut seed));
+            crate::par::run(workers, &|id| {
+                let mut lab = par.labs[id].lock().unwrap();
+                let mut w = MajorWorker {
+                    par: &par,
+                    lab: &mut lab,
+                    grey: Some(&grey),
+                    local: Vec::new(),
+                    payloads: Vec::new(),
+                };
+                while let Some(obj) = grey.pop(&mut w.local) {
+                    unsafe { w.scan(obj) };
+                }
+                par.payloads.extend(std::mem::take(&mut w.payloads));
+            });
+            idle_ns += grey.idle_ns();
+            let pending = par.payloads.take();
+            if pending.is_empty() {
+                break;
+            }
+            seed = par.on_worker0(|w| {
+                for &obj in &pending {
+                    unsafe { visit_rust_instance_payload(obj, w, Some((heap, 0))) };
+                }
+            });
+            if seed.is_empty() {
+                break;
+            }
+        }
+        let mut promoted = 0;
+        for lab in par.labs {
+            let (_full, _tails, bytes) = lab.into_inner().unwrap().finish();
+            promoted += bytes;
+        }
+        promoted
+    };
+    let spaces = heap.spaces_mut(stw);
+    spaces
+        .immix
+        .free_blocks
+        .extend(reserve.into_inner().unwrap());
+    spaces.immix.bytes_promoted_since_major += promoted;
+    Some((promoted, idle_ns))
+}
+
+/// To-space bytes a minor-collection worker takes at a time.
+const TO_SPACE_LAB_BYTES: usize = 32 * 1024;
+/// Old-Gen blocks a worker claims at a time when scanning dirty cards.
+const CARD_BLOCKS_PER_CLAIM: usize = 8;
+/// Bytes of a large object a worker claims at a time when scanning its dirty
+/// cards, so that one big array's cards are not all one worker's work. On an
+/// M3 Pro (6 workers, old-gen-writes' 8 MiB array) the biggest pause was 1.7 ms
+/// at 32-64 KiB, 2.1 ms at 256 KiB, 4.2 ms at 1 MiB and 8.9 ms unsplit.
+const LARGE_OBJECT_BYTES_PER_CLAIM: usize = 64 * 1024;
+const _: () = assert!(LARGE_OBJECT_BYTES_PER_CLAIM.is_multiple_of(CARD_SIZE));
+/// Tag on a grey or payload entry: the object was promoted to Old-Gen.
+const PROMOTED_TAG: usize = 1;
+
+/// The spaces of a Minor collection, for a worker's own copy.
+#[derive(Clone, Copy)]
+struct SpaceBounds {
+    from_start: usize,
+    from_end: usize,
+    to_start: usize,
+    to_end: usize,
+    age_mark: usize,
+}
+
+impl SpaceBounds {
+    #[inline]
+    fn in_to(&self, addr: usize) -> bool {
+        addr >= self.to_start && addr < self.to_end
+    }
+}
+
+/// What every worker of a parallel Minor collection shares.
+struct ParMinor<'a, 's> {
+    heap: &'a Heap,
+    stw: &'a StwGuard<'s>,
+    from_start: usize,
+    from_end: usize,
+    age_mark: usize,
+    to_start: usize,
+    to_end: usize,
+    /// Next free to-space byte; workers take labs from here.
+    to_top: AtomicUsize,
+    /// Copies the serial copier left unscanned at a handoff, for worker 0.
+    unscanned: Mutex<Option<(usize, usize)>>,
+    blocks: SharedPtr<ImmixBlockMeta>,
+    /// Old-Gen scan blocks whose dirty cards to scan, fixed before anything is promoted.
+    card_blocks: Vec<usize>,
+    card_next: AtomicUsize,
+    /// Pieces of large objects to scan the dirty cards of: object start, piece range.
+    large_objects: Vec<(usize, usize, usize)>,
+    large_next: AtomicUsize,
+    cards_scanned: AtomicUsize,
+    /// Objects copied or promoted, summed from every worker.
+    objects: AtomicUsize,
+    labs: Vec<Mutex<PromotionLab<'a>>>,
+    payloads: Deferred,
+}
+
+impl<'a, 's> ParMinor<'a, 's> {
+    fn on_worker0(&self, f: impl FnOnce(&mut MinorWorker<'_, 'a, 's>)) -> Vec<usize> {
+        let mut lab = self.labs[0].lock().unwrap();
+        let mut w = MinorWorker::new(self, &mut lab, None);
+        f(&mut w);
+        debug_assert!(w.payloads.is_empty(), "worker 0 traces payloads directly");
+        w.into_seed()
+    }
+}
+
+/// One worker of a parallel Minor collection. Its to-space copies are
+/// scanned in place, Cheney style, from `to_scan` in its current to-space lab
+/// and from `ranges` left in earlier labs; promoted copies go on `local`.
+struct MinorWorker<'w, 'a, 's> {
+    par: &'w ParMinor<'a, 's>,
+    /// `par`'s space bounds, copied: read through `par` (which holds atomics,
+    /// so the compiler cannot assume they stay put) they were reloaded after
+    /// every slot written, about 7% more instructions per collection.
+    bounds: SpaceBounds,
+    lab: &'w mut PromotionLab<'a>,
+    to_scan: usize,
+    to_cursor: usize,
+    to_limit: usize,
+    /// Unscanned `[start, end)` of to-space labs this worker has left.
+    ranges: Vec<(usize, usize)>,
+    /// Copies scanned in place, to look for idle workers now and then.
+    scanned: u32,
+    /// Objects this worker copied or promoted, added to `ParMinor::objects` at the end.
+    objects: usize,
+    grey: Option<&'w Grey>,
+    local: Vec<usize>,
+    payloads: Vec<usize>,
+}
+
+impl<'w, 'a, 's> MinorWorker<'w, 'a, 's> {
+    fn new(
+        par: &'w ParMinor<'a, 's>,
+        lab: &'w mut PromotionLab<'a>,
+        grey: Option<&'w Grey>,
+    ) -> Self {
+        Self {
+            par,
+            bounds: SpaceBounds {
+                from_start: par.from_start,
+                from_end: par.from_end,
+                to_start: par.to_start,
+                to_end: par.to_end,
+                age_mark: par.age_mark,
+            },
+            lab,
+            to_scan: 0,
+            to_cursor: 0,
+            to_limit: 0,
+            ranges: Vec::new(),
+            scanned: 0,
+            objects: 0,
+            grey,
+            local: Vec::new(),
+            payloads: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, entry: usize) {
+        match self.grey {
+            Some(grey) => grey.push(&mut self.local, entry),
+            None => self.local.push(entry),
+        }
+    }
+
+    #[inline]
+    fn in_from(&self, addr: usize) -> bool {
+        addr >= self.bounds.from_start && addr < self.bounds.from_end
+    }
+
+    /// Room for `size` bytes in to-space, or `None` when it is full.
+    fn to_alloc(&mut self, size: usize) -> Option<usize> {
+        if self.to_cursor + size <= self.to_limit {
+            let addr = self.to_cursor;
+            self.to_cursor += size;
+            return Some(addr);
+        }
+        let mut top = self.par.to_top.load(Ordering::Relaxed);
+        loop {
+            let want = if top + TO_SPACE_LAB_BYTES.max(size) <= self.bounds.to_end {
+                TO_SPACE_LAB_BYTES.max(size)
+            } else if top + size <= self.bounds.to_end {
+                size
+            } else {
+                return None;
+            };
+            match self.par.to_top.compare_exchange_weak(
+                top,
+                top + want,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    if self.to_scan < self.to_cursor {
+                        self.ranges.push((self.to_scan, self.to_cursor));
+                    }
+                    self.to_scan = top;
+                    self.to_cursor = top + size;
+                    self.to_limit = top + want;
+                    return Some(top);
+                }
+                Err(now) => top = now,
+            }
+        }
+    }
+
+    /// [`MinorCopier::scavenge_object`] for several threads at once.
+    unsafe fn scavenge(&mut self, addr: usize) -> usize {
+        let obj = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+        if let Err(moved) = unsafe { obj.claim_forwarding() } {
+            return moved.addr().as_ptr() as usize;
+        }
+        self.objects += 1;
+        let layout = unsafe { obj.as_ref() }.layout();
+        let size = unsafe { obj.as_ref() }.size_in_bytes();
+        let is_noscan = is_noscan_layout(layout);
+        let in_to = if addr < self.bounds.age_mark {
+            None
+        } else {
+            self.to_alloc(size)
+        };
+        let (dst, entry) = match in_to {
+            Some(dst) => (dst, dst),
+            None => {
+                let dst = self.lab.alloc(size, is_noscan);
+                (dst, dst | PROMOTED_TAG)
+            }
+        };
+        unsafe { copy_and_publish(obj, dst, size) };
+        // A to-space copy is scanned where it lies (see `scan_own`).
+        if !is_noscan && entry != dst {
+            self.push(entry);
+        }
+        dst
+    }
+
+    /// Scans one of this worker's unscanned to-space copies; `false` if none is left.
+    unsafe fn scan_own(&mut self) -> bool {
+        if let Some((start, end)) = self.ranges.pop() {
+            let size = unsafe { self.scan(start) };
+            if start + size < end {
+                self.ranges.push((start + size, end));
+            }
+        } else if self.to_scan < self.to_cursor {
+            let cur = self.to_scan;
+            let (mark, limit) = (self.ranges.len(), self.to_limit);
+            let size = unsafe { self.scan(cur) };
+            if self.to_limit == limit {
+                self.to_scan = cur + size;
+            } else {
+                // The scan moved to a new lab, leaving `(cur, end)` at `mark`.
+                self.ranges[mark].0 = cur + size;
+                if self.ranges[mark].0 == self.ranges[mark].1 {
+                    self.ranges.swap_remove(mark);
+                }
+            }
+        } else {
+            return false;
+        }
+        self.scanned = self.scanned.wrapping_add(1);
+        if self.scanned.is_multiple_of(64)
+            && let Some(grey) = self.grey
+            && grey.hungry()
+        {
+            unsafe { self.donate(grey) };
+        }
+        true
+    }
+
+    /// Takes up to `max` unscanned to-space copies off this worker's own work.
+    unsafe fn take_unscanned(&mut self, max: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        while out.len() < max {
+            let (mut at, end, current) = if let Some((s, e)) = self.ranges.pop() {
+                (s, e, false)
+            } else if self.to_scan < self.to_cursor {
+                (self.to_scan, self.to_cursor, true)
+            } else {
+                break;
+            };
+            while at < end && out.len() < max {
+                out.push(at);
+                at += unsafe { object_byte_size(at) };
+            }
+            if current {
+                self.to_scan = at;
+            } else if at < end {
+                self.ranges.push((at, end));
+            }
+        }
+        out
+    }
+
+    /// Gives a packet of unscanned copies to idle workers.
+    #[cold]
+    #[inline(never)]
+    unsafe fn donate(&mut self, grey: &Grey) {
+        let packet = unsafe { self.take_unscanned(crate::par::PACKET) };
+        if !packet.is_empty() {
+            grey.give(packet);
+        }
+    }
+
+    /// Everything left to scan, as grey entries: for worker 0's serial
+    /// phases, whose to-space lab is dropped when they end.
+    fn into_seed(mut self) -> Vec<usize> {
+        let mut seed = unsafe { self.take_unscanned(usize::MAX) };
+        seed.append(&mut self.local);
+        self.finish();
+        seed
+    }
+
+    /// Ends this worker's part: returns its lab's unused end and adds up its count.
+    fn finish(&mut self) {
+        self.release_lab();
+        self.par.objects.fetch_add(self.objects, Ordering::Relaxed);
+        self.objects = 0;
+    }
+
+    /// Gives the unused end of this worker's to-space lab back if it is the
+    /// last lab handed out, so it is neither wasted nor counted as live.
+    /// shortcut: with several workers only the last lab's end comes back; the
+    /// others' (up to 32 KiB each) stay holes that shrink the next Nursery's
+    /// room and shift when collections run. Reuse them if gcbench shows the
+    /// cost (binary-trees at 4 threads keeps about 2x serial's survivors).
+    fn release_lab(&mut self) {
+        let _ = self.par.to_top.compare_exchange(
+            self.to_limit,
+            self.to_cursor,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        self.to_limit = self.to_cursor;
+    }
+
+    /// Forwards a word slot; `true` if it now points into to-space.
+    #[inline]
+    unsafe fn forward_word(&mut self, slot: *mut usize) -> bool {
+        let addr = unsafe { *slot };
+        if addr == 0 || !self.in_from(addr) {
+            return self.bounds.in_to(addr);
+        }
+        let new_addr = unsafe { self.scavenge(addr) };
+        unsafe { *slot = new_addr };
+        self.bounds.in_to(new_addr)
+    }
+
+    /// Forwards a `Value` slot; `true` if it now points into to-space.
+    #[inline]
+    unsafe fn forward_value(
+        &mut self,
+        slot: *mut Value,
+        in_frame: bool,
+        origin: &'static str,
+        parent: Option<usize>,
+    ) -> bool {
+        let val = unsafe { *slot };
+        #[cfg(feature = "checks")]
+        unsafe {
+            validate_value_slot(slot, val, in_frame, origin, parent);
+        }
+        let _ = (in_frame, origin, parent);
+        if !val.is_object() {
+            return false;
+        }
+        let [hdr_word, payload_word] = val.to_words();
+        #[allow(clippy::cast_possible_truncation)]
+        let addr = payload_word as usize;
+        if addr == 0 || !self.in_from(addr) {
+            return self.bounds.in_to(addr);
+        }
+        let new_addr = unsafe { self.scavenge(addr) };
+        unsafe { *slot = Value::from_words([hdr_word, new_addr as u64]) };
+        self.bounds.in_to(new_addr)
+    }
+
+    /// Scans a grey entry: a to-space copy, or a promoted object whose slots
+    /// still pointing into the Nursery dirty their cards. A tail of storage in
+    /// from-space is cleared before the array's storage pointer is visited:
+    /// until then no other worker can reach it.
+    /// shortcut: a dead tail in Old-Gen storage is left for the next Major
+    /// collection (a card scan may be reading that storage).
+    unsafe fn scan(&mut self, entry: usize) -> usize {
+        let obj = entry & !PROMOTED_TAG;
+        let heap = self.par.heap;
+        unsafe {
+            clear_array_tail(obj, |st| self.in_from(st));
+            let promoted = entry & PROMOTED_TAG != 0;
+            let size = scan_object_slots(obj, 0, usize::MAX, false, |slot| match slot {
+                SlotRef::Word(w) => {
+                    if self.forward_word(w) && promoted {
+                        heap.dirty_card(w as usize);
+                    }
+                }
+                SlotRef::Value(v) => {
+                    if self.forward_value(v, false, "par_minor_scan", Some(obj)) && promoted {
+                        heap.dirty_card(v as usize);
+                    }
+                }
+            });
+            if has_traced_payload(obj) {
+                self.payloads.push(entry);
+            }
+            size
+        }
+    }
+
+    /// Scans the dirty cards of one Old-Gen block (as step 2 of
+    /// [`collect_minor_stw`]); only this worker touches its cards and metadata.
+    unsafe fn scan_block_cards(&mut self, blk_idx: usize) {
+        let par = self.par;
+        let blk = unsafe { &*par.blocks.0.add(blk_idx) };
+        let blk_start = blk.start_addr;
+        let mut cards = 0;
+        par.heap.cards.for_each_dirty_card_in(
+            par.stw,
+            blk_start,
+            blk_start + IMMIX_BLOCK_SIZE,
+            |card_start| {
+                cards += 1;
+                let card_end = card_start + CARD_SIZE;
+                par.heap.cards.clean_card(par.stw, card_start);
+                let mut still_has_young = false;
+                let mut objs_in_card: [usize; 34] = [0; 34];
+                let mut count = 0usize;
+                let start_g = (card_start - blk_start) >> 4;
+                let end_g = (card_end - blk_start) >> 4;
+                if let Some(prev_g) = blk.find_object_start_le(start_g) {
+                    let prev_addr = blk_start + (prev_g << 4);
+                    let prev_size = unsafe { object_byte_size(prev_addr) };
+                    if prev_addr + prev_size > card_start {
+                        objs_in_card[count] = prev_addr;
+                        count += 1;
+                    }
+                }
+                let scan_from = if count > 0 && objs_in_card[0] == card_start {
+                    start_g + 1
+                } else {
+                    start_g
+                };
+                blk.for_each_object_start_in_granules(scan_from, end_g, |addr| {
+                    if count < objs_in_card.len() {
+                        objs_in_card[count] = addr;
+                        count += 1;
+                    }
+                });
+                for &obj_addr in &objs_in_card[..count] {
+                    unsafe {
+                        clear_array_tail(obj_addr, |st| self.in_from(st));
+                        scan_object_slots(
+                            obj_addr,
+                            card_start,
+                            card_end,
+                            false,
+                            |slot| match slot {
+                                SlotRef::Word(w) => still_has_young |= self.forward_word(w),
+                                SlotRef::Value(v) => {
+                                    still_has_young |= self.forward_value(
+                                        v,
+                                        false,
+                                        "par_minor_dirty_card_old",
+                                        Some(obj_addr),
+                                    );
+                                }
+                            },
+                        );
+                    }
+                }
+                if still_has_young {
+                    par.heap.cards.mark_card_dirty_stw(par.stw, card_start);
+                }
+            },
+        );
+        par.cards_scanned.fetch_add(cards, Ordering::Relaxed);
+    }
+
+    /// Scans the dirty cards in `lo..hi` of the large object at `start`.
+    unsafe fn scan_large_object_cards(&mut self, start: usize, lo: usize, hi: usize) {
+        let par = self.par;
+        let mut cards = 0;
+        par.heap
+            .cards
+            .for_each_dirty_card_in(par.stw, lo, hi, |card_start| {
+                cards += 1;
+                let card_end = card_start + CARD_SIZE;
+                par.heap.cards.clean_card(par.stw, card_start);
+                let mut still_has_young = false;
+                unsafe {
+                    clear_array_tail(start, |st| self.in_from(st));
+                    scan_object_slots(start, card_start, card_end, false, |slot| match slot {
+                        SlotRef::Word(w) => still_has_young |= self.forward_word(w),
+                        SlotRef::Value(v) => {
+                            still_has_young |= self.forward_value(
+                                v,
+                                false,
+                                "par_minor_dirty_card_los",
+                                Some(start),
+                            );
+                        }
+                    });
+                }
+                if still_has_young {
+                    par.heap.cards.mark_card_dirty_stw(par.stw, card_start);
+                }
+            });
+        par.cards_scanned.fetch_add(cards, Ordering::Relaxed);
+    }
+}
+
+impl RootVisitor for MinorWorker<'_, '_, '_> {
+    unsafe fn visit_word(&mut self, slot: *mut usize) {
+        let _ = unsafe { self.forward_word(slot) };
+    }
+
+    unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
+        let _ = unsafe { self.forward_value(slot, in_frame, "par_minor_root", None) };
+    }
+
+    #[inline]
+    fn is_minor_gc(&self) -> bool {
+        true
+    }
+
+    #[inline]
+    fn is_nursery_addr(&self, addr: usize) -> bool {
+        self.par.heap.in_nursery(addr)
+    }
+}
+
+/// What a parallel Minor collection leaves for the serial steps after it.
+struct ParMinorOutcome {
+    to_top: usize,
+    promoted_bytes: usize,
+    dirty_cards_scanned: usize,
+    objects: usize,
+    idle_ns: u64,
+}
+
+/// Steps 1-3 of a Minor collection (roots, dirty cards, traced payloads, and
+/// copying everything they reach) with `workers` threads. `None` if the
+/// Old-Gen budget cannot hold the promotion reserve (then the caller runs the
+/// serial steps).
+#[allow(clippy::too_many_arguments)]
+fn par_minor(
+    heap: &Heap,
+    stw: &mut StwGuard<'_>,
+    roots: &StopTheWorldRoots<'_>,
+    from_start: usize,
+    from_end: usize,
+    age_mark: usize,
+    to_start: usize,
+    to_end: usize,
+    workers: usize,
+    start: ParStart<'_>,
+) -> Option<ParMinorOutcome> {
+    let from_roots = matches!(start, ParStart::Roots);
+    // Fixed before anything is promoted, as the serial step 2 does.
+    let mut card_blocks = if from_roots {
+        card_scan_blocks(heap, stw)
+    } else {
+        Vec::new()
+    };
+    let reserve_count = promotion_reserve_blocks(nursery_used(heap, from_start, from_end), workers);
+    let (reserve, blocks, mut tails) = {
+        let spaces = heap.spaces_mut(stw);
+        let reserve = spaces
+            .immix
+            .take_free_blocks(reserve_count, &heap.va, &heap.cards)?;
+        let tails = std::mem::take(&mut spaces.immix.lab_tails);
+        (reserve, spaces.immix.blocks.as_mut_ptr(), tails)
+    };
+    // Each lab resumes up to one scan and one noscan tail; the rest wait for a
+    // collection with more workers. A resumed scan block's cards are scanned
+    // by its own worker, as no other worker may read a block being filled.
+    let mut resume: Vec<Vec<LabTail>> = vec![Vec::new(); workers];
+    let mut own_cards: Vec<Option<usize>> = vec![None; workers];
+    for is_noscan in [false, true] {
+        let mut lab = 0;
+        tails.retain(|t| {
+            if t.is_noscan != is_noscan || lab == workers {
+                return true;
+            }
+            resume[lab].push(*t);
+            // After a handoff the serial copier has scanned every card.
+            if !is_noscan && from_roots {
+                own_cards[lab] = Some(t.block);
+            }
+            lab += 1;
+            false
+        });
+    }
+    card_blocks.retain(|b| !own_cards.contains(&Some(*b)));
+    let large_objects = if from_roots {
+        let los = heap.large_object_space.lock().unwrap();
+        large_object_pieces(los.objects.values().filter(|e| !e.is_noscan))
+    } else {
+        Vec::new()
+    };
+    let (to_top, unscanned) = match &start {
+        ParStart::Roots => (to_start, None),
+        ParStart::Handoff {
+            to_top, unscanned, ..
+        } => (*to_top, Some(*unscanned)),
+    };
+    let reserve = Mutex::new(reserve);
+    let (outcome, retired) = {
+        let par = ParMinor {
+            heap,
+            stw,
+            from_start,
+            from_end,
+            age_mark,
+            to_start,
+            to_end,
+            to_top: AtomicUsize::new(to_top),
+            unscanned: Mutex::new(unscanned),
+            blocks: SharedPtr(blocks),
+            card_blocks,
+            card_next: AtomicUsize::new(0),
+            large_objects,
+            large_next: AtomicUsize::new(0),
+            cards_scanned: AtomicUsize::new(0),
+            objects: AtomicUsize::new(0),
+            // SAFETY: as in `par_mark_major`.
+            labs: resume
+                .into_iter()
+                .map(|lab_tails| {
+                    // SAFETY: as in `par_mark_major`; each tail goes to one lab.
+                    let mut lab = unsafe { PromotionLab::new(blocks, &reserve) };
+                    lab_tails.into_iter().for_each(|t| lab.resume(t));
+                    Mutex::new(lab)
+                })
+                .collect(),
+            payloads: Deferred::new(),
+        };
+        // Roots, then remembered traced payloads (step 2b), on this thread;
+        // after a handoff, the serial copier's promoted objects.
+        let mut seed = if let ParStart::Handoff { promoted, .. } = start {
+            promoted.drain(..).map(|a| a | PROMOTED_TAG).collect()
+        } else {
+            par.on_worker0(|w| {
+                walk_all_roots(heap, roots, w);
+                let mut dirty = heap
+                    .dirty_traced_payloads
+                    .try_lock()
+                    .expect("STW GC: dirty_traced_payloads held across safepoint");
+                dirty.retain(|weak| {
+                    let Some(payload) = weak.upgrade() else {
+                        return false;
+                    };
+                    // SAFETY: STW GC holds exclusive world ownership.
+                    unsafe { payload.visit_roots(w) };
+                    let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
+                    let next_count =
+                        (prev & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK).saturating_sub(1);
+                    payload.gc_nursery_dirty().store(
+                        (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) | next_count,
+                        Ordering::Relaxed,
+                    );
+                    next_count > 0
+                });
+            })
+        };
+        let mut first_round = true;
+        let mut idle_ns = 0;
+        loop {
+            let grey = Grey::new(workers, std::mem::take(&mut seed));
+            let cards = first_round;
+            crate::par::run(workers, &|id| {
+                let mut lab = par.labs[id].lock().unwrap();
+                let mut w = MinorWorker::new(&par, &mut lab, Some(&grey));
+                if id == 0
+                    && let Some((s, e)) = par.unscanned.lock().unwrap().take()
+                    && s < e
+                {
+                    w.ranges.push((s, e));
+                }
+                if cards {
+                    if let Some(blk) = own_cards[id] {
+                        unsafe { w.scan_block_cards(blk) };
+                    }
+                    loop {
+                        let i = par
+                            .card_next
+                            .fetch_add(CARD_BLOCKS_PER_CLAIM, Ordering::Relaxed);
+                        if i >= par.card_blocks.len() {
+                            break;
+                        }
+                        for &blk in &par.card_blocks
+                            [i..(i + CARD_BLOCKS_PER_CLAIM).min(par.card_blocks.len())]
+                        {
+                            unsafe { w.scan_block_cards(blk) };
+                        }
+                    }
+                    loop {
+                        let i = par.large_next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(start, lo, hi)) = par.large_objects.get(i) else {
+                            break;
+                        };
+                        unsafe { w.scan_large_object_cards(start, lo, hi) };
+                    }
+                }
+                loop {
+                    if let Some(entry) = w.local.pop() {
+                        unsafe { w.scan(entry) };
+                    } else if !unsafe { w.scan_own() } {
+                        match grey.pop_shared(&mut w.local) {
+                            Some(entry) => unsafe {
+                                w.scan(entry);
+                            },
+                            None => break,
+                        }
+                    }
+                }
+                w.finish();
+                par.payloads.extend(std::mem::take(&mut w.payloads));
+            });
+            idle_ns += grey.idle_ns();
+            first_round = false;
+            let pending = par.payloads.take();
+            if pending.is_empty() {
+                break;
+            }
+            seed = par.on_worker0(|w| {
+                for &entry in &pending {
+                    let promote = (entry & PROMOTED_TAG != 0)
+                        .then_some((heap, crate::heap::NURSERY_PROMOTION_MINOR_CYCLES));
+                    unsafe { visit_rust_instance_payload(entry & !PROMOTED_TAG, w, promote) };
+                }
+            });
+            if seed.is_empty() {
+                break;
+            }
+        }
+        let mut promoted_bytes = 0;
+        let mut retired = Vec::new();
+        for lab in par.labs {
+            let (full, lab_tails, bytes) = lab.into_inner().unwrap().finish();
+            promoted_bytes += bytes;
+            retired.extend(full);
+            tails.extend(lab_tails);
+        }
+        let outcome = ParMinorOutcome {
+            to_top: par.to_top.load(Ordering::Relaxed),
+            promoted_bytes,
+            dirty_cards_scanned: par.cards_scanned.load(Ordering::Relaxed),
+            objects: par.objects.load(Ordering::Relaxed),
+            idle_ns,
+        };
+        (outcome, retired)
+    };
+    let spaces = heap.spaces_mut(stw);
+    spaces.immix.lab_tails = tails;
+    // Filled lab blocks with a hole left become recyclable, for the serial
+    // promotion path.
+    for idx in retired {
+        let blk = &mut spaces.immix.blocks[idx];
+        if blk.has_free_lines() {
+            blk.state = BlockState::Recyclable;
+            if blk.is_noscan {
+                spaces.immix.noscan_pool.recyclable.push(idx);
+            } else {
+                spaces.immix.scan_pool.recyclable.push(idx);
+            }
+        } else {
+            blk.state = BlockState::Full;
+        }
+    }
+    spaces
+        .immix
+        .free_blocks
+        .extend(reserve.into_inner().unwrap());
+    spaces.immix.bytes_promoted_since_major += outcome.promoted_bytes;
+    Some(outcome)
+}
+
 /// Pointer-rewriting visitor used after bounded Immix defragmentation to
 /// update all references pointing into `Evacuating` blocks.
 struct DefragFixup<'a> {
@@ -1942,6 +3377,7 @@ fn collect_major_stw(
     needed: usize,
     mut outcome: CollectOutcome,
 ) -> CollectOutcome {
+    let mut phases = PhaseClock::start();
     let major_budget_guard = heap.va.begin_major_gc_budget();
 
     let (from_slot, to_slot, from_start, from_end, to_start, to_size) = {
@@ -1958,6 +3394,7 @@ fn collect_major_stw(
         let to_start = spaces.nursery_slots[to_slot].base;
 
         // 1. Reset Immix marks on ALL non-Free blocks (zero `PendingEntomb` blocks exist!).
+        spaces.immix.lab_tails.clear();
         spaces.immix.scan_pool.reset_active();
         spaces.immix.scan_pool.recyclable.clear();
         spaces.immix.noscan_pool.reset_active();
@@ -1989,16 +3426,39 @@ fn collect_major_stw(
             }
         }
     }
+    let old_live = {
+        let spaces = unsafe { &*heap.spaces.get() };
+        spaces.immix.live_bytes_after_major + spaces.immix.bytes_promoted_since_major
+    };
+    let workers = match phase_workers(heap, old_live >= PAR_MAJOR_MIN_OLD_BYTES) {
+        n if heap.par_always() => n,
+        n => sized_workers(n, old_live / PAR_MAJOR_BYTES_PER_WORKER),
+    };
+    phases.lap(&mut outcome, Phase::Setup);
+    let par_promoted = if workers > 0 {
+        par_mark_major(heap, stw, roots, from_start, from_end, workers)
+    } else {
+        None
+    };
     let mut marker = MajorMarker {
         heap,
         stw,
         from_start,
         from_end,
-        promoted_bytes: 0,
+        promoted_bytes: par_promoted.map_or(0, |(bytes, _)| bytes),
         mark_stack: Vec::new(),
     };
-    walk_all_roots(heap, roots, &mut marker);
-    unsafe { marker.drain_mark_stack() };
+    if let Some((_, idle_ns)) = par_promoted {
+        outcome.gc_threads_used = outcome.gc_threads_used.max(workers);
+        outcome.gc_idle_ns += idle_ns;
+        // Roots and tracing were timed together.
+        phases.lap(&mut outcome, Phase::Trace);
+    } else {
+        walk_all_roots(heap, roots, &mut marker);
+        phases.lap(&mut outcome, Phase::Roots);
+        unsafe { marker.drain_mark_stack() };
+        phases.lap(&mut outcome, Phase::Trace);
+    }
 
     // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
     {
@@ -2172,6 +3632,7 @@ fn collect_major_stw(
         .store(0, Ordering::Relaxed);
     heap.replace_tracked_external_backings(seen_live_backings);
 
+    phases.lap(&mut outcome, Phase::Final);
     // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
     //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
     let mut evac_candidates: Vec<usize> = Vec::new();
@@ -2193,6 +3654,7 @@ fn collect_major_stw(
         }
     }
 
+    phases.lap(&mut outcome, Phase::Sweep);
     // 6. Optional Bounded Opportunistic Defragmentation (only when >= 4 sparse blocks exist).
     let mut defrag_blocks_evacuated = 0usize;
     if evac_candidates.len() >= 4 {
@@ -2248,45 +3710,62 @@ fn collect_major_stw(
             unsafe { fixup.fixup_word((&raw mut *p).cast::<usize>()) };
         }
 
-        // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS.
+        // Fixup all marked objects in non-evacuating `scan_blocks` & live non-`noscan` LOS,
+        // on the marking's workers (this thread alone when it marked serially).
+        // It walks the whole live heap for a few moved blocks: on a 600 MiB heap
+        // (BAML in BAML's checker) 65 ms serially, 60% of the Major pause.
+        // Each slot belongs to one object, so workers write disjoint slots and
+        // only read the forwarding written above; Rust payloads, whose tracing
+        // runs generated code, are fixed on this thread afterwards.
         let block_count = unsafe { &*heap.spaces.get() }.immix.blocks.len();
-        for blk_idx in 0..block_count {
-            let live_addrs: Vec<usize> = {
-                let spaces = unsafe { &*heap.spaces.get() };
-                let blk = spaces.immix.block(blk_idx);
-                if blk.is_noscan || matches!(blk.state, BlockState::Free | BlockState::Evacuating) {
-                    continue;
-                }
-                let mut addrs = Vec::new();
-                blk.for_each_marked_object(|a| addrs.push(a));
-                addrs
-            };
-            for obj_addr in live_addrs {
-                unsafe {
-                    scan_object_slots(obj_addr, 0, usize::MAX, false, |slot| match slot {
-                        SlotRef::Word(w) => fixup.fixup_word(w),
-                        SlotRef::Value(v) => fixup.fixup_value(v),
-                    });
-                    visit_rust_instance_payload(obj_addr, &mut fixup, None);
-                }
-            }
-        }
-        let live_large_objects: Vec<usize> = {
+        let large_objects = {
             let los = heap.large_object_space.lock().unwrap();
-            los.objects
-                .values()
-                .filter(|e| e.marked && !e.is_noscan)
-                .map(|e| e.start)
-                .collect()
+            large_object_pieces(los.objects.values().filter(|e| e.marked && !e.is_noscan))
         };
-        for large_object_addr in live_large_objects {
-            unsafe {
-                scan_object_slots(large_object_addr, 0, usize::MAX, false, |slot| match slot {
+        let (next_block, next_large) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let payloads = Deferred::new();
+        crate::par::run(workers.max(1), &|_| {
+            let fixup = DefragFixup { heap };
+            let fix = |obj: usize, lo: usize, hi: usize| unsafe {
+                scan_object_slots(obj, lo, hi, false, |slot| match slot {
                     SlotRef::Word(w) => fixup.fixup_word(w),
                     SlotRef::Value(v) => fixup.fixup_value(v),
                 });
-                visit_rust_instance_payload(large_object_addr, &mut fixup, None);
+            };
+            let mut traced = Vec::new();
+            loop {
+                let first = next_block.fetch_add(CARD_BLOCKS_PER_CLAIM, Ordering::Relaxed);
+                if first >= block_count {
+                    break;
+                }
+                for blk_idx in first..(first + CARD_BLOCKS_PER_CLAIM).min(block_count) {
+                    let spaces = unsafe { &*heap.spaces.get() };
+                    let blk = spaces.immix.block(blk_idx);
+                    if blk.is_noscan
+                        || matches!(blk.state, BlockState::Free | BlockState::Evacuating)
+                    {
+                        continue;
+                    }
+                    blk.for_each_marked_object(|obj| {
+                        fix(obj, 0, usize::MAX);
+                        if unsafe { has_traced_payload(obj) } {
+                            traced.push(obj);
+                        }
+                    });
+                }
             }
+            while let Some(&(start, lo, hi)) =
+                large_objects.get(next_large.fetch_add(1, Ordering::Relaxed))
+            {
+                fix(start, lo, hi);
+                if lo == start && unsafe { has_traced_payload(start) } {
+                    traced.push(start);
+                }
+            }
+            payloads.extend(traced);
+        });
+        for obj in payloads.take() {
+            unsafe { visit_rust_instance_payload(obj, &mut fixup, None) };
         }
 
         // Reset all evacuated blocks to `Free`!
@@ -2298,6 +3777,7 @@ fn collect_major_stw(
         spaces.immix.total_defrag_blocks += defrag_blocks_evacuated as u64;
     }
 
+    phases.lap(&mut outcome, Phase::Defrag);
     // 7. Classify & sweep ALL Immix blocks immediately, sweep ALL unmarked LOS, clean all cards!
     let (old_live_bytes, old_committed_bytes) = {
         let spaces = heap.spaces_mut(stw);
@@ -2345,7 +3825,9 @@ fn collect_major_stw(
 
     let (_freed_large_objects, large_object_live_bytes) = {
         let mut los = heap.large_object_space.lock().unwrap();
-        let res = los.sweep_unmarked(stw, &heap.va, &heap.cards);
+        let res = los.sweep_unmarked(stw, &heap.va, &heap.cards, |extents| {
+            release_large_extents(heap, extents, workers);
+        });
         // Clean cards of all surviving LOS objects (zero Nursery pointers exist!).
         for entry in los.objects.values() {
             heap.cards
@@ -2353,6 +3835,7 @@ fn collect_major_stw(
         }
         res
     };
+    phases.lap(&mut outcome, Phase::Sweep);
     major_budget_guard.finish(old_committed_bytes >> crate::immix::IMMIX_BLOCK_SHIFT);
     heap.large_object_bytes_since_major
         .store(0, Ordering::Relaxed);

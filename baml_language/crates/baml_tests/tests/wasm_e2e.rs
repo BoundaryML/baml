@@ -139,6 +139,8 @@ fn compile_link_and_run_wasm(
         emit_names: true,
         preemption_polls: true,
         export_functions: false,
+        card_mark: None,
+        count_barriers: false,
     };
 
     let can_compile = baml_wasm::reaches_runtime_compile(program, &roots);

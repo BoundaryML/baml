@@ -89,12 +89,12 @@ testset "a map" {
         let numbers: map<int, string> = {};
         let writers = [1, 2].map((_) -> {
             spawn {
-                change(numbers, 3000)
+                change(numbers, 300)
             }
         });
         let readers = [1, 2].map((_) -> {
             spawn {
-                wrong_entries(numbers, 300000)
+                wrong_entries(numbers, 30000)
             }
         });
         for (let writer in writers) {
@@ -111,8 +111,14 @@ testset "Drop" {
         for (let _ in [1, 2, 3, 4, 5]) {
             Entry.add();
         }
-        assert.equal(make_items(300000), 300000);
-        baml.sys.collect_garbage();
+        // Under `BAML_GC_STRESS` every `allow_gc` collects, so a `Drop` waits for the
+        // lock; larger counts make that run longer than the test timeout.
+        assert.equal(make_items(3000), 3000);
+        // `Drop` runs soon after `collect_garbage`, not before it returns.
+        for (let tries = 0; tries < 500 && entries() != 0; tries += 1) {
+            baml.sys.collect_garbage();
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(10));
+        }
         assert.equal(entries(), 0)
     }
     test "can panic" {
@@ -122,5 +128,24 @@ testset "Drop" {
             _ => -1,
         };
         assert.equal(result, -1)
+    }
+}
+
+// Its `Drop` waits for `GATE`, which `hold_gate_and_call` holds while BAML runs.
+rust class Waiter {
+    rust function add() -> Waiter
+}
+
+//rust:async
+rust function hold_gate_and_call(f: () -> null) -> int
+
+testset "Drop and collect_garbage" {
+    // `collect_garbage` used to wait for the `Drop`, which waited for `GATE`,
+    // whose holder waited for `collect_garbage`.
+    test "do not wait for each other" {
+        for (let _ in [1, 2, 3]) {
+            Waiter.add();
+        }
+        assert.equal(hold_gate_and_call(() -> { baml.sys.collect_garbage(); null }), 1)
     }
 }

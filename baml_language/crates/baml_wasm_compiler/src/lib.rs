@@ -159,6 +159,8 @@ pub fn compile_scion(req: &ScionCompileRequest) -> ScionCompileResponse {
         emit_names: false,
         preemption_polls: true,
         export_functions: false,
+        card_mark: None,
+        count_barriers: false,
     };
 
     match baml_wasm::compile_dynamic_scion(&plan, compiled.surface_bytes, &opts) {

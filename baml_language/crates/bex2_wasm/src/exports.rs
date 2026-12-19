@@ -318,6 +318,7 @@ struct Config {
     max_turn_polls: Option<u32>,
     max_tick_polls: Option<u32>,
     gc_stress: bool,
+    gc_stats: bool,
     args: Vec<String>,
 }
 
@@ -361,6 +362,11 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
                     .as_bool()
                     .ok_or_else(|| "`gc_stress` must be a boolean".to_string())?;
             }
+            "gc_stats" => {
+                cfg.gc_stats = v
+                    .as_bool()
+                    .ok_or_else(|| "`gc_stats` must be a boolean".to_string())?;
+            }
             "args" => {
                 let items = v
                     .as_array()
@@ -378,6 +384,22 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
         }
     }
     Ok(cfg)
+}
+
+/// Collection stats lines go to the program's stderr, through the host output.
+fn gc_stats_to_stderr(line: &str) {
+    bex2_runtime::output::write_line(bex2_runtime::output::OutputStream::Stderr, line.as_bytes());
+}
+
+/// `baml_wasm_gc_summary()`: emits the `[bex2-gc-summary]` line when the
+/// `gc_stats` configuration is on; does nothing before a program is registered.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_gc_summary() {
+    EMBEDDING.with(|slot| {
+        if let Some(emb) = slot.borrow_mut().as_mut() {
+            emb.worker().heap().emit_gc_summary();
+        }
+    });
 }
 
 /// `baml_wasm_init(config_ptr, config_len) -> i32`: applies JSON configuration
@@ -422,6 +444,9 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
             gc_stress: cfg.gc_stress,
         });
         embed::set_argv(cfg.args);
+        if cfg.gc_stats {
+            bex2_heap::set_gc_stats_sink(Some(gc_stats_to_stderr));
+        }
         std::panic::set_hook(Box::new(panic_hook));
         state.initialized = true;
         status::OK

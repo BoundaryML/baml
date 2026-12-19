@@ -37,6 +37,9 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
     pub rust: RustOptions,
+    /// `None`: the backend's default card mark.
+    pub card_mark: Option<baml_cranelift::CardMark>,
+    pub count_barriers: bool,
     pub reporter: &'a Reporter,
 }
 
@@ -49,6 +52,7 @@ pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
         profile: RuntimeProfile::Release,
         emit_clif: false,
         emit_disassembly: false,
+        ..CompileOptions::default()
     };
     let target = TargetTriple(native_link::host_target_triple());
     baml_cranelift::compile(linked, &roots, None, &target, &options)
@@ -74,6 +78,8 @@ pub(crate) fn build_native_artifact(
         profile: RuntimeProfile::Release,
         emit_clif: false,
         emit_disassembly: false,
+        card_mark: config.card_mark,
+        count_barriers: config.count_barriers,
     };
     let target = TargetTriple(config.target_triple.to_string());
     let compile = || {
@@ -168,6 +174,8 @@ pub(crate) fn build_wasm_linked_module(
         emit_names: config.profile == NativeBuildProfile::Dev,
         preemption_polls: true,
         export_functions: false,
+        card_mark: config.card_mark,
+        count_barriers: config.count_barriers,
     };
     let wasm_target = native_link::WASM_TARGET_TRIPLE;
     let can_compile = baml_wasm::reaches_runtime_compile(linked, roots);

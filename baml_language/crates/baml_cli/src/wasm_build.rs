@@ -880,9 +880,11 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       fs: nodeFs,
       compiler,
       gcStress: process.env.BAML_GC_STRESS === "1",
+      gcStats: process.env.BAML_GC_STATS === "1",
     });
     try {
       const outcome = await rt.callRaw(BAML_PROG_NAME, argv, { packed: true });
+      rt.gcSummary();
       if (outcome.status === "returned") {
         if (outcome.display !== null && outcome.display !== undefined) {
           process.stdout.write(outcome.display);
@@ -1328,6 +1330,8 @@ export interface BamlInstantiateOptions {
   maxTickPolls?: number;
   tickBudgetMs?: number;
   gcStress?: boolean;
+  /** Write a line per collection, and a summary from `gcSummary()`, to stderr. */
+  gcStats?: boolean;
   /** Detect when all pending BAML calls are blocked with no timers or host ops (default `true`). */
   detectDeadlocks?: boolean;
   /** Optional sidecar `compiler.wasm` module/instance/bytes/Response or binary Borsh compile callback `(request: Uint8Array) => Uint8Array` for `reflect.Package.compile`. Passing a `WebAssembly.Module`, `BufferSource`, or `Response` instantiates asynchronously during `instantiate()` and lets the loader re-instantiate a fresh sidecar after a trap. */
@@ -1475,7 +1479,8 @@ export declare class BamlRuntime {
     }
 
     out.push_str(
-        r#"  close(): void;
+        r#"  gcSummary(): void;
+  close(): void;
 }
 
 export declare function instantiate(options?: BamlInstantiateOptions): Promise<BamlRuntime>;

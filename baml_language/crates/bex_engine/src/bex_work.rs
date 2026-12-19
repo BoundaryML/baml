@@ -378,6 +378,7 @@ impl BexEngine {
         }
         let _checking = GcCheckGuard(&self.checking_gc);
         let cycle = bex_heap::GcCycleProfiler::start();
+        let park_requested_at = web_time::Instant::now();
         // Idle GC is passive: do not set the VM park-request flag. If an active
         // permit remains, cancel this request instead of forcing its VM to yield.
         let guard = tokio::select! {
@@ -393,7 +394,8 @@ impl BexEngine {
         if !self.bex_work.due() {
             return;
         }
-        self.collect_garbage_parked("idle", guard, cycle, 0).await;
+        self.collect_garbage_parked("idle", guard, cycle, 0, park_requested_at)
+            .await;
     }
 }
 

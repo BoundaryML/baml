@@ -451,7 +451,9 @@ fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     fn on_resume(_: *mut BexTask) {
         TELEM_RESUME.fetch_add(1, Ordering::Relaxed);
     }
-    fn on_gc(_: u64, _: u64, _: bex2_heap::GcStats) {
+    fn on_gc(start: u64, end: u64, stats: bex2_heap::GcStats) {
+        assert_eq!(stats.stw_ns, end - start);
+        assert!(stats.ttsp_ns <= stats.stw_ns && stats.stw_ns > 0);
         TELEM_GC.fetch_add(1, Ordering::Relaxed);
     }
 
