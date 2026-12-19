@@ -1,162 +1,194 @@
-# BAML Playground v2
+# TypeScript Workspace (`typescript2/`)
 
-VSCode extension and web app for the BAML Playground.
+pnpm and Turborepo workspace for the BAML VS Code extension, playground apps,
+syntax grammars, developer documentation, and web applications.
 
-## Project Structure
+## Workspace Layout
 
-```
-typescript2/
-├── app-vscode-ext/      # VSCode extension (hosts the webview)
-├── app-vscode-webview/  # Vite React app (rendered in VSCode webview)
-├── app-promptfiddle/    # Standalone web app
-└── pkg-playground/      # Shared playground logic
-```
+### Applications (`app-*`)
 
-## Development
+| Directory | Package Name | Purpose |
+| --- | --- | --- |
+| `app-vscode-ext/` | `baml-language` | VS Code / Cursor extension (LSP client + playground webview host) |
+| `app-vscode-webview/` | `app-vscode-webview` | Vite + React playground webview embedded in the VS Code extension |
+| `app-promptfiddle/` | `app-promptfiddle` | Standalone Next.js web playground (PromptFiddle) |
+| `app-fiddleproxy/` | `app-fiddleproxy` | LLM proxy service for PromptFiddle |
+| `app-developer-docs/` | `app-developer-docs` | Next.js developer documentation site |
+| `app-website/` | `app-website` | Next.js Boundary / BAML website |
+| `app-beps/` | `beps-app` | Next.js + Convex app for BAML Enhancement Proposals (BEPs) |
+| `app-stdlib-matrix/` | `app-stdlib-matrix` | Vite viewer for `tools/stdlib-matrix` standard library comparisons |
+| `app-type-quiz/` | `app-type-quiz` | Vite front end for `baml_language/tools/type_quiz` |
+| `app-speedtest/` | `app-speedtest` | Vite timing and benchmark visualization app |
+| `app-product-metrics/` | `app-product-metrics` | Product metrics collection and Slack reporting service |
+
+### Shared Packages (`pkg-*`)
+
+| Directory | Package Name | Purpose |
+| --- | --- | --- |
+| `pkg-playground/` | `@b/pkg-playground` | Shared playground UI/logic and `wasm-pack` output (`wasm/`) |
+| `pkg-editor/` | `@b/pkg-editor` | Shared Monaco editor components and execution panel helpers |
+| `pkg-lsp/` | `@b/pkg-lsp` | Shared LSP utilities (such as `StdlibDocuments` for `baml-stdlib:` virtual docs) |
+| `pkg-proto/` | `@b/pkg-proto` | Protobuf TypeScript bindings generated via `buf` from `baml_language/crates/bridge_ctypes/types` |
+| `pkg-grammar/` | `@b/pkg-grammar` | Canonical TextMate grammar, Sublime syntax generator, and sync scripts |
+| `pkg-grammar-hljs/` | `@b/pkg-grammar-hljs` | highlight.js language definition for BAML |
+| `pkg-grammar-treesitter/` | `@b/pkg-grammar-treesitter` | tree-sitter grammar for BAML |
+
+Root helper scripts live in `scripts/` (including `install-vscode-extension.mjs` and its Node test suite).
+
+## Common Commands
+
+Run these from `typescript2/`:
 
 ```bash
-# Install dependencies
+# Install workspace dependencies
 pnpm install
 
-# Build all packages
-pnpm build && pnpm build:wasm
+# Build bridge_wasm into pkg-playground/wasm (required before building/testing web apps)
+pnpm build:wasm
 
-# Type check all packages
+# Build all workspace packages via Turborepo
+pnpm build
+
+# Type-check all workspace packages
 pnpm typecheck
+
+# Run root script tests and workspace package tests
+pnpm test
+
+# Check or autofix formatting/linting with Biome
+pnpm format
+pnpm format:fix
+
+# Run package lint tasks
+pnpm lint
+
+# Clean workspace build outputs
+pnpm clean
 ```
 
-### VSCode Extension Development
+Generated artifacts that downstream packages rely on:
 
-Run these in separate terminals:
+- **WASM runtime (`pkg-playground/wasm/`):** `pnpm build:wasm` runs `wasm-pack` against `baml_language/crates/bridge_wasm`.
+- **Protobuf bindings (`pkg-proto`):** `pnpm --filter @b/pkg-proto generate` generates TypeScript bindings from `baml_language/crates/bridge_ctypes/types`.
+- **Syntax grammars (`pkg-grammar`):** `pnpm --filter @b/pkg-grammar build` builds and syncs the TextMate and Sublime grammars (also triggered automatically by `prebuild`/`predev` in `app-vscode-ext` and `app-developer-docs`).
+
+## VS Code Extension Development
+
+From `typescript2/`, start the combined Turborepo dev workflow:
 
 ```bash
-# Terminal 1: Watch-build the extension
 pnpm dev:vscode
+```
 
-# Terminal 2: Run Vite dev server for webview
-# Depends on 'pnpm build:wasm' or 'pnpm dev:wasm'
-pnpm dev:webview
+`pnpm dev:vscode` builds `app-vscode-webview` once and then runs watch/dev
+processes together for:
 
-# Terminal 3 (optional): Watch and rebuild WASM on Rust changes
+- `baml-language` (`app-vscode-ext`, `tsup --watch`)
+- `app-vscode-webview` (Vite dev server on port `4000`)
+- `@b/pkg-playground` (`tsc --watch`)
+- `//#dev:cargo` (`cargo watch` rebuilding `baml_cli` in `baml_language/`)
+
+If you are also editing `baml_language/crates/bridge_wasm`, run the WASM watcher
+in a second terminal (or run `pnpm build:wasm` once beforehand):
+
+```bash
 pnpm dev:wasm
 ```
 
-Then in VSCode, press `F5` and select **"Launch VS Code extension (v2)"**.
+You can also run the Vite webview server or Cargo watcher individually with
+`pnpm dev:webview` or `pnpm dev:cargo`.
+
+Then, in VS Code, press `F5` and select **"Launch VS Code extension (v2)"**
+(configured in `.vscode/launch.json` and `baml_language.code-workspace`). The
+launch configuration points `BAML_CLI_PATH` at
+`baml_language/target/debug/baml-cli` and sets `DEV_BAML_PLAYGROUND_PORT=4000`.
 
 ### Installing the Local Extension
 
-From `typescript2/`, build, package, and install the local extension in VS Code with:
+From `typescript2/`, build, package, and install the extension into your local
+VS Code instance:
 
 ```bash
 pnpm vscode:install
 ```
 
-The command requires the VS Code `code` CLI on `PATH` and uses `--force` so it can replace an installed extension with the same version.
+This runs `scripts/install-vscode-extension.mjs`, which verifies that the VS
+Code `code` CLI is on `PATH`, runs `pnpm run vscode:package`, locates the
+generated `.vsix`, and installs it with `code --install-extension <vsix> --force`.
 
 ### Building a Local VSIX
 
-From `typescript2/`, build and package the VS Code extension with:
+From `typescript2/`, build and package the extension without installing it:
 
 ```bash
 pnpm vscode:package
 ```
 
-The VSIX is written to `app-vscode-ext/` as:
+The VSIX is written to `app-vscode-ext/baml-language-<version>.vsix`.
 
-```text
-baml-language-<version>.vsix
-```
+`pnpm vscode:package` runs four scripts in sequence:
 
-What `pnpm vscode:package` does:
+1. `vscode:package:clean` — removes stale `app-vscode-webview/dist`, `app-vscode-ext/dist`, and `app-vscode-ext/*.vsix`.
+2. `vscode:package:build` — builds `bridge_wasm` (`pnpm run build:wasm`), generates `@b/pkg-proto` bindings, builds `app-vscode-webview`, and builds `baml-language` (which syncs `@b/pkg-grammar` via `prebuild`).
+3. `vscode:package:stage` — copies `app-vscode-webview/dist/` into `app-vscode-ext/dist/playground/`.
+4. `vscode:package:vsix` — runs `pnpm dlx @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license` in `app-vscode-ext/`.
 
-1. Removes stale packaged outputs:
+The packaged VSIX is platform-neutral and bundles `dist/extension.js` and
+`dist/playground`. It does not bundle `baml-cli`; at runtime the extension
+launches `baml lsp` using `BAML_CLI_PATH`, the `baml.cliPath` VS Code setting,
+or `baml` on `PATH`.
 
-   ```bash
-   rm -rf app-vscode-webview/dist app-vscode-ext/dist app-vscode-ext/*.vsix
-   ```
-
-2. Builds the browser WASM bridge:
-
-   ```bash
-   pnpm build:wasm
-   ```
-
-   The VSIX is platform-neutral. It does not bundle `baml-cli`; the extension launches `baml lsp` through the configured `baml` wrapper or `baml` on PATH.
-
-3. Generates protobuf TypeScript bindings:
-
-   ```bash
-   pnpm --filter @b/pkg-proto generate
-   ```
-
-4. Builds the packaged React webview:
-
-   ```bash
-   pnpm --filter app-vscode-webview build
-   ```
-
-5. Builds the VS Code extension host bundle:
-
-   ```bash
-   pnpm --filter baml-language build
-   ```
-
-6. Stages runtime assets into the extension package:
-
-   ```bash
-   rm -rf app-vscode-ext/dist/playground
-   mkdir -p app-vscode-ext/dist/playground
-   cp -R app-vscode-webview/dist/. app-vscode-ext/dist/playground/
-   ```
-
-7. Packages the VSIX:
-
-   ```bash
-   cd app-vscode-ext
-   pnpm dlx @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
-   ```
-
-The packaged extension includes `dist/extension.js` and the built webview under `dist/playground`. It launches `baml lsp` through the wrapper, so the same VSIX can work across supported platforms and project toolchain pins.
-
-### Standalone Web App
+## Other Dev Servers
 
 ```bash
+# PromptFiddle (runs app-promptfiddle, @b/pkg-playground, and //#dev:wasm)
 pnpm dev:promptfiddle
+
+# Boundary / BAML website
+pnpm dev:website
 ```
 
-## Testing Instructions
+## Testing
 
-### VSCode Extension Tests
-
-The VSCode extension uses [Vitest](https://vitest.dev/) for unit testing.
+### All Workspace Tests
 
 ```bash
-pnpm --filter app-vscode-ext test      # watch mode
-pnpm --filter app-vscode-ext test:run  # single run
+# From typescript2/
+pnpm test
 ```
 
-Tests are located in `app-vscode-ext/src/**/__tests__/`.
+This runs `node --test scripts/*.test.mjs` followed by `turbo run test`.
 
-### Webview Tests
+### VS Code Extension Tests (`baml-language`)
 
-The webview app (`app-vscode-webview`) uses Vitest with [React Testing Library](https://testing-library.com/docs/react-testing-library/intro/) for component testing.
+The VS Code extension package (`app-vscode-ext/`, package name `baml-language`)
+uses [Vitest](https://vitest.dev/) with tests in `app-vscode-ext/src/**/__tests__/`:
 
 ```bash
-pnpm --filter app-vscode-webview test:browser      # watch mode
-pnpm --filter app-vscode-webview test:browser:run  # single run
-pnpm --filter app-vscode-webview test:unit
-pnpm --filter app-vscode-webview test:unit:run
+pnpm --filter baml-language test      # watch mode
+pnpm --filter baml-language test:run  # single run
 ```
 
-- Use browser tests (`*.browser.test.ts,tsx`) by default: these allow testing components that depend on WASM.
-  - the `wasm-bindgen` shim that we need to `initWasm()` requires a browser-based implementation of `fetch`, so testing anything that depends on WASM must go in a browser test
-  - Browser tests run against Chromium via Playwright.
-- Use unit tests (`*.test.ts,tsx` excluding the above) if you don't need to depend on WASM or other browser APIs. These use `@testing-library/react` which is backed by `jsdom`, a fake browser implementation.
+### Webview Tests (`app-vscode-webview`)
 
-### Running All Tests
+`app-vscode-webview` defines two Vitest projects in `app-vscode-webview/vitest.config.ts`,
+both of which initialize `@b/bridge_wasm` in `beforeAll` (run `pnpm build:wasm`
+first):
 
 ```bash
-# From the typescript2 directory
-pnpm --filter app-vscode-ext test:run
-pnpm --filter app-vscode-webview test:run  # Runs unit and browser tests
+pnpm --filter app-vscode-webview test:unit         # jsdom unit tests (watch)
+pnpm --filter app-vscode-webview test:unit:run     # jsdom unit tests (single run)
+pnpm --filter app-vscode-webview test:browser      # Playwright Chromium tests (watch)
+pnpm --filter app-vscode-webview test:browser:run  # Playwright Chromium tests (single run)
+pnpm --filter app-vscode-webview test:run          # both unit and browser projects
 ```
+
+- **Unit tests (`src/**/*.test.{ts,tsx}`, excluding `*.browser.test.*`)** run
+  under `jsdom` with React Testing Library. `vitest.setup.ts` shims
+  `globalThis.fetch` to load `pkg-playground/wasm/bridge_wasm_bg.wasm` from disk.
+- **Browser tests (`src/**/*.browser.test.{ts,tsx}`)** run in headless Chromium
+  via Playwright (`@vitest/browser-playwright`) for tests that require real
+  browser rendering or APIs.
+- `test:unit:run` and `test:browser:run` automatically run
+  `pnpm --filter @b/pkg-proto generate` via `pretest:*` hooks; before running
+  `test:run` directly, ensure `@b/pkg-proto` bindings have been generated.

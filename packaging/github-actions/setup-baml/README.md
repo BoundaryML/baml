@@ -1,6 +1,6 @@
 # setup-baml
 
-`BoundaryML/setup-baml` is a thin composite GitHub Action that installs the official BAML wrapper, selects a BAML toolchain, and adds `baml` to `PATH`. It does not run project checks, generation, or tests; keep those operations in later workflow steps.
+`BoundaryML/setup-baml` is a thin composite GitHub Action that installs the official BAML wrapper, selects and installs a managed BAML toolchain, and adds `baml` to `PATH` on Linux, macOS, and Windows runners. It does not run project checks, formatting, bridge builds, or tests; keep those operations in later workflow steps (or use [`BoundaryML/baml-action`](https://github.com/BoundaryML/baml-action) for an all-in-one CI step).
 
 ## Usage
 
@@ -13,21 +13,21 @@ steps:
       toolchain: nightly
 
   - run: baml check
-  - run: baml generate
+  - run: baml fmt --check
   - run: baml test
 ```
 
-`toolchain` accepts an exact version, `canary`, or `nightly`:
+`toolchain` accepts an exact version, `canary`, or `nightly` (local-path selectors are rejected):
 
 ```yaml
 - uses: BoundaryML/setup-baml@v1
   with:
-    toolchain: 0.16.0
+    toolchain: 0.28.0
 ```
 
-An explicit `toolchain` input overrides a conflicting project selector for subsequent workflow steps through the wrapper's documented `BAML_TOOLCHAIN` mechanism.
+An explicit `toolchain` input overrides any conflicting project selector for subsequent workflow steps by setting `BAML_TOOLCHAIN` in `GITHUB_ENV`.
 
-When `toolchain` is omitted, the official BAML wrapper resolves the project selector from the nearest `baml.toml`:
+When `toolchain` is omitted, `setup-baml` clears `BAML_TOOLCHAIN` and lets the wrapper resolve the project selector from the nearest `baml.toml` or enclosing `baml.workspace.toml`:
 
 ```toml
 [toolchain]
@@ -38,7 +38,13 @@ channel = "nightly"
 - uses: BoundaryML/setup-baml@v1
 ```
 
-If no project selector exists, the wrapper's configured default is used; an isolated installation starts with `canary`.
+If no project selector is configured, the wrapper's default selector is used; an isolated installation starts with `canary`.
+
+## Inputs
+
+| Input | Required | Description |
+| --- | --- | --- |
+| `toolchain` | No | BAML toolchain selector: `canary`, `nightly`, or an exact version. When omitted, resolved from `baml.toml` / `baml.workspace.toml` (falling back to `canary`). |
 
 ## Outputs
 
@@ -56,7 +62,9 @@ If no project selector exists, the wrapper's configured default is used; an isol
 - run: echo "BAML ${{ steps.baml.outputs.version }}"
 ```
 
-## Pinning
+In addition to adding `${{ runner.tool_cache }}/setup-baml/bin` to `GITHUB_PATH`, the action exports `BAML_HOME`, `BAML_TOOLCHAIN` (the validated input or empty when omitted), and `BAML_MANIFEST_BASE_URL` (`https://pkg.boundaryml.com/manifest/v1`) to `GITHUB_ENV` for subsequent steps.
+
+## Pinning and security
 
 Use the moving major tag for automatic compatible updates:
 
@@ -70,13 +78,15 @@ For stronger supply-chain reproducibility, pin the action to a full commit SHA a
 - uses: BoundaryML/setup-baml@0123456789abcdef0123456789abcdef01234567 # replace with a reviewed commit
 ```
 
-The action downloads the official installer over HTTPS from the same `pkg.boundaryml.com` endpoints documented in the [BAML quickstart](https://boundaryml.com/quickstart). The installer downloads the official wrapper through the BAML release manifest, verifies its SHA-256 checksum, rejects unsafe archive layouts, and the wrapper applies the same manifest, checksum, and archive-safety checks to toolchains. The action clears manifest-source overrides, sets or clears the toolchain override according to whether the input was explicit, validates selectors before passing them as process arguments, and does not evaluate action input as shell code.
+The action downloads the official installer (`install.sh` on Unix, `install.ps1` on Windows) over HTTPS from `https://pkg.boundaryml.com`, the same endpoints documented in the [BAML quickstart](https://boundaryml.com/quickstart). The installer fetches the official wrapper through the BAML release manifest, verifies its SHA-256 checksum, and validates archive layouts; the wrapper applies the same manifest, checksum, and archive-safety checks to toolchains.
 
-The action installs under the runner tool cache but does not use `actions/cache`: hosted runners are ephemeral, channel manifests move, and caching the small wrapper state would add invalidation complexity without a reliable installation-time benefit.
+Before running the installer, the action clears `BAML_MANIFEST_BASE_URL` and `BAML_TOOLCHAIN`. It validates selectors before passing them as process arguments, does not evaluate action input as shell code, and verifies that both the wrapper and resolved `baml-cli` binary exist before exporting outputs.
+
+The action installs under `${{ runner.tool_cache }}/setup-baml` and does not use `actions/cache`: hosted runners are ephemeral, channel manifests move, and caching the small wrapper state would add invalidation complexity without a reliable installation-time benefit.
 
 ## Wrapper compatibility
 
-The current wrapper has no machine-readable command that both resolves the active project selector and installs it. Until [BoundaryML/baml#4417](https://github.com/BoundaryML/baml/issues/4417) is available, omitted-input setup asks `baml toolchain list` to perform the canonical `baml.toml` lookup and parses its human-readable active-selector line; resolved version reporting similarly parses `baml --version`. This repository does not duplicate the wrapper's project traversal, manifest, checksum, or extraction logic.
+When `toolchain` is omitted, `setup-baml` runs `baml toolchain list` to perform the wrapper's canonical `baml.toml` / `baml.workspace.toml` lookup and parses its text output via `lib/wrapper-output.mjs`. After installing with `baml toolchain use --global <selector>`, it parses the concrete version from `baml --version` (supporting both wrapper 0.3+ `baml-cli <version>` output and older wrapper 0.2 `baml toolchain ...` output). Although current wrappers also expose machine-readable JSON via `baml toolchain status --install --output-format json` and `baml toolchain list --output-format json`, `setup-baml` currently retains text parsing for compatibility across wrapper versions and never duplicates the wrapper's manifest traversal, download, checksum, or extraction logic.
 
 ## Contributing
 

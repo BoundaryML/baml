@@ -9,12 +9,39 @@ breadcrumbs:
 
 ## The bridge contract
 
-Generate an SDK when your application needs to call BAML functions. The SDK maps BAML types to host-language types and uses a runtime package to execute the calls.
+Generate an SDK when your application needs to call BAML functions from a host language. Each bridge pairs generated host-language bindings (mapping BAML types and functions to native types and calls) with a matching runtime package that executes the calls.
+
+Bridges are declared in `baml.toml` as `[bridge.<name>]` tables:
+
+```sh
+baml bridge add --language typescript/node
+baml bridge build
+```
+
+- `baml bridge add` appends a `[bridge.<name>]` entry to `baml.toml` with the target's default `naming_convention` (`"preserve-case"` or `"language"`).
+- `baml bridge build` reads every configured bridge and emits the generated SDK into `destination` (`.` by default), inside `baml_sdk/` unless `package_name` is set.
+- You can also run a one-off generation with `baml bridge build --language <language> --destination <path>`.
+- Rebuild bridges whenever your BAML source changes.
+
+Run `baml describe bridge` for the full `baml.toml` bridge schema, including `naming_convention`, `package_name`, and Go's required `sdk_import_path`.
 
 ## Host languages
 
-Start with the TypeScript guide below. For other bridges and recipes available in your installed toolchain, run `baml bridge add --help`.
+The CLI supports generating SDKs for these bridge targets:
+
+- **TypeScript**: `typescript/node` (aliases `typescript`, `ts`), `typescript/web`
+- **Python**: `python/pydantic` (aliases `python`, `python/pydantic2`), `python/pydantic/v1`
+- **Go**: `go` (requires `--sdk-import-path`)
+- **Rust**: `rust`
+- **Java**: `java`
+- **Swift**: `swift`
+- **C++**: `cpp`
+- **C#**: `csharp`
+
+Run `baml bridge add --help` to see the languages and flags supported by your installed toolchain. For deployment recipes such as `cloudflare-workers` or `node-wasm`, use `baml build --recipe` (see `baml build --help`).
+
+Start with the TypeScript guide below:
 
 <div className="docs-card-grid">
-  <DocsCard description="Type mappings, generated client calls, streaming, errors, and TypeScript-specific gotchas." href="/baml/bridges/typescript" title="TypeScript" />
+  <DocsCard description="Generate a Node.js SDK, call functions asynchronously or synchronously, stream responses, and check type mappings and gotchas." href="/baml/bridges/typescript" title="TypeScript" />
 </div>

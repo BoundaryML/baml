@@ -1,216 +1,154 @@
 # BAML SDK Tests
 
-The BAML programming language allows users to generate an SDK in their
-host language of choice with bindings to all their BAML types and functions. These
-are the e2e tests for those generated SDKs (which tests both the sdkgen logic and
-underlying FFI interfaces).
+BAML generates typed host-language SDKs bound to a project's BAML types and
+functions. This directory contains the end-to-end test suites for those
+generated SDKs, exercising both the `sdkgen_*` emitters and the underlying
+FFI/bridge runtimes.
+
+Run all commands below from `baml_language/`.
+
+## Running SDK Tests
 
 ```bash
-# Run every SDK test target across all fixtures.
-cargo nextest run -p sdk_test_python_pydantic2 -p sdk_test_typescript -p sdk_test_typescript_web -p sdk_test_rust
-
-# Run SDK tests for a specific generator.
+# Run SDK tests for a specific generator crate.
 cargo nextest run -p sdk_test_python_pydantic2
 cargo nextest run -p sdk_test_typescript
 cargo nextest run -p sdk_test_typescript_web
 cargo nextest run -p sdk_test_rust
+cargo nextest run -p sdk_test_go
+cargo nextest run -p sdk_test_java
+cargo nextest run -p sdk_test_cpp
+cargo nextest run -p sdk_test_csharp
+cargo nextest run -p sdk_test_swift          # macOS only in nextest config
+cargo nextest run -p sdk_test_ruby_sorbet
 
-# Or run one host-language runner specifically.
+# Or filter to a single fixture / host-language runner.
 cargo nextest run -p sdk_test_python_pydantic2 function_calls::pytest
 cargo nextest run -p sdk_test_typescript function_calls::vitest_node
 cargo nextest run -p sdk_test_typescript_web function_calls::vitest_web
 cargo nextest run -p sdk_test_typescript_web function_calls::vitest_workers
 cargo nextest run -p sdk_test_rust function_calls::cargo_test
+cargo nextest run -p sdk_test_go function_calls::go_test
+cargo nextest run -p sdk_test_java function_calls::junit
+cargo nextest run -p sdk_test_cpp function_calls::run
+cargo nextest run -p sdk_test_swift function_calls::swift_test
+cargo nextest run -p sdk_test_ruby_sorbet bridge_tests::loader_and_lifecycle
 ```
 
-> SDK tests are designed to be run using `cargo nextest run` and will > fail in
-> surprising ways if run using `cargo test`. Specifically, `cargo nextest run`
-> is designed to pick up changes in the BAML FFI layers and SDK generators. See
-> [DEVELOPMENT.md](./DEVELOPMENT.md) for more details.
+> SDK tests must be run with `cargo nextest run`, not plain `cargo test`.
+> `baml_language/.config/nextest.toml` wires each crate's `setup.sh` /
+> `setup.ps1` script to run `sdk_test_codegen`, rebuild the bridge library, and
+> install host-language dependencies before tests execute. Plain `cargo test`
+> skips those setup scripts and fails `setup_guard::ran`. See
+> [DEVELOPMENT.md](./DEVELOPMENT.md) for the harness architecture.
 
-## Filtering pytest/vitest
+## SDK Test Crates & Coverage
 
-`cargo nextest` will not pass extra arguments through to `pytest` or `vitest`.
-To apply test filters to pytest/vitest, first run the `nextest` to set up the
-fixture's `generated/` directory, then run the host-language test directly:
+Each SDK consists of a runtime bridge (FFI/native/WASM) and an SDK generator
+(`sdkgen_*`):
+
+| Test Crate | Generator Dir | Bridge / Runtime | SDK Generator | Corpus & Notes |
+| --- | --- | --- | --- | --- |
+| `sdk_test_python_pydantic2` | `crates/python_pydantic2` | `sdks/python/rust/bridge_python`, `sdks/python/src/baml_bridge` | `sdks/python/rust/sdkgen_python_pydantic2` | Shared corpus (`ruff`, `pyright`, `pytest`) |
+| `sdk_test_typescript` | `crates/typescript` | `sdks/typescript/bridge_typescript` | `sdks/typescript/sdkgen_typescript_shared` | Shared corpus (`bridge_typescript::attw`, `esm_node`, `tsc_node`, `vitest_node`) |
+| `sdk_test_typescript_web` | `crates/typescript_web` | `sdks/typescript/bridge_typescript_web` | `sdks/typescript/sdkgen_typescript_shared` | Shared corpus (`esm_{web,workers}`, `tsc_{web,workers}`, `vitest_{web,workers}`); reads tests from `crates/typescript` |
+| `sdk_test_rust` | `crates/rust` | `crates/bridge_cffi`, `sdks/rust/bridge_rust` | `sdks/rust/sdkgen_rust` | Shared corpus (`fmt`, `clippy`, `cargo_test`); per-file compile gating via `TEST_MODS` |
+| `sdk_test_go` | `crates/go` | `crates/bridge_cffi`, `sdks/go/baml_go` | `sdks/go/sdkgen_go` | Shared corpus + synthetic `package_edges` + `gofmt` check |
+| `sdk_test_java` | `crates/java` | `sdks/java/bridge_java`, `sdks/java/baml_bridge` | `sdks/java/sdkgen_java` | Shared corpus (`junit`; `unsupported_only` gated `later`) |
+| `sdk_test_cpp` | `crates/cpp` | `crates/bridge_cffi`, `sdks/cpp/bridge_cpp` | `sdks/cpp/sdkgen_cpp` | Shared corpus (`run` via CMake `test.sh`) |
+| `sdk_test_csharp` | `crates/csharp` | `crates/bridge_cffi`, `sdks/csharp/bridge_csharp` | `sdks/csharp/sdkgen_csharp` | In-crate `.csproj` fixtures (`Fixtures.slnx`) + union generator & ABI probes |
+| `sdk_test_swift` | `crates/swift` | `sdks/swift/rust/bridge_swift`, `sdks/swift/Sources/BamlBridge` | `sdks/swift/rust/sdkgen_swift` | Shared corpus (`swift_test`; macOS-only in nextest, `llm_functions` gated `later`) |
+| `sdk_test_ruby_sorbet` | `crates/ruby_sorbet` | `crates/bridge_cffi`, `sdks/ruby/bridge_ruby` | — | Bridge loader & lifecycle tests (`bridge_tests::loader_and_lifecycle`) |
+
+## Filtering Host-Language Tests
+
+`cargo nextest run` does not pass extra filter flags through to inner host
+runners (`pytest`, `vitest`, `go test`, `gradle`, etc.). Run `nextest` once to
+generate and set up the fixture's `generated/` directory, then invoke the host
+runner directly:
 
 ```bash
-# pytest: run tests matching a keyword expression.
+# Python (pytest): filter by keyword expression.
 cargo nextest run -p sdk_test_python_pydantic2 function_calls::pytest
 (cd sdk_tests/crates/python_pydantic2/function_calls/generated && uv run pytest -v -k optional_args)
 
-# vitest: run tests matching a test-name pattern in one runtime.
+# TypeScript (vitest): filter by test-name pattern in a single runtime.
 cargo nextest run -p sdk_test_typescript function_calls::vitest_node
 (cd sdk_tests/crates/typescript/function_calls/generated && pnpm exec vitest run --config vitest.node.config.ts -t optional_args)
+
+cargo nextest run -p sdk_test_typescript_web function_calls::vitest_web
 (cd sdk_tests/crates/typescript_web/function_calls/generated && pnpm exec vitest run --config vitest.web.config.ts -t optional_args)
 (cd sdk_tests/crates/typescript_web/function_calls/generated && pnpm exec vitest run --config vitest.workers.config.ts -t optional_args)
 
-# rust: run tests matching a name filter (set CARGO_TARGET_DIR to reuse the
-# shared build cache the nextest-driven runs populate).
+# Rust (cargo test): reuse the nextest target cache and point at the local bridge_cffi cdylib
+# (use libbridge_cffi.dylib on macOS, bridge_cffi.dll on Windows).
 cargo nextest run -p sdk_test_rust function_calls::cargo_test
-(cd sdk_tests/crates/rust/function_calls/generated && CARGO_TARGET_DIR=../../../../../target/sdk-rust-target cargo test --all-features optional_args)
+(cd sdk_tests/crates/rust/function_calls/generated && \
+  CARGO_TARGET_DIR="$PWD/../../../../../target/sdk-rust-target" \
+  BAML_BRIDGE_PATH="$PWD/../../../../../target/debug/libbridge_cffi.so" \
+  BAML_BRIDGE_DISABLE_DOWNLOAD=true \
+  cargo test --all-features test_invocation)
+
+# Go (go test): point at the local bridge_cffi cdylib and filter with -run.
+cargo nextest run -p sdk_test_go function_calls::go_test
+(cd sdk_tests/crates/go/function_calls/generated && \
+  CGO_ENABLED=1 \
+  GOCACHE="$PWD/../../../../../target/go-build-cache" \
+  GOMODCACHE="$PWD/../../../../../target/go-mod-cache" \
+  BAML_BRIDGE_PATH="$PWD/../../../../../target/debug/libbridge_cffi.so" \
+  go test -v ./... -run TestHostCallables)
+
+# Java (gradle): point at the local bridge_java cdylib and filter with --tests.
+cargo nextest run -p sdk_test_java function_calls::junit
+(cd sdk_tests/crates/java/function_calls/generated && \
+  GRADLE_USER_HOME="$PWD/../../../../../target/gradle-home" \
+  BAML_BRIDGE_PATH="$PWD/../../../../../target/debug/libbridge_java.so" \
+  gradle --no-daemon --console=plain test --tests '*FunctionCalls*')
+
+# Swift (swift test, macOS): filter by test name.
+cargo nextest run -p sdk_test_swift function_calls::swift_test
+(cd sdk_tests/crates/swift/function_calls/generated && swift test --filter TestMain)
 ```
 
-### Rust port gating
+### Rust Port Gating
 
-A Rust test file that references a symbol the generator does not emit yet
-fails to *compile* (unlike pytest/vitest, where it just fails), so ported
-Rust tests are compiled only when the capability they exercise has landed:
-`generated/tests/main.rs` declares the enabled files as `#[path]` modules
-and lists the rest as `// LATER(<reason>)` comments. The single source of
-truth is the `TEST_MODS` table in `sdk_tests/codegen/src/rust.rs` —
-enabling a port is a one-line flip there.
+A Rust test file that references an unemitted symbol fails to *compile* rather
+than failing at runtime, so ported Rust tests are compiled only once the
+capability they exercise has landed. `generated/tests/main.rs` declares enabled
+files as `#[path]` modules and lists deferred ones as `// LATER(<reason>)`
+comments. The single source of truth is the `TEST_MODS` table in
+`sdk_tests/codegen/src/rust.rs` — enabling a port is a one-line flip from
+`Gate::Later(...)` to `Gate::Now`.
 
-## Callable execution contracts
+## TypeScript Runtime Selection & Web Bridge Tests
 
-The `callback_dispatch`, `callable_lifecycle`, and `callable_reentry` suites
-separate shared bridge behavior from host-language behavior. Shared cases use
-the same canonical names and assertions in each SDK port. Language-specific
-files and cases use a `_<lang>_only` suffix, such as `_python_only` or
-`_typescript_only`, and retain an explicit parity-lint waiver for other languages.
-Shared ports currently cover Python and TypeScript; other SDK ports remain
-coverage gaps.
+All checked-in `*.test.ts` and helper `*.ts` files live under
+`sdk_tests/crates/typescript/<fixture>/customizable/`. `sdk_test_codegen` copies
+that corpus into `crates/typescript/<fixture>/generated/node/` for Node and into
+`crates/typescript_web/<fixture>/generated/{web,workers}/` (rewriting imports
+from `@boundaryml/baml-bridge` to `@boundaryml/baml-bridge-web`) for Chromium and
+Cloudflare Workers (`workerd`).
 
-## SDK implementation
+Each Vitest config sets `BAML_TEST_RUNTIME` (`"node"`, `"web"`, or `"workers"`).
+Import `isTestRuntime` from the generated `./test_runtime.js` helper and use
+`describe.runIf(isTestRuntime("node"))`, `describe.runIf(isTestRuntime("web"))`,
+or `describe.runIf(isTestRuntime("workers"))` to gate runtime-specific coverage
+within a single test file.
 
-Each SDK is implemented in two parts: an FFI to provide core runtime bindings and an SDK generator to generate typed bindings.
+- Keep portable bridge semantics ungated so the same assertions run across Node,
+  Chromium, and `workerd`.
+- Keep runtime gates minimal and capability-specific (for example: local
+  listeners and mutable host files are Node-only; mocked `globalThis.fetch` runs
+  in Chromium and `workerd`; synchronous bundle reads are `workerd`-only), with
+  a nearby comment naming the unavailable capability.
 
-`sdk_test_python_pydantic2` provides coverage for
+`sdk_test_typescript_web`'s `vitest_workers` runner executes both
+`vitest.workers.config.ts` and `vitest.integration.config.ts` (which validates
+real worker startup against `wrangler.jsonc` via `worker_startup.test.ts`).
 
-  - `sdks/python/rust/bridge_python`
-  - `sdks/python/src/baml_bridge`
-  - `sdks/python/rust/sdkgen_python_pydantic2`
-
-`sdk_test_typescript` provides coverage for
-
-  - `sdks/typescript/bridge_typescript`
-  - `sdks/typescript/sdkgen_typescript_shared`
-
-`sdk_test_typescript_web` provides coverage for
-
-  - `sdks/typescript/bridge_typescript_web`
-  - `sdks/typescript/sdkgen_typescript_shared`
-
-`sdk_test_rust` provides coverage for
-
-  - `sdks/rust/bridge_rust`
-  - `sdks/rust/sdkgen_rust`
-
-## Directory structure
-
-There are two dimensions for SDK tests: generators and fixtures.
-
-There is one Rust crate per SDK generator:
-
-  - `sdk_test_python_pydantic2` for the `python/pydantic2` generator
-  - `sdk_test_typescript` for the Node generator and native bridge
-  - `sdk_test_typescript_web` for the Web generator and browser/Workers runtimes
-  - `sdk_test_rust` for the `rust` generator
-
-Each crate fans out over every **fixture** in `sdk_tests/fixtures/`.
-Each fixture is a single `baml_src/` tree that contains `.baml` source
-for testing different aspects of each SDK.
-
-Host-language test code for each generated SDK/fixture lives in the
-corresponding `customizable/` tree.
-
-```text
-sdk_tests/
-|-- fixtures/                             # generator-agnostic input only -- baml_src/ and nothing else
-|   |-- function_calls/baml_src/          # .baml source (input to every generator)
-|   |-- llm_functions/baml_src/
-|   `-- type_shapes/baml_src/
-`-- crates/                               # one crate per generator target; per-fixture content nested inside
-    |-- python_pydantic2/
-    |   |-- Cargo.toml                    # name = "sdk_test_python_pydantic2"
-    |   |-- function_calls/
-    |   |   |-- customizable/             # tracked: *.py -- symlinked into generated/
-    |   |   `-- generated/                # gitignored: build output
-    |   |       |-- baml_sdk/             # codegen output
-    |   |       |-- pyproject.toml        # name = "sdk-tests-python-pydantic2-docstrings-etc"
-    |   |       |-- .venv/                # uv sync output
-    |   |       `-- *.py                  # symlinked from ../customizable/
-    |   |-- llm_functions/
-    |   |   |-- customizable/
-    |   |   `-- generated/                # same shape
-    |   `-- type_shapes/
-    |       |-- customizable/
-    |       `-- generated/
-    |-- typescript/
-    |   |-- Cargo.toml                    # name = "sdk_test_typescript"
-    |   |-- function_calls/
-    |   |   |-- customizable/             # tracked: shared *.test.ts with inline runtime filters
-    |   |   `-- generated/                # gitignored: build output
-    |   |       |-- node/baml_sdk/        # Node generator + copied canonical tests
-    |   |       |-- package.json          # native bridge + Node runner tools
-    |   |       |-- tsconfig.node.json
-    |   |       |-- vitest.node.config.ts
-    |   |       `-- node_modules/         # pnpm install output
-    |-- rust/
-    |   |-- Cargo.toml                    # name = "sdk_test_rust"
-    |   |-- function_calls/
-    |   |   |-- customizable/             # tracked: *.rs -- symlinked into generated/customizable/
-    |   |   `-- generated/                # gitignored: the generated SDK is itself a Cargo crate
-    |   |       |-- Cargo.toml            # package = "sdk-tests-rust-function-calls", lib = "baml_sdk"
-    |   |       |-- src/                  # codegen output
-    |   |       |-- customizable/         # symlinked from ../customizable/ (NOT under tests/ --
-    |   |       |                         #   cargo would auto-discover gated-off ports)
-    |   |       `-- tests/main.rs         # gate file: only modules declared here compile;
-    |   |                                 #   rows come from TEST_MODS in codegen/src/rust.rs
-    |   |-- llm_functions/
-    |   |   |-- customizable/
-    |   |   `-- generated/
-    |   `-- type_shapes/
-    |       |-- customizable/
-    |       `-- generated/
-    `-- typescript_web/
-        |-- Cargo.toml                    # name = "sdk_test_typescript_web"
-        |-- function_calls/generated/     # no checked-in customizable tree
-        |   |-- web/baml_sdk/             # Web generator + copied canonical tests
-        |   |-- workers/baml_sdk/         # Web generator + copied canonical tests
-        |   |-- package.json              # Web bridge + browser/Workers runner tools
-        |   |-- tsconfig.{web,workers}.json
-        |   |-- vitest.{web,workers}.config.ts
-        |   `-- wrangler.jsonc
-        |-- llm_functions/generated/
-        `-- type_shapes/generated/
-```
-
-### Naming
-
-- **Fixture directory** (under `fixtures/` and under each
-  `crates/<generator>/`): lowercase snake (`function_calls`,
-  `llm_functions`, `type_shapes`). The same name appears in both
-  trees -- `fixtures/<F>/baml_src/` is the input;
-  `crates/<G>/<F>/` is the output for one generator.
-- **Generator directory** (under `crates/`): lowercase snake
-  (`python_pydantic2`, `typescript`, `typescript_web`, `rust`). `typescript`
-  owns the canonical checked-in test corpus and Node suite; `typescript_web`
-  owns generated browser and Workers output only.
-- **Rust crate name**: `sdk_test_<generator>` -- one per generator.
-
-### TypeScript runtime selection
-
-Every checked-in `*.test.ts` and helper `*.ts` file lives under `crates/typescript/<fixture>/customizable`. The Node build copies the complete corpus into its Node tree, while the Web build reads that sibling source and copies it into its own Chromium and workerd trees. Each Vitest config sets `BAML_TEST_RUNTIME`; import `isTestRuntime` from the generated `test_runtime.js` helper and use `describe.runIf(isTestRuntime("node"))`, `describe.runIf(isTestRuntime("web"))`, or `describe.runIf(isTestRuntime("workers"))` to interleave runtime-specific coverage in one test file.
-
-Portable bridge semantics must run without a runtime gate so the same assertion executes in Node, Chromium, and workerd. Use the smallest capability-specific `describe.runIf` block for platform behavior: local listeners and mutable host files are Node-only, mocked `globalThis.fetch` runs in Chromium and workerd, and synchronous bundle reads are workerd-only. Every remaining runtime gate needs a nearby comment naming the concrete unavailable capability.
-
-The full Web parity gate includes generated ESM imports, TypeScript declarations, Chromium Vitest, and workerd Vitest for every fixture:
-
-```bash
-cd baml_language
-cargo nextest run -p sdk_test_typescript_web
-```
-
-Use fixture and runner filters while iterating, but rerun the complete crate before merging:
-
-```bash
-cargo nextest run -p sdk_test_typescript_web function_calls::
-cargo nextest run -p sdk_test_typescript_web type_shapes::vitest_web
-cargo nextest run -p sdk_test_typescript_web type_shapes::vitest_workers
-```
-
-Raw Web bridge boundary tests cover contracts hidden by generated SDKs, including WASM exports, exact package-root exports, declaration synchronization, handle ownership, callable registry cleanup, call contexts, setup errors, and sync deadlock rejection:
+For raw Web bridge boundary tests (WASM exports, package-root exports,
+declaration sync, handle ownership, callable registry cleanup, call contexts,
+setup errors, and sync deadlock rejection), run directly in the bridge package:
 
 ```bash
 cd baml_language/sdks/typescript/bridge_typescript_web
@@ -219,22 +157,74 @@ pnpm test:web
 pnpm test:workers
 ```
 
-## Adding a Fixture
+## Callable Execution Contracts
 
-1. `mkdir -p sdk_tests/fixtures/<name>/baml_src/` and drop `.baml`
-   files in. Nothing else goes under
-   `sdk_tests/fixtures/<name>/` -- it's the generator-agnostic
-   input only.
-2. For each generator target that should run this fixture, drop a
-   `<name>/customizable/` directory under the generator's crate
-   containing the host-language tests, e.g.
-   `sdk_tests/crates/python_pydantic2/<name>/customizable/test_main.py`
-   and/or
-   `sdk_tests/crates/typescript/<name>/customizable/main.test.ts`.
-3. Run `cargo nextest run -p sdk_test_python_pydantic2 <name>::` for Python, `cargo nextest run -p sdk_test_typescript <name>::` for Node TypeScript, and `cargo nextest run -p sdk_test_typescript_web <name>::` for browser and Workers.
+The `callback_dispatch`, `callable_lifecycle`, and `callable_reentry` suites in
+`function_calls` separate shared bridge behavior from host-language behavior.
+Shared cases use canonical names and assertions across ports; language-specific
+files use a `_<lang>_only` suffix (such as `_python_only` or
+`_typescript_only`). Shared ports currently cover Python and TypeScript.
 
-Adding a fixture also means adding a row: to
-`fixtures::SHARED` in `harness_runner/src/fixtures.rs`, and to the
-`test_suite! { ... }` block in each `crates/*/src/lib.rs` that should
-run it. The `fixture_manifest::matches_corpus` test fails until every
-one of them agrees with what is on disk, and names the file to edit.
+## Directory Structure
+
+Shared-corpus tests have two dimensions: **fixtures** (generator-agnostic
+`.baml` inputs under `fixtures/`) and **generator crates** (one Rust crate per
+SDK target under `crates/`).
+
+```text
+sdk_tests/
+|-- codegen/                              # sdk_test_codegen: compiles fixtures, runs sdkgen_*, stages overlays
+|-- harness_runner/                       # sdk_test_harness_runner: test_suite! macros, setup_guard, fixtures::SHARED
+|-- harness/
+|   `-- llm_recordings/                   # replay recordings used by llm_functions
+|-- fixtures/                             # generator-agnostic inputs: <fixture>/baml_src/ only
+|   |-- docstrings_etc/baml_src/          # in fixtures::SHARED
+|   |-- function_calls/baml_src/          # in fixtures::SHARED
+|   |-- llm_functions/baml_src/           # in fixtures::SHARED
+|   |-- type_shapes/baml_src/             # in fixtures::SHARED
+|   |-- unsupported_only/baml_src/        # in fixtures::SHARED
+|   `-- host_reflect/baml_src/            # in fixtures::SKIPPED
+`-- crates/                               # one crate per SDK target (sdk_test_<generator>)
+    |-- python_pydantic2/                 # shared corpus: <fixture>/{customizable/, generated/}
+    |-- typescript/                       # shared corpus (Node) + canonical checked-in *.test.ts
+    |-- typescript_web/                   # shared corpus (web + workers): generated/ only
+    |-- rust/                             # shared corpus: generated/ is a Cargo crate gated by tests/main.rs
+    |-- go/                               # shared corpus + synthetic package_edges/
+    |-- java/                             # shared corpus (Gradle projects in generated/)
+    |-- cpp/                              # shared corpus (CMake builds via generated/test.sh)
+    |-- swift/                            # shared corpus (SwiftPM packages in generated/, macOS-only)
+    |-- csharp/                           # self-contained in-crate .csproj fixtures (Fixtures.slnx)
+    `-- ruby_sorbet/                      # Ruby bridge loader/lifecycle tests (test/)
+```
+
+### Naming
+
+- **Fixture directory**: lowercase snake (`docstrings_etc`, `function_calls`,
+  `llm_functions`, `type_shapes`, `unsupported_only`). The same name appears
+  under `fixtures/<F>/baml_src/` and `crates/<G>/<F>/`.
+- **Generator directory**: lowercase snake under `crates/`
+  (`python_pydantic2`, `typescript`, `typescript_web`, `rust`, `go`, `java`,
+  `cpp`, `csharp`, `swift`, `ruby_sorbet`).
+- **Rust crate name**: `sdk_test_<generator>`.
+
+## Adding a Shared Fixture
+
+1. Create `sdk_tests/fixtures/<name>/baml_src/` and add `.baml` files only.
+2. Add `"<name>"` (in sorted order) to `fixtures::SHARED` in
+   `sdk_tests/harness_runner/src/fixtures.rs`.
+3. Add a `fixture <name>;` row (or generator-specific syntax for Java/Swift) to
+   the `test_suite! { ... }` block in **every** shared-corpus crate's
+   `src/lib.rs` (`cpp`, `go`, `java`, `python_pydantic2`, `rust`, `swift`,
+   `typescript`, `typescript_web`). Both `sdk_test_codegen` and each crate's
+   `fixture_manifest::matches_corpus` test assert that disk, `fixtures::SHARED`,
+   and every crate's `test_suite!` agree.
+4. Add host-language tests under
+   `sdk_tests/crates/<generator>/<name>/customizable/`:
+   - For TypeScript (Node, Web, and Workers), add tests under
+     `sdk_tests/crates/typescript/<name>/customizable/`.
+   - For Rust, also register each test file in `TEST_MODS` in
+     `sdk_tests/codegen/src/rust.rs`.
+5. Verify with `cargo nextest run -p sdk_test_<generator> <name>::`.
+
+To add a new generator target or modify codegen/overlay mechanics, see
+[DEVELOPMENT.md](./DEVELOPMENT.md).

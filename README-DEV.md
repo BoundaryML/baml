@@ -1,6 +1,6 @@
 # Development Setup Guide
 
-This guide provides detailed instructions for setting up your BAML development environment.
+This guide covers setting up your local BAML development environment and running common workflows across the Rust (`baml_language/`) and TypeScript (`typescript2/`) workspaces.
 
 ## Quick Start
 
@@ -9,210 +9,173 @@ This guide provides detailed instructions for setting up your BAML development e
 git clone https://github.com/BoundaryML/baml.git
 cd baml
 
-mise trust
-pnpm setup-dev
-pnpm install
+# Install rustup if you do not already have it
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
-# Start developing!
-cd baml_language && cargo test --lib
+# Install mise (if needed), trust mise.toml, install tools, and run root pnpm install
+./scripts/setup-dev.sh
+
+# Reload your shell (or open a new terminal) so mise is on PATH, then allow .envrc
+direnv allow
+
+# Optional: install pre-commit hooks (prek is installed by mise)
+prek install
+
+# Verify the Rust workspace builds and passes unit tests
+cd baml_language
+cargo nextest run --lib --workspace --exclude 'sdk_test_*' --exclude baml_bridge
 ```
 
-## Tool Management with mise
+## Toolchain & Environment
 
-We use [mise](https://mise.jdx.dev/) (formerly rtx) as our polyglot tool version manager. This ensures all developers use the exact same versions of tools, preventing "works on my machine" issues.
+Three tools manage the local development environment:
 
-### Toolchain
+- **[mise](https://mise.jdx.dev/)** — installs and pins every non-Rust tool (Go, Python, `uv`, Ruby, Node.js, `pnpm`, Java, Gradle, .NET, Clang/CMake/Ninja, `protoc`, `sccache`, `wasm-pack`, `cargo-nextest`, `cargo-insta`, `prek`, etc.). See [`mise.toml`](./mise.toml) for the exact pinned versions.
+- **[direnv](https://direnv.net/)** — loads [`.envrc`](./.envrc), which activates `mise`, adds `tools/` to `PATH`, configures `baml-sccache` as `RUSTC_WRAPPER` (on Unix), sets `DO_NOT_TRACK=1`, and configures `.gitconfig`.
+- **[rustup](https://rustup.rs/)** — manages the Rust toolchain. Rust is intentionally not in `mise.toml`; [`baml_language/rust-toolchain.toml`](./baml_language/rust-toolchain.toml) pins the channel, `wasm32-unknown-unknown` target, and `clippy` / `rust-analyzer` / `rustfmt` components.
 
-Three tools manage the dev environment:
+### Rust Workspace Toolchain
 
-- **mise** — versions of every tool except Rust, declared in `mise.toml`.
-- **direnv** — loads `.envrc`, which activates mise and sets the build
-  environment.
-- **rustup** — the Rust toolchain. Rust is not in `mise.toml`; `baml_language/`
-  pins its version in `baml_language/rust-toolchain.toml` and rustup installs it on
-  first use. See [Rust workspace toolchain](#rust-workspace-toolchain).
+Because the Rust toolchain pin lives in `baml_language/rust-toolchain.toml`, run `cargo` / `rustc` commands from inside `baml_language/` so `rustup` automatically selects and installs the pinned toolchain on first use. Commands run from the repository root must explicitly select a toolchain or run inside `baml_language/`.
 
-### What is mise?
-
-mise is a tool version manager that can handle multiple programming languages and tools in one place. It replaces the need for nvm, rbenv, pyenv, and other version managers, except rustup.
-
-### Configuration
-
-Tool versions are declared in [`mise.toml`](./mise.toml); see that file for the
-current set.
-
-### Common mise Commands
+### Common `mise` Commands
 
 ```bash
-# List all installed tools
-mise list
-
-# Install/update all tools to match mise.toml
-mise install
-
-# Show current tool versions
-mise current
-
-# Upgrade tools to latest versions (respecting version constraints)
-mise upgrade
-
-# Trust the configuration file (required after changes)
-mise trust
+mise trust            # Trust mise.toml after changes
+mise install          # Install or sync all tools declared in mise.toml
+mise list             # List installed tools
+mise current          # Show active tool versions in the current directory
+mise where <tool>     # Print the install path for a tool
+mise doctor           # Diagnose PATH or tool-version issues
 ```
 
-### Rust workspace toolchain
+## Platform & Manual Setup Notes
 
-The `baml_language/` workspace pins its Rust toolchain in `baml_language/rust-toolchain.toml`. Run commands that rely on rustup directory discovery from `baml_language/`. Commands run from the repository root must select an explicit toolchain or use a setup action that provides one.
+If you cannot run `./scripts/setup-dev.sh`, install `rustup` and `mise`, then run `mise trust && mise install` from the repo root. Refer to [`mise.toml`](./mise.toml) and [`baml_language/rust-toolchain.toml`](./baml_language/rust-toolchain.toml) for exact tool versions.
 
-## Manual Setup (Not Recommended)
-
-If you prefer to install tools manually or need to understand what the setup script does:
-
-### Required Tools
-
-1. **Rust** — install rustup; each workspace's `rust-toolchain.toml` pins
-   the version.
-   ```bash
-   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-   ```
-
-2. **Go** (1.23)
-   - Download from https://golang.org/dl/
-   - Install protoc-gen-go: `go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6`
-
-3. **Python** (3.12)
-   - Install Python 3.12
-   - Install uv: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-
-4. **Ruby** (3.2.2)
-   - Install Ruby 3.2.2
-   - Install bundler: `gem install bundler`
-
-5. **Node.js** (LTS)
-   - Install Node.js LTS
-   - pnpm will be installed via mise
-
-### Platform-Specific Dependencies
-
-**macOS:**
-```bash
-brew install libyaml openssl@3
-```
-
-**Linux:**
-Dependencies vary by distribution. The setup script will guide you.
+- **macOS:** `./scripts/setup-dev.sh` installs `libyaml` and `openssl@3` via Homebrew (required for building Ruby gems/extensions) and `bundler` via `gem`. Xcode Command Line Tools provide the system C linker driver for native builds.
+- **Linux:** Install your distribution's standard C/C++ build tools and OpenSSL/libyaml development headers if building Ruby or native extensions. Pure-BAML native builds (`--native`) require a system C linker driver (`cc` via GCC or Clang).
+- **Root vs. `typescript2/` JS dependencies:** Root [`pnpm-workspace.yaml`](./pnpm-workspace.yaml) covers `baml_language/crates/baml_cli` and `baml_language/sdks/typescript/bridge_typescript` (installed by root `pnpm install`). The apps and editor packages live in a separate workspace under `typescript2/` with its own `pnpm install`.
 
 ## Development Workflow
 
+### Rust Workspace (`baml_language/`)
+
+The compiler (`compiler2`), BEX VM & native Cranelift runtime, `baml-cli`, LSP server, multi-language bridges/SDKs (`sdks/`), and SDK test harnesses (`sdk_tests/`) live in `baml_language/`.
+
+Run the following commands from `baml_language/`:
+
+```bash
+# Fast library unit tests (excluding SDK harnesses and baml_bridge, which need setup scripts)
+cargo nextest run --lib --workspace --exclude 'sdk_test_*' --exclude baml_bridge
+
+# Or with plain cargo test (build bridge_cffi first if testing baml_bridge)
+cargo build -p bridge_cffi
+cargo test --lib --workspace --exclude 'sdk_test_*'
+
+# Unit tests for a single crate
+cargo nextest run --lib -p bex_project
+
+# SDK harnesses (nextest automatically runs per-language setup scripts from .config/nextest.toml)
+cargo nextest run -p 'sdk_test_*'
+cargo nextest run -p sdk_test_typescript
+
+# CLI end-to-end tests that require packed host/runtime artifacts (uses nextest setup scripts)
+cargo nextest run -p baml_cli --test pack_e2e --test pack_native_e2e
+
+# Check browser WASM compatibility
+cargo check --target wasm32-unknown-unknown -p bridge_wasm
+
+# Release build
+cargo build --release
+```
+
+Workspace maintenance tasks are defined in [`baml_language/mise.toml`](./baml_language/mise.toml) (run from `baml_language/`):
+
+```bash
+mise run fmt             # Format Rust code with the repo's import grouping rules
+mise run clippy          # Run workspace clippy with -D warnings
+mise run clippy-fix      # Auto-fix clippy warnings
+mise run clippy-wasm     # Run WASM clippy check across WASM-enabled crates
+mise run stow            # Validate/fix workspace crate dependency layout (cargo-stow)
+mise run insta-update    # Update insta snapshots (INSTA_UPDATE=always)
+mise run fmt-stdlib      # Format BAML standard library sources
+mise run fmt-cpp         # Format hand-written C++ SDK sources with clang-format
+mise run type-quiz-test  # Run the offline type-quiz conformance suite
+```
+
+Key references in `baml_language/`:
+
+- [`baml_language/ARCHITECTURE.md`](./baml_language/ARCHITECTURE.md) — compiler pipeline, layer boundaries, and design invariants.
+- [`baml_language/TEST_INSTRUCTIONS.md`](./baml_language/TEST_INSTRUCTIONS.md) — test organization and snapshot-testing workflow.
+- [`baml_language/docs/native-toolchain.md`](./baml_language/docs/native-toolchain.md) — native `--native` compilation, cross-compiling, and toolchain archive layout.
+- [`baml_language/ENV_VARS.md`](./baml_language/ENV_VARS.md) — environment variable conventions and reference.
+- [`baml_language/TYPE_SYSTEM.md`](./baml_language/TYPE_SYSTEM.md) — BAML type system specification.
+
 ### TypeScript Workspace (`typescript2/`)
 
-The TypeScript apps and packages (VS Code extension, webview, playground, website, developer docs) live in the `typescript2/` pnpm workspace:
+The VS Code extension (`app-vscode-ext`), webview (`app-vscode-webview`), standalone playground (`app-promptfiddle`), grammars (`pkg-grammar*`), developer docs (`app-developer-docs`), and website (`app-website`) live in `typescript2/`.
 
 ```bash
 cd typescript2
 pnpm install
-pnpm build
+pnpm build:wasm    # Build bridge_wasm into pkg-playground/wasm
+pnpm build         # Build workspace packages via Turborepo
+pnpm typecheck     # Type-check all packages
+pnpm format        # Check formatting/linting with Biome (pnpm format:fix to autofix)
+pnpm test          # Run workspace tests
 ```
 
-### Rust Workspace (`baml_language/`)
+See [`typescript2/README.md`](./typescript2/README.md) for VS Code extension dev/watch workflows, VSIX packaging, and Playwright browser test instructions.
 
-The compiler, engine, and LSP server live in the `baml_language/` Cargo
-workspace. Common commands (run from `baml_language/`):
+### Pre-Commit Hooks (`prek`)
+
+This repository uses `prek` (configured in [`.pre-commit-config.yaml`](./.pre-commit-config.yaml)) for local pre-commit checks (`cargo fmt`, `cargo clippy`, `cargo stow`, `clang-format`, `baml fmt`, grammar sync, and branch protection).
 
 ```bash
-# Rust library tests (SDK harnesses need nextest's setup scripts)
-cargo build -p bridge_cffi  # Rust bridge tests load this local engine library
-cargo test --lib --workspace --exclude 'sdk_test_*'
-
-# SDK harnesses: generates fixtures and installs each language's dependencies
-cargo nextest run -p 'sdk_test_*'
-
-# Unit tests for one crate
-cargo test --lib -p bex_project
-
-# Format with the repo's import style (fixes most lints)
-cargo fmt -- --config imports_granularity="Crate" --config group_imports="StdExternalCrate"
-
-# The LSP/runtime crates must also compile for the browser playground
-cargo check --target wasm32-unknown-unknown -p bridge_wasm
+prek install             # Install the git pre-commit hook
+prek run --all-files     # Run all hooks manually
 ```
 
-Start with `baml_language/ARCHITECTURE.md` for the compiler pipeline and
-`baml_language/TEST_INSTRUCTIONS.md` for the snapshot-test workflow. Design
-documents for larger subsystems (e.g. the LSP server's locking and rebuild
-pipeline) live in `docs/design/`.
+See [`docs/git-hooks.md`](./docs/git-hooks.md) for skipping specific hooks and troubleshooting.
 
-### Building
+## IDE Setup
 
-```bash
-# Build Rust components
-cd baml_language && cargo build --release
-
-# Build TypeScript components
-cd typescript2 && pnpm build
-```
+- **VS Code / Cursor:** Open [`baml_language.code-workspace`](./baml_language.code-workspace) to load both `baml_language/` and `typescript2/` with preconfigured `rust-analyzer` settings, build tasks, and the VS Code extension debug launch configuration.
+- **IntelliJ / RustRover:**
+  - Rust: managed by `rustup` (locate via `rustup show home`).
+  - Other SDKs (Go, Python, Node, Java, Ruby, .NET): locate exact `mise` install paths with `mise where <tool>` (under `~/.local/share/mise/installs/`).
 
 ## Troubleshooting
 
-### mise Issues
+### `mise` & `direnv`
 
-**"mise: command not found"**
-- The setup script installs mise to `~/.local/bin`. Make sure this is in your PATH.
-- Try: `source ~/.bashrc` or `source ~/.zshrc`
+- **`mise: command not found`:** `./scripts/setup-dev.sh` installs `mise` to `~/.local/bin`. Ensure `~/.local/bin` is in your `PATH` and reload your shell (`source ~/.bashrc` or `source ~/.zshrc`).
+- **`mise trust required`:** Run `mise trust` in the repository root.
+- **Tool version conflicts or stale shims:** Run `mise doctor` to inspect active paths, or `mise install --force` to reinstall tools.
+- **`.envrc` not loaded:** Ensure `direnv` is hooked into your shell and run `direnv allow` in the repository root.
 
-**"mise trust required"**
-- Run: `mise trust` in the project root
+### Language & Build Issues
 
-**Tool version conflicts**
-- Run: `mise doctor` to diagnose issues
-- Try: `mise install --force` to reinstall tools
-
-### Language-Specific Issues
-
-**Rust compilation errors**
-- Ensure you're using the correct Rust version: `rustc --version`
-- Clear cargo cache: `cargo clean`
-
-**Go module errors**
-- Clear module cache: `go clean -modcache`
-- Ensure GOPATH is set correctly
-
-**Python/uv issues**
-- Clear uv cache: `uv cache clean`
-- Reinstall dependencies: `uv sync --reinstall`
-
-**Ruby/bundler issues**
-- Clear bundler cache: `bundle clean --force`
-- Reinstall gems: `bundle install --force`
-
-### Getting Help
-
-1. Check the [CONTRIBUTING.md](./CONTRIBUTING.md) guide
-2. Search existing [GitHub issues](https://github.com/BoundaryML/baml/issues)
-3. Ask in our [Discord #contributing channel](https://discord.gg/BTNBeXGuaS)
-
-### IDE Setup
-
-**VSCode:**
-- Install recommended extensions when prompted
-- mise tools will be automatically detected
-
-**IntelliJ/RustRover:**
-- Configure SDK paths to use mise-installed versions
-- Go: `~/.local/share/mise/installs/go/1.23/`
-- Rust: managed by rustup, not mise (`rustup show home`)
-- Python: `~/.local/share/mise/installs/python/3.12/`
-- Ruby: `~/.local/share/mise/installs/ruby/3.2.2/`
-
-**Other IDEs:**
-- Point to tool installations in `~/.local/share/mise/installs/`
+- **Rust compilation or toolchain mismatch:** Run `rustc --version` inside `baml_language/` to confirm it matches [`baml_language/rust-toolchain.toml`](./baml_language/rust-toolchain.toml). If builds behave strangely, check `sccache --show-stats` or run `cargo clean`.
+- **SDK or CLI E2E test failures under `cargo test`:** Use `cargo nextest run` instead of `cargo test` for `sdk_test_*`, `baml_bridge`, `pack_e2e`, `pack_native_e2e`, and `rust_packages_e2e` — their required setup scripts are defined in [`baml_language/.config/nextest.toml`](./baml_language/.config/nextest.toml).
+- **Go module issues:** Run `go clean -modcache`.
+- **Python / `uv` issues:** Run `uv cache clean` and `uv sync --reinstall`.
+- **Ruby / bundler issues:** Run `bundle clean --force` and `bundle install --force`.
 
 ## Keeping Your Environment Updated
 
-When other developers update tool versions:
+When tool versions or dependencies change upstream:
 
-1. Pull the latest changes
-2. Run: `mise install`
-3. Restart your terminal/IDE if needed
+```bash
+git pull
+mise install
+```
 
-The setup script can be run anytime to ensure your environment is up to date.
+Re-run `./scripts/setup-dev.sh` anytime to re-verify tools and root `pnpm` dependencies, and run `pnpm install` inside `typescript2/` when TypeScript workspace dependencies change.
+
+## Getting Help
+
+1. Read [CONTRIBUTING.md](./CONTRIBUTING.md).
+2. Search existing [GitHub issues](https://github.com/BoundaryML/baml/issues).
+3. Ask in the `#contributing` channel on [Discord](https://discord.gg/BTNBeXGuaS).

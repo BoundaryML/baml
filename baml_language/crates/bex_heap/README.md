@@ -1,190 +1,138 @@
 # BEX Heap
 
-Shared memory management with semi-space copying garbage collection for the BEX runtime.
+Shared runtime memory management, lock-free thread-local allocation, stop-the-world permit coordination, and Cheney-style copying garbage collection for the BEX runtime.
 
 ## Architecture Overview
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                              BexEngine                                    │
-│  • Owns BexHeap via Arc                                                   │
-│  • Coordinates GC via epoch-based safepoints                              │
-│  • call_function(&self) enables concurrent execution                      │
+│                                BexEngine                                  │
+│  • Owns Arc<BexHeap> and Arc<HeapPermitManager>                           │
+│  • Coordinates stop-the-world GC via HeapPermitManager::request_park()    │
+│  • Walks parked RootHavers (VMs, SharedGlobals, etc.) via HeapGuard       │
 └───────────────────────────────────────────────────────────────────────────┘
-                  │ clones heap Arc, creates VM per call
-                  ▼
+              │ clones Arc<BexHeap>, acquires ActiveHeapPermit per VM/task
+              ▼
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                               BexVm (per-call)                            │
-│  • Receives: BexHeap (cloned Arc)                                         │
-│  • Owns: TLAB for lock-free allocation                                    │
-│  • Uses: ObjectIndex internally                                           │
+│                             Mutator / BexVm                               │
+│  • Holds an ActiveHeapPermit (yields PermitProof<'_> for heap reads)      │
+│  • Owns a Tlab with an exclusive word slice carved from gen0              │
+│  • References heap values directly via HeapPtr                            │
 └───────────────────────────────────────────────────────────────────────────┘
-                  │ allocates via TLAB
-                  ▼
+              │ allocates via Tlab bump pointer
+              ▼
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                          BexHeap (Shared via Arc)                         │
+│                         BexHeap (shared via Arc)                          │
 ├───────────────────────────────────────────────────────────────────────────┤
+│  compile_time: Vec<Object>                                                │
+│    Immutable, permanent declarations (functions, classes, enums, shared   │
+│    enum variants, interfaces, type aliases). Never moved or collected.    │
 │                                                                           │
-│  ┌─────────────────────────────────────────────────────────────────────┐  │
-│  │              compile_time: Vec<Object>                              │  │
-│  │  [0] [1] [2] ... [N-1]                                              │  │
-│  │   │   │   │       │                                                 │  │
-│  │   ↓   ↓   ↓       ↓                                                 │  │
-│  │  Fn  Cls Enum   ...     ← PERMANENT (functions, classes, enums)     │  │
-│  └─────────────────────────────────────────────────────────────────────┘  │
-│                               ▲                                           │
-│                    compile_time_boundary = N                              │
-│                               ▼                                           │
-│  ┌─────────────────────────────────────────────────────────────────────┐  │
-│  │          spaces[active]: ChunkedVec<Object>                         │  │
-│  │  [N] [N+1] [N+2] ...                                                │  │
-│  │   │    │     │                                                      │  │
-│  │   ↓    ↓     ↓                                                      │  │
-│  │  Arr  Map  Inst   ...   ← RUNTIME (arrays, maps, instances)         │  │
-│  │                                                                     │  │
-│  │  ┌─────────┐ ┌─────────┐ ┌─────────┐                                │  │
-│  │  │ TLAB 1  │ │ TLAB 2  │ │ TLAB 3  │  ← Per-VM allocation chunks    │  │
-│  │  └─────────┘ └─────────┘ └─────────┘                                │  │
-│  └─────────────────────────────────────────────────────────────────────┘  │
+│  gen0: UnsafeCell<CellSpace>                                              │
+│    Runtime allocation space. TLABs carve word blocks under growth_lock.   │
 │                                                                           │
-│  ┌─────────────────────────────────────────────────────────────────────┐  │
-│  │          spaces[inactive]: ChunkedVec<Object>                       │  │
-│  │                   (empty until GC copies here)                      │  │
-│  └─────────────────────────────────────────────────────────────────────┘  │
+│  gen2: UnsafeCell<CellSpace>                                              │
+│    Compacted survivors from previous collections.                         │
 │                                                                           │
-│  handles: RwLock<HashMap<key, ObjectIndex>>  ← FFI boundary / GC roots    │
-│  active_space: AtomicUsize (0 or 1)                                       │
+│  inactive: UnsafeCell<CellSpace>                                          │
+│    To-space target during copying collection (swapped with gen2).         │
 │                                                                           │
+│  handles / handles_by_ptr: RwLock<HashMap<...>>   FFI roots (deduped)     │
+│  gc_policy: AllocationBudget                      Byte-based GC trigger   │
+│  hotswap: HotswapTable                            Function/client patches │
+│  functions: FunctionLookup<HeapPtr>               Telemetry function IDs  │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Object Indexing
+## Pointers and Cell Storage
 
-Objects are referenced via `ObjectIndex` (a `usize` with optional epoch for debug):
+### `HeapPtr`
 
-```
-ObjectIndex(raw)
-      │
-      ▼
-┌─────────────────┐
-│ raw < ct_len?   │
-└────────┬────────┘
-    YES  │  NO
-    ↓    │  ↓
-compile_time[raw]  │  spaces[active][raw - ct_len]
-```
+Objects and class instances are referenced directly via `HeapPtr` (a raw `*mut Object`, plus an `epoch: u32` field when the `heap_debug` feature is enabled).
 
-## TLAB Allocation (Fast Path)
+- **Compile-time objects** live in `compile_time: Vec<Object>` and are identified by pointer range (`BexHeap::is_compile_time_ptr`). `BexHeap::seal()` freezes the compile-time image, registers static telemetry functions, and (in debug builds) asserts that no compile-time object references runtime memory.
+- **Runtime objects and instances** live in `gen0` or `gen2` (`Generation::Gen0` / `Generation::Gen2`) and are relocated during collection.
 
-Each VM gets exclusive access to a TLAB chunk for lock-free allocation:
+### `CellSpace` and Cell Headers (`src/cell_space.rs`)
 
-```
-tlab.alloc(obj)
-      │
-      ▼
-┌───────────────────────┐
-│ alloc_ptr >= limit?   │
-└───────────┬───────────┘
-      YES   │   NO
-      ↓     │   ↓
-  refill()  │   1. global_idx = alloc_ptr
-  (atomic   │   2. alloc_ptr += 1
-   chunk    │   3. write object to heap
-   reserve) │   4. return ObjectIndex
-```
+Runtime memory is stored in `CellSpace`, a growable list of zeroed word chunks (`Vec<Box<[AtomicU64]>>`, default `CHUNK_WORDS = 32 * 1024`, i.e. 256 KiB per chunk). Appending a new chunk never moves existing chunks, keeping all live `HeapPtr` addresses stable until a collection runs.
 
-- **Fast path**: Single pointer bump, no locks
-- **Cold path**: Atomic `fetch_add` to reserve next chunk (~every 1024 allocations)
+Every runtime cell starts with a `u64` header word whose low 3 bits (`HEADER_FLAGS`) carry GC and layout metadata:
 
-## Semi-Space Garbage Collection
+- `CLEANED` (`0b001`): marks a finalizable instance whose cleanup has already run.
+- `FORWARDED` (`0b010`): marks a cell copied during GC; the remaining bits store the destination address.
+- `OBJECT_BODY` (`0b100`): distinguishes the two cell kinds:
+  - **`CellBody::Object`** (`OBJECT_BODY` set): fixed-size cell (`OBJECT_CELL_WORDS`) storing a tagged `bex_vm_types::Object` (strings, arrays, maps, tuples, closures, futures, boxed numbers, etc.).
+  - **`CellBody::Instance`** (`OBJECT_BODY` clear): variable-size cell (`ClassLayout::words()`) storing the class pointer in the header word followed by inline field words, accessed via `InstanceRef`.
 
-Cheney-style copying collector that alternates between two spaces:
+## TLAB Allocation and GC Budget (`src/tlab.rs`, `src/gc_policy.rs`)
 
-```
-BEFORE GC:                           AFTER GC:
-┌─────────────────────┐              ┌─────────────────────┐
-│ spaces[0] (ACTIVE)  │              │ spaces[0] (INACTIVE)│
-│ [A][B][C][D][E][F]  │              │      (cleared)      │
-│  ↑       ↑          │              │                     │
-│  └───────┴── roots  │              │                     │
-└─────────────────────┘              └─────────────────────┘
-┌─────────────────────┐              ┌─────────────────────┐
-│ spaces[1] (INACTIVE)│              │ spaces[1] (ACTIVE)  │
-│      (empty)        │              │ [A'][C']            │
-│                     │              │   ↑                 │
-│                     │              │   └── compacted     │
-└─────────────────────┘              └─────────────────────┘
+Each VM/mutator owns a `Tlab` holding an exclusive `CellBlock` (`next..end` `*mut AtomicU64` range) carved from `gen0`:
 
-B, D, E, F collected (garbage)
-```
+- **Fast path**: lock-free pointer bump (`alloc_cell`) inside the current `CellBlock`.
+- **Cold path (`refill_cells`)**: acquires `BexHeap::growth_lock` to carve a new block from `gen0`. Block size starts at `FIRST_BLOCK_WORDS` (`32 * OBJECT_CELL_WORDS`) and doubles on each refill up to `MAX_BLOCK_WORDS` (`1024 * OBJECT_CELL_WORDS`).
+- **Inline vs. boxed scalars**: `Tlab::int_value` and `Tlab::float_value` keep values inline whenever `Value` supports it and only box on the cold path.
+- **Two-phase allocation**: `Tlab::reserve()` / `Tlab::publish()` allocate an `Object::Tombstone` slot that is filled once before the next collection.
 
-### Collection Algorithm
+### Allocation Budget
 
-1. **Initialize**: Clear inactive space, create forwarding map
-2. **BFS Trace**: Starting from roots (VM stacks + handles)
-   - Skip if already forwarded or compile-time
-   - Copy live object to inactive space
-   - Record `forwarding[old_idx] = new_idx`
-   - Add object's references to worklist
-3. **Fix References**: Update all ObjectIndex fields in copied objects
-4. **Swap Spaces**: Atomic `active_space.store(to_space)`
-5. **Update Handles**: Remap handle table using forwarding map
-6. **Invalidate TLABs**: Force VMs to refill from new space
+`Tlab` meters both cell bytes (charged on block refill) and external Rust-heap payloads (e.g., strings, byte buffers, containers) via `AllocDebt`. Local debt settles to `BexHeap`'s `AllocationBudget` every `SETTLE_QUANTUM` (64 KiB), on TLAB refill, or on drop.
 
-## ChunkedVec: Stable Pointer Storage
+`GcSettings` controls when `BexHeap::should_gc()` (and the shared `gc_pressure` atomic flag) fires:
 
-ChunkedVec stores objects in fixed-size chunks (4096 elements) to prevent pointer invalidation during concurrent growth:
+- **Default `growth`**: `4` (valid range `0.25..=1000`, step `0.01`).
+- **Default `min_growth`**: `8 MiB` (floor `1 MiB`).
+- **Next budget after collection**: `max(live_bytes * growth, min_growth)`.
 
-```
-Vec (problematic):              ChunkedVec (safe):
-┌──────────────────┐            Chunk 0: ┌──────────────┐
-│ [obj0][obj1]...  │                     │ [obj0][obj1] │ ← never moves
-└──────────────────┘                     └──────────────┘
-        │                       Chunk 1: ┌──────────────┐
-        ↓ resize                         │ [obj4096]... │ ← appended
-┌───────────────────────┐                └──────────────┘
-│ [obj0][obj1]... (NEW) │
-└───────────────────────┘
-  ↑ old pointers invalid!       Index N → chunk[N/4096][N%4096]
-```
+## Copying Garbage Collection (`src/gc.rs`)
 
-This fixed a race condition where concurrent TLAB refills could invalidate pointers held by other VMs.
+`BexHeap::collect_garbage(&roots)` runs a stop-the-world Cheney-style copying collection over `gen0` and `gen2` into `inactive`:
 
-## Handle-Based FFI
+1. **Prepare**: bump debug epoch, refresh the finalizable-instance list if marked stale, and clear `inactive`.
+2. **Trace (BFS)**: copy each reachable runtime root into `inactive` (`std::ptr::copy_nonoverlapping`) and overwrite the old cell's header word in place with `to_addr | FORWARDED | kind`. Advance a Cheney `Cursor` over `inactive`, forwarding every `HeapPtr` in each copied `Object` or `InstanceRef` and metering live payload bytes.
+3. **Keepalive**: scan unforwarded cells in `gen0` and `gen2` for:
+   - Unobserved failed `Future`s — forward their error values and queue `UnhandledSpawnError`s.
+   - Uncleaned finalizable instances — forward them and their reachable graphs, then queue pending finalizers.
+4. **Fixup**: prune or forward dynamic entries in `FunctionLookup` and the finalizable-instance table.
+5. **Reclaim**: run `std::ptr::drop_in_place` on unforwarded `Object` cells in `gen0` and `gen2`, swap `gen2` with `inactive`, and move the old `gen0` and `gen2` spaces into the returned `Forwarding` guard so forwarding headers remain valid while callers update their roots.
+6. **Bookkeeping**: update all FFI handles (`update_handles`) and reset `AllocationBudget` using the measured live cell + payload bytes.
 
-External code interacts through opaque handles that serve as GC roots:
+After `collect_garbage` returns, the coordinator (`BexEngine`) walks parked `RootHaver`s via `HeapGuard` to forward roots and invalidate TLABs (`relocated()`), forwards hotswap entries (`hotswap_forward`), and drops `Forwarding` to free the old spaces.
 
-```
-External Code                        Heap
-┌─────────────────┐                 ┌──────────────────────────┐
-│  Handle         │  slab_key       │  handles: HashMap        │
-│  ┌───────────┐  │                 │  ┌────────────────────┐  │
-│  │ key: 42   │──┼────────────────►│  │ 42: ObjectIndex(N) │  │
-│  │ heap: Arc │  │                 │  └────────┬───────────┘  │
-│  └───────────┘  │                 │           │              │
-│                 │                 │           ▼              │
-│                 │                 │  [N]: Array([...])       │
-└─────────────────┘                 │       ↑                  │
-                                    │       └── protected      │
-                                    │           from GC        │
-                                    └──────────────────────────┘
-```
+## Safepoint Coordination (`src/heap_guard.rs`)
 
-After GC, handles are updated via the forwarding map to point to new locations.
+`HeapPermitManager` coordinates concurrent mutators and stop-the-world collections using a Tokio `Semaphore` initialized with `MAX_PERMITS` and a registry of weak `PermitCell<dyn RootHaver>` references:
 
-## Concurrency Model
+- Register a root holder with `new_permit` / `try_new_permit` to receive an `InactiveHeapPermit<T>`.
+- Call `acquire()` / `try_acquire()` to obtain an `ActiveHeapPermit<T>` (holds 1 semaphore permit) before touching heap pointers, and `release()` it at safepoints/awaits.
+- `ActiveHeapPermit::proof()` yields a `PermitProof<'_>` witness required by safe heap accessors (`BexValue`, `BexClass` in `src/accessor.rs`, and function metadata lookups in `src/functions.rs`).
+- `HeapPermitManager::request_park()` acquires all `MAX_PERMITS` (waiting until every mutator releases its permit), prunes dropped weak holders, and returns a `HeapGuard` with exclusive access to walk and forward all live root holders.
+
+## Handles, Hotswap, and Telemetry Functions
+
+- **FFI Handles (`src/heap.rs`)**: `BexHeap::create_handle` returns an opaque, reference-counted `Handle` backed by `handles: RwLock<HashMap<usize, HeapPtr>>` and deduplicated by pointer via `handles_by_ptr`. Active handles act as GC roots (`collect_handle_roots`), are remapped during collection, and automatically unregister via `WeakHeapRef::release_handle` on drop.
+- **Hotswap (`src/hotswap.rs`)**: `HotswapTable` buffers function and client replacements, installs them while parked (`hotswap_apply_pending(&HeapGuard)`), contributes installed/pending targets as GC roots (`hotswap_roots`), and updates redirect pointers after collection (`hotswap_forward`).
+- **Telemetry Functions (`src/functions.rs`)**: `FunctionLookup<HeapPtr>` maps `FunctionId`s to compile-time and dynamically allocated `Object::Function` pointers; dynamic entries are forwarded or pruned during GC.
+
+## Concurrency Model and Safety Invariants
 
 | Component | Mechanism | Purpose |
-|-----------|-----------|---------|
-| Object storage | `UnsafeCell<ChunkedVec>` + TLAB exclusivity | Lock-free writes within reserved regions |
-| Active space | `AtomicUsize` | Atomic space swaps during GC |
-| TLAB chunks | `AtomicUsize::fetch_add` | Lock-free chunk reservation |
-| Handles | `RwLock<HashMap>` | Concurrent reads, exclusive GC updates |
-| GC coordination | Epoch-based safepoints | VMs park at await points for collection |
+|---|---|---|
+| Cell spaces (`gen0`, `gen2`, `inactive`) | `UnsafeCell<CellSpace>` + `growth_lock: Mutex<()>` | Synchronized block carving; lock-free TLAB bump writes |
+| Safepoints / STW | `HeapPermitManager` (`tokio::sync::Semaphore`) | Concurrent mutators (1 permit each) vs. exclusive GC (`MAX_PERMITS`) |
+| FFI handles | `RwLock<HashMap<...>>` + `AtomicUsize` key counter | Concurrent reads, deduplicated creation, exclusive GC remap |
+| GC trigger | `AllocationBudget` (`AtomicIsize` / `AtomicUsize` / `AtomicBool`) | Lock-free budget settlement and pressure polling |
+| Mutable shared objects | `LazyBiasedMutex` (arrays/maps), atomic instance slots | Safe concurrent mutation of shared heap values |
 
 ### Safety Invariants
 
-1. **TLAB exclusivity**: Each VM's TLAB region is never accessed by other VMs
-2. **Safepoint GC**: Collection only runs when all old-epoch VMs are parked
-3. **ChunkedVec stability**: Growing never moves existing elements
-4. **Frozen global slots**: global variables are written only by `$init`, then frozen into `SharedGlobals`, which the collector traces and forwards as a root holder. The heap values they hold are shared by every VM, and their mutation goes through the same synchronized containers (`LazyBiasedMutex` arrays/maps, atomic instance field slots) as values shared with a `spawn`ed task
+1. **TLAB exclusivity**: Each mutator's reserved `CellBlock` in `gen0` is written only by that mutator until invalidated by GC.
+2. **Stop-the-world collection**: `collect_garbage` only runs while a `HeapGuard` holds all permits and no mutator is reading or writing heap cells.
+3. **Chunk pointer stability**: `CellSpace` only appends new boxed word slices; existing cell addresses never move outside of GC.
+4. **Compile-time closure**: Compile-time objects never point into runtime generations (`gen0`/`gen2`).
+5. **Frozen global slots**: Global variables are written during `$init` and then frozen into `SharedGlobals`, which is registered as a `RootHaver` for tracing and forwarding. Shared heap values reachable from globals synchronize interior mutation through the same mechanisms (`LazyBiasedMutex` arrays/maps, atomic instance field slots) as values shared across `spawn`ed tasks.
+
+## Cargo Features
+
+- **`heap_debug`**: Enables `HeapPtr` epoch tracking, post-collection dead-reference sweeps, tombstone/sentinel checks, and runtime verification controlled by `DEV_BAML_HEAP_VERIFY=off|quick|full`.
+- **`gc_profiling`**: Enables per-phase GC timing (`GcProfile`, `GcCycleProfiler`, `GcHeapSnapshot`) and `tracing::debug!` emission under `target: "bex_gc"`.

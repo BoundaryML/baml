@@ -1,90 +1,124 @@
 # Git Hooks Setup
 
-This repository uses [prek](https://prek.j178.dev/) for pre-commit hooks.
+This repository uses [prek](https://prek.j178.dev/) configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) for local pre-commit checks and CI validation (the `prek` job in [`.github/workflows/ci.yaml`](../.github/workflows/ci.yaml)).
 
 ## Setup
 
-Install hooks with prek:
+`prek` is pinned in [`mise.toml`](../mise.toml) and installed by `./scripts/setup-dev.sh` (or `mise install`). See [`README-DEV.md`](../README-DEV.md) for full toolchain setup.
+
+From the repository root, install the Git pre-commit hook:
 
 ```bash
 prek install
 ```
 
-## What the pre-commit hook does
+Once installed, hooks run automatically on `git commit` for matching staged files.
 
-The pre-commit hook automatically runs before each commit and:
+> **Note:** `prek` does not auto-stage files modified by auto-fixing hooks. If a hook formats or updates files, review the changes, `git add` them, and commit again.
 
-1. **Runs `cargo fmt --all`** in the `baml_language` directory to automatically format code
-2. **Runs `cargo clippy --fix`** to automatically fix clippy warnings where possible
-3. **Runs `cargo stow --check`** to validate workspace crate organization
-4. **Updates BEP README** if any BEP files changed
+## Configured Hooks
 
-If there are issues that can't be auto-fixed, the commit will be aborted with instructions.
+All hooks are defined in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml). Global exclusions skip `crates/.*/snapshots/.*` and `baml_language/.*\.pyi`.
 
-**Note:** Unlike the old hooks, prek does not auto-stage fixed files. If files are modified by the hooks, you'll need to `git add` them and commit again.
+### Built-in Hooks
 
-## Bypassing the hooks
+| Hook ID | Behavior |
+| --- | --- |
+| `no-commit-to-branch` | Blocks direct commits to `canary` and `main` (always runs, fail-fast). |
+| `trailing-whitespace` | Strips trailing whitespace under `baml_language/` (preserving Markdown line breaks; excludes test fixtures, snapshot `.snap` files, and `class.rs`/`enum.rs`). |
+| `check-merge-conflict` | Rejects files containing Git merge conflict markers. |
+| `check-toml` | Validates TOML syntax. |
+| `check-yaml` | Validates YAML syntax (`--allow-multiple-documents`). |
 
-Sometimes you need to commit work-in-progress or have a valid reason to skip the checks:
+### Local Hooks
 
-### Option 1: Use --no-verify flag
+Most local hooks delegate to tasks in [`baml_language/mise.toml`](../baml_language/mise.toml):
+
+| Hook ID | Trigger | Command / Task | Mode |
+| --- | --- | --- | --- |
+| `grammar-single-source` | Grammar files in `typescript2/pkg-grammar/` or `typescript2/app-vscode-ext/` | `node typescript2/pkg-grammar/scripts/sync.mjs --check` | Check only |
+| `cargo-fmt` | Rust files under `baml_language/` | `cd baml_language && mise run fmt` (`cargo fmt --all` with Crate import granularity and `StdExternalCrate` grouping) | Auto-fixes |
+| `clang-format-cpp` | `.h`/`.cc` files under `baml_language/sdks/cpp/` or `baml_language/sdk_tests/crates/cpp/` | `cd baml_language && mise run fmt-cpp` (`clang-format -i` on hand-written C++ SDK sources) | Auto-fixes |
+| `baml-fmt-stdlib` | `.baml` files under `baml_language/crates/baml_builtins2/baml_std/` | `cd baml_language && mise run fmt-stdlib` (`baml_cli fmt`) | Auto-fixes |
+| `baml-fmt-type-quiz` | `.baml` files under `baml_language/tools/type_quiz/` | `cd baml_language && mise run fmt-type-quiz` (`baml_cli fmt`) | Auto-fixes |
+| `cargo-stow` | `Cargo.toml`, `stow.toml`, or `crates/tools_stow/` under `baml_language/` | `cd baml_language && mise run stow` (`cargo run -p cargo-stow -- stow --fix`) | Auto-fixes |
+| `validate-markdown` | `.md` files or `.markdown-whitelist` under `baml_language/` | `cd baml_language && mise run validate-markdown` | Check only |
+| `cargo-clippy` | Rust files under `baml_language/` | `cd baml_language && mise run clippy` (`cargo clippy --workspace --all-targets --all-features -- -D warnings`) | Check only |
+| `cargo-clippy-wasm` | Rust files under `baml_language/` (`stages: [manual]`) | `cd baml_language && mise run clippy-wasm` (WASM clippy with [`baml_language/clippy-wasm/clippy.toml`](../baml_language/clippy-wasm/clippy.toml)) | Check only (manual / CI) |
+
+## Running Hooks Manually
+
+Run hooks from the repository root:
+
+```bash
+# Run all default-stage hooks on all files
+prek run --all-files
+
+# Run a specific hook by ID
+prek run cargo-fmt --all-files
+
+# Run a manual-stage hook (not run automatically on git commit)
+prek run cargo-clippy-wasm --hook-stage manual --all-files
+
+# Match the CI prek job locally (includes manual-stage hooks, skips branch protection)
+SKIP=no-commit-to-branch prek run --all-files --show-diff-on-failure --hook-stage manual
+```
+
+## Fixing Common Hook Failures
+
+- **`cargo-clippy`:** The hook runs clippy in check-only mode (`-D warnings`). To apply automatic clippy fixes before fixing remaining warnings by hand:
+  ```bash
+  cd baml_language
+  mise run clippy-fix
+  ```
+- **`grammar-single-source`:** Canonical TextMate grammar files live in `typescript2/pkg-grammar/`. Sync the copies in `typescript2/app-vscode-ext/` and stage them:
+  ```bash
+  cd typescript2
+  pnpm --filter @b/pkg-grammar sync
+  ```
+- **`validate-markdown`:** Under `baml_language/`, only `README.md` files and paths listed in [`baml_language/.markdown-whitelist`](../baml_language/.markdown-whitelist) are allowed. Remove temporary markdown files or add intentional long-term docs to `.markdown-whitelist`.
+- **Auto-fixing hooks (`cargo-fmt`, `clang-format-cpp`, `baml-fmt-*`, `cargo-stow`, `trailing-whitespace`):** Review the updated files with `git diff`, stage them with `git add`, and commit again.
+
+## Bypassing Hooks
+
+When committing work-in-progress or skipping slow checks temporarily:
+
+### Skip all hooks for one commit
 
 ```bash
 git commit --no-verify -m "WIP: experimental changes"
 ```
 
-### Option 2: Skip specific hooks
+### Skip specific hooks by ID
+
+Pass a comma-separated list of hook IDs via `SKIP` (or `PREK_SKIP`):
 
 ```bash
 SKIP=cargo-clippy git commit -m "message"
 # or
 PREK_SKIP=cargo-clippy git commit -m "message"
 
-Supports comma-separated values for multiple hooks:
+# Multiple hooks
 SKIP=cargo-clippy,cargo-fmt git commit -m "message"
 ```
 
-## Running hooks manually
-
-```bash
-# Run all hooks on all files
-prek run --all-files
-
-# Run a specific hook
-prek run cargo-fmt --all-files
-```
-
-## Manual fixes
-
-The hook automatically fixes most issues, but if it fails on clippy warnings that can't be auto-fixed:
-
-### For remaining clippy warnings
-
-Review the clippy output and fix the warnings manually. Common issues that need manual fixes:
-
-- Logic errors or potential bugs
-- Performance issues that require refactoring
-- Missing documentation on public items
-- Complex type inference issues
-- Unsafe code that needs review
-
 ## Troubleshooting
 
-If the hook isn't running:
+If hooks are not running or fail to find tools:
 
-1. Make sure you've run `prek install`
-2. Check that `.git/hooks/pre-commit` exists and is executable
-3. Ensure you're committing from the repository root
+1. Confirm you ran `prek install` from the repository root and that `.git/hooks/pre-commit` exists and is executable.
+2. Check that `git config core.hooksPath` is not overriding `.git/hooks`.
+3. Ensure `mise` and its tools (`prek`, `clang-format`, `node`, `uv`, etc.) are installed and on your `PATH` (`mise install`, `mise doctor`, and `direnv allow` if using `direnv`).
 
-## Disabling hooks permanently (not recommended)
+## Disabling Hooks Permanently (Not Recommended)
 
-If you need to disable hooks for your local development:
+To disable Git hooks locally:
 
 ```bash
 git config core.hooksPath /dev/null
 ```
 
-To re-enable:
+To re-enable them:
 
 ```bash
 git config --unset core.hooksPath

@@ -5,40 +5,36 @@
 ## Requirements
 
 - .NET SDK 10 and C# 14
-- nullable reference types enabled
-- a `baml-bridge` package version exactly matching the BAML CLI that generated
-  the client
+- Nullable reference types enabled
+- A `baml-bridge` package version exactly matching the BAML CLI that generated the client
 
-The package supports `osx-arm64`, `osx-x64`, `linux-arm64`,
-`linux-musl-arm64`, `linux-x64`, `linux-musl-x64`, `win-x64`, and `win-arm64`.
-It supports normal and trimmed JIT deployment, including single-file apps.
-NativeAOT is deliberately unsupported and fails the build with `BAML0019`.
+The package supports `osx-arm64`, `osx-x64`, `linux-arm64`, `linux-musl-arm64`, `linux-x64`, `linux-musl-x64`, `win-x64`, and `win-arm64`. Building with an unsupported `RuntimeIdentifier` fails with `BAML0010`. Normal, trimmed, and single-file JIT deployments are supported. NativeAOT is deliberately unsupported and fails the build with `BAML0019`.
 
 ## Install and generate
 
-Add the exact runtime package to an existing .NET project:
+Add an exact runtime package reference to your .NET project, matching your BAML CLI version:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="baml-bridge" Version="[0.15.0]" />
+  <PackageReference Include="baml-bridge" Version="[0.28.0]" />
 </ItemGroup>
 ```
 
-Configure the C# generator in `baml.toml`:
+Configure the C# bridge in `baml.toml`:
 
 ```toml
 [package]
 name = "my_application"
 
-[generator.csharp]
-output_type = "csharp"
-output_dir = "."
+[bridge.csharp]
+language = "csharp"
+destination = "."
 naming_convention = "language"
 ```
 
-Run `baml generate` from the project. The CLI atomically replaces only its owned `baml_sdk/` directory. `output_dir` is the parent of that directory, so the example above writes `./baml_sdk`; omitting `output_dir` writes `../baml_sdk`. Commit that directory when generated clients are committed in your repository. Do not hand-edit generated files.
+Run `baml bridge build` from the project directory. The CLI atomically replaces only its owned `baml_sdk/` directory. `destination` is the parent of that directory and defaults to `"."`, so both the configuration above and omitting `destination` write `./baml_sdk`. Commit `baml_sdk/` if your repository commits generated clients, and do not hand-edit generated files.
 
-The consumer project should use the product baseline:
+Consumer projects should target the supported baseline:
 
 ```xml
 <PropertyGroup>
@@ -49,12 +45,9 @@ The consumer project should use the product baseline:
 </PropertyGroup>
 ```
 
-## Functions and generated values
+## Functions, options, and generated values
 
-Free BAML functions are static members of a namespace-local `Functions`
-class. The unsuffixed method is synchronous; the `Async` method returns a
-`Task<T>`. Both use the same native operation and accept final `BamlOptions`
-through the `baml` argument:
+Free BAML functions are static members of a namespace-local `Functions` class. The unsuffixed method is synchronous; the `Async` method returns a `Task<T>`. Both invoke the same native operation and accept optional per-call `BamlOptions` via the final `baml` argument (`CancellationToken`, `TimeoutMs`, `Trace`, and `Cancel`):
 
 ```csharp
 using CsharpBasicCalls;
@@ -66,37 +59,35 @@ string result = Functions.BasicCalls(
     text: "hello",
     nullable: null,
     baml: new BamlOptions { CancellationToken = cancellationToken });
+
 string asyncResult = await Functions.BasicCallsAsync(
     flag: false,
     count: -17,
     ratio: -2.5,
     text: "hello",
     nullable: "present",
-    baml: new BamlOptions { CancellationToken = cancellationToken });
+    baml: new BamlOptions
+    {
+        CancellationToken = cancellationToken,
+        TimeoutMs = 5_000,
+    });
 ```
 
-Generated classes are sealed partial classes with required init-only
-properties. Generated enums use explicit stable `long` values while their
-wire names remain independent. Lists and maps decode to owned read-only
-snapshots. BAML `int` is `long` (both are signed 64-bit); `bigint` is
-`System.Numerics.BigInteger`, and
-`uint8array` is `ReadOnlyMemory<byte>`.
+Generated classes are sealed partial classes with required init-only properties. Generated enums use explicit stable `long` values while keeping wire names independent. Lists and maps decode to owned read-only snapshots. Primitive mappings:
 
-Static and instance BAML methods project to static and instance C# methods.
-The instance receiver is encoded by generated code; it never appears as a
-public `self` argument.
+- BAML `int` -> `long` (signed 64-bit)
+- BAML `float` -> `double`
+- BAML `bigint` -> `System.Numerics.BigInteger`
+- BAML `uint8array` -> `ReadOnlyMemory<byte>`
+- BAML tuples (1 to 7 slots) -> C# `ValueTuple` (wider tuples remain accessible dynamically via `BamlValue`)
+
+Static and instance BAML methods project to static and instance C# methods. The instance receiver is encoded by generated code and never appears as a public `self` argument.
 
 ## Optionality, nullability, unions, and generics
 
-A BAML argument with a default is emitted as `BamlOptional<T> argument =
-default`. Omit it to let BAML evaluate the declared default, pass a value
-directly through the implicit conversion, or use `BamlOptional<T>.FromValue`.
-For a nullable defaulted argument, an omitted value and an explicitly supplied
-null remain distinct.
+A BAML argument with a default is emitted as `BamlOptional<T> argument = default`. Omit it to let BAML evaluate the declared default, pass a value directly via implicit conversion, or call `BamlOptional<T>.FromValue`. For a nullable defaulted argument, omitting the argument and explicitly supplying `null` remain distinct.
 
-Ordinary nullable value positions use C# nullable types when they are
-unambiguous. Generic nullable-reference bindings use `BamlNullable<T>` because
-the CLR cannot distinguish `typeof(string)` from `typeof(string?)`:
+Ordinary nullable positions use C# nullable types when unambiguous. Generic nullable-reference bindings use `BamlNullable<T>` because the CLR cannot distinguish `typeof(string)` from `typeof(string?)`:
 
 ```csharp
 BamlOptional<string?> omitted = default;
@@ -105,24 +96,13 @@ BamlNullable<string> explicitValue = BamlNullable.FromValue("value");
 BamlNullable<string> genericNull = BamlNullable.Null<string>();
 ```
 
-Generated generic APIs use ordinary C# type parameters. Supply explicit type
-arguments for result-only generics, bare nulls, or other calls where C# cannot
-infer `T`. Only canonical BAML mappings are accepted; the bridge rejects
-host-only types and noncanonical substitutes before native dispatch.
+Generated generic APIs use ordinary C# type parameters. Supply explicit type arguments for result-only generics, bare nulls, or other calls where C# cannot infer `T`. Only canonical BAML mappings are accepted; the bridge rejects host-only types and noncanonical substitutes with `BamlTypeMappingException` before native dispatch.
 
-BAML unions project to `BamlUnion<T0,...,TN>` (arity 2 through 32). Generated
-user unions must have distinct CLR projections: for example, `int | "fixed"`
-is supported, while `string | "fixed"` and aliases that erase to the same CLR
-type are rejected because Canary cannot preserve that occurrence identity
-through execution. Use the explicit `FromTn` factory and match on the active
-case rather than inferring it from the payload type.
+BAML unions project to `BamlUnion<T0,...,TN>` (arity 2 through 32). Generated user unions must have distinct CLR projections: for example, `int | "fixed"` is supported, while `string | "fixed"` and aliases that erase to the same CLR type are rejected because the BAML runtime cannot preserve that occurrence identity across execution. Use the explicit `FromTn` factories and match on the active case rather than inferring it from the payload type.
 
-## Callbacks
+## Callbacks and returned closures
 
-A BAML callable argument is a `Func<...,Task<TResult>>` (or the `Task` form for
-a unit return, `void` or `null`). Its parameters are the BAML arguments; cancellation is available from
-`Invocation.Current` during dispatch. Optional BAML callback parameters are
-declaration-ordered `BamlOptional<T>` arguments:
+A BAML callable argument projects to `Func<..., Task<TResult>>` (or `Func<..., Task>` for a unit return, `void` or `null`). Its parameters are the BAML arguments; active invocation state (`CancellationToken` and `Cancel`) is available through `Invocation.Current` during dispatch. Optional BAML callback parameters appear in declaration order as `BamlOptional<T>`:
 
 ```csharp
 Func<long, Task<long>> callback =
@@ -134,16 +114,9 @@ Func<long, Task<long>> callback =
         cancellationToken.ThrowIfCancellationRequested();
         return checked(value * 2);
     };
-
-long result = await callback(21);
 ```
 
-Pass that delegate to the corresponding generated callable parameter; the
-generated signature supplies its exact argument types.
-
-For a synchronous callback, use `BamlCallback.FromSync`. It accepts
-value-returning `Func` and BAML-`void` `Action` callbacks with zero through
-sixteen BAML parameters and returns the same canonical Task-based delegate:
+For a synchronous callback, use `BamlCallback.FromSync`. It accepts value-returning `Func` and BAML-`void` `Action` delegates with 0 through 16 BAML parameters and returns the canonical Task-based delegate:
 
 ```csharp
 long result = Functions.InvokeDeferred(
@@ -151,46 +124,30 @@ long result = Functions.InvokeDeferred(
     21);
 ```
 
-Constructing the adapter does not run the callback. Synchronous callbacks can
-also read `Invocation.Current.CancellationToken` during dispatch. Synchronous
-exceptions use the same exact managed-exception restoration path.
+Constructing the adapter does not invoke the callback. Synchronous callbacks can also inspect `Invocation.Current?.CancellationToken` during dispatch, and synchronous exceptions follow the same managed-exception restoration path.
 
-Callbacks may suspend. The runtime restores the captured execution context
-and does not run application code inline on the native callback stack.
+Callbacks may suspend; the runtime restores the captured execution context and does not run application code inline on the native callback stack.
 
-How a callback ends decides what its BAML caller sees:
+How a callback terminates determines what the BAML caller observes:
 
-- It returns: the value is held to the callback's declared return type. A
-  value that type does not hold (`null` for a non-nullable result) is the
-  callback's broken contract, a `baml.panics.HostContractViolation`.
-- It throws a `BamlErrorException`: the exception's `ThrownValue` is the BAML
-  error the caller receives, held to the declared throws type the same way.
-  Construct one to throw the callback's declared error; one a BAML call made
-  inside the callback threw passes through unchanged:
+- **Returns a value**: checked against the callback's declared return type. A value that violates that contract (for example `null` for a non-nullable result) raises `baml.panics.HostContractViolation`.
+- **Throws `BamlErrorException`**: `ThrownValue` is delivered as the BAML error, checked against the declared `throws` type. Construct one to throw a declared BAML error, or let one thrown by an inner BAML call propagate unchanged:
 
   ```csharp
   throw new BamlErrorException(
       BamlValue.From(new ValidationError { Code = 400, Message = "bad input" }));
   ```
 
-- It lets a `BamlPanicException`, or the engine's cancellation, through: the
-  caller panics with the same panic, whatever the callback declares.
-- It throws any other exception: BAML receives a `baml.errors.HostCallable`,
-  and when that error reaches C# again the exact original exception (with its
-  preserved stack) is rethrown. A cancellation using the current invocation
-  token is classified as cancellation; an unrelated
-  `OperationCanceledException` remains a fault.
+- **Lets `BamlPanicException` or engine cancellation through**: the caller panics with the same panic regardless of the declared `throws` type.
+- **Throws any other exception**: BAML receives `baml.errors.HostCallable`, and when that error returns to C# the exact original exception (with its preserved stack trace) is rethrown. Cancellation matching the active invocation token is classified as cancellation; an unrelated `OperationCanceledException` remains a host fault.
 
-A value nested deeper than the wire carries cannot cross: the wire nests at
-most 100 protobuf messages, a list level costing two and a map or class level
-three (an argument of 48 levels of lists, or 32 of maps or classes, still
-fits). As a callback's result such a value fails the call as
-`baml.panics.SdkPanic`; as an argument it is refused with
-`BamlTypeMappingException` before the call starts.
+BAML functions that return closures project to generated wrapper classes exposing `Invoke(...)` and `InvokeAsync(...)` (each accepting an optional `BamlOptions? baml = null`).
+
+Values nested deeper than the wire limit cannot cross the boundary: the wire allows at most 100 protobuf messages, with each list level costing 2 and each map or class level costing 3 (up to 48 nested lists or 32 nested maps/classes as an argument). Exceeding this limit rejects arguments with `BamlTypeMappingException` before dispatch and fails callback results as `baml.panics.SdkPanic`.
 
 ## Streams and semantic partials
 
-A compiler-declared stream companion is one cold synchronous factory:
+A compiler-declared `@stream` companion projects to a single cold synchronous factory method (`*Stream`):
 
 ```csharp
 static async Task<T> ConsumeStreamAsync<T>(
@@ -212,81 +169,52 @@ static async Task<T> ConsumeStreamAsync<T>(
 }
 ```
 
-The native stream starts once when partial enumeration or final retrieval
-first demands it. There is one partial consumer, while multiple callers may
-await the cached final result. Final-only use performs no partial pulls.
-Canceling one final waiter does not cancel the shared operation. Disposing a
-running stream ends it with `BamlCancellationOrigin.StreamDisposed` and
-releases native state exactly once.
+The native stream starts once, when partial enumeration or final retrieval first demands it. Only one partial consumer is permitted, while multiple callers may await the cached final result. Final-only consumption performs no partial pulls. Canceling one final waiter does not cancel the shared stream operation. Disposing an active stream cancels it with `BamlCancellationOrigin.StreamDisposed` and releases native state exactly once.
+
+## Function specs and prompts
+
+A compiler-declared `@spec` companion projects to `*Spec` and `*SpecAsync` methods returning a disposable `BamlFunctionSpec<TFinal>`. A spec binds the function's arguments without executing the LLM call and exposes both sync and `Async` operations:
+
+- `Call()` / `CallAsync()` — execute the bound call and decode `TFinal`
+- `Prompt()` / `PromptAsync()` — render the bound prompt as a reusable `BamlPrompt`
+- `BuildRequest()` / `BuildRequestAsync()` — build the provider HTTP request as a `BamlValue` (decodable to `Baml.Http.Request` via `.As<Baml.Http.Request>()`)
+- `Parse(string json)` / `ParseAsync(string json)` — parse a raw response string into `TFinal`
+- `Name()`, `Arguments()`, `OutputType()`, `Tools()`, and `RequestedModel()` (plus `Async` counterparts) — inspect bound metadata
+
+```csharp
+using BamlFunctionSpec<string> spec = Functions.ExtractSpec(input);
+BamlPrompt prompt = spec.Prompt();
+string rendered = prompt.Text();
+IReadOnlyList<BamlPromptMessage> messages = prompt.Messages();
+Baml.Http.Request httpRequest = spec.BuildRequest().As<Baml.Http.Request>();
+string parsed = spec.Parse(rawResponse);
+```
+
+Each `BamlPromptMessage` exposes `Role`, `Content`, `Parts` (`IReadOnlyList<BamlValue>`), and `Metadata` (`IReadOnlyDictionary<string, BamlValue>`). Dispose every `BamlFunctionSpec<TFinal>` when finished to release its native handle.
+
+`BamlClient.FromShorthand("provider/model")` constructs a managed `BamlClient` value without reading provider defaults or credentials.
 
 ## Media, dynamic values, and opaque resources
 
-`BamlImage`, `BamlAudio`, `BamlVideo`, and `BamlPdf` are immutable URL-or-bytes
-values. Byte factories and decoded values own a snapshot. Their default string
-representations redact byte contents and sensitive URL query/fragment data.
-They retain no native handle. Treat application-supplied media URLs as
-SSRF-sensitive input and enforce the application's URL policy before passing
-them to provider-backed BAML calls.
+`BamlImage`, `BamlAudio`, `BamlVideo`, and `BamlPdf` are immutable URL-or-bytes values (`FromUrl`, `FromBytes`, `FromBase64`, `FromFileAsync`). Byte and file factories snapshot their input, retain no native handle, and redact byte payloads and sensitive URL query/fragment data in `ToString()`. Treat application-supplied media URLs as SSRF-sensitive input and enforce your application's URL policy before passing them to provider-backed BAML calls.
 
-`BamlValue` is the explicit dynamic carrier. Use `BamlValue.From(value)` and
-`value.As<T>()` only for registered generated or built-in types. Inspect
-`Kind`, `Type`, and the typed `TryGet...` methods instead of reflection or
-serialization conventions. Dynamic lists/maps are owned read-only snapshots;
-limits and cycles fail deterministically.
+`BamlValue` is the explicit dynamic carrier. Use `BamlValue.From(value)` and `value.As<T>()` only with built-in or registered generated types. Inspect `Kind`, `Type`, `TryGet...`, and `TryGetTupleItems` instead of using reflection. Dynamic lists and maps are owned read-only snapshots; allocation limits and cycles fail deterministically.
 
-Native resources such as files, sockets, CSV readers, HTTP responses, glob
-objects, and task groups project to generated nominal resource classes. The
-class owns an internal `BamlHandle`, implements `IDisposable`, exposes a typed
-`Clone`, and carries the standard-library methods that have a supported public
-C# signature. Generated standard-library `Functions` classes expose resource
-factories and related free functions. For example:
+Native standard-library resources (such as files, sockets, CSV readers/writers, HTTP responses/servers/SSE streams, globs, and cancel tokens) project to generated nominal resource classes. Each wrapper owns an internal `BamlHandle`, implements `IDisposable`, exposes `IsClosed` and a typed `Clone()`, and carries the supported standard-library methods. Generated standard-library `Functions` classes expose factories and free functions. For example:
 
 ```csharp
 using Baml.Fs.File file = Baml.Fs.Functions.Open(path, "r");
-string first = file.Read(3);
-string second = await file.ReadAsync(3);
+long offset = file.SeekFrom("current", 3);
+long nextOffset = await file.SeekFromAsync("current", 3);
 file.SeekFrom("start", 0);
+string text = file.Text();
 ```
 
-The two reads use the same native object, so `second` starts at the cursor left
-by `first`. Applications cannot inspect a raw native key or manufacture a
-resource. Clone a resource when independent managed ownership is required and
-dispose every owned wrapper. Passing a closed resource or mismatched generic
-metadata fails before or at the typed boundary; distinct resource identities
-are distinct CLR types and therefore usually fail at compile time.
-
-## Clients and modular companions
-
-An LLM callable with a `client` option accepts `BamlClient`; use
-`BamlClient.FromShorthand("provider/model")` for a shorthand override. The
-bridge does not read provider defaults or credentials while constructing that
-managed value.
-
-Compiler-declared modular operations use the same owner and typed arguments:
-
-- `FunctionRenderPrompt` / `FunctionRenderPromptAsync`
-- `FunctionBuildRequest` / `FunctionBuildRequestAsync`
-- `FunctionBuildStreamRequest` / `FunctionBuildStreamRequestAsync`
-- `FunctionParseResponse` / `FunctionParseResponseAsync`
-- `FunctionParseStreamResponse`, returning `BamlStream<T>`
-
-The current BAML `baml.http.Request` value contains only method, URL, a
-single-value header map, and a UTF-8 string body. It does not carry the request
-ID, duplicate-header order, content type, or raw body bytes required by the
-frozen `BamlHttpRequest` contract. Build-request decoding therefore fails
-closed with `BamlProtocolException`; it never fabricates those fields or sends
-the request. This limitation must be removed in the core request carrier before
-application-owned exact HTTP transport can be enabled.
-
-The current outbound bridge serializes `PromptAst` as a structural prompt
-tree, while C# v1 intentionally defines neither a public prompt-tree model nor
-a reflection-based reconstruction fallback. Render-prompt decoding therefore
-also fails closed with `BamlProtocolException`; it is not an opaque
-`BamlHandle` in the current carrier.
+Both seeks operate on the same native file descriptor, so `nextOffset` advances from `offset`. Applications cannot inspect raw native keys or fabricate handles. Call `Clone()` when independent managed ownership is needed and dispose every owned wrapper. Using a disposed resource throws `ObjectDisposedException` before native dispatch, and distinct resource identities are distinct CLR types.
 
 ## Errors and cancellation
 
-Catch the narrowest useful type:
+Catch the narrowest relevant exception type:
 
 ```csharp
 try
@@ -297,19 +225,19 @@ try
 }
 catch (BamlTypeMismatchException error)
 {
-    // The exact typed thrown value is retained.
+    // Exact typed thrown value is retained.
     _ = error.ThrownValue;
     throw;
 }
 catch (BamlErrorException error)
 {
-    // User-thrown BAML error; ThrownValue and Trace retain structured identity.
+    // User-thrown BAML error; ThrownValue, ErrorName, and Trace retain structured identity.
     _ = error.ThrownValue;
     throw;
 }
 catch (BamlPanicException error)
 {
-    // Catchable non-exit BAML panic.
+    // Catchable non-exit BAML panic (inspect error.Panic and error.Trace).
     throw;
 }
 catch (BamlOperationCanceledException error)
@@ -319,21 +247,13 @@ catch (BamlOperationCanceledException error)
 }
 ```
 
-`BamlOperationCanceledException` derives from `OperationCanceledException` and
-preserves its winning token and origin (`Caller`, `Engine`, or
-`StreamDisposed`). Hard BAML process exit is not catchable; its BAML `long`
-code is clamped to the CLR `int` range and passed to `Environment.Exit`.
+`BamlOperationCanceledException` derives from `OperationCanceledException` and preserves its winning `CancellationToken` and `Origin` (`Caller`, `Engine`, or `StreamDisposed`). Hard BAML process exits are not catchable; the BAML `long` exit code is clamped to the CLR `int` range and passed to `Environment.Exit`.
 
-Default exception messages and security-sensitive carrier formatting
-(`BamlValue`, media, and requests) do not render secret payloads, media
-contents, request URLs, or bodies. Ordinary wrappers such as
-`BamlOptional<T>` format their contained value, so do not log them when that
-value is sensitive. Inspect structured properties deliberately.
+Default exception messages and sensitive carrier `ToString()` implementations (`BamlValue`, media types, and `BamlHttpRequest`) redact secret payloads, media bytes, URLs, and bodies. Ordinary wrappers such as `BamlOptional<T>` and `BamlNullable<T>` format their contained value, so avoid logging them when they wrap sensitive data.
 
 ## Dependency injection and tests
 
-Generated entry points are static by design. Keep them at the composition
-boundary and wrap the calls your application uses:
+Generated entry points are static by design. Keep them at the composition boundary behind application-defined interfaces:
 
 ```csharp
 public interface IPrimitiveService
@@ -356,34 +276,14 @@ public sealed class PrimitiveService : IPrimitiveService
 }
 ```
 
-Tests can replace `IPrimitiveService` without mocking the native bridge. Keep
-generated nominal types as DTOs; their partial declarations may add
-application-owned helpers but must not replace generated required properties
-or codecs.
+Unit tests can substitute `IPrimitiveService` without mocking the native bridge. Keep generated nominal types as DTOs; user-authored `partial` declarations may add helper methods but must not replace generated required properties or codecs.
 
-The repository's `Baml.Bridge.DocumentationConsumer` compiles these public
-patterns with nullable analysis and warnings as errors during normal C# CI.
-Product verification restores, publishes, and runs
-`Baml.Bridge.NuGetPackageSmoke` against the exact assembled package, and the
-release workflow runs that smoke again from a clean public NuGet cache after
-publication.
+In the BAML repository, `Baml.Bridge.DocumentationConsumer` compiles these public usage patterns with nullable analysis and warnings as errors, and release verification restores, publishes, and runs `Baml.Bridge.NuGetPackageSmoke` against the assembled `baml-bridge` package.
 
 ## Publishing and trimming
 
-Use ordinary `dotnet publish` for framework-dependent, self-contained,
-trimmed, and single-file JIT applications. RID-specific publication selects
-exactly one package native asset. Do not copy native binaries by hand or set a
-production library-path override.
+Use standard `dotnet publish` for framework-dependent, self-contained, trimmed, and single-file JIT applications. RID-specific publishing selects the single matching native asset from the package. Do not copy native binaries manually or set production library-path overrides.
 
-Generated field codecs and factories never discover model members through
-reflection and are trim-safe. Canonical generic closures use a narrowly
-annotated JIT factory only for generator-registered open types and validated
-canonical type arguments; NativeAOT remains unsupported. If your own code
-discovers public models only through reflection, your application owns the
-corresponding linker roots (for example through
-`DynamicallyAccessedMembers`). The bridge does not keep arbitrary application
-types alive on the assumption that they might be reflected over.
+Generated codecs and factories never discover model members via reflection and are trim-safe. Canonical generic closures use a narrowly annotated JIT factory limited to generator-registered open types and validated canonical type arguments; NativeAOT remains unsupported (`BAML0019`). If application code reflects over generated models, the application owns the required linker roots (such as `DynamicallyAccessedMembers`).
 
-The package and generated client versions must match exactly. Do not use
-floating package ranges: generated/runtime/native skew fails closed during
-program registration.
+The `baml-bridge` package version and the BAML CLI version that generated `baml_sdk/` must match exactly. Do not use floating package version ranges: version skew fails closed during program registration with `BamlVersionMismatchException`.
