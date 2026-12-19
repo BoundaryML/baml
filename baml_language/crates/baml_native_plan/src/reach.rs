@@ -1236,7 +1236,7 @@ fn normalize_union_keys(members: Vec<TypeKey>) -> TypeKey {
 
 /// Identifies whether `iface_id` is one of the structural hook interfaces
 /// (`FromJson`, `ToJson`, `Equals`, `ToString`).
-fn structural_interface_kind(
+pub fn structural_interface_kind(
     program: &LinkedMirProgram,
     iface_id: TypeDefId,
 ) -> Option<StructuralInterface> {

@@ -648,3 +648,97 @@ function main_test() -> string {
         parts[2]
     );
 }
+
+#[test]
+fn wasm_object_activates_full_embed_codec_for_interface_rule_json_hooks() {
+    fn compiles_with_full_codec(name: &str, src: &str, entry: &str) -> bool {
+        let serialized = {
+            let mut db = ProjectDatabase::new();
+            let app = db.workspace(Path::new(&format!("/wasm-codec-check-{name}")));
+            db.file("main.baml", src);
+            serialize_world_and_drop_db(db, app)
+        };
+        let program = serialized
+            .decode_and_link(OptLevel::Two, false)
+            .expect("MIR link succeeds");
+        let roots = CompileRoots::root_package(&program);
+        let entry_fid = find_root_func(&program, entry);
+        let func_index = u32::try_from(
+            roots
+                .funcs
+                .iter()
+                .position(|&f| f == entry_fid)
+                .expect("entry function present in root package roots"),
+        )
+        .expect("func index fits u32");
+        let pack_mode = baml_wasm::PackMode::Single {
+            func_index,
+            display_name: entry.to_string(),
+        };
+        let wasm_opts = baml_wasm::CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: baml_wasm::RuntimeProfile::Release,
+            emit_names: true,
+            preemption_polls: true,
+            export_functions: false,
+        };
+        let obj = baml_wasm::compile_object(&program, &roots, Some(&pack_mode), &wasm_opts)
+            .unwrap_or_else(|e| panic!("compile_object failed for `{name}`: {e}"));
+        let needle = b"baml_wasm_enable_full_embed_codec";
+        obj.bytes.windows(needle.len()).any(|w| w == needle)
+    }
+
+    // 1. Plain class with no custom JSON/Display hooks stays on the lean codec.
+    let plain = r#"
+class Plain {
+    x: int
+}
+function run(p: Plain) -> Plain {
+    p
+}
+"#;
+    assert!(
+        !compiles_with_full_codec("plain", plain, "run"),
+        "plain class should not activate full embed codec"
+    );
+
+    // 2. Generic class with custom FromJson (retained only as an interface rule)
+    //    must activate the full embed codec.
+    let generic_from_json = r#"
+class GenericBox<T> {
+    value: T,
+}
+implements<T> baml.FromJson for GenericBox<T> {
+    function from_json(j: baml.json.json) -> GenericBox<T> throws baml.json.DecodeError {
+        GenericBox<T> { value: baml.json.to<T>(j) }
+    }
+}
+function decode_box(b: GenericBox<int>) -> int {
+    b.value
+}
+"#;
+    assert!(
+        compiles_with_full_codec("generic_from_json", generic_from_json, "decode_box"),
+        "generic-class FromJson interface rule must activate full embed codec"
+    );
+
+    // 3. Specialized ToJson on a generic instantiation (retained only as an
+    //    interface rule) must activate the full embed codec.
+    let specialized_to_json = r#"
+class Wrap<T> {
+    value: T,
+}
+implements baml.ToJson for Wrap<int> {
+    function to_json(self) -> baml.json.json {
+        self.value + 100
+    }
+}
+function make_wrap() -> Wrap<int> {
+    Wrap { value: 7 }
+}
+"#;
+    assert!(
+        compiles_with_full_codec("specialized_to_json", specialized_to_json, "make_wrap"),
+        "specialized ToJson interface rule must activate full embed codec"
+    );
+}

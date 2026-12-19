@@ -722,6 +722,50 @@ fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
             HookKind::Eq | HookKind::Hash | HookKind::Cleanup => {}
         }
     }
+    // Generic-class `FromJson` hooks and specialized/conditional `ToJson` /
+    // `ToString` hooks are registered only as `InterfaceObject` rules rather
+    // than unconditional `ClassObject` `$hook.*` entries, so check retained
+    // structural interface rules as well before selecting the lean codec.
+    for (&iface_id, rule_indices) in &cx.reach.interface_rules {
+        let Some(kind) = baml_native_plan::reach::structural_interface_kind(cx.program, iface_id)
+        else {
+            continue;
+        };
+        for &rule_idx in rule_indices {
+            let (_, rule) = &cx.program.impl_rules[rule_idx];
+            let has_custom_method = kind.native_methods().iter().any(|&(method_name, _)| {
+                rule.methods.iter().any(|(n, fid)| {
+                    n.as_str() == method_name
+                        && !cx.program.func(*fid).1.body.origin.is_auto_derived()
+                })
+            });
+            if !has_custom_method {
+                continue;
+            }
+            match kind {
+                baml_type::StructuralInterface::FromJson
+                | baml_type::StructuralInterface::ToJson => return true,
+                baml_type::StructuralInterface::ToString => {
+                    let is_builtin_error = match &rule.for_ty_pattern {
+                        baml_bcu::mir::TyTemplate::Class(tid, _)
+                        | baml_bcu::mir::TyTemplate::Enum(tid) => {
+                            let (pkg, def) = cx.program.type_def(*tid);
+                            matches!(
+                                cx.program.packages[pkg.as_usize()].kind,
+                                baml_mir_linker::PackageKind::Language(_)
+                            ) && def.namespace.first().is_some_and(|n| n == "errors")
+                        }
+                        _ => false,
+                    };
+                    if !is_builtin_error {
+                        return true;
+                    }
+                }
+                baml_type::StructuralInterface::Equals
+                | baml_type::StructuralInterface::Compare => {}
+            }
+        }
+    }
     for &tid in &cx.reach.types {
         if let LocalTypeDecl::Class(cls) = &cx.program.type_def(tid).1.decl
             && cls.fields.iter().any(|f| f.json_flatten || f.json_fallback)
