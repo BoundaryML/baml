@@ -1086,16 +1086,16 @@ fn invalid_binary_op_float_lt_bigint() {
 
 #[test]
 fn bigint_eq_float_permitted() {
-    // `==` is valid for any operand pair, so `bigint == float` type-checks to `bool` with
-    // no diagnostic. The always-false lint (a warning on provably-disjoint operands) lands
-    // with `==` lowering in Phase 3B, where it matches the concrete-equality runtime.
+    // `==` is valid for any operand pair, so `bigint == float` is no error. No value is
+    // both, so the comparison is decided, with a warning.
     let mut db = make_db();
     let file = db.file("test.baml", "function f() -> bool { return 100n == 1.5; }");
     insta::assert_snapshot!(render_tir(&db, file), @"
     function user.f() -> bool throws never {
       { : never
-        return 100n == 1.5 : bool
+        return 100n == 1.5 : false
       }
+      ?? 30..41: `100n` and `1.5` share no value, so this comparison is always false
     }
     ");
 }

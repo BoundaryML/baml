@@ -1,0 +1,101 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0007
+
+  × type `Oops | Other` has no member `m`: its members implement no common interface that declares `m`
+    ╭─[narrowing_values.baml:31:13]
+ 31 │             e.m.length()
+    ·             ──────────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[narrowing_values.baml:56:25]
+ 56 │         let s: string = x;
+    ·                         ┬
+    ·                         ╰── expected `string`, found `Shade`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[narrowing_values.baml:83:16]
+ 83 │         return x;
+    ·                ┬
+    ·                ╰── expected `Loose.A`, found `Loose`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[narrowing_values.baml:96:23]
+ 96 │         let a: true = x;
+    ·                       ┬
+    ·                       ╰── expected `true`, found `bool`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[narrowing_values.baml:99:30]
+ 99 │         let b: Shade.Light = c;
+    ·                              ┬
+    ·                              ╰── expected `Shade.Light`, found `Shade`
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[narrowing_values.baml:102:22]
+ 102 │         let d: int = n;
+     ·                      ┬
+     ·                      ╰── expected `int`, found `int | null`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[narrowing_values.baml:110:16]
+ 110 │         return b.v;
+     ·                ─┬─
+     ·                 ╰── expected `true`, found `bool`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[narrowing_values.baml:119:26]
+ 119 │             let a: int = n;
+     ·                          ┬
+     ·                          ╰── expected `int`, found `int | string`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[narrowing_values.baml:125:41]
+ 125 │ ╭─▶ function deferred_write(n: int?) -> int {
+ 126 │ │       if (n == null) {
+ 127 │ │           return 0;
+ 128 │ │       }
+ 129 │ │       {
+ 130 │ │           defer {
+ 131 │ │               n = null;
+ 132 │ │           }
+ 133 │ │       }
+ 134 │ │       n
+ 135 │ ├─▶ }
+     · ╰──── expected `int`, found `int | null`
+     ╰────
+
+  [type] E0001
+
+  × mismatched types
+     ╭─[narrowing_values.baml:143:16]
+ 143 │         return x;
+     ·                ┬
+     ·                ╰── expected `true`, found `false`
+     ╰────

@@ -2096,9 +2096,7 @@ fn union_nested_recursion_renders_via_subset_cover() {
 
 #[test]
 fn single_variant_enum_union_is_idempotent() {
-    // Collapsing a one-variant enum would split one value set into two
-    // canonical spellings (the union spelling collapses, the bare variant
-    // cannot); the collapse now requires at least two variants.
+    // The variant of a one-variant enum is the enum, however it is spelled.
     let mut ctx = Ctx::default();
     ctx.enums.insert(qtn("E"), vec![Name::new("A")]);
     let v = variant("E", "A");
@@ -2106,6 +2104,7 @@ fn single_variant_enum_union_is_idempotent() {
     assert!(equivalent(&vv, &v, &ctx));
     assert!(is_subtype(&vv, &v, &ctx));
     assert!(is_subtype(&v, &vv, &ctx));
+    assert!(equivalent(&v, &enum_ty("E"), &ctx));
     // The two-variant collapse is unaffected.
     ctx.enums
         .insert(qtn("F"), vec![Name::new("X"), Name::new("Y")]);

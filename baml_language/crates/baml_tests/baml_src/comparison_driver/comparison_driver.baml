@@ -580,3 +580,28 @@ test "operator_in_place_primitive_pairs" {
     assert.is_true(cd_any_eq(cd_mk_point(1, 2), cd_mk_point(1, 2)))
     assert.is_true(!cd_any_eq([1, 2], [1, 3]))
 }
+
+// Code compiled at run time is not optimized, so its `==` on operands that
+// are not single values is a call of the driver, which the VM answers in
+// place for the common pairs.
+test "runtime_compiled_equality_goes_through_the_driver" {
+    let result = root.mixed_phase1_support.call(
+        `
+            class Point { x int }
+
+            function same(a: int | string | Point, b: int | string | Point) -> bool throws never {
+                a == b
+            }
+
+            function main() -> bool {
+                same(1, 1)
+                    && same("a", "a")
+                    && same(Point { x: 1 }, Point { x: 1 })
+                    && !same(1, "a")
+                    && !same(Point { x: 1 }, Point { x: 2 })
+            }
+        `,
+        "root.main",
+    );
+    assert.equal(root.mixed_phase1_support.bool_result(result), true)
+}

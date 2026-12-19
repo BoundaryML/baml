@@ -600,7 +600,7 @@ pub trait TypeContext<H: Head = DefaultCompilerHead> {
     ///   are invariant and their type arguments are real instance data, so two
     ///   instantiations sharing no equal-everywhere argument list are disjoint.
     /// - **Distinct primitive literals** — `1` vs `2`, `1` vs `1n` (their built-in
-    ///   reflexive equality is unoverridable). Floats are excluded (`NaN` /
+    ///   reflexive equality is unoverridable). Two floats are excluded (`NaN` /
     ///   decimal-representation aliasing).
     ///
     /// (`unknown` is the determined top type, so `Box<unknown>` *is* disjoint from
@@ -1245,10 +1245,10 @@ impl<H: Head> NormalTy<H> {
             | (NormalTy::Enum(f), NormalTy::EnumVariant(e, _)) => e != f,
 
             // Primitive literals: distinct values can never be equal under their
-            // unoverridable built-in equality (floats excluded — `NaN` and decimal
+            // unoverridable built-in equality (two floats excluded: `NaN` and decimal
             // aliasing such as `1.0`/`1.00`).
             (NormalTy::Literal(x), NormalTy::Literal(y)) => {
-                !matches!(x, Literal::Float(_)) && !matches!(y, Literal::Float(_)) && x != y
+                !matches!((x, y), (Literal::Float(_), Literal::Float(_))) && x != y
             }
             (NormalTy::Literal(lit), rhs) | (rhs, NormalTy::Literal(lit)) => {
                 match rhs.head_category() {
@@ -1346,7 +1346,14 @@ impl Category {
     /// [`Category::of_head`] for the interned kind. A live inference variable
     /// can still become any type, so it has no category.
     fn of_interned_head(ty: &interned::InferTy) -> Option<Category> {
-        family_head_category!(ty, interned::InferTy, interned::InferTy::InferVar { .. })
+        match ty {
+            interned::InferTy::FreshEnumVariant(..) => Some(Category::Enum),
+            _ => family_head_category!(
+                ty,
+                interned::InferTy,
+                interned::InferTy::InferVar { .. } | interned::InferTy::FreshEnumVariant(..)
+            ),
+        }
     }
 }
 
@@ -1539,6 +1546,15 @@ impl<H: Head> std::hash::Hash for MuDisplay<H> {
 }
 
 impl<H: Head> NormalTy<H, Named> {
+    /// A variant as a term: the enum itself where it is the only variant, as
+    /// a union of every variant is (`collapse_complete_enums`).
+    fn enum_variant<C: TypeContext<H>>(name: &H, variant: &Name, ctx: &C) -> Self {
+        match ctx.enum_variants(name).as_deref() {
+            Some([only]) if only == variant => NormalTy::Enum(name.clone()),
+            _ => NormalTy::EnumVariant(name.clone(), variant.clone()),
+        }
+    }
+
     // ── conversion in: Ty → NormalTy<Named> ────────────────────────────────
 
     fn from_ty<C: TypeContext<H>>(
@@ -1591,7 +1607,7 @@ impl<H: Head> NormalTy<H, Named> {
                 )
             }
             Ty::Enum(qn) => NormalTy::Enum(qn.clone()),
-            Ty::EnumVariant(qn, v) => NormalTy::EnumVariant(qn.clone(), v.clone()),
+            Ty::EnumVariant(qn, v) => Self::enum_variant(qn, v, ctx),
             Ty::List(inner) => NormalTy::List(Box::new(Self::from_ty(inner, ctx, expanding, fuel))),
             Ty::Map { key, value, .. } => NormalTy::Map {
                 key: Box::new(Self::from_ty(key, ctx, expanding, fuel)),
@@ -2985,12 +3001,7 @@ impl<H: Head> NormalTy<H> {
                     _ => None,
                 })
                 .collect();
-            // Requires at least two variants: collapsing a single-variant enum
-            // would split one value set into two canonical spellings (`E.A | E.A`
-            // as a union collapses while a bare `E.A` cannot), breaking
-            // idempotence. `E.A` ≡ `E` for a one-variant enum stays an
-            // (acknowledged) incompleteness instead.
-            if all.len() >= 2 && all.iter().all(|v| present.contains(v)) {
+            if all.iter().all(|v| present.contains(v)) {
                 members.retain(|m| !matches!(m, NormalTy::EnumVariant(en, _) if *en == e));
                 members.push(NormalTy::Enum(e));
             }
@@ -3701,7 +3712,9 @@ impl NormalTy<DefaultCompilerHead, Named> {
                 )
             }
             K::Enum(qn) => NormalTy::Enum(qn.clone()),
-            K::EnumVariant(qn, variant) => NormalTy::EnumVariant(qn.clone(), variant.clone()),
+            K::EnumVariant(qn, variant) | K::FreshEnumVariant(qn, variant) => {
+                Self::enum_variant(qn, variant, ctx)
+            }
             K::List(inner) => {
                 NormalTy::List(Box::new(Self::from_interned(inner, ctx, expanding, fuel)))
             }
@@ -3899,7 +3912,10 @@ fn interned_heads_definitely_differ(a: &interned::Ty, b: &interned::Ty) -> bool 
         (K::Class(q1, ..), K::Class(q2, ..))
         | (K::Interface(q1, ..), K::Interface(q2, ..))
         | (K::Enum(q1, ..), K::Enum(q2, ..)) => q1 != q2,
-        (K::EnumVariant(q1, v1, ..), K::EnumVariant(q2, v2, ..)) => q1 != q2 || v1 != v2,
+        (
+            K::EnumVariant(q1, v1) | K::FreshEnumVariant(q1, v1),
+            K::EnumVariant(q2, v2) | K::FreshEnumVariant(q2, v2),
+        ) => q1 != q2 || v1 != v2,
         (a, b) => categories_differ(Category::of_interned_head(a), Category::of_interned_head(b)),
     }
 }

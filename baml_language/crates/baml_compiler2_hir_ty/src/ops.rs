@@ -8,7 +8,7 @@
 
 use baml_type::{
     DeclName, Name,
-    interned::{InferInterface, InferTy, Ty},
+    interned::{InferInterface, Ty},
 };
 
 use crate::impls::{resolve_impl, resolved_pin};
@@ -111,6 +111,12 @@ pub fn operator_output(
     resolved_pin(db, &resolved, lhs, &Name::new("Output"))
 }
 
+/// Whether `ty` is compared by an `Equals` it declares, not by the language's
+/// own equality.
+pub(crate) fn has_own_equality(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
+    operator_goal(db, "Equals", None).is_some_and(|equals| resolve_impl(db, ty, &equals).is_some())
+}
+
 /// The impl goal an operator application poses: `baml.ops.<interface>` with
 /// the rhs operand filling the single generic slot when present. `None`
 /// when the `baml` package is not installed, so no operator interface exists.
@@ -143,12 +149,8 @@ pub fn operator_method<'db>(
     lhs: &Ty,
     rhs: Option<&Ty>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
-    let widen = |ty: &Ty| match ty.kind() {
-        InferTy::Literal(literal, _) => Ty::intern(crate::infer::literal_base(literal)),
-        _ => ty.clone(),
-    };
-    let lhs = widen(lhs);
-    let rhs = rhs.map(widen);
+    let lhs = lhs.widen_literal();
+    let rhs = rhs.map(Ty::widen_literal);
     let method_name = Name::new(dispatch.method);
 
     if let Some(goal) = operator_goal(db, dispatch.interface, rhs.as_ref())

@@ -45,7 +45,10 @@
 
 use baml_compiler2_ast::{Expr, ExprBody, ExprId, Stmt, StmtId, traverse::BodyNode};
 use baml_compiler2_hir::semantic_index::BindingId;
-use baml_type::interned::{InferTy, Ty};
+use baml_type::{
+    interned::{InferTy, Ty},
+    normalize::TypeContext as _,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Diverges, Expectation, InferenceContext};
@@ -164,7 +167,8 @@ impl From<ShortCircuit> for baml_compiler2_ast::BinaryOp {
 impl InferenceContext<'_> {
     /// Infers an expression that is tested for truthiness and returns, with
     /// its type, what each outcome proves about bare locals. Leaves:
-    /// `x == null` / `x != null`, `x is <pattern>` and a bare `x`;
+    /// `x == S` / `x != S` for a single value `S`, `x is <pattern>` and a
+    /// bare `x`;
     /// combinators: `&&`/`||`/`!` with De Morgan.
     ///
     /// The facts come from the same walk that types the expression, so each
@@ -200,7 +204,7 @@ impl InferenceContext<'_> {
                 rhs,
             } => {
                 let ty = self.infer_expr(body, expr, &Expectation::None);
-                let facts = self.null_test_facts(body, *lhs, *rhs).unwrap_or_default();
+                let facts = self.equality_facts(body, expr, *lhs, *rhs);
                 let facts = if matches!(op, BinaryOp::Eq) {
                     facts
                 } else {
@@ -270,78 +274,111 @@ impl InferenceContext<'_> {
     }
 
     /// Truthiness (B-1563): a bare narrowable value as a whole test narrows
-    /// by POLARITY - the true branch drops always-falsy union members
-    /// (`null`, `false`, zero/empty literals), the false branch drops
-    /// always-truthy ones (instances, functions, non-falsy literals).
-    /// Runtime-decided members (`string`, `int`, containers) survive both
-    /// sides - the language has no "non-empty string" type to narrow to.
+    /// by POLARITY - the true branch drops the always-falsy values (`null`,
+    /// `false`, zero/empty literals), the false branch the always-truthy ones
+    /// (instances, functions, non-falsy literals). Runtime-decided members
+    /// (`string`, `int`, containers) survive both sides - the language has no
+    /// "non-empty string" type to narrow to.
     fn truthiness_facts(&mut self, body: &ExprBody, expr: ExprId) -> CondFacts {
+        use crate::infer::truthy::{Truthiness, truthiness};
         let Some(binding) = self.narrowable_binding(body, expr) else {
             return CondFacts::default();
         };
         let scrut = self.binding_flow_ty(binding);
-        let resolved = self.table.resolve_completely(&scrut);
-        if resolved.has_error() || resolved.has_infer() {
+        let scrut = self.table.resolve_completely(&scrut);
+        if scrut.has_error() || scrut.has_infer() {
             return CondFacts::default();
         }
+        let mut keep = |polarity: Truthiness| {
+            self.refine_values(&scrut, |_, value| {
+                (truthiness(value) != polarity).then(|| value.clone())
+            })
+        };
+        let when_true = keep(Truthiness::AlwaysFalsy);
+        let when_false = keep(Truthiness::AlwaysTruthy);
+        CondFacts {
+            when_true: FxHashMap::from_iter([(binding, when_true)]),
+            when_false: FxHashMap::from_iter([(binding, when_false)]),
+        }
+    }
+
+    /// The facts of an `==` that tests a narrowable `x` for a single value
+    /// `S`: those of `x is S`. None about an `x` the other operand assigns.
+    fn equality_facts(
+        &mut self,
+        body: &ExprBody,
+        expr: ExprId,
+        lhs: ExprId,
+        rhs: ExprId,
+    ) -> CondFacts {
+        let Some(&tested) = self.result.equality_tests.get(&expr) else {
+            return CondFacts::default();
+        };
+        let value = if tested == lhs { rhs } else { lhs };
+        match self.narrowable_binding(body, tested) {
+            Some(binding) if !self.assigned_bindings(body, value).contains(&binding) => {
+                let scrut = self.binding_flow_ty(binding);
+                let scrut = self.table.resolve_completely(&scrut);
+                let value = self.result.type_of_expr[&value].clone();
+                self.type_test_facts(binding, &scrut, &value, true)
+            }
+            _ => CondFacts::default(),
+        }
+    }
+
+    /// Whether `value` is the type of a single value that only itself equals,
+    /// so that `x == value` is the test `x is value`. An enum's own `Equals`
+    /// may equate its variants.
+    pub(super) fn equals_only_itself(&self, value: &Ty) -> bool {
+        use baml_type::Literal;
+        match value.kind() {
+            InferTy::Null => true,
+            InferTy::Literal(literal, _) => !matches!(literal, Literal::Float(_)),
+            InferTy::EnumVariant(..) | InferTy::FreshEnumVariant(..) => {
+                !crate::ops::has_own_equality(self.db, &value.widen_literal())
+            }
+            _ => false,
+        }
+    }
+
+    /// What `x is value` answers for every `x` of type `scrut`, if it is the
+    /// same for each.
+    pub(super) fn decided_test(&mut self, scrut: &Ty, value: &Ty) -> Option<bool> {
+        let none = |ty: &Ty| matches!(ty.kind(), InferTy::Never);
+        if none(scrut) {
+            None
+        } else if none(&self.narrow_meet(scrut, value)) {
+            Some(false)
+        } else {
+            none(&self.narrow_minus(scrut, value)).then_some(true)
+        }
+    }
+
+    /// What a test proves that passes for exactly the values of `matched`
+    /// among those of `scrut`: `binding` holds their meet when it passes and,
+    /// when a failure rules out all of `matched` (`exhaustive`), the rest of
+    /// `scrut` when it fails.
+    pub(super) fn type_test_facts(
+        &mut self,
+        binding: BindingId,
+        scrut: &Ty,
+        matched: &Ty,
+        exhaustive: bool,
+    ) -> CondFacts {
         let mut facts = CondFacts::default();
+        if exhaustive {
+            facts
+                .when_false
+                .insert(binding, self.narrow_minus(scrut, matched));
+        }
         facts
             .when_true
-            .insert(binding, Self::drop_members_by_truthiness(&resolved, false));
+            .insert(binding, self.narrow_meet(scrut, matched));
         facts
-            .when_false
-            .insert(binding, Self::drop_members_by_truthiness(&resolved, true));
-        facts
-    }
-
-    /// Set-subtraction on truthiness (the `subtract_narrow` discipline):
-    /// drop the members whose truthiness is statically the given
-    /// polarity; survivors keep their identity, nothing dropped leaves
-    /// the type unchanged, everything dropped is `never`.
-    fn drop_members_by_truthiness(scrut: &Ty, drop_truthy: bool) -> Ty {
-        use crate::infer::truthy::{Truthiness, truthiness};
-        let members: Vec<Ty> = match scrut.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            _ => vec![scrut.clone()],
-        };
-        let dropped = if drop_truthy {
-            Truthiness::AlwaysTruthy
-        } else {
-            Truthiness::AlwaysFalsy
-        };
-        let kept: Vec<Ty> = members
-            .iter()
-            .filter(|member| truthiness(member) != dropped)
-            .cloned()
-            .collect();
-        if kept.len() == members.len() {
-            return scrut.clone();
-        }
-        crate::infer::syntactic_union(&kept)
-    }
-
-    /// `x == null` / `null == x` for a narrowable `x`: true implies the
-    /// null part, false implies the non-null part.
-    fn null_test_facts(&mut self, body: &ExprBody, lhs: ExprId, rhs: ExprId) -> Option<CondFacts> {
-        let (null_side, other) = match (&body.exprs[lhs], &body.exprs[rhs]) {
-            (Expr::Null, _) => (lhs, rhs),
-            (_, Expr::Null) => (rhs, lhs),
-            _ => return None,
-        };
-        let _ = null_side;
-        let binding = self.narrowable_binding(body, other)?;
-        let ty = self.binding_flow_ty(binding);
-        let resolved = self.table.resolve_completely(&ty);
-        let mut facts = CondFacts::default();
-        facts.when_true.insert(binding, Ty::null());
-        facts
-            .when_false
-            .insert(binding, self.remove_null(&resolved));
-        Some(facts)
     }
 
     /// Conjunction of fact maps: both hold, so entries merge and a shared
-    /// binding takes the tighter type.
+    /// binding takes their meet.
     fn all_facts(
         &mut self,
         mut left: FxHashMap<BindingId, Ty>,
@@ -373,13 +410,126 @@ impl InferenceContext<'_> {
         out
     }
 
-    /// The tighter of two refinements of the same binding (approximate
-    /// meet, same policy as pattern narrowing).
-    fn narrow_meet(&self, a: &Ty, b: &Ty) -> Ty {
-        if self.provable_subtype(a, b) {
-            a.clone()
+    // -- The narrowing algebra ------------------------------------------------
+    //
+    // Every narrowing keeps or drops the VALUES of a type one member at a
+    // time: a union's members, with `bool` and an enum each split into its
+    // values (`true | false`, its variants), which a test can tell apart.
+    // A member every value of which survives stays as written (identity and
+    // literal freshness included), so a narrowing that removes nothing is
+    // its input; one that removes everything is `never`. Aliases are
+    // expanded first, so a test sees through them.
+
+    /// The members of `ty` as a union, through the aliases that spell it.
+    fn union_members(&self, ty: &Ty) -> Vec<Ty> {
+        fn go(this: &InferenceContext<'_>, ty: &Ty, fuel: u8, out: &mut Vec<Ty>) {
+            let expanded = crate::impls::expand_alias_head(ty, &this.facts);
+            match expanded.kind() {
+                InferTy::Union(members) if fuel > 0 => {
+                    for member in members {
+                        go(this, member, fuel - 1, out);
+                    }
+                }
+                _ if fuel > 0 && expanded != *ty => go(this, &expanded, fuel - 1, out),
+                _ => out.push(ty.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        go(self, ty, 16, &mut out);
+        out
+    }
+
+    /// The values of one union member that a narrowing decides separately.
+    /// They are fresh, so a binding of one still widens to the whole.
+    fn member_values(&self, member: &Ty) -> Vec<Ty> {
+        match member.kind() {
+            InferTy::Bool => [true, false]
+                .map(|value| {
+                    Ty::intern(InferTy::Literal(
+                        baml_type::Literal::Bool(value),
+                        baml_type::Freshness::Fresh,
+                    ))
+                })
+                .to_vec(),
+            InferTy::Enum(qtn) => self
+                .facts
+                .enum_variants(qtn)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|variant| Ty::intern(InferTy::FreshEnumVariant(qtn.clone(), variant)))
+                .collect(),
+            _ => vec![member.clone()],
+        }
+    }
+
+    /// `ty` with each of its values replaced by what `refine` keeps of it
+    /// (`None`: nothing).
+    pub(super) fn refine_values(
+        &mut self,
+        ty: &Ty,
+        mut refine: impl FnMut(&mut Self, &Ty) -> Option<Ty>,
+    ) -> Ty {
+        let mut kept = Vec::new();
+        let mut changed = false;
+        for member in &self.union_members(ty) {
+            let values = self.member_values(member);
+            let refined: Vec<Ty> = values
+                .iter()
+                .filter_map(|value| refine(self, value))
+                .collect();
+            if refined == values {
+                kept.push(member.clone());
+            } else {
+                changed = true;
+                kept.extend(refined);
+            }
+        }
+        if changed {
+            crate::infer::syntactic_union(&kept)
         } else {
-            b.clone()
+            ty.clone()
+        }
+    }
+
+    /// The values of `scrut` not provably inside `matched`.
+    pub(super) fn narrow_minus(&mut self, scrut: &Ty, matched: &Ty) -> Ty {
+        self.refine_values(scrut, |this, value| {
+            (!this.provable_subtype(value, matched)).then(|| value.clone())
+        })
+    }
+
+    /// The values `a` and `b` share: each value of `a` inside `b` stays, one
+    /// that holds values of `b` gives way to them (fresh, as the values it
+    /// splits into are), and one provably disjoint
+    /// from `b` goes. Where neither is provable (a type parameter against a
+    /// concrete type, two interfaces) the meet falls back to whichever side
+    /// is provably the smaller, else to `b`: a test of `b` proves at least
+    /// that.
+    pub(super) fn narrow_meet(&mut self, a: &Ty, b: &Ty) -> Ty {
+        let b_values: Vec<Ty> = self
+            .union_members(b)
+            .iter()
+            .flat_map(|member| self.member_values(member))
+            .collect();
+        let mut undecided = false;
+        let meet = self.refine_values(a, |this, value| {
+            if this.provable_subtype(value, b) {
+                return Some(value.clone());
+            }
+            let mut inside = Vec::new();
+            for b_value in &b_values {
+                if this.provable_subtype(b_value, value) {
+                    inside.push(b_value.with_freshness(baml_type::Freshness::Fresh));
+                } else if !this.provably_disjoint(value, b_value) {
+                    undecided = true;
+                }
+            }
+            (!inside.is_empty()).then(|| crate::infer::syntactic_union(&inside))
+        });
+        match undecided {
+            false => meet,
+            true if self.provable_subtype(a, b) => a.clone(),
+            true => b.clone(),
         }
     }
 
@@ -415,29 +565,6 @@ impl InferenceContext<'_> {
                     .unwrap_or_else(Ty::error)
             }
         }
-    }
-
-    /// Set-subtraction on canonical members: drop the members provably
-    /// inside `matched`; nothing dropped leaves the scrutinee unchanged
-    /// (never a fabricated narrower type), everything dropped is `never`.
-    pub(super) fn subtract_narrow(&mut self, scrut: &Ty, matched: &Ty) -> Ty {
-        let members: Vec<Ty> = match scrut.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            _ => vec![scrut.clone()],
-        };
-        let kept: Vec<Ty> = members
-            .iter()
-            .filter(|member| !self.provable_subtype(member, matched))
-            .cloned()
-            .collect();
-        if kept.len() == members.len() {
-            return scrut.clone();
-        }
-        // Filtering never REWRITES the survivors (TS's `getTypeWithFacts`
-        // shape): the structural constructor keeps each member's
-        // identity - freshness included - where the canonical path
-        // would re-mark literals rigid.
-        crate::infer::syntactic_union(&kept)
     }
 
     /// Applies one polarity's facts onto the flow overlay.

@@ -7769,26 +7769,27 @@ impl LoweringContext<'_, '_> {
         let lhs_ty = self.expr_ty(lhs)?;
         let rhs_ty = self.expr_ty(rhs)?;
 
-        // `x == null` is a type test of `x`: `null` is the one value of its
-        // type and equals itself alone, never running a custom `Equals`.
-        if matches!(mir_op, BinOp::Eq | BinOp::Ne)
-            && (matches!(lhs_ty, RuntimeTy::Null) || matches!(rhs_ty, RuntimeTy::Null))
-        {
-            let left = self.lower_to_operand(lhs)?;
-            let right = self.lower_to_operand(rhs)?;
-            let tested = if matches!(lhs_ty, RuntimeTy::Null) {
-                right
-            } else {
-                left
-            };
-            self.assign_null_test(dest, tested, matches!(mir_op, BinOp::Ne));
-            return Ok(());
-        }
-
         if let Some(kind) = Self::typed_operator(mir_op, &lhs_ty, &rhs_ty) {
             let left = self.lower_to_operand(lhs)?;
             let right = self.lower_to_operand(rhs)?;
             self.assign_typed_operator(dest, mir_op, kind, [(left, &lhs_ty), (right, &rhs_ty)]);
+            return Ok(());
+        }
+
+        // An `==` the checker found to ask whether one operand is a single
+        // value (`x == null`, `c == Color.Red`) is the type test of it.
+        if let Some(&tested) = self.inference.equality_tests.get(&expr_id) {
+            let left = self.lower_to_operand(lhs)?;
+            let right = self.lower_to_operand(rhs)?;
+            let (tested, value_ty) = if tested == lhs {
+                (left, &rhs_ty)
+            } else {
+                (right, &lhs_ty)
+            };
+            let template = ty_to_pattern_template_from_resolved_ty(value_ty)
+                .ok_or_else(|| self.internal_error("a single value has no type test", expr_id))?;
+            let test = self.type_test(template)?;
+            self.assign_type_test(dest, tested, test, matches!(mir_op, BinOp::Ne));
             return Ok(());
         }
 
@@ -7903,19 +7904,25 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    /// `dest = tested == null`, or `!=` when `negate`: the type test of
-    /// `tested` against `null`, negated with `bool_not`.
+    /// `dest = tested == null`, or `!=` when `negate`.
     fn assign_null_test(&mut self, dest: Place, tested: Operand, negate: bool) {
+        let null = TypeTest::Template(crate::TyTemplate::Null);
+        self.assign_type_test(dest, tested, null, negate);
+    }
+
+    /// `dest` = whether `tested` passes `test`, negated with `bool_not` when
+    /// `negate`.
+    fn assign_type_test(&mut self, dest: Place, tested: Operand, test: TypeTest, negate: bool) {
         let test = Rvalue::IsType {
             operand: tested,
-            test: TypeTest::Template(crate::TyTemplate::Null),
+            test,
         };
         let value = if negate {
-            let is_null = self.temp(RuntimeTy::Bool);
-            self.builder.assign(Place::local(is_null), test);
+            let passed = self.temp(RuntimeTy::Bool);
+            self.builder.assign(Place::local(passed), test);
             Rvalue::UnaryOp {
                 op: crate::UnaryOp::Not,
-                operand: Operand::Copy(Place::local(is_null)),
+                operand: Operand::Copy(Place::local(passed)),
             }
         } else {
             test
