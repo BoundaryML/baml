@@ -103,6 +103,7 @@ pub(crate) fn inline_funcs(
     impl_index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
     hotswap: bool,
+    active_funcs: Option<&[bool]>,
 ) -> Vec<bool> {
     // 1. Parallel pre-pass: extract compact metadata for every function.
     let meta: Vec<FuncInlineMeta> = funcs
@@ -133,6 +134,9 @@ pub(crate) fn inline_funcs(
         .par_iter()
         .enumerate()
         .filter_map(|(idx, (pkg_idx, lf))| {
+            if active_funcs.is_some_and(|mask| !mask.get(idx).copied().unwrap_or(false)) {
+                return None;
+            }
             let func_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
             // What a declared hook does is in the body, which `body_cost` reads.
             if lf.body.trace_passthrough
@@ -193,6 +197,9 @@ pub(crate) fn inline_funcs(
         .par_iter_mut()
         .enumerate()
         .map(|(idx, (_, lf))| {
+            if active_funcs.is_some_and(|mask| !mask.get(idx).copied().unwrap_or(false)) {
+                return false;
+            }
             if ctx.meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
                 return false;
             }
