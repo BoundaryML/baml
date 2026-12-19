@@ -2537,8 +2537,8 @@ pub mod __glue {
     /// Maps a BEP-092 marker type (`Str`, `i64`, `Array<M>`, `Class::Instance`, `Any`, …)
     /// to its runtime `TypeObject` `RawVal` (or `RawVal::NULL` for untyped `Any`/`unknown`).
     ///
-    /// Used by [`Gc::array_builder`] and [`Gc::map_builder`] so streaming container builders
-    /// preserve the exact runtime element/key/value type tags.
+    /// Used by [`crate::Gc::array_builder`] and [`crate::Gc::map_builder`] so streaming container
+    /// builders preserve the exact runtime element/key/value type tags.
     pub unsafe trait __BamlMarkerType {
         unsafe fn marker_baml_type(ctx: *mut BamlCtx) -> RawVal;
     }
