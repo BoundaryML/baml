@@ -45,6 +45,8 @@ static MAIN_THREAD: OnceLock<Arc<OsThreadHandle>> = OnceLock::new();
 #[cfg(all(unix, not(stackless)))]
 pub struct ThreadAltStackGuard {
     _buf: Box<[u8]>,
+    // `sigaltstack` is per-thread; prevent moving the guard to another OS thread before drop.
+    _not_send: std::marker::PhantomData<*mut ()>,
 }
 
 #[cfg(all(unix, not(stackless)))]
@@ -75,7 +77,10 @@ pub fn install_thread_alt_stack() -> ThreadAltStackGuard {
     unsafe {
         let _ = libc::sigaltstack(&raw const alt, std::ptr::null_mut());
     }
-    ThreadAltStackGuard { _buf: buf }
+    ThreadAltStackGuard {
+        _buf: buf,
+        _not_send: std::marker::PhantomData,
+    }
 }
 
 // ============================================================================

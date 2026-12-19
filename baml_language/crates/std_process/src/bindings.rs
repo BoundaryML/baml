@@ -142,7 +142,8 @@ pub mod sync {
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{
-        _ProcessOptions, HostInfo, ProcessExit, ProcessOutput, ReadPipeLines, Stdin, Subprocess,
+        _ProcessOptions, HostInfo, OsThread, ProcessExit, ProcessOutput, ReadPipeLines, Stdin,
+        Subprocess,
     };
     #[derive(Debug)]
     pub enum RunError<'s> {
