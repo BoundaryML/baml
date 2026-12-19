@@ -306,13 +306,10 @@ pub(crate) fn compute_cache_key(
         if root.kind(db) == SourceRootKind::Stdlib {
             continue;
         }
-        h.update([root.kind(db) as u8]);
-        if let Some(name) = root.self_name(db) {
-            h.update([1u8]);
-            hash_str(&mut h, name.as_str());
-        } else {
-            h.update([0u8]);
-        }
+        // Hash package-relative role (tested root vs dependency) rather than
+        // `SourceRootKind` / `self_name`, so selecting a dependency alongside
+        // its consumer in a shared workspace DB produces the exact same key.
+        h.update([u8::from(root == package)]);
         let mut edges: Vec<(String, u64)> = edge_table(db, root)
             .iter()
             .map(|(edge_name, target)| {
